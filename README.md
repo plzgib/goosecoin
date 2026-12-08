@@ -25,8 +25,8 @@ development files (`libwebkit2gtk-4.1-dev libgtk-3-dev` on Debian and Ubuntu). R
 pinned source in `node/vendor` (git submodules, checked against `node/vendor/PINS`). On Linux,
 [docs/LINUX.md](docs/LINUX.md) has the package command for each distribution and what GPU science needs.
 
-    git clone --recurse-submodules https://github.com/4gary/goose3
-    cd goose3/node
+    git clone --recurse-submodules https://github.com/plzgib/goosecoin
+    cd goosecoin/node
     cargo build --release --locked
     cargo test --locked
 
@@ -49,7 +49,7 @@ Public services of goosecoin-3:
 
     node/target/release/goosecoin-wallet
 
-Wallet 1.0.0 is the first signed release: see [Releases](https://github.com/4gary/goose3/releases). Every release is in
+Wallet 1.0.0 is the first signed release: see [Releases](https://github.com/plzgib/goosecoin/releases). Every release is in
 a public, signed, append-only log and a wallet waits 20 minutes before it installs one, so testers have it within the hour (mainnet will wait a day) ([node/docs/RELEASES.md](node/docs/RELEASES.md)).
 
 ## The wallet's promises

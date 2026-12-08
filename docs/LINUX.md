@@ -59,8 +59,8 @@ You also need Rust stable (the tests ran with 1.100; this repository does not pi
 ## 2. Build
 
 ```sh
-git clone --recurse-submodules https://github.com/4gary/goose3.git
-cd goose3/node
+git clone --recurse-submodules https://github.com/plzgib/goosecoin.git
+cd goosecoin/node
 cargo build --release --locked
 cargo test --locked
 ```

@@ -10,7 +10,7 @@
 # Releases are built on GitHub's Ubuntu 22.04 image: a system with another linker or C compiler can give other
 # bytes. "DIFFERENT" then means "look closer", not "bad release"; checks 1 to 4 in docs/VERIFY.md still hold.
 set -euo pipefail
-REPO=https://github.com/4gary/goose3
+REPO=https://github.com/plzgib/goosecoin
 REF="" EXPECT=""
 case "${1:-}" in
   --ref) REF="${2:?--ref COMMIT}"; [ "${3:-}" = --expect ] && EXPECT="${4:?--expect SHA256}" ;;

@@ -101,7 +101,7 @@ fn report_preview(text: &str, os: &str, m: &Value) -> String {
 /// The only links `app.open_link` opens: nothing else leaves the app.
 pub const LINKS: [&str; 3] = [
     "https://kesslerathome.org/team_display.php?teamid=79",
-    "https://github.com/4gary/goose3",
+    "https://github.com/plzgib/goosecoin",
     "https://www.plzgib.info/goosecoin/explorer/",
 ];
 /// A pool sign-in lasts this long and is signed again an hour before it ends.

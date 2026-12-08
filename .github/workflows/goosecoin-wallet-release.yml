@@ -9,8 +9,8 @@
 #     (goosecoin-2's wallets read the latest release). g writes the manifest and the log line, signs them
 #     on the signing device (node/docs/RELEASE-KEY.md), uploads them and publishes. No key comes near GitHub,
 #     and nothing here can publish a release or write the release log (release-log.yml appends the line).
-#   - Every file of a tag also gets a GitHub build record: `gh attestation verify <file> -R 4gary/goose3
-#     --signer-workflow 4gary/goose3/.github/workflows/goosecoin-wallet-release.yml --source-ref refs/tags/<tag>`.
+#   - Every file of a tag also gets a GitHub build record: `gh attestation verify <file> -R plzgib/goosecoin
+#     --signer-workflow plzgib/goosecoin/.github/workflows/goosecoin-wallet-release.yml --source-ref refs/tags/<tag>`.
 #   - A tag on a commit that is not on main, or a release that is already published, makes nothing (the
 #     release-log workflow, which runs from main, checks the tag again before any line goes in).
 name: goosecoin-wallet release build
@@ -267,8 +267,8 @@ jobs:
             echo "by default, \"Run my own node\" in Settings. The Windows zip carries the official BOINC client for science."
             echo
             echo "Built twice on two machines from \`$TAG\` with \`$(cat built/goosecoin-wallet-linux-first/rustc-linux.txt)\`; both builds are"
-            echo "byte-for-byte the same. Check a file with \`gh attestation verify <file> -R 4gary/goose3 --signer-workflow"
-            echo "4gary/goose3/.github/workflows/goosecoin-wallet-release.yml --source-ref refs/tags/$TAG\`, and"
+            echo "byte-for-byte the same. Check a file with \`gh attestation verify <file> -R plzgib/goosecoin --signer-workflow"
+            echo "plzgib/goosecoin/.github/workflows/goosecoin-wallet-release.yml --source-ref refs/tags/$TAG\`, and"
             echo "the whole release (SHA256SUMS.txt, the manifest and their release-key signatures) against the release log with"
             echo "\`python3 -I node/tools/release_log.py check --dist <folder> --log goosecoin-wallet.log\` (node/docs/RELEASES.md)."
             echo
@@ -280,7 +280,7 @@ jobs:
             echo
             echo "### For g, before publishing (node/docs/RELEASES.md)"
             echo
-            echo "0. Once on the signing PC: \`git clone --recurse-submodules https://github.com/4gary/goose3\` at this tag, and \`chain3/native/build.sh\` (the ML-DSA-44 library the tool uses)."
+            echo "0. Once on the signing PC: \`git clone --recurse-submodules https://github.com/plzgib/goosecoin\` at this tag, and \`chain3/native/build.sh\` (the ML-DSA-44 library the tool uses)."
             echo "1. Download these files into \`DIST\` (and the current \`goosecoin-wallet.log\` from the release-log branch, if there is one; the first release has none)."
             echo "2. \`python3 -I node/tools/release_log.py manifest --version $ver --dist DIST\`, then"
             echo "   \`python3 -I node/tools/release_log.py prepare release --version $ver --dist DIST --log goosecoin-wallet.log\`."

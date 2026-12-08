@@ -33,8 +33,8 @@ only some of them. The log and the wait change that:
 ## The log
 
 A text file, `goosecoin-wallet.log`, on the repository's `release-log` branch
-(<https://github.com/4gary/goose3/blob/release-log/goosecoin-wallet.log>), which wallets read from
-`https://raw.githubusercontent.com/4gary/goose3/release-log/goosecoin-wallet.log`. Only the
+(<https://github.com/plzgib/goosecoin/blob/release-log/goosecoin-wallet.log>), which wallets read from
+`https://raw.githubusercontent.com/plzgib/goosecoin/release-log/goosecoin-wallet.log`. Only the
 `release-log` workflow writes it, one line at a time, and only lines that pass every check below.
 
 One entry per line, each line `<signature> <entry>`:
@@ -88,7 +88,7 @@ request, and only in release builds (a build from source makes no update request
    "First saw" is never earlier than the line's own time, so a computer whose clock is far behind cannot
    start the wait in the past. A clock pushed far ahead can still shorten the wait: that is a limit.
 4. Fetches the release's `goosecoin-wallet-manifest.json` and its `.sig` from
-   `https://github.com/4gary/goose3/releases/download/<tag>/`: the manifest must hash to the log line's
+   `https://github.com/plzgib/goosecoin/releases/download/<tag>/`: the manifest must hash to the log line's
    `manifest_sha256`, carry the signature of the key that signed that line, name the same version and tag,
    and give this computer's program at exactly `<that address><tag>/<file>`.
 5. Downloads the program (`goosecoin-wallet-linux-x86_64` or `goosecoin-wallet-windows-x86_64`, the bare
@@ -133,7 +133,7 @@ versions make two different programs. It runs on every PR that touches it; a tag
    for the person only, no root or admin, and takes it out again with `--uninstall` or `/uninstall`;
    the Windows program carries the goose icon and its name and version), a GitHub build record
    for each, and these steps in its notes. Download its files into a folder `DIST`, and the current log:
-   `curl -fsSLO https://raw.githubusercontent.com/4gary/goose3/release-log/goosecoin-wallet.log`
+   `curl -fsSLO https://raw.githubusercontent.com/plzgib/goosecoin/release-log/goosecoin-wallet.log`
    (for the very first release there is no log yet: skip this, a missing file is an empty log).
 2. Write the manifest (`goosecoin-wallet-manifest.json`, never `manifest.json`: goosecoin-2's wallets read
    that name from the latest release) and the log line (no key needed):

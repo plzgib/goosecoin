@@ -34,7 +34,7 @@ Check it before you run it
   1. SHA256SUMS.txt on the release page lists every file; SHA256SUMS.txt.sig is its signature by
      the release key whose SHA-256 is 4a49c3fa9db8dfaacc46506596176dbc1022569d529c0168fcdaf8c0a47d1db9.
   2. The release is a line of the public release log:
-     https://github.com/4gary/goose3/blob/release-log/goosecoin-wallet.log
+     https://github.com/plzgib/goosecoin/blob/release-log/goosecoin-wallet.log
   3. The program is built twice from the tagged source and both builds must be equal
      (the release workflow's summary shows both sums). node/docs/RELEASES.md has the rest.
 
