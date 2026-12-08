@@ -166,7 +166,7 @@ fn mini_and_full_wallets_mine_and_send() {
         .as_str()
         .unwrap()
         .contains("empty"));
-    let made = ok(mini.call("wallet.create", &json!({"password": "hunter22", "passphrase": null})));
+    let made = ok(mini.call("wallet.create", &json!({"password": "hunter-pass-22", "passphrase": null})));
     assert_eq!(made["words"].as_str().unwrap().split(' ').count(), 24);
     assert_eq!(ok(mini.call("app.info", &json!({})))["wallet"], "open");
     ok(mini.call("mining.set", &json!({"on": true, "threads": 2})));
@@ -299,13 +299,13 @@ fn mini_and_full_wallets_mine_and_send() {
     assert!(mini.call("wallet.words", &json!({}))["ok"] == Value::Bool(false));
     assert!(mini.call("wallet.words", &json!({"password": "nope"}))["ok"] == Value::Bool(false));
     assert_eq!(
-        ok(mini.call("wallet.words", &json!({"password": "hunter22"})))["words"],
+        ok(mini.call("wallet.words", &json!({"password": "hunter-pass-22"})))["words"],
         made["words"]
     );
     ok(mini.call("wallet.lock", &json!({})));
     assert_eq!(ok(mini.call("app.info", &json!({})))["wallet"], "locked");
     assert!(mini.call("wallet.unlock", &json!({"password": "nope"}))["ok"] == Value::Bool(false));
-    ok(mini.call("wallet.unlock", &json!({"password": "hunter22"})));
+    ok(mini.call("wallet.unlock", &json!({"password": "hunter-pass-22"})));
     assert_eq!(
         ok(full.call("wallet.words", &json!({})))["passphrase"],
         Value::Bool(true)

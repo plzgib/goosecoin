@@ -675,6 +675,24 @@ fn secret_arg(a: &Value, k: &str, what: &str) -> Result<Option<Zeroizing<String>
     }
 }
 
+/// The shortest password the wallet accepts when one is set: create, restore, recover and change. Opening a
+/// wallet whose older, shorter password is already set still works (`secret_arg`), so nobody is locked out.
+pub const PASSWORD_MIN: usize = 10;
+
+/// A NEW password: `secret_arg`, and at least `PASSWORD_MIN` characters. A sealed key file copy is only as strong as
+/// this password (it can sit in a synced Documents folder), so the floor is here in the backend, not only on screen.
+fn new_password_arg(a: &Value, k: &str, what: &str) -> Result<Option<Zeroizing<String>>, String> {
+    let pw = secret_arg(a, k, what)?;
+    if let Some(p) = &pw {
+        if p.chars().count() < PASSWORD_MIN {
+            return Err(format!(
+                "a {what} needs at least {PASSWORD_MIN} characters: a short one is easy to guess, and a copy of the key file can end up in a synced folder"
+            ));
+        }
+    }
+    Ok(pw)
+}
+
 /// Makes the wallet's data folder if it is not there. Owner only, on a folder the wallet made: a folder the person
 /// named (--data) that was there before keeps its own permissions (the key file in it is owner-only either way).
 pub fn make_data_dir(data: &std::path::Path) -> Result<(), String> {
@@ -1024,7 +1042,7 @@ impl Backend {
         if self.file.exists() {
             return Err("this PC has a wallet already".into());
         }
-        let pw = secret_arg(a, "password", "password")?;
+        let pw = new_password_arg(a, "password", "password")?;
         let pp = secret_arg(a, "passphrase", "passphrase")?;
         if let Some(pp) = &pp {
             words::passphrase_ok(pp)?;
@@ -1071,7 +1089,7 @@ impl Backend {
         );
         let head = keyfile::read_head(&text)?;
         let w = words::from_words(arg_str(a, "words")?)?;
-        let pw = secret_arg(a, "password", "password")?;
+        let pw = new_password_arg(a, "password", "password")?;
         let pp = secret_arg(a, "passphrase", "passphrase")?;
         match (&pp, head.passphrase) {
             (None, true) => return Err("this wallet has a passphrase: type it with the words".into()),
@@ -1112,7 +1130,7 @@ impl Backend {
         if head.protected && cur.is_none() {
             return Err("type the wallet's current password".into());
         }
-        let new = secret_arg(a, "new_password", "new password")?.ok_or("choose a new password")?;
+        let new = new_password_arg(a, "new_password", "new password")?.ok_or("choose a new password")?;
         let (_, keys) = keyfile::open(&text, cur.as_ref().map(|p| p.as_bytes()))?;
         if keys.addr != open.addr {
             return Err("the key file on this PC is not the open wallet's: nothing changed".into());

@@ -70,7 +70,7 @@ fn light_wallet_mines_and_sends_on_the_test_network() {
     let tmp = std::env::temp_dir().join(format!("goose-testnet-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let a = wallet(&tmp.join("a"), Edition::Mini);
-    ok(a.call("wallet.create", &json!({"password": "hunter22"})));
+    ok(a.call("wallet.create", &json!({"password": "hunter-pass-22"})));
     let c = ok(a.call("chain.status", &json!({})));
     eprintln!("chain: {c}");
     ok(a.call("mining.set", &json!({"on": true, "threads": 2})));
@@ -78,7 +78,7 @@ fn light_wallet_mines_and_sends_on_the_test_network() {
     eprintln!("mining: {}", a.call("mining.status", &json!({})));
 
     let b = wallet(&tmp.join("b"), Edition::Mini);
-    let to = ok(b.call("wallet.create", &json!({"password": "hunter22"})))["address"]
+    let to = ok(b.call("wallet.create", &json!({"password": "hunter-pass-22"})))["address"]
         .as_str()
         .unwrap()
         .to_string();

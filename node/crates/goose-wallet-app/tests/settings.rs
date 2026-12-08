@@ -1062,7 +1062,7 @@ fn a_key_file_copy_is_saved_and_opens_a_wallet_on_another_pc() {
     let _ = std::fs::remove_dir_all(&here);
     let a = mini(&here);
     a.set_copy_dir(copies.clone());
-    let made2 = a.call("wallet.create", &json!({"password": "copy pw"}));
+    let made2 = a.call("wallet.create", &json!({"password": "copy password"}));
     assert_ne!(made["address"], made2["address"]);
     let c1 = a.call("wallet.backup", &json!({}));
     let c2 = a.call("wallet.backup", &json!({}));
@@ -1080,42 +1080,86 @@ fn a_key_file_copy_is_saved_and_opens_a_wallet_on_another_pc() {
     let b = mini(&there);
     assert!(err(b.call("wallet.import", &json!({"text": copy, "password": "wrong"}))).contains("wrong password"));
     assert!(err(b.call("wallet.import", &json!({"text": copy, "password": null}))).contains("copy's password"));
-    assert!(err(b.call("wallet.import", &json!({"text": "{}", "password": "copy pw"}))).contains("key file"));
-    let rehearsal = goose_wallet::keyfile::seal(&goose_wallet::keys::Keys::from_secret(&[5u8; 32]), "goosecoin-3-rehearsal", Some(b"copy pw")).unwrap();
-    assert!(err(b.call("wallet.import", &json!({"text": rehearsal, "password": "copy pw"}))).contains("this wallet runs"));
+    assert!(err(b.call("wallet.import", &json!({"text": "{}", "password": "copy password"}))).contains("key file"));
+    let rehearsal = goose_wallet::keyfile::seal(&goose_wallet::keys::Keys::from_secret(&[5u8; 32]), "goosecoin-3-rehearsal", Some(b"copy password")).unwrap();
+    assert!(err(b.call("wallet.import", &json!({"text": rehearsal, "password": "copy password"}))).contains("this wallet runs"));
     // a copy without a password is never kept, typed password or not
     let open_copy = goose_wallet::keyfile::seal(&goose_wallet::keys::Keys::from_secret(&[5u8; 32]), "goosecoin-3-test", None).unwrap();
     for pw in [json!(null), json!("typed anyway")] {
         assert!(err(b.call("wallet.import", &json!({"text": open_copy, "password": pw}))).contains("24 words"));
     }
-    assert!(err(b.call("wallet.import", &json!({"text": " ".repeat(65 * 1024), "password": "copy pw"}))).contains("too big"));
+    assert!(err(b.call("wallet.import", &json!({"text": " ".repeat(65 * 1024), "password": "copy password"}))).contains("too big"));
     assert!(!there.join("wallet.key").exists(), "a refused copy leaves no key file");
-    let r = b.call("wallet.import", &json!({"text": copy, "password": "copy pw"}));
+    let r = b.call("wallet.import", &json!({"text": copy, "password": "copy password"}));
     assert_eq!(r["address"], made2["address"], "{r}");
     assert_eq!(b.call("app.info", &json!({}))["wallet"], "open");
-    assert_eq!(b.call("wallet.words", &json!({"password": "copy pw"}))["words"], made2["words"]);
+    assert_eq!(b.call("wallet.words", &json!({"password": "copy password"}))["words"], made2["words"]);
     // the kept file is sealed afresh: the same key, not the copy's bytes
     let kept = std::fs::read_to_string(there.join("wallet.key")).unwrap();
     assert_ne!(kept, copy);
     assert_eq!(goose_wallet::keyfile::read_head(&kept).unwrap().addr, made2["address"].as_str().unwrap());
     // never over a wallet that is there
-    assert!(err(b.call("wallet.import", &json!({"text": copy, "password": "copy pw"}))).contains("already"));
+    assert!(err(b.call("wallet.import", &json!({"text": copy, "password": "copy password"}))).contains("already"));
     b.close();
 
     // a wallet with a passphrase: the copy keeps the words' bytes, and the words come back the same
     let (p3, q3) = (root.join("pp-here"), root.join("pp-there"));
     let c = mini(&p3);
     c.set_copy_dir(copies.clone());
-    let made3 = c.call("wallet.create", &json!({"password": "pp pw", "passphrase": "extra words"}));
+    let made3 = c.call("wallet.create", &json!({"password": "passphrase pw 1", "passphrase": "extra words"}));
     let saved = std::fs::read_to_string(c.call("wallet.backup", &json!({}))["path"].as_str().unwrap()).unwrap();
     c.close();
     let d = mini(&q3);
-    let r = d.call("wallet.import", &json!({"text": saved, "password": "pp pw"}));
+    let r = d.call("wallet.import", &json!({"text": saved, "password": "passphrase pw 1"}));
     assert_eq!(r["address"], made3["address"], "{r}");
-    let shown = d.call("wallet.words", &json!({"password": "pp pw"}));
+    let shown = d.call("wallet.words", &json!({"password": "passphrase pw 1"}));
     assert_eq!((shown["passphrase"].as_bool(), &shown["words"]), (Some(true), &made3["words"]));
     d.close();
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_new_password_needs_ten_characters_but_an_older_short_one_still_opens() {
+    let dir = std::env::temp_dir().join(format!("goose-app-pwfloor-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let b = mini(&dir);
+    let err = |r: Value| r["error"].as_str().unwrap_or("").to_string();
+    // create: nine characters are refused, and nothing is made
+    let e = err(b.call("wallet.create", &json!({"password": "123456789", "passphrase": null})));
+    assert!(e.contains("at least 10"), "{e}");
+    assert!(!dir.join("wallet.key").exists());
+    // ten are fine (counted in characters, not bytes)
+    let made = b.call("wallet.create", &json!({"password": "ÄÖÜäöüßéèê", "passphrase": null}));
+    assert_eq!(made["ok"], Value::Bool(true), "{made}");
+    let words = made["words"].as_str().unwrap().to_string();
+    // change: a short new password is refused and the old one still opens the wallet
+    let e = err(b.call("wallet.password", &json!({"password": "ÄÖÜäöüßéèê", "new_password": "short"})));
+    assert!(e.contains("at least 10"), "{e}");
+    b.call("wallet.lock", &json!({}));
+    assert_eq!(b.call("wallet.unlock", &json!({"password": "ÄÖÜäöüßéèê"}))["ok"], Value::Bool(true));
+    // recover with the words: a short password is refused too
+    b.call("wallet.lock", &json!({}));
+    let e = err(b.call("wallet.recover", &json!({"words": words, "password": "tiny"})));
+    assert!(e.contains("at least 10"), "{e}");
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // a key file sealed earlier with a short password still unlocks, shows its words and can move to a long password
+    let old = std::env::temp_dir().join(format!("goose-app-pwold-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&old);
+    std::fs::create_dir_all(&old).unwrap();
+    let keys = goose_wallet::keys::Keys::from_secret(&[5u8; 32]);
+    let text = goose_wallet::keyfile::seal(&keys, "goosecoin-3-test", Some(b"short")).unwrap();
+    goose_wallet::keyfile::write_new(&old.join("wallet.key"), &text).unwrap();
+    let c = mini(&old);
+    assert_eq!(c.call("wallet.unlock", &json!({"password": "short"}))["ok"], Value::Bool(true));
+    assert_eq!(c.call("wallet.words", &json!({"password": "short"}))["ok"], Value::Bool(true));
+    assert_eq!(
+        c.call("wallet.password", &json!({"password": "short", "new_password": "a much longer one"}))["ok"],
+        Value::Bool(true)
+    );
+    c.close();
+    let _ = std::fs::remove_dir_all(&old);
 }
 
 #[test]
@@ -1125,8 +1169,8 @@ fn a_forgotten_password_comes_back_with_the_words_and_a_password_can_change() {
     let b = mini(&dir);
     let err = |r: Value| r["error"].as_str().unwrap_or("").to_string();
     // nothing to recover before there is a wallet
-    assert!(err(b.call("wallet.recover", &json!({"words": "x", "password": "a"}))).contains("no wallet"));
-    let made = b.call("wallet.create", &json!({"password": "first pw", "passphrase": null}));
+    assert!(err(b.call("wallet.recover", &json!({"words": "x", "password": "a long password"}))).contains("no wallet"));
+    let made = b.call("wallet.create", &json!({"password": "first password", "passphrase": null}));
     let (addr, words) = (made["address"].clone(), made["words"].as_str().unwrap().to_string());
     let file = dir.join("wallet.key");
     b.call("wallet.lock", &json!({}));
@@ -1134,58 +1178,58 @@ fn a_forgotten_password_comes_back_with_the_words_and_a_password_can_change() {
     // words of another wallet change nothing: the file stays as it was, the wallet stays locked
     let other = goose_wallet::keys::Keys::from_secret(&[9u8; 32]).words();
     let before = std::fs::read(&file).unwrap();
-    let r = b.call("wallet.recover", &json!({"words": other.as_str(), "password": "new pw"}));
+    let r = b.call("wallet.recover", &json!({"words": other.as_str(), "password": "new password 1"}));
     assert!(err(r).contains("different wallet"));
-    assert!(err(b.call("wallet.recover", &json!({"words": words, "password": "new pw", "passphrase": "p"})))
+    assert!(err(b.call("wallet.recover", &json!({"words": words, "password": "new password 1", "passphrase": "p"})))
         .contains("no passphrase"));
-    assert!(err(b.call("wallet.recover", &json!({"words": "one two", "password": "new pw"}))).contains("24 words"));
+    assert!(err(b.call("wallet.recover", &json!({"words": "one two", "password": "new password 1"}))).contains("24 words"));
     assert_eq!(std::fs::read(&file).unwrap(), before);
     assert_eq!(b.call("app.info", &json!({}))["wallet"], "locked");
 
     // an open wallet changes its password in Settings, not with the words
-    b.call("wallet.unlock", &json!({"password": "first pw"}));
-    assert!(err(b.call("wallet.recover", &json!({"words": words, "password": "x"}))).contains("is open"));
+    b.call("wallet.unlock", &json!({"password": "first password"}));
+    assert!(err(b.call("wallet.recover", &json!({"words": words, "password": "some password"}))).contains("is open"));
     b.call("wallet.lock", &json!({}));
     assert_eq!(std::fs::read(&file).unwrap(), before);
     // its own words seal the file again with the new password and open the wallet
-    let r = b.call("wallet.recover", &json!({"words": words.to_uppercase(), "password": "new pw"}));
+    let r = b.call("wallet.recover", &json!({"words": words.to_uppercase(), "password": "new password 1"}));
     assert_eq!((r["ok"].as_bool(), &r["address"]), (Some(true), &addr), "{r}");
     assert_eq!(b.call("app.info", &json!({}))["wallet"], "open");
     b.call("wallet.lock", &json!({}));
-    assert!(b.call("wallet.unlock", &json!({"password": "first pw"}))["ok"] == Value::Bool(false));
-    assert_eq!(b.call("wallet.unlock", &json!({"password": "new pw"}))["address"], addr);
+    assert!(b.call("wallet.unlock", &json!({"password": "first password"}))["ok"] == Value::Bool(false));
+    assert_eq!(b.call("wallet.unlock", &json!({"password": "new password 1"}))["address"], addr);
 
     // a new password: the current one is needed, and the old one no longer opens the file
-    assert!(err(b.call("wallet.password", &json!({"new_password": "third pw"}))).contains("current password"));
-    assert!(err(b.call("wallet.password", &json!({"password": "nope", "new_password": "third pw"})))
+    assert!(err(b.call("wallet.password", &json!({"new_password": "third password"}))).contains("current password"));
+    assert!(err(b.call("wallet.password", &json!({"password": "nope", "new_password": "third password"})))
         .contains("wrong password"));
-    assert!(err(b.call("wallet.password", &json!({"password": "new pw", "new_password": ""}))).contains("empty"));
-    assert!(err(b.call("wallet.password", &json!({"password": "new pw"}))).contains("new password"));
-    let r = b.call("wallet.password", &json!({"password": "new pw", "new_password": "third pw"}));
+    assert!(err(b.call("wallet.password", &json!({"password": "new password 1", "new_password": ""}))).contains("empty"));
+    assert!(err(b.call("wallet.password", &json!({"password": "new password 1"}))).contains("new password"));
+    let r = b.call("wallet.password", &json!({"password": "new password 1", "new_password": "third password"}));
     assert_eq!(r["protected"], true, "{r}");
     assert_eq!(b.call("app.info", &json!({}))["wallet"], "open", "a new password keeps the wallet open");
     b.call("wallet.lock", &json!({}));
-    assert!(b.call("wallet.unlock", &json!({"password": "new pw"}))["ok"] == Value::Bool(false));
-    assert_eq!(b.call("wallet.unlock", &json!({"password": "third pw"}))["address"], addr);
-    assert_eq!(b.call("wallet.words", &json!({"password": "third pw"}))["words"].as_str(), Some(words.as_str()));
+    assert!(b.call("wallet.unlock", &json!({"password": "new password 1"}))["ok"] == Value::Bool(false));
+    assert_eq!(b.call("wallet.unlock", &json!({"password": "third password"}))["address"], addr);
+    assert_eq!(b.call("wallet.words", &json!({"password": "third password"}))["words"].as_str(), Some(words.as_str()));
     // two new passwords at once: one at a time, and the file opens with the one that went last
     let (b1, b2) = (b.clone(), b.clone());
-    let t1 = std::thread::spawn(move || b1.call("wallet.password", &json!({"password": "third pw", "new_password": "p-one"})));
-    let t2 = std::thread::spawn(move || b2.call("wallet.password", &json!({"password": "third pw", "new_password": "p-two"})));
+    let t1 = std::thread::spawn(move || b1.call("wallet.password", &json!({"password": "third password", "new_password": "password-one"})));
+    let t2 = std::thread::spawn(move || b2.call("wallet.password", &json!({"password": "third password", "new_password": "password-two"})));
     let (r1, r2) = (t1.join().unwrap(), t2.join().unwrap());
     // the second one in finds the file already sealed with the other password and is refused
     assert!(r1["ok"].as_bool().unwrap() ^ r2["ok"].as_bool().unwrap(), "{r1} {r2}");
-    let won = if r1["ok"] == true { "p-one" } else { "p-two" };
+    let won = if r1["ok"] == true { "password-one" } else { "password-two" };
     assert!(!dir.join("wallet.new").exists());
     b.call("wallet.lock", &json!({}));
     assert_eq!(b.call("wallet.unlock", &json!({"password": won}))["address"], addr);
-    b.call("wallet.password", &json!({"password": won, "new_password": "third pw"}));
+    b.call("wallet.password", &json!({"password": won, "new_password": "third password"}));
     // a locked wallet cannot change its password
     b.call("wallet.lock", &json!({}));
-    assert!(err(b.call("wallet.password", &json!({"password": "third pw", "new_password": "x"}))).contains("locked"));
+    assert!(err(b.call("wallet.password", &json!({"password": "third password", "new_password": "another password"}))).contains("locked"));
     // no secret ever shows in an error
-    let e = err(b.call("wallet.recover", &json!({"words": other.as_str(), "password": "zz-secret"})));
-    assert!(!e.is_empty() && !e.contains(other.as_str()) && !e.contains("zz-secret"), "{e}");
+    let e = err(b.call("wallet.recover", &json!({"words": other.as_str(), "password": "zz-secret-123"})));
+    assert!(!e.is_empty() && !e.contains(other.as_str()) && !e.contains("zz-secret-123"), "{e}");
     b.close();
     let _ = std::fs::remove_dir_all(&dir);
 
@@ -1195,15 +1239,15 @@ fn a_forgotten_password_comes_back_with_the_words_and_a_password_can_change() {
     let b = mini(&dir);
     let made = b.call("wallet.create", &json!({"password": null, "passphrase": "extra words"}));
     let words = made["words"].as_str().unwrap().to_string();
-    assert_eq!(b.call("wallet.password", &json!({"new_password": "now one"}))["protected"], true);
+    assert_eq!(b.call("wallet.password", &json!({"new_password": "now one password"}))["protected"], true);
     b.call("wallet.lock", &json!({}));
     assert_eq!(b.call("app.info", &json!({}))["protected"], true);
-    assert!(err(b.call("wallet.recover", &json!({"words": words, "password": "pw"}))).contains("has a passphrase"));
-    assert!(err(b.call("wallet.recover", &json!({"words": words, "password": "pw", "passphrase": "wrong"})))
+    assert!(err(b.call("wallet.recover", &json!({"words": words, "password": "passphrase-pw1"}))).contains("has a passphrase"));
+    assert!(err(b.call("wallet.recover", &json!({"words": words, "password": "passphrase-pw1", "passphrase": "wrong"})))
         .contains("different wallet"));
-    let r = b.call("wallet.recover", &json!({"words": words, "password": "pw", "passphrase": "extra words"}));
+    let r = b.call("wallet.recover", &json!({"words": words, "password": "passphrase-pw1", "passphrase": "extra words"}));
     assert_eq!(r["address"], made["address"], "{r}");
-    let shown = b.call("wallet.words", &json!({"password": "pw"}));
+    let shown = b.call("wallet.words", &json!({"password": "passphrase-pw1"}));
     assert_eq!((shown["passphrase"].as_bool(), shown["words"].as_str()), (Some(true), Some(words.as_str())));
     b.close();
     let _ = std::fs::remove_dir_all(&dir);
@@ -1329,7 +1373,7 @@ fn the_idle_lock_is_off_by_default_and_locks_after_fifteen_minutes_when_on() {
         "{s}"
     );
     assert_eq!(
-        b.call("wallet.create", &json!({"password": "hunter22", "passphrase": null}))["ok"],
+        b.call("wallet.create", &json!({"password": "hunter-pass-22", "passphrase": null}))["ok"],
         Value::Bool(true)
     );
     let state = || b.call("app.info", &json!({}))["wallet"].clone();
@@ -1366,7 +1410,7 @@ fn the_idle_lock_is_off_by_default_and_locks_after_fifteen_minutes_when_on() {
     assert!(ev.iter().any(|(n, v)| n == "locked" && v["why"] == "idle"), "{ev:?}");
     // the password opens it again, and the 15 minutes start again
     assert_eq!(
-        b.call("wallet.unlock", &json!({"password": "hunter22"}))["ok"],
+        b.call("wallet.unlock", &json!({"password": "hunter-pass-22"}))["ok"],
         Value::Bool(true)
     );
     b.tick();
@@ -1389,7 +1433,7 @@ fn the_idle_lock_stops_mining_like_lock_and_leaves_science_alone() {
     let _ = std::fs::remove_dir_all(&dir);
     let b = full(&dir);
     assert_eq!(
-        b.call("wallet.create", &json!({"password": "hunter22", "passphrase": null}))["ok"],
+        b.call("wallet.create", &json!({"password": "hunter-pass-22", "passphrase": null}))["ok"],
         Value::Bool(true)
     );
     assert_eq!(
@@ -1412,7 +1456,7 @@ fn the_idle_lock_stops_mining_like_lock_and_leaves_science_alone() {
     );
     // locked and opened again: mining stays off until the person turns it on (start_mining is off)
     assert_eq!(
-        b.call("wallet.unlock", &json!({"password": "hunter22"}))["ok"],
+        b.call("wallet.unlock", &json!({"password": "hunter-pass-22"}))["ok"],
         Value::Bool(true)
     );
     assert_eq!(
