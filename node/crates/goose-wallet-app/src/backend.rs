@@ -771,7 +771,7 @@ impl Backend {
             VERSION,
             crate::update::enabled(),
         );
-        let watch = crate::science::Watch::with_bundle(crate::bundle::Bundle::find());
+        let watch = crate::science::Watch::with_bundle(crate::bundle::Bundle::find(&cfg.net));
         // a restart into an update: mining and science carry on as they were. Science resumes only if the
         // person's own switch still says on (never a pause, never science that was off).
         let note = take_restart_note(&cfg.data);

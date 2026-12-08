@@ -110,7 +110,7 @@
      its one line beside it (shown only where it fits whole), and the chain pills. ---------- */
   const TABS = [['wallet', 'Wallet'], ['mine', 'Mine'], ['science', 'Science'], ['pool', 'Pool'], ['explorer', 'Explorer'], ['settings', 'Settings']];
   const V = Object.create(null), WIRE = Object.create(null);   // no inherited names: a tab is only what is listed here
-  const testnet = () => !!S.info && /test/.test(S.info.net || '');
+  const testnet = () => !!S.info && /test|rehearsal/.test(S.info.net || '');
   const pills = (more = '') => `<div class="status">${more}<span class="pill" id="pill-chain"><i></i><span data-b="chain">Block …</span></span><span class="pill hide-ph" id="pill-src" style="--d:var(--clay)" hidden><i></i><span data-b="peers"></span></span></div>`;
   const head = (title, lede, more = '') => `<header class="top"><h1 class="title">${title}</h1><p class="lede">${lede}</p>${pills(more)}</header>`;
   // the wallet's own three links (app.info links). The address never goes into the page: only its name does,

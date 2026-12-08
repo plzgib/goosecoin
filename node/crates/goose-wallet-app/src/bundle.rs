@@ -242,21 +242,21 @@ impl Bundle {
     /// The wallet's own BOINC client, if this PC has one to give it. Windows: the `boinc` folder beside the
     /// program, holding exactly the pinned files. Linux: the distribution's client, if `setpriv` is there to tie
     /// it to the wallet. Anything else is "no bundle" (the BOINC installed on the PC is then driven instead).
-    pub fn find() -> Option<Bundle> {
-        Self::find_here()
+    pub fn find(net: &str) -> Option<Bundle> {
+        Self::find_here(net)
     }
 
     #[cfg(windows)]
-    fn find_here() -> Option<Bundle> {
+    fn find_here(net: &str) -> Option<Bundle> {
         let dir = std::env::current_exe().ok()?.parent()?.join("boinc");
-        let b = Bundle { boinc: dir.join("boinc.exe"), boinccmd: dir.join("boinccmd.exe"), data: data_dir()?, check: true, guard: None };
+        let b = Bundle { boinc: dir.join("boinc.exe"), boinccmd: dir.join("boinccmd.exe"), data: data_dir(net)?, check: true, guard: None };
         // a folder that is there but wrong is still the bundle (its start refuses it with words): the wallet must
         // never fall back to driving a BOINC the person installed
         dir.is_dir().then_some(b)
     }
 
     #[cfg(target_os = "linux")]
-    fn find_here() -> Option<Bundle> {
+    fn find_here(net: &str) -> Option<Bundle> {
         let guard = first_trusted(&SETPRIV).filter(|g| has_pdeathsig(g))?;
         // a client that is there but not trusted is still the client (its start refuses it with words)
         let boinc = first_trusted(&DISTRO_CLIENTS)?;
@@ -264,11 +264,11 @@ impl Bundle {
         // run (and check) the real files, not links to them: nothing in between can be swapped after the check
         let real = |p: PathBuf| std::fs::canonicalize(&p).unwrap_or(p);
         let (guard, boinc) = (real(guard), real(boinc));
-        Some(Bundle { boinc, boinccmd, data: data_dir()?, check: true, guard: Some(guard) })
+        Some(Bundle { boinc, boinccmd, data: data_dir(net)?, check: true, guard: Some(guard) })
     }
 
     #[cfg(not(any(windows, target_os = "linux")))]
-    fn find_here() -> Option<Bundle> {
+    fn find_here(net: &str) -> Option<Bundle> {
         None
     }
 
@@ -372,27 +372,37 @@ impl Bundle {
     }
 }
 
+/// The folder above `science` for a network: the goosecoin-3 networks keep `GOOSECOIN-3`; goosecoin-main and its
+/// rehearsal network get `GOOSECOIN`, so a testnet wallet and a mainnet wallet never share one BOINC client.
+pub fn science_root(net: &str) -> &'static str {
+    if net.starts_with("goosecoin-main") {
+        "GOOSECOIN"
+    } else {
+        "GOOSECOIN-3"
+    }
+}
+
 /// The client's data folder: `%LOCALAPPDATA%\GOOSECOIN-3\science` (not in the roaming folder: it holds gigabytes
 /// that must not follow a person around a domain).
 #[cfg(windows)]
-fn data_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|a| PathBuf::from(a).join("GOOSECOIN-3").join("science"))
+fn data_dir(net: &str) -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|a| PathBuf::from(a).join(science_root(net)).join("science"))
 }
 
 /// The client's data folder: `$XDG_DATA_HOME/GOOSECOIN-3/science`, else `~/.local/share/GOOSECOIN-3/science`.
 /// Never BOINC's own `/var/lib/boinc*` or `~/BOINC`.
 #[cfg(not(windows))]
-fn data_dir() -> Option<PathBuf> {
-    data_dir_in(std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"))
+fn data_dir(net: &str) -> Option<PathBuf> {
+    data_dir_in(net, std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"))
 }
 
 #[cfg(not(windows))]
-fn data_dir_in(xdg: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>) -> Option<PathBuf> {
+fn data_dir_in(net: &str, xdg: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>) -> Option<PathBuf> {
     let base = xdg
         .map(PathBuf::from)
         .filter(|p| p.is_absolute()) // the XDG rule: a relative value is ignored
         .or_else(|| home.map(|h| PathBuf::from(h).join(".local").join("share")))?;
-    Some(base.join("GOOSECOIN-3").join("science"))
+    Some(base.join(science_root(net)).join("science"))
 }
 
 /// A client this wallet started.
@@ -789,13 +799,19 @@ mod tests {
         use std::ffi::OsString;
         let os = |s: &str| Some(OsString::from(s));
         let want = |p: &str| Some(PathBuf::from(p).join("GOOSECOIN-3").join("science"));
-        assert_eq!(data_dir_in(os("/x/share"), os("/home/a")), want("/x/share"));
-        assert_eq!(data_dir_in(None, os("/home/a")), want("/home/a/.local/share"));
-        assert_eq!(data_dir_in(os(""), os("/home/a")), want("/home/a/.local/share"));
-        assert_eq!(data_dir_in(os("relative"), os("/home/a")), want("/home/a/.local/share"), "XDG: relative is ignored");
-        assert_eq!(data_dir_in(None, None), None);
+        let t = "goosecoin-3-test";
+        assert_eq!(data_dir_in(t, os("/x/share"), os("/home/a")), want("/x/share"));
+        assert_eq!(data_dir_in(t, None, os("/home/a")), want("/home/a/.local/share"));
+        assert_eq!(data_dir_in(t, os(""), os("/home/a")), want("/home/a/.local/share"));
+        assert_eq!(data_dir_in(t, os("relative"), os("/home/a")), want("/home/a/.local/share"), "XDG: relative is ignored");
+        assert_eq!(data_dir_in(t, None, None), None);
+        for net in ["goosecoin-main", "goosecoin-main-rehearsal"] {
+            let m = data_dir_in(net, os("/x/share"), None).unwrap();
+            assert_eq!(m, PathBuf::from("/x/share/GOOSECOIN/science"), "mainnet's client folder is its own");
+            assert_ne!(Some(m), data_dir_in(t, os("/x/share"), None));
+        }
         for d in ["/var/lib/boinc", "/var/lib/boinc-client"] {
-            assert!(!data_dir_in(os("/x/share"), os("/home/a")).unwrap().starts_with(d));
+            assert!(!data_dir_in(t, os("/x/share"), os("/home/a")).unwrap().starts_with(d));
         }
     }
 

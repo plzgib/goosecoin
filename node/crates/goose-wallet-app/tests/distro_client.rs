@@ -96,7 +96,7 @@ fn the_distro_client_runs_as_the_wallets_own_and_ends_with_it() {
     let data = root.join("xdg/GOOSECOIN-3/science");
 
     // the client is the distribution's, in its own folder (the one the person's BOINC service uses is never named)
-    let found = Bundle::find().expect("a distribution client and setpriv");
+    let found = Bundle::find("goosecoin-3").expect("a distribution client and setpriv");
     assert_eq!(found.data, data);
     assert!(found.boinc.starts_with("/usr/"), "{:?}", found.boinc);
     assert!(found.verify().is_ok());
