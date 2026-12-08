@@ -113,6 +113,11 @@ pub fn params_from_net(o: &Value) -> Result<Params, String> {
         None => 1,
         Some(_) => num(q, "DEV_SHARE")?,
     };
+    // 06 §1: a net without LAUNCH_SEED has none (all zero), like every goosecoin-3 network
+    v.launch_seed = match q.get("LAUNCH_SEED") {
+        None => vec![0; 32],
+        Some(_) => bytes(q, "LAUNCH_SEED")?,
+    };
     v.net_id = s(o, "net_id")?.to_string();
     v.start_target = big_hex(s(q, "START_TARGET")?)?;
     v.pow_limit = big_hex(s(q, "POW_LIMIT")?)?;
