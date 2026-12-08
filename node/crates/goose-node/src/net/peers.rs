@@ -24,7 +24,23 @@ use super::wire;
 
 const DAY: f64 = 24.0 * 3600.0;
 /// The port nodes listen on by default: always allowed for a learned address.
-const DEFAULT_PORT: u16 = 8470;
+/// The port a node of a goosecoin-3 network listens on, and expects its peers on (06 §1 policy
+/// constants: node policy, not a chain rule).
+pub const TEST_PORT: u16 = 8470;
+/// The port of goosecoin-main and its rehearsal network (g, 2026-12-07: the main chain gets a port of its
+/// own, so that a server or script set up for the test chain never talks to it by mistake). 8475 is
+/// unassigned at IANA (8475 to 8499).
+pub const MAIN_PORT: u16 = 8475;
+
+/// The default port of a network (06 §1 policy constants): [`MAIN_PORT`] for goosecoin-main and its
+/// rehearsal network, [`TEST_PORT`] for every other.
+pub fn default_port(net_id: &str) -> u16 {
+    if goose_rules::params::has_main_values(net_id) {
+        MAIN_PORT
+    } else {
+        TEST_PORT
+    }
+}
 
 /// A number below `n` (n > 0), from the system's random source.
 fn rand_below(n: usize) -> usize {
@@ -167,6 +183,9 @@ pub struct Peers {
     /// the wall clock of the node (with its offset), for `seen` in /local/status
     now_fn: fn(i64) -> i64,
     offset: i64,
+    /// the port of this network ([`default_port`]); peers on another port count against
+    /// `ports_per_host` in strict mode
+    default_port: u16,
     g: Mutex<Inner>,
 }
 
@@ -341,6 +360,7 @@ impl Peers {
             allow_private,
             now_fn: unix_now,
             offset,
+            default_port: TEST_PORT,
             g: Mutex::new(Inner {
                 known: IndexMap::new(),
                 active: Vec::new(),
@@ -351,6 +371,12 @@ impl Peers {
                 strict: !allow_private,
             }),
         }
+    }
+
+    /// The same peers for a network whose default port is `port` ([`default_port`]).
+    pub fn with_default_port(mut self, port: u16) -> Peers {
+        self.default_port = port;
+        self
     }
 
     pub fn mono(&self) -> f64 {
@@ -408,7 +434,7 @@ impl Peers {
         if taught >= self.lim.peers_per_source {
             return false;
         }
-        if g.strict && parsed.2 != DEFAULT_PORT {
+        if g.strict && parsed.2 != self.default_port {
             // the same host by name, or by the address it was reached at
             let mut ips: Vec<String> =
                 g.known.values().filter(|q| q.host == parsed.1).filter_map(|q| q.ip.clone()).collect();
@@ -418,7 +444,7 @@ impl Peers {
             let ports = g
                 .known
                 .values()
-                .filter(|q| !q.named && q.port != DEFAULT_PORT)
+                .filter(|q| !q.named && q.port != self.default_port)
                 .filter(|q| q.host == parsed.1 || q.ip.as_ref().is_some_and(|i| ips.contains(i)))
                 .count();
             if ports >= self.lim.ports_per_host {

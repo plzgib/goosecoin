@@ -187,4 +187,8 @@ def build_all():
     add(Net("rehearsal", rp, first_state(rp, ro, {}, (), rp.GENESIS_HEIGHT), ro,
             "NET_ID goosecoin-3-rehearsal with exactly the goosecoin-3 column of 06 §1 (the public test keys where the table says "
             "set at launch, EPOCH_BLOCKS 2,048, START_TARGET = MAX // 120,000, RandomX), the empty first state"))
+    mp = get_params("goosecoin-main-rehearsal")
+    add(Net("main-rehearsal", mp, first_state(mp, ro, {}, (), mp.GENESIS_HEIGHT), ro,
+            "NET_ID goosecoin-main-rehearsal: goosecoin-main's column of 06 §1 (DAY_BLOCKS 2,880, WINDOW_DAYS 7, "
+            "MIN_ACCOUNTS 3) with the public test keys, GENESIS_TIME 1,800,000,000, the empty first state"))
     return nets

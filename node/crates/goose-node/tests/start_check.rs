@@ -261,3 +261,52 @@ fn goosenode_starts_with_the_checked_parameters_only() {
         assert!(!src.contains(other), "main.rs makes parameters itself with {other}");
     }
 }
+
+#[test]
+fn goosecoin_main_starts_only_once_pinned_and_its_rehearsal_takes_a_first_time() {
+    let d = data();
+    let (code, out, err) = goosenode(&["--net", "goosecoin-main", "--data", &d, "--chain-id"]);
+    match pin_of("goosecoin-main") {
+        Some(Pinned::Yes(p)) => {
+            assert_eq!(code, 0, "{err}");
+            assert_eq!(out.trim(), p.chain_id);
+            assert!(start_params("goosecoin-main", &[], Some(1_790_000_000), None).is_err());
+        }
+        _ => {
+            assert_eq!(code, 1);
+            assert!(err.contains("goosecoin-main"), "{err}");
+            assert!(start_params("goosecoin-main", &[], None, None)
+                .err()
+                .expect("refused")
+                .contains("refused at start"));
+        }
+    }
+    // the rehearsal network: its pinned id, or the id of its values with a first time of its own
+    assert_eq!(
+        chain_id(&["--net", "goosecoin-main-rehearsal", "--data", &d]),
+        pinned_id("goosecoin-main-rehearsal")
+    );
+    let own = chain_id(&["--net", "goosecoin-main-rehearsal", "--data", &d, "--genesis-time", "1797177600"]);
+    assert_ne!(own, pinned_id("goosecoin-main-rehearsal"));
+    let mut v = Values::network("goosecoin-main-rehearsal").unwrap();
+    v.genesis_time = 1_797_177_600;
+    assert_eq!(own, to_hex(&goose_rules::params::Params::new(v).unwrap().chain_id()));
+    // ... and no test parameter
+    let (code, _, err) = goosenode(&[
+        "--net", "goosecoin-main-rehearsal", "--data", &d, "--test-param", "DAY_BLOCKS=10", "--chain-id",
+    ]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("goosecoin-3-test only"), "{err}");
+}
+
+#[test]
+fn the_main_networks_have_their_own_port() {
+    use goose_node::net::peers::{default_port, MAIN_PORT, TEST_PORT};
+    assert_eq!((TEST_PORT, MAIN_PORT), (8470, 8475));
+    for net in ["goosecoin-main", "goosecoin-main-rehearsal"] {
+        assert_eq!(default_port(net), 8475, "{net}");
+    }
+    for net in ["goosecoin-3", "goosecoin-3-test", "goosecoin-3-rehearsal", "goosecoin-3-xmrig"] {
+        assert_eq!(default_port(net), 8470, "{net}");
+    }
+}

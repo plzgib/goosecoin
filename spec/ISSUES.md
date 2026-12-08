@@ -531,7 +531,8 @@ On the first payout day with gains, all of it goes to whoever has a gain that da
 (S3-13) worked out the size: after 480 blocks without gains the pool holds about 21.10 GOOSE
 and the vault 73.85 (an upper bound, counted from an empty chain), plus whatever goosecoin-2
 left in both, against 11.87 GOOSE for one hour of science pay later on. On the test chain
-`MIN_ACCOUNTS` is 1, so a single first account takes all of it. The mainnet plan has 25.
+`MIN_ACCOUNTS` is 1, so a single first account takes all of it. goosecoin-main has 3 (g, 2026-12-07;
+the plan had 25), and its 24 payout days of spread are 24 real days.
 
 Review 3 also measured a launch with 600 sign-ups under the earlier limit of 256 confirms per
 snapshot (E3-10): they were confirmed in three groups, with first pay at blocks 420, 660 and
@@ -922,6 +923,9 @@ balances (G1, file 09). Its hybrid switch goes (K1).
 Outside this rulebook, but 07 §2 states what the guardian must do. Blocks mainnet.
 
 **M1. The mainnet column in 06 §1 is a plan, not an approval.**
+Closed: the column is now goosecoin-main, with the values g approved (2026-12-05: fresh chain, start
+difficulty as goosecoin-3, payout day 2,880 blocks, 7-day window, one offline admin key; 2026-12-07:
+header format 1, own port, 3 science accounts). Its `GENESIS_TIME` is set at launch.
 
 **V1. Speed of 80 signature checks in the Python node.**
 Measured in work package 1.2a: 80 checks take about 8 milliseconds. Closed.

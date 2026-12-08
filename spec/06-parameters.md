@@ -9,8 +9,11 @@ Three columns:
   for a cheap proof of work, its targets, fixed public keys, and a first block at height 0 with
   an empty state. A released program MUST NOT be
   able to join or create this network without an explicit developer option.
-- **mainnet (planned)**: shown so that formulas are written for both. These values are **not**
-  approved by this document.
+- **goosecoin-main**: the main chain (g, 2026-12-05 and 2026-12-07): a fresh chain with fresh
+  balances (09), its own launch keys and the goosecoin-3 values except a payout day of one real day,
+  a 7-day credit window and at least 3 science accounts for a payout. Its `GENESIS_TIME` is set at
+  launch. Its rehearsal network, `goosecoin-main-rehearsal`, has the same values with the public test
+  keys (below).
 
 **Variants for tests.** The test vectors and the tests of both nodes also use variants of
 goosecoin-3-test: the same `NET_ID` and the same `POW_ALGO`, with other values from the
@@ -28,18 +31,18 @@ only under this `NET_ID`, behind the developer option that goosecoin-3-test itse
 (above); goosecoin-3 starts from the empty first state at height 0 (05 §5) and takes no state
 file and no other `GENESIS_HEIGHT`.
 
-| name | goosecoin-3 | goosecoin-3-test | mainnet (planned) | meaning |
+| name | goosecoin-3 | goosecoin-3-test | goosecoin-main | meaning |
 |---|---|---|---|---|
-| `NET_ID` | `goosecoin-3` | `goosecoin-3-test` | to be chosen | network name, part of every hash tag |
-| `GENESIS_HEIGHT` | 0 | 0 | to be chosen | height of the first block; goosecoin-3 starts with fresh balances at height 0 (g, 2026-12-02) |
+| `NET_ID` | `goosecoin-3` | `goosecoin-3-test` | `goosecoin-main` | network name, part of every hash tag |
+| `GENESIS_HEIGHT` | 0 | 0 | 0 | height of the first block; goosecoin-3 starts with fresh balances at height 0 (g, 2026-12-02) |
 | `COIN` | 100,000,000 | same | same | base units per GOOSE |
 | `MAX_SUPPLY` | 1,000,000,000,000,000 | same | same | 10,000,000 GOOSE in base units (g, 2026-12-02) |
 | `EMISSION_K` | 4,549,684 | same | same | reward = coins not yet mined `// EMISSION_K`: 2.1980 GOOSE in block 1 and a half-life of about 3 years with 30-second blocks (g, 2026-12-02) |
 | `BLOCK_TIME` | 30 | same | same | seconds (g, 2026-12-02) |
 | `RETARGET_WINDOW` | 60 | same | same | blocks averaged for the difficulty (30 minutes) |
-| `DAY_BLOCKS` | 120 | same | 2,880 | blocks per payout "day" (the test chain's day is one hour) |
-| `WINDOW_DAYS` | 48 | same | 7 | science credit window, in payout days: 48 hours on goosecoin-3 and its test chain, so that one window always holds two of Kessler's daily files and a second science project fits (08a; g, 2026-12-02); 7 days on the mainnet plan (ISSUES O2) |
-| `MIN_ACCOUNTS` | 1 | same | 25 | fewest science accounts for a payout to happen |
+| `DAY_BLOCKS` | 120 | same | 2,880 | blocks per payout "day" (the test chain's day is one hour; goosecoin-main's is one real day, g, 2026-12-05) |
+| `WINDOW_DAYS` | 48 | same | 7 | science credit window, in payout days: 48 hours on goosecoin-3 and its test chain, so that one window always holds two of Kessler's daily files and a second science project fits (08a; g, 2026-12-02); 7 days on goosecoin-main (g, 2026-12-05; ISSUES O2) |
+| `MIN_ACCOUNTS` | 1 | same | 3 | fewest science accounts for a payout to happen (goosecoin-main: g, 2026-12-07, lowered from the 25 of the plan) |
 | `SPREAD_DAYS` | 24 | same | same | payout days with gains over which the first payout's pile is paid (08 §6.1; g, 2026-11-30) |
 | `CAP_MILLI_PER_SEC` | 40,000 | same | same | most credit counted, in thousandths per second (40 credit per second) |
 | `FLOOR_MILLI` | 1,000 | same | same | least credit gain that counts (1 credit) |
@@ -60,14 +63,14 @@ file and no other `GENESIS_HEIGHT`.
 | `SNAP_AGE_BLOCKS` | 240 | same | same | how long after its `base_height` a snapshot can be included, about 2 hours (08 §4.2) |
 | `EPOCH_BLOCKS` | 4,096 | same | same | blocks per RandomX key, about 34 hours |
 | `POW_ALGO` | 1 (RandomX) | 2 (`pow-test`) | 1 | 04 §1 |
-| `START_TARGET` | `MAX // 60,000` | `MAX >> 11` | to be chosen | target of the first block and of the two blocks after it |
-| `POW_LIMIT` | `MAX >> 8` | `MAX >> 8` | to be chosen | easiest target allowed |
+| `START_TARGET` | `MAX // 60,000` | `MAX >> 11` | `MAX // 60,000` | target of the first block and of the two blocks after it (goosecoin-main: as goosecoin-3, g, 2026-12-05) |
+| `POW_LIMIT` | `MAX >> 8` | `MAX >> 8` | `MAX >> 8` | easiest target allowed |
 | `VERSION_SCHEDULE` | `[(GENESIS_HEIGHT, 1)]` | same | same | 01 §9 |
-| `HEADER_FORMAT` | 1 | 1 (a variant may use 2) | 1 | the header layout and work check of the whole chain: 1 is the 194-byte header, 2 the 190-byte layout that stock XMRig mines with the Monero-style work check (01 §5, 04 §1; g, 2026-12-07). Only goosecoin-3-xmrig (below) and test variants use 2 |
-| `ADMIN_PK` | set at launch: `admin_pk` of [launch-keys.json](launch-keys.json) | fixed test key | open (ISSUES A1) | admin public key, 1,312 bytes; its only power is the oracle set (01 §7.4), a temporary stopgap (g, 2026-12-02, 08 §3.3) |
-| `DEV_ADDR` | set at launch: `dev_addr_hex` of [launch-keys.json](launch-keys.json) | fixed test address | open | the dev wallet, 32 bytes: 1% of every block reward and 30% of every fee (03 §3.1, §4.1; g, 2026-12-02) |
-| `ORACLE_K` | 2 | same | 2 under the current rules; open (ISSUES O1) | how many oracle keys must sign a snapshot; fixed in the rules at 2 (01 §7.4) |
-| `ORACLE_KEYS` | set at launch: the 3 `oracle_keys` of [launch-keys.json](launch-keys.json) | 3 fixed test keys | 3 keys under the current rules; open (ISSUES O1) | the launch oracle set, exactly 3 keys in ascending byte order (08 §2) |
+| `HEADER_FORMAT` | 1 | 1 (a variant may use 2) | 1 | the header layout and work check of the whole chain: 1 is the 194-byte header, 2 the 190-byte layout that stock XMRig mines with the Monero-style work check (01 §5, 04 §1; g, 2026-12-07). Only goosecoin-3-xmrig (below) and test variants use 2; goosecoin-main launches with 1 (g, 2026-12-07) |
+| `ADMIN_PK` | set at launch: `admin_pk` of [launch-keys.json](launch-keys.json) | fixed test key | `admin_pk` of [launch-keys-mainnet.json](launch-keys-mainnet.json): one offline key (g, 2026-12-05; ISSUES A1) | admin public key, 1,312 bytes; its only power is the oracle set (01 §7.4), a temporary stopgap (g, 2026-12-02, 08 §3.3) |
+| `DEV_ADDR` | set at launch: `dev_addr_hex` of [launch-keys.json](launch-keys.json) | fixed test address | `dev_addr_hex` of [launch-keys-mainnet.json](launch-keys-mainnet.json) | the dev wallet, 32 bytes: 1% of every block reward and 30% of every fee (03 §3.1, §4.1; g, 2026-12-02) |
+| `ORACLE_K` | 2 | same | 2 | how many oracle keys must sign a snapshot; fixed in the rules at 2 (01 §7.4) |
+| `ORACLE_KEYS` | set at launch: the 3 `oracle_keys` of [launch-keys.json](launch-keys.json) | 3 fixed test keys | the 3 `oracle_keys` of [launch-keys-mainnet.json](launch-keys-mainnet.json) | the launch oracle set, exactly 3 keys in ascending byte order (08 §2) |
 | `GENESIS_TIME` | set at launch | 1,800,000,000 | set at launch | time of the first block |
 
 `MAX = 2^256 - 1`. `START_TARGET` for goosecoin-3 assumes 2,000 hashes per second at launch (60,000 hashes for one block in 30 seconds).
@@ -116,8 +119,8 @@ cannot itself overflow.
   block (01 §7.4, g 2026-12-03). For a variant with a first state file the set in the file is
   the one checked (05 §5, 03 §5 item 14).
 - `POW_ALGO` is 1 or 2.
-- `HEADER_FORMAT` is 1 or 2. It is 1 on goosecoin-3 and goosecoin-3-rehearsal and 2 on
-  goosecoin-3-xmrig.
+- `HEADER_FORMAT` is 1 or 2. It is 1 on goosecoin-3, goosecoin-3-rehearsal, goosecoin-main and
+  goosecoin-main-rehearsal and 2 on goosecoin-3-xmrig.
 - `NET_ID` is not empty, every byte of it is between `0x21` and `0x7E`, and every hash tag
   (01 §2) is shorter than 256 bytes.
 - `ADMIN_PK` is 1,312 bytes.
@@ -133,6 +136,7 @@ in one file.
 
 | name | value | where |
 |---|---|---|
+| default port | 8470 on the goosecoin-3 networks, 8475 on goosecoin-main and goosecoin-main-rehearsal (g, 2026-12-07: the main chain has a port of its own) | goosenode `--listen`; in strict mode a host has at most a few peers on other ports |
 | `FUTURE_LIMIT` | 120 seconds | 07 §1 |
 | hold list | 64 blocks, none more than 2 hours ahead | 07 §1 |
 | `REORG_LIMIT` | 2,880, counted in the work of the block at the fork (about one day) | 07 §2 |
@@ -201,6 +205,21 @@ The smallest transaction that can be framed is an oracle set with no keys, 2,431
   `GENESIS_HEIGHT` 0 and the empty first state. Its time is built in, as a rehearsal's is. It
   takes no state file and no start option that changes a value. goosecoin-3 and its test chain
   are not affected by it.
+- **goosecoin-main** (g, 2026-12-05 and 2026-12-07): `ADMIN_PK`, `DEV_ADDR` and the three
+  `ORACLE_KEYS` are those of [launch-keys-mainnet.json](launch-keys-mainnet.json), made by g on his
+  own devices; the admin key is kept offline. A node MUST refuse to run `goosecoin-main` if any of the
+  five public test keys above or their addresses appears in any role, and likewise if any launch key
+  of goosecoin-3 (its `ADMIN_PK` and three `ORACLE_KEYS`, their addresses, or its `DEV_ADDR`) does, so
+  that no key of the test chain is used again on the main chain. There is no option to override.
+  goosecoin-main starts from the empty first state at height 0 (05 §5, 09), takes no state file and no
+  start option that changes a value, and its `DAY_BLOCKS`, `WINDOW_DAYS` and `MIN_ACCOUNTS` are fixed
+  at 2,880, 7 and 3. Its `GENESIS_TIME` is set at launch; until it is built in, a program refuses to
+  start goosecoin-main.
+- Rehearsals of the main chain run on `NET_ID = goosecoin-main-rehearsal`: the goosecoin-main values
+  with the public test keys, `GENESIS_HEIGHT` 0, the empty first state and a built-in `GENESIS_TIME`
+  of 1,800,000,000. So that the exact build of a release can rehearse at any time, it may be started
+  with its own `GENESIS_TIME` (goosenode `--genesis-time`), and with no other change: no test parameter
+  and no state file.
 - Wallets warn before sending to the address of the public test key (secret `00...01`), on
   every network.
 
@@ -241,13 +260,15 @@ CHAIN_ID = block_id of the first block = H("block", those header bytes)
   A node with one wrong parameter, other than `VERSION_SCHEDULE` (which is in none of the three
   constants), therefore stops at once. The constants are published in this file: for
   goosecoin-3-test and goosecoin-3-rehearsal below, for goosecoin-3 when g sets the launch keys
-  and time. Until then a program refuses to start goosecoin-3. Today goosenode runs this check
+  and time, and for goosecoin-main when g sets its first time. Until then a program refuses to start
+  that network. Today goosenode runs this check
   and refuses; the wallet's own node ("Run my own node") does not run it yet, which is a planned
   follow-up.
 - A value changed on purpose at start: goosecoin-3-test may be started with its own
   `GENESIS_TIME` and with test parameters (goosenode `--genesis-time`, `--test-param`);
   goosecoin-3-test and goosecoin-3-rehearsal may start from a first state in a file
-  (`--first-state`); goosecoin-3 takes none of them. The program then still rebuilds the first block from its built-in values and
+  (`--first-state`); goosecoin-main-rehearsal may be started with its own `GENESIS_TIME` and
+  nothing else; goosecoin-3 and goosecoin-main take none of them. The program then still rebuilds the first block from its built-in values and
   refuses to run if any of the three constants differs, and it compares the constants the change
   does not touch: a `GENESIS_TIME` touches only `CHAIN_ID` (which must then be the id of the
   built-in values with that time), a test parameter `PARAMS_HASH` and `CHAIN_ID`, a first state
@@ -289,6 +310,22 @@ with the public test keys, `HEADER_FORMAT` 2, `GENESIS_TIME` 1,796,601,600 (2026
 | `PARAMS_HASH` | `d113c8b3d51c6999cf19579e3183908c6a374834809423161194ed45cf920a6a` |
 | root of the first state | `5dd0dbe4bb484a24d4ff68918b20a96d95e0b291fb34c171125e06e88eaa44ee` |
 | `CHAIN_ID` | `d4e6a5f27a4e5735488a4516ec998b0c8d1aae3eee75f3c08eea83a69bc59149` |
+
+The constants of goosecoin-main-rehearsal, for the values a program has built in for it: those of the
+goosecoin-main column of §1 with the public test keys, `GENESIS_TIME` 1,800,000,000, `GENESIS_HEIGHT` 0
+and the empty first state. A rehearsal started with its own `GENESIS_TIME` keeps `PARAMS_HASH` and the
+root and has its own `CHAIN_ID`, which must be the id of these values with that time:
+
+| constant | value |
+|---|---|
+| `PARAMS_HASH` | `bac3a8831477ce66a7316a79e9d1ddd7f4a133cab0f160fcb7a28d72c4e8d548` |
+| root of the first state | `2038cbdfacfa9f315b459ddac7e4f3a68e35018668bde344023f8458543f72fe` |
+| `CHAIN_ID` | `e649e6ff5c951c9105f48a2041bceaa36c94bed25689a72003041fe6c121065a` |
+
+<!-- main launch pin: node/tools/pin_launch.py --net goosecoin-main writes goosecoin-main's constants here -->
+goosecoin-main's constants are published here when g sets its first time. Until then a program
+refuses to start goosecoin-main.
+<!-- end main launch pin -->
 
 <!-- launch pin: node/tools/pin_launch.py writes goosecoin-3's constants here -->
 The constants of goosecoin-3, for its launch values: those of §1 with the launch keys of

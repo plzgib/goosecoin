@@ -1,0 +1,114 @@
+"""06 §1, §2: goosecoin-main, the main chain, and goosecoin-main-rehearsal, in the Python reference. The Rust rules
+check the same (node/crates/goose-rules/tests/mainnet.rs), and the constants of goosecoin-main at a given first time
+are written in both, so the two cannot drift apart."""
+import json
+import pathlib
+
+import pytest
+
+from goose3 import params as P
+from goose3.errors import ParamError
+from goose3.hashing import address_of
+
+T = 1_797_177_600            # 2026-12-13 16:00:00 UTC, a first time for tests
+MAIN_AT_T = ("16c5c07e33c364538d3c84518694a397b44bb82e156f4d80cd64cdc52bfdf33f",
+             "0a9cee557b125556a80f16bcc849a3454866e6068fe1006a7ed8c6736255d583",
+             "c9e9b04382392a3fb36bcc224e2d0326b43b8ec9ddbb50f8fc9cfa200ead4df5")
+SPEC = pathlib.Path(__file__).resolve().parents[2] / "spec"
+
+
+def main(**kw):
+    kw.setdefault("genesis_time", T)
+    return P.get_params("goosecoin-main", **kw)
+
+
+def test_goosecoin_main_has_its_keys_and_three_values():
+    p = main()
+    d = json.loads((SPEC / "launch-keys-mainnet.json").read_text())
+    assert p.ADMIN_PK.hex() == d["admin_pk"] and p.DEV_ADDR.hex() == d["dev_addr_hex"]
+    assert [k.hex() for k in p.ORACLE_KEYS] == d["oracle_keys"] == sorted(d["oracle_keys"])
+    assert (p.DAY_BLOCKS, p.WINDOW_DAYS, p.MIN_ACCOUNTS, p.SPREAD_DAYS) == (2_880, 7, 3, 24)
+    assert (p.WINDOW_BLOCKS, p.CAP_MILLI) == (20_160, 24_192_000_000)
+    assert (p.GENESIS_HEIGHT, p.HEADER_FORMAT, p.POW_ALGO, p.ORACLE_K) == (0, 1, 1, 2)
+    g = P.get_params("goosecoin-3")
+    for name in P.HASHED_U64:
+        if name not in ("DAY_BLOCKS", "WINDOW_DAYS", "MIN_ACCOUNTS"):
+            assert getattr(p, name) == getattr(g, name), name
+    assert (p.START_TARGET, p.POW_LIMIT) == (g.START_TARGET, g.POW_LIMIT)
+
+
+def test_goosecoin_main_constants_at_a_given_time():
+    p = main()
+    assert (p.PARAMS_HASH.hex(), p.genesis_state_root.hex(), p.CHAIN_ID.hex()) == MAIN_AT_T
+
+
+def test_goosecoin_main_needs_its_first_time():
+    if P.MAIN_GENESIS_TIME is None:
+        with pytest.raises(ParamError, match="GENESIS_TIME"):
+            P.get_params("goosecoin-main")
+    with pytest.raises(ParamError, match="GENESIS_TIME"):
+        main(genesis_time=0)
+
+
+def test_goosecoin_main_refuses_the_public_test_keys():
+    pks, addrs = P.public_test_keys_and_addresses()
+    for pk, addr in zip(pks, addrs):
+        with pytest.raises(ParamError, match="public test key"):
+            main(admin_pk=pk)
+        with pytest.raises(ParamError, match="public test key"):
+            main(dev_addr=addr)
+        keys = list(main().ORACLE_KEYS)
+        for slot in range(3):
+            o = sorted(keys[:slot] + [pk] + keys[slot + 1:])
+            with pytest.raises(ParamError, match="public test key"):
+                main(oracle_keys=o)
+
+
+def test_goosecoin_main_refuses_the_launch_keys_of_goosecoin_3():
+    admin, dev, oracles = P.launch_keys()
+    for k in (admin,) + tuple(oracles):
+        with pytest.raises(ParamError, match="launch key of goosecoin-3"):
+            main(admin_pk=k)
+        with pytest.raises(ParamError, match="launch key of goosecoin-3"):
+            main(dev_addr=address_of(k))
+        keys = list(main().ORACLE_KEYS)
+        for slot in range(3):
+            with pytest.raises(ParamError, match="launch key of goosecoin-3"):
+                main(oracle_keys=sorted(keys[:slot] + [k] + keys[slot + 1:]))
+    with pytest.raises(ParamError, match="launch key of goosecoin-3"):
+        main(dev_addr=dev)
+
+
+@pytest.mark.parametrize("name,value", [("DAY_BLOCKS", 120), ("WINDOW_DAYS", 48), ("MIN_ACCOUNTS", 25), ("MIN_ACCOUNTS", 1)])
+def test_goosecoin_main_values_are_fixed(name, value):
+    with pytest.raises(ParamError, match="MIN_ACCOUNTS 3"):
+        main(**{name: value})
+
+
+def test_goosecoin_main_starts_empty_at_height_0_with_header_format_1():
+    with pytest.raises(ParamError, match="empty first state"):
+        main(genesis_height=5)
+    with pytest.raises(ParamError, match="empty first state"):
+        main(first_state=main().genesis_state())
+    with pytest.raises(ParamError, match="HEADER_FORMAT 1"):
+        main(HEADER_FORMAT=2)
+
+
+def test_goosecoin_main_rehearsal_has_the_main_values_and_the_test_keys():
+    r = P.get_params("goosecoin-main-rehearsal")
+    m = main()
+    for name in P.HASHED_U64:
+        assert getattr(r, name) == getattr(m, name), name
+    pk, _, _ = P.public_test_keys()
+    assert r.ADMIN_PK == pk and r.DEV_ADDR == P.public_dev_address()
+    assert r.ORACLE_KEYS == tuple(k for k, _ in P.public_oracle_keys())
+    assert (r.GENESIS_TIME, r.GENESIS_HEIGHT, r.HEADER_FORMAT) == (P.MAIN_REHEARSAL_GENESIS_TIME, 0, 1)
+
+
+def test_no_two_networks_share_an_id_or_a_signing_context():
+    nets = [P.get_params(n, genesis_time=T) for n in ("goosecoin-3", "goosecoin-3-rehearsal", "goosecoin-main",
+                                                      "goosecoin-main-rehearsal")]
+    for i, a in enumerate(nets):
+        for b in nets[i + 1:]:
+            assert a.CHAIN_ID != b.CHAIN_ID and a.PARAMS_HASH != b.PARAMS_HASH
+            assert a.CTX_TX != b.CTX_TX and a.CTX_SNAP != b.CTX_SNAP

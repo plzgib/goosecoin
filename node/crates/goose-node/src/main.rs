@@ -22,9 +22,17 @@ use goose_rules::bigint::U512;
 use goose_node::testnet::{decimal_u512, start_params};
 use goose_rules::params::Params;
 
-const DEFAULT_PORT: u16 = 8470;
-/// The networks this node starts; goosecoin-3 too once it is pinned (see `build`).
-const NETS: [&str; 3] = ["goosecoin-3", "goosecoin-3-test", "goosecoin-3-rehearsal"];
+use goose_node::net::peers::default_port;
+
+/// The networks this node starts; a launch network (goosecoin-3, goosecoin-main) only once it is pinned
+/// (see `build`).
+const NETS: [&str; 5] = [
+    "goosecoin-3",
+    "goosecoin-3-test",
+    "goosecoin-3-rehearsal",
+    "goosecoin-main",
+    "goosecoin-main-rehearsal",
+];
 
 const USAGE: &str = "usage: goosenode --net NAME --data FOLDER [--listen HOST:PORT] [--public] [--peer ADDRESS]...
   [--first-state FILE] [--checkpoint HEIGHT:ID]... [--min-work N] [--proxy ADDRESS_OR_RANGE]...
@@ -153,9 +161,9 @@ fn hex_address(text: &str, opt: &str) -> Result<Addr, Usage> {
     Ok(a)
 }
 
-fn split_listen(text: Option<&str>, public: bool) -> Result<(String, u16), Usage> {
+fn split_listen(text: Option<&str>, public: bool, default_port: u16) -> Result<(String, u16), Usage> {
     let Some(text) = text else {
-        return Ok((if public { "0.0.0.0" } else { "127.0.0.1" }.into(), DEFAULT_PORT));
+        return Ok((if public { "0.0.0.0" } else { "127.0.0.1" }.into(), default_port));
     };
     let Some((host, port)) = text.rsplit_once(':') else {
         return usage(format!("--listen wants host:port, not {text:?}"));
@@ -192,17 +200,17 @@ fn build(a: &Args) -> Result<Plan, Usage> {
     if a.data.is_none() {
         return usage(format!("--data is required\n{USAGE}"));
     }
-    // goosecoin-3 starts only in a build that has its constants pinned (06 §2); this program refuses it without
-    if net == "goosecoin-3" && goose_rules::pinned::pin_of(net) == Some(goose_rules::pinned::Pinned::NotYet) {
-        return usage(
-            "this build does not have the goosecoin-3 values pinned (06 §1), so this node does not start on it. \
-             Use goosecoin-3-test or goosecoin-3-rehearsal.",
-        );
+    // a launch network starts only in a build that has its constants pinned (06 §2); this program refuses it without
+    if goose_rules::pinned::pin_of(net) == Some(goose_rules::pinned::Pinned::NotYet) {
+        return usage(format!(
+            "this build does not have the {net} values pinned (06 §1), so this node does not start on it. \
+             Use a test or rehearsal network."
+        ));
     }
     if !NETS.contains(&net) {
         return usage(format!("unknown network {net:?}; the networks are {}", NETS.join(", ")));
     }
-    let (host, port) = split_listen(a.listen.as_deref(), a.public)?;
+    let (host, port) = split_listen(a.listen.as_deref(), a.public, default_port(net))?;
     if !a.public && !is_loopback(&host) {
         return usage("without --public the node listens on the loopback address only");
     }
@@ -386,7 +394,7 @@ fn run(a: &Args, plan: Plan) -> Result<i32, Usage> {
         }
         log::info(&format!("the goose pool {name} is open on /pool/"));
         // the public pool also tells where Kessler@Home team 79 stands (GET /pool/team); test chains ask nobody
-        if a.net.as_deref() == Some("goosecoin-3") {
+        if matches!(a.net.as_deref(), Some("goosecoin-3") | Some("goosecoin-main")) {
             node.team.watch(("https".into(), "kesslerathome.org".into(), 443), &data.join("pool"));
             node.science.watch(("https".into(), "kesslerathome.org".into(), 443));
         }

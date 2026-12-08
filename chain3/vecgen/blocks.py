@@ -18,7 +18,9 @@ SEED = 20260202
 
 def gen(w, ctx, nets):
     from . import cases_header, cases_tx, cases_sci, cases_edge, cases_order, cases_fam, cases_eco, cases_money, cases_holes, cases_offer
-    for mod in (cases_header, cases_tx, cases_sci, cases_edge, cases_order, cases_fam, cases_eco, cases_money, cases_holes, cases_offer):
+    from . import cases_main
+    for mod in (cases_header, cases_tx, cases_sci, cases_edge, cases_order, cases_fam, cases_eco, cases_money, cases_holes, cases_offer,
+                cases_main):
         mod.gen(w, ctx, nets)
 
 

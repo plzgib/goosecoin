@@ -59,7 +59,18 @@ ORACLE_SECRETS = tuple(bytes(31) + bytes([i]) for i in (2, 3, 4))
 # goosecoin-3-rehearsal, and is refused on goosecoin-3.
 DEV_SECRET = bytes(24) + b"goosedev"
 
-NETWORKS = ("goosecoin-3", "goosecoin-3-test", "goosecoin-3-rehearsal", "goosecoin-3-xmrig")
+NETWORKS = ("goosecoin-3", "goosecoin-3-test", "goosecoin-3-rehearsal", "goosecoin-3-xmrig",
+            "goosecoin-main", "goosecoin-main-rehearsal")
+
+# 06 §1: the main chain and its rehearsal network. They differ from goosecoin-3 in three values only: a
+# payout day of 2,880 blocks (one day, g 2026-12-05), a 7-day credit window (g 2026-12-05, ISSUES O2) and
+# at least 3 science accounts for a payout (g 2026-12-07, lowered from 25).
+MAIN_NET = "goosecoin-main"
+MAIN_REHEARSAL_NET = "goosecoin-main-rehearsal"
+MAIN_NETWORKS = (MAIN_NET, MAIN_REHEARSAL_NET)
+MAIN_VALUES = dict(DAY_BLOCKS=2_880, WINDOW_DAYS=7, MIN_ACCOUNTS=3)
+# goosecoin-main-rehearsal's built-in GENESIS_TIME; a rehearsal may start with its own (--genesis-time)
+MAIN_REHEARSAL_GENESIS_TIME = 1_800_000_000
 
 
 @functools.lru_cache(maxsize=None)
@@ -335,7 +346,7 @@ def check_constraints(p):
     # is format 2; a variant of goosecoin-3-test may have either.
     need(p.HEADER_FORMAT in (HEADER_CLASSIC, HEADER_XMRIG) and not isinstance(p.HEADER_FORMAT, bool),
          "HEADER_FORMAT must be 1 or 2")
-    if p.NET_ID in ("goosecoin-3", "goosecoin-3-rehearsal"):
+    if p.NET_ID in ("goosecoin-3", "goosecoin-3-rehearsal") + MAIN_NETWORKS:
         need(p.HEADER_FORMAT == HEADER_CLASSIC, f"{p.NET_ID} has HEADER_FORMAT 1")
     if p.NET_ID == "goosecoin-3-xmrig":
         need(p.HEADER_FORMAT == HEADER_XMRIG, "goosecoin-3-xmrig has HEADER_FORMAT 2")
@@ -351,6 +362,22 @@ def check_constraints(p):
              "goosecoin-3 starts from the empty first state at height 0 (05 §5)")
         # 06 §1: GENESIS_TIME is set at launch; 0 is refused (the Rust rules build goosecoin-3 with 0 until then)
         need(p.GENESIS_TIME != 0, "goosecoin-3 needs GENESIS_TIME (set at launch)")
+    if p.NET_ID == MAIN_NET:
+        # 06 §1: goosecoin-main refuses the public test keys and goosecoin-3's launch keys, with no option to
+        # override: none of them or their addresses may appear in any role.
+        pks, addrs = public_test_keys_and_addresses()
+        need(p.ADMIN_PK not in pks and p.DEV_ADDR not in addrs and not any(k in pks for k in p.ORACLE_KEYS),
+             "goosecoin-main must not use a public test key")
+        pks, addrs = goosecoin_3_launch_keys_and_addresses()
+        need(p.ADMIN_PK not in pks and p.DEV_ADDR not in addrs and not any(k in pks for k in p.ORACLE_KEYS),
+             "goosecoin-main must not use a launch key of goosecoin-3")
+        # 05 §5, 09: fresh balances, from the empty first state at height 0
+        need(p.GENESIS_HEIGHT == 0 and p.FIRST_STATE is None,
+             "goosecoin-main starts from the empty first state at height 0 (05 §5)")
+        # 06 §1: its three values are fixed in the rules
+        need(all(getattr(p, k) == v for k, v in MAIN_VALUES.items()),
+             "goosecoin-main has DAY_BLOCKS 2,880, WINDOW_DAYS 7 and MIN_ACCOUNTS 3")
+        need(p.GENESIS_TIME != 0, "goosecoin-main needs GENESIS_TIME (set at launch)")
 
 
 # goosecoin-3's GENESIS_TIME (06 §1, set at launch); None until the launch pin (node/tools/pin_launch.py)
@@ -359,18 +386,42 @@ LAUNCH_GENESIS_TIME = 1796376600
 # goosecoin-3-xmrig's GENESIS_TIME (06 §1), built in like the rehearsal's: 2026-12-07 00:00:00 UTC
 XMRIG_GENESIS_TIME = 1_796_601_600
 
+# goosecoin-main's GENESIS_TIME (06 §1, set at launch); None until the launch pin
+# (node/tools/pin_launch.py --net goosecoin-main)
+MAIN_GENESIS_TIME = None
+
+def _spec_path(name):
+    import os
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "spec", name)
+
+
+def _read_launch_keys(name):
+    import json
+    with open(_spec_path(name), encoding="utf-8") as f:
+        d = json.load(f)
+    return (bytes.fromhex(d["admin_pk"]), bytes.fromhex(d["dev_addr_hex"]),
+            tuple(bytes.fromhex(k) for k in d["oracle_keys"]))
+
 
 def launch_keys():
     """goosecoin-3's launch keys (06 §1, set at launch) from spec/launch-keys.json, public keys only:
     (ADMIN_PK, DEV_ADDR, ORACLE_KEYS). The Rust rules hold the same values (node/tools/launch_keys.py)."""
-    import json
-    import os
-    path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-                        "spec", "launch-keys.json")
-    with open(path, encoding="utf-8") as f:
-        d = json.load(f)
-    return (bytes.fromhex(d["admin_pk"]), bytes.fromhex(d["dev_addr_hex"]),
-            tuple(bytes.fromhex(k) for k in d["oracle_keys"]))
+    return _read_launch_keys("launch-keys.json")
+
+
+def main_launch_keys():
+    """goosecoin-main's launch keys (06 §1) from spec/launch-keys-mainnet.json, public keys only:
+    (ADMIN_PK, DEV_ADDR, ORACLE_KEYS). The Rust rules hold the same values (node/tools/launch_keys.py)."""
+    return _read_launch_keys("launch-keys-mainnet.json")
+
+
+@functools.lru_cache(maxsize=None)
+def goosecoin_3_launch_keys_and_addresses():
+    """(public keys, addresses) of goosecoin-3's launch keys: its admin key and three oracle keys, their
+    addresses and its dev wallet. goosecoin-main refuses every one of them in every role."""
+    admin, dev, oracles = launch_keys()
+    pks = (admin,) + tuple(oracles)
+    return pks, tuple(address_of(k) for k in pks) + (dev,)
 
 
 _COMMON = dict(
@@ -398,7 +449,12 @@ def get_params(net_id, *, admin_pk=None, genesis_time=None, start_target=None,
     fresh balances, from the empty first state at height 0 (05 §5), so it takes no GENESIS_HEIGHT
     and no first state. goosecoin-3-test and goosecoin-3-rehearsal use the public test keys; any
     other value may be overridden by keyword (tests do this). goosecoin-3-xmrig is the rehearsal's values
-    with HEADER_FORMAT 2 and its own built-in GENESIS_TIME."""
+    with HEADER_FORMAT 2 and its own built-in GENESIS_TIME.
+
+    goosecoin-main is the main chain: goosecoin-3's values with DAY_BLOCKS 2,880, WINDOW_DAYS 7 and
+    MIN_ACCOUNTS 3, its own launch keys (spec/launch-keys-mainnet.json), GENESIS_TIME set at launch, and the
+    same refusals as goosecoin-3 plus goosecoin-3's own launch keys. goosecoin-main-rehearsal has
+    goosecoin-main's values with the public test keys."""
     # SPEC-Q2: 06 §1 gives no value for ADMIN_PK, GENESIS_TIME and ORACLE_KEYS of goosecoin-3
     # ("set at launch"). Reading: goosecoin-3 must be given all three. The rehearsal
     # network has a GENESIS_TIME and a GENESIS_HEIGHT "chosen for each rehearsal"; it takes the test
@@ -407,6 +463,8 @@ def get_params(net_id, *, admin_pk=None, genesis_time=None, start_target=None,
         raise ParamError(f"unknown network {net_id}")
     v = dict(_COMMON)
     v["NET_ID"] = net_id
+    if net_id in MAIN_NETWORKS:
+        v.update(MAIN_VALUES)
     if net_id == "goosecoin-3-test":
         v["POW_ALGO"] = POW_TEST
         v["START_TARGET"] = MAX >> 11            # half the difficulty of 60-second blocks: same hash rate, 30 s
@@ -414,7 +472,8 @@ def get_params(net_id, *, admin_pk=None, genesis_time=None, start_target=None,
     else:
         v["POW_ALGO"] = POW_RANDOMX
         v["START_TARGET"] = MAX // 60_000        # about 2,000 hashes a second for one block in 30 s
-        v["GENESIS_TIME"] = 1_800_000_000 if net_id == "goosecoin-3-rehearsal" else None
+        v["GENESIS_TIME"] = {"goosecoin-3-rehearsal": 1_800_000_000,
+                             MAIN_REHEARSAL_NET: MAIN_REHEARSAL_GENESIS_TIME}.get(net_id)
     if net_id == "goosecoin-3-xmrig":
         # 06 §1: the goosecoin-3 values with the public test keys, the XMRig header and a built-in time
         v["GENESIS_TIME"] = XMRIG_GENESIS_TIME
@@ -429,6 +488,15 @@ def get_params(net_id, *, admin_pk=None, genesis_time=None, start_target=None,
         if genesis_height not in (None, 0) or first_state is not None:
             raise ParamError("goosecoin-3 starts from the empty first state at height 0 (05 §5)")
         v["ADMIN_PK"], v["DEV_ADDR"], v["ORACLE_KEYS"] = launch_keys()
+    elif net_id == MAIN_NET:
+        # the main chain's launch keys are built in (spec/launch-keys-mainnet.json); GENESIS_TIME is set at launch
+        if genesis_time is None:
+            genesis_time = MAIN_GENESIS_TIME
+        if genesis_time is None:
+            raise ParamError("goosecoin-main needs GENESIS_TIME (set at launch)")
+        if genesis_height not in (None, 0) or first_state is not None:
+            raise ParamError("goosecoin-main starts from the empty first state at height 0 (05 §5)")
+        v["ADMIN_PK"], v["DEV_ADDR"], v["ORACLE_KEYS"] = main_launch_keys()
     else:
         pk, _, _ = public_test_keys()
         v["ADMIN_PK"] = pk
