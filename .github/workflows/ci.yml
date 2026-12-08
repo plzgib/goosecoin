@@ -21,7 +21,7 @@ env:
 # they run on the maintainer's own runner (no GitHub minutes); unset or deleted, they run on GitHub's
 # runners as before. Job and check names are the same either way.
 # The Windows jobs work the same way with WINDOWS_RUNNER (JSON), for example ["self-hosted","windows","spaceship-win"];
-# unset or deleted, they run on GitHub's windows-latest. The reproducible build always runs on GitHub's ubuntu-22.04.
+# unset or deleted, they run on GitHub's windows-latest. The reproducible build follows LINUX_RUNNER.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -405,8 +405,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     name: Reproducible build
-    # stays on GitHub's ubuntu-22.04 on purpose: the release workflow builds Linux there
-    runs-on: ubuntu-22.04
+    # Builds twice here and compares, so it follows LINUX_RUNNER like the other Linux jobs. The release workflow
+    # still builds Linux on GitHub's ubuntu-22.04. With LINUX_RUNNER unset it runs on ubuntu-22.04 as before.
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-22.04"') }}
     timeout-minutes: 60
     steps:
       # actions/checkout v4.2.2, pinned to its commit
