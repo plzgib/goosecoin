@@ -17,6 +17,9 @@ env:
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
 
+# Where the Linux jobs run: the repository variable LINUX_RUNNER, as JSON. Set to ["self-hosted","spaceship"]
+# they run on the maintainer's own runner (no GitHub minutes); unset or deleted, they run on GitHub's
+# runners as before. Job and check names are the same either way. Windows jobs always run on GitHub.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -27,7 +30,7 @@ jobs:
   # Every push to main runs everything, and anything this step cannot read runs everything too.
   changes:
     name: Which files changed
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -61,7 +64,7 @@ jobs:
   # published.
   policy:
     name: Repository policy
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 5
     steps:
       # actions/checkout v4.2.2, pinned to its commit
@@ -78,7 +81,7 @@ jobs:
     name: Rust part (${{ matrix.os }}, ${{ matrix.part }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') || matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -107,7 +110,7 @@ jobs:
       # (every crate of the workspace compiled again) does not fit. Remove preinstalled tools this job never
       # uses, before the cache is restored. Nothing here changes what is built or tested.
       - name: Free disk space (Linux)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         shell: bash
         run: |
           df -h /
@@ -131,7 +134,7 @@ jobs:
       - name: Webview libraries (Linux)
         if: matrix.part == 'main'
         shell: bash
-        run: sudo apt-get update -q && sudo apt-get install -y -q libwebkit2gtk-4.1-dev libgtk-3-dev xvfb
+        run: dpkg -s libwebkit2gtk-4.1-dev libgtk-3-dev xvfb >/dev/null 2>&1 || { sudo apt-get update -q && sudo apt-get install -y -q libwebkit2gtk-4.1-dev libgtk-3-dev xvfb; }
 
       # Rust, cmake and the C/C++ compilers come with the GitHub runner images.
       - name: Build
@@ -270,7 +273,7 @@ jobs:
     name: Rust (${{ matrix.os }})
     needs: [changes, rust]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 5
     strategy:
       matrix:
@@ -291,7 +294,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     name: clippy (Rust 1.97.0)
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 30
     defaults:
       run:
@@ -303,7 +306,7 @@ jobs:
           submodules: recursive
           persist-credentials: false
       - name: Webview libraries
-        run: sudo apt-get update -q && sudo apt-get install -y -q libwebkit2gtk-4.1-dev libgtk-3-dev
+        run: dpkg -s libwebkit2gtk-4.1-dev libgtk-3-dev >/dev/null 2>&1 || { sudo apt-get update -q && sudo apt-get install -y -q libwebkit2gtk-4.1-dev libgtk-3-dev; }
       # Build cache as in the rust job (clippy's own, separate key). actions/cache v4.2.3, pinned to its commit.
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
@@ -326,7 +329,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     name: AddressSanitizer (goose-ffi)
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 30
     defaults:
       run:
@@ -361,7 +364,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     name: Python reference and fetchers
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 10      # a good run takes about 3 minutes; a hang now fails in 10, not 30 (issue 77)
     steps:
       # actions/checkout v4.2.2, pinned to its commit
@@ -394,7 +397,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     name: Reproducible build
-    runs-on: ubuntu-22.04
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-22.04"') }}
     timeout-minutes: 60
     steps:
       # actions/checkout v4.2.2, pinned to its commit
@@ -403,6 +406,6 @@ jobs:
           submodules: recursive
           persist-credentials: false
       - name: Webview libraries
-        run: sudo apt-get update -q && sudo apt-get install -y -q libwebkit2gtk-4.1-dev libgtk-3-dev
+        run: dpkg -s libwebkit2gtk-4.1-dev libgtk-3-dev >/dev/null 2>&1 || { sudo apt-get update -q && sudo apt-get install -y -q libwebkit2gtk-4.1-dev libgtk-3-dev; }
       - name: Build twice and compare
         run: node/tools/repro.sh
