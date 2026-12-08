@@ -741,7 +741,7 @@ pub fn stats_json(
         .iter()
         .map(|b| json!({"height": b.height, "time": b.t, "addr": crate::hex(&b.addr), "effort": r4(b.effort), "reward": b.reward}))
         .collect();
-    let miners_part = (st.reward - st.reward / 100) / 5;
+    let miners_part = goose_rules::block::miners_part(st.reward, st.dev_share);
     let vault = st
         .vault
         .map(|v| json!({"height": v.height, "time": v.time, "set_aside": v.set_aside}));

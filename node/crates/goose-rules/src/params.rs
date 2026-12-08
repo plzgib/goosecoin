@@ -60,8 +60,8 @@ pub const NETWORKS: [&str; 6] = [
     "goosecoin-main-rehearsal",
 ];
 
-/// The main chain (06 §1): fresh balances at height 0, its own launch keys, and the three values that
-/// differ from goosecoin-3 ([`MAIN_DAY_BLOCKS`], [`MAIN_WINDOW_DAYS`], [`MAIN_MIN_ACCOUNTS`]).
+/// The main chain (06 §1): fresh balances at height 0, its own launch keys, and the four values that
+/// differ from goosecoin-3 ([`MAIN_DAY_BLOCKS`], [`MAIN_WINDOW_DAYS`], [`MAIN_MIN_ACCOUNTS`], [`MAIN_DEV_SHARE`]).
 pub const MAIN_NET: &str = "goosecoin-main";
 /// The main chain's rehearsal network (06 §1): goosecoin-main's values with the public test keys.
 pub const MAIN_REHEARSAL_NET: &str = "goosecoin-main-rehearsal";
@@ -71,6 +71,8 @@ pub const MAIN_DAY_BLOCKS: u64 = 2_880;
 pub const MAIN_WINDOW_DAYS: u64 = 7;
 /// goosecoin-main's fewest science accounts for a payout (g, 2026-12-07: lowered from 25 to 3).
 pub const MAIN_MIN_ACCOUNTS: u64 = 3;
+/// goosecoin-main's DEV_SHARE: 0, no dev share (g, 2026-12-08). Every goosecoin-3 network has 1.
+pub const MAIN_DEV_SHARE: u64 = 0;
 /// goosecoin-main-rehearsal's built-in GENESIS_TIME; a rehearsal may start with its own (`--genesis-time`).
 pub const MAIN_REHEARSAL_GENESIS_TIME: u64 = 1_800_000_000;
 
@@ -203,6 +205,11 @@ pub struct Values {
     /// 01 §5, 06 §1: 1 (the 194-byte header) or 2 (the 190-byte XMRig layout and little-endian work check).
     /// Kept wide so that a value out of range is refused by a constraint. Hashed (06 §3) only when it is 2.
     pub header_format: u64,
+    /// 03 §3.1, §4.1, 06 §1: 1, the dev wallet takes 1% of each block reward and 30% of each fee (every
+    /// goosecoin-3 network); 0, no dev share (goosecoin-main, g 2026-12-08): the reward is split 20% miners,
+    /// 30% goose pool, the rest to the science vault, and a fee 70% goose pool, 30% burned. Kept wide so that
+    /// a value out of range is refused by a constraint. Hashed (06 §3) only when it is 0.
+    pub dev_share: u64,
     /// Kept wide so that a value over 256 bits is refused by a constraint, not by a parser.
     pub start_target: U512,
     pub pow_limit: U512,
@@ -250,7 +257,8 @@ pub const HASHED_U64: [&str; 27] = [
 ];
 
 impl Values {
-    /// A number of 06 §1 by its name in the rulebook (the names of `HASHED_U64`, `POW_ALGO` and `HEADER_FORMAT`).
+    /// A number of 06 §1 by its name in the rulebook (the names of `HASHED_U64`, `POW_ALGO`, `HEADER_FORMAT` and
+    /// `DEV_SHARE`).
     pub fn get(&self, name: &str) -> Option<u64> {
         Some(match name {
             "COIN" => self.coin,
@@ -282,6 +290,7 @@ impl Values {
             "SPREAD_DAYS" => self.spread_days,
             "POW_ALGO" => self.pow_algo,
             "HEADER_FORMAT" => self.header_format,
+            "DEV_SHARE" => self.dev_share,
             _ => return None,
         })
     }
@@ -317,6 +326,7 @@ impl Values {
             "SPREAD_DAYS" => &mut self.spread_days,
             "POW_ALGO" => &mut self.pow_algo,
             "HEADER_FORMAT" => &mut self.header_format,
+            "DEV_SHARE" => &mut self.dev_share,
             _ => return false,
         };
         *slot = v;
@@ -377,6 +387,8 @@ impl Values {
             pow_algo: if test { POW_TEST } else { POW_RANDOMX },
             // 06 §1 (g, 2026-12-07): only goosecoin-3-xmrig (and a test variant) has the 190-byte header
             header_format: if xmrig { HEADER_XMRIG as u64 } else { HEADER_CLASSIC as u64 },
+            // 06 §1 (g, 2026-12-08): no dev share on the main networks
+            dev_share: if main_values { MAIN_DEV_SHARE } else { 1 },
             // test: half the difficulty of 60-second blocks; otherwise about 2,000 hashes a second for 30 s
             start_target: if test {
                 max.divrem_u64(1 << 11).0
@@ -477,6 +489,8 @@ pub struct Params {
     pub pow_algo: u64,
     /// 01 §5: 1 or 2 (a checked [`Values::header_format`]).
     pub header_format: u8,
+    /// 03 §3.1, §4.1: whether the dev wallet takes its share (a checked [`Values::dev_share`]).
+    pub dev_share: bool,
     pub start_target: [u8; 32],
     pub pow_limit: [u8; 32],
     pub version_schedule: Vec<(u64, u64)>,
@@ -666,6 +680,15 @@ pub fn check_constraints(v: &Values, has_first_state: bool) -> Result<(), ParamE
     if v.net_id == "goosecoin-3-xmrig" {
         need(v.header_format == HEADER_XMRIG as u64, "goosecoin-3-xmrig has HEADER_FORMAT 2")?;
     }
+    // 06 §1: DEV_SHARE is 1 or 0; the goosecoin-3 networks keep the dev share, the main networks have none, a
+    // variant of goosecoin-3-test may have either.
+    need(v.dev_share <= 1, "DEV_SHARE must be 0 or 1")?;
+    if v.net_id == "goosecoin-3" || v.net_id == "goosecoin-3-rehearsal" || v.net_id == "goosecoin-3-xmrig" {
+        need(v.dev_share == 1, "this network has DEV_SHARE 1")?;
+    }
+    if has_main_values(&v.net_id) {
+        need(v.dev_share == MAIN_DEV_SHARE, "this network has DEV_SHARE 0 (no dev share)")?;
+    }
     if v.net_id == "goosecoin-3" {
         // A node refuses the public test keys on goosecoin-3, with no option to override: none of
         // the five public keys or their addresses may appear in any role.
@@ -696,10 +719,13 @@ pub fn check_constraints(v: &Values, has_first_state: bool) -> Result<(), ParamE
             v.genesis_height == 0 && !has_first_state,
             "goosecoin-main starts from the empty first state at height 0 (05 §5)",
         )?;
-        // 06 §1: its three values are fixed in the rules (a value changed on purpose is refused here too)
+        // 06 §1: its four values are fixed in the rules (a value changed on purpose is refused here too)
         need(
-            v.day_blocks == MAIN_DAY_BLOCKS && v.window_days == MAIN_WINDOW_DAYS && v.min_accounts == MAIN_MIN_ACCOUNTS,
-            "goosecoin-main has DAY_BLOCKS 2,880, WINDOW_DAYS 7 and MIN_ACCOUNTS 3",
+            v.day_blocks == MAIN_DAY_BLOCKS
+                && v.window_days == MAIN_WINDOW_DAYS
+                && v.min_accounts == MAIN_MIN_ACCOUNTS
+                && v.dev_share == MAIN_DEV_SHARE,
+            "goosecoin-main has DAY_BLOCKS 2,880, WINDOW_DAYS 7, MIN_ACCOUNTS 3 and DEV_SHARE 0",
         )?;
         // 06 §1: GENESIS_TIME is set at launch; until then the built-in value is 0 and is refused.
         need(v.genesis_time != 0, "goosecoin-main needs GENESIS_TIME (set at launch)")?;
@@ -754,6 +780,10 @@ impl Params {
         if v.header_format != HEADER_CLASSIC as u64 {
             data.push(v.header_format as u8);
         }
+        // 06 §3: DEV_SHARE is hashed only when it is 0, so no goosecoin-3 network's hash changes
+        if v.dev_share != 1 {
+            data.push(v.dev_share as u8);
+        }
         // 08a §2: with more than one project, u8(rows) || per row (u8(id) || u32(team)) at the end
         if v.sci_projects.len() > 1 {
             data.push(v.sci_projects.len() as u8);
@@ -795,6 +825,7 @@ impl Params {
             spread_days: v.spread_days,
             pow_algo: v.pow_algo,
             header_format: v.header_format as u8,
+            dev_share: v.dev_share == 1,
             start_target,
             pow_limit,
             version_schedule: v.version_schedule.clone(),

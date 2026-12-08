@@ -1,5 +1,7 @@
-"""goosecoin-main's three values (06 §1) on vector networks: a payout day of 2,880 blocks, a 7-day credit window
-(20,160 blocks) and at least 3 science accounts with gains for a payout. The networks are variants of
+"""goosecoin-main's four values (06 §1) on vector networks: a payout day of 2,880 blocks, a 7-day credit window
+(20,160 blocks), at least 3 science accounts with gains for a payout, and no dev share (DEV_SHARE 0: the reward
+is split 20% miners, 30% goose pool, the rest to the vault, and a fee 70% goose pool, 30% burned; one send with
+a fee in each walk, and the dev wallet is never paid). The networks are variants of
 goosecoin-3-test with those three values (06 §1 "Variants for tests"): the NET_ID, the keys and the proof of work
 differ from goosecoin-main, the rules that read the three values are the same.
 
@@ -24,7 +26,7 @@ D = 2_880
 WINDOW_DAYS = 7
 PAYOUT = 8 * D                      # 23,040: the eighth payout day
 OFF_DAY = PAYOUT - 120              # 22,920: a payout day at 120 blocks a day, not at 2,880
-MAIN = dict(DAY_BLOCKS=D, WINDOW_DAYS=WINDOW_DAYS, MIN_ACCOUNTS=3,
+MAIN = dict(DAY_BLOCKS=D, WINDOW_DAYS=WINDOW_DAYS, MIN_ACCOUNTS=3, DEV_SHARE=0,
             # the rest of goosecoin-main's column (06 §1), where SHORT has shortened values
             HOLD_BLOCKS=1_440, VAULT_DRIP_BLOCKS=2_880, REBIND_BLOCKS=20_160, SNAP_AGE_BLOCKS=240,
             ORACLE_DELAY_BLOCKS=20_160, RETARGET_WINDOW=60)
@@ -127,8 +129,18 @@ def gen(w, ctx, nets):
         S.note = (f"empty blocks and a split of W0 to W3 across {what} at {day} (08 §6, 08 §6.1, 03 §4.3, 05 §2), "
                   f"{gains} users with gains")
         split = [(S.W[i].addr, i + 1) for i in range(4)]
+        p = net.p
+        dev_before = S.state.get(p.DEV_ADDR).balance
         while S.height < day + 3:
             h = S.height + 1
+            if h == day - 4:
+                # a send with a fee: 70% to the goose pool, 30% burned, nothing to the dev wallet (03 §3.1)
+                fee = 10 * p.MIN_FEE + 7
+                tx = S.W[4].send(p, S.W[5].addr, 123_456, fee, nonce=S.state.get(S.W[4].addr).nonce)
+                S.case(A, f"{name}/h{h}-send", S.build(txs=[tx]), f"03 §3.1, §4.1 with DEV_SHARE 0: a fee of {fee}, "
+                       "70% to the goose pool and 30% burned; the reward without a dev part", expect="accept")
+                S.extend(txs=[tx])
+                continue
             if h >= day - 1:
                 d = S.state.sci.pile[0]
                 S.case(A, f"{name}/h{h}-empty", S.build(), f"08 §6.1, 03 §4.3: the block at height {h}; pile.days is {d} "
@@ -136,6 +148,7 @@ def gen(w, ctx, nets):
                 S.case(A, f"{name}/h{h}-split", S.build(split=split), "03 §4.1, §4.5: the same height with W0 to W3 in the "
                        "split", expect="accept")
             S.extend(split=split if h % 2 else ())
+        assert S.state.get(p.DEV_ADDR).balance == dev_before, f"{name}: the dev wallet was paid"
         days = S.state.sci.pile[0]
         want = 255 if gains < 3 or day != PAYOUT else 23
         assert days == want, f"{name}: pile.days {days}, wanted {want}"

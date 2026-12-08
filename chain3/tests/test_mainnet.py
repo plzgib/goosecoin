@@ -11,9 +11,9 @@ from goose3.errors import ParamError
 from goose3.hashing import address_of
 
 T = 1_797_177_600            # 2026-12-13 16:00:00 UTC, a first time for tests
-MAIN_AT_T = ("16c5c07e33c364538d3c84518694a397b44bb82e156f4d80cd64cdc52bfdf33f",
+MAIN_AT_T = ("64adc7382085e144ac73204cfaa3382bdb5e081bd8a6856618f8c2d1ffabced9",
              "0a9cee557b125556a80f16bcc849a3454866e6068fe1006a7ed8c6736255d583",
-             "c9e9b04382392a3fb36bcc224e2d0326b43b8ec9ddbb50f8fc9cfa200ead4df5")
+             "482618295d37834271ffed9adaccac64ebc3111b306d423c0b39eb82331d2b8e")
 SPEC = pathlib.Path(__file__).resolve().parents[2] / "spec"
 
 
@@ -28,6 +28,7 @@ def test_goosecoin_main_has_its_keys_and_three_values():
     assert p.ADMIN_PK.hex() == d["admin_pk"] and p.DEV_ADDR.hex() == d["dev_addr_hex"]
     assert [k.hex() for k in p.ORACLE_KEYS] == d["oracle_keys"] == sorted(d["oracle_keys"])
     assert (p.DAY_BLOCKS, p.WINDOW_DAYS, p.MIN_ACCOUNTS, p.SPREAD_DAYS) == (2_880, 7, 3, 24)
+    assert (p.DEV_SHARE, P.get_params("goosecoin-3").DEV_SHARE) == (0, 1)     # no dev share (g, 2026-12-08)
     assert (p.WINDOW_BLOCKS, p.CAP_MILLI) == (20_160, 24_192_000_000)
     assert (p.GENESIS_HEIGHT, p.HEADER_FORMAT, p.POW_ALGO, p.ORACLE_K) == (0, 1, 1, 2)
     g = P.get_params("goosecoin-3")
@@ -92,6 +93,8 @@ def test_goosecoin_main_starts_empty_at_height_0_with_header_format_1():
         main(first_state=main().genesis_state())
     with pytest.raises(ParamError, match="HEADER_FORMAT 1"):
         main(HEADER_FORMAT=2)
+    with pytest.raises(ParamError, match="DEV_SHARE 0"):
+        main(DEV_SHARE=1)
 
 
 def test_goosecoin_main_rehearsal_has_the_main_values_and_the_test_keys():

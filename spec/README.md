@@ -93,7 +93,9 @@ Decided by g on 2026-12-02:
   (g's pick). Every other rule counted in blocks is doubled so that it keeps its real time.
 - **The split:** 1% of every reward to a dev wallet of g's first, then 20% to the miners, 30% to
   the goose pool and 50% to the science vault (was 10 / 20 / 70 with no dev share). This takes
-  back the "no dev fund" of 2026-12-01 for the block reward only.
+  back the "no dev fund" of 2026-12-01 for the block reward only. **The main chain has no dev share**
+  (g, 2026-12-08, `DEV_SHARE` 0 in 06 §1): there every reward is split 20% / 30% / 50% and every fee
+  70% to the goose pool and 30% burned.
 - **Fee 0.01 GOOSE** at least (was 0.0001), split 40% to the goose pool, 30% to the dev wallet and
   30% burned.
 

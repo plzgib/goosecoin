@@ -68,7 +68,8 @@ file and no other `GENESIS_HEIGHT`.
 | `VERSION_SCHEDULE` | `[(GENESIS_HEIGHT, 1)]` | same | same | 01 §9 |
 | `HEADER_FORMAT` | 1 | 1 (a variant may use 2) | 1 | the header layout and work check of the whole chain: 1 is the 194-byte header, 2 the 190-byte layout that stock XMRig mines with the Monero-style work check (01 §5, 04 §1; g, 2026-12-07). Only goosecoin-3-xmrig (below) and test variants use 2; goosecoin-main launches with 1 (g, 2026-12-07) |
 | `ADMIN_PK` | set at launch: `admin_pk` of [launch-keys.json](launch-keys.json) | fixed test key | `admin_pk` of [launch-keys-mainnet.json](launch-keys-mainnet.json): one offline key (g, 2026-12-05; ISSUES A1) | admin public key, 1,312 bytes; its only power is the oracle set (01 §7.4), a temporary stopgap (g, 2026-12-02, 08 §3.3) |
-| `DEV_ADDR` | set at launch: `dev_addr_hex` of [launch-keys.json](launch-keys.json) | fixed test address | `dev_addr_hex` of [launch-keys-mainnet.json](launch-keys-mainnet.json) | the dev wallet, 32 bytes: 1% of every block reward and 30% of every fee (03 §3.1, §4.1; g, 2026-12-02) |
+| `DEV_ADDR` | set at launch: `dev_addr_hex` of [launch-keys.json](launch-keys.json) | fixed test address | `dev_addr_hex` of [launch-keys-mainnet.json](launch-keys-mainnet.json); never paid (`DEV_SHARE` 0) | the dev wallet, 32 bytes: 1% of every block reward and 30% of every fee when `DEV_SHARE` is 1 (03 §3.1, §4.1; g, 2026-12-02) |
+| `DEV_SHARE` | 1 | 1 (a variant may use 0) | 0 | whether the dev wallet takes its share: 1, 1% of every block reward and 30% of every fee; 0, none, so the reward is split 20% / 30% / 50% and a fee 70% goose pool, 30% burned (03 §3.1, §4.1; g, 2026-12-08: no dev fee on the main chain) |
 | `ORACLE_K` | 2 | same | 2 under the current rules; open (ISSUES O1) | how many oracle keys must sign a snapshot; fixed in the rules at 2 (01 §7.4) |
 | `ORACLE_KEYS` | set at launch: the 3 `oracle_keys` of [launch-keys.json](launch-keys.json) | 3 fixed test keys | the 3 `oracle_keys` of [launch-keys-mainnet.json](launch-keys-mainnet.json) under the current rules; open (ISSUES O1) | the launch oracle set, exactly 3 keys in ascending byte order (08 §2) |
 | `GENESIS_TIME` | set at launch | 1,800,000,000 | set at launch | time of the first block |
@@ -82,8 +83,8 @@ WINDOW_BLOCKS = DAY_BLOCKS * WINDOW_DAYS                         (5,760 on goose
 CAP_MILLI     = CAP_MILLI_PER_SEC * BLOCK_TIME * WINDOW_BLOCKS   (6,912,000,000 on goosecoin-3)
 ```
 
-The fixed fractions of the reward (one hundredth to the dev wallet first; then of the rest one fifth
-to the miners and three tenths to the goose pool, 03 §4.1), of the fee (three tenths to the dev wallet,
+The fixed fractions of the reward (one hundredth to the dev wallet first when `DEV_SHARE` is 1; then of the rest one fifth
+to the miners and three tenths to the goose pool, 03 §4.1), of the fee (three tenths to the dev wallet when `DEV_SHARE` is 1,
 three tenths burned, 03 §3.1) and of the science drip (one fifth base, four fifths by presence, 03 §4.3) are written into the
 formulas and are not parameters.
 
@@ -125,6 +126,8 @@ cannot itself overflow.
   (01 §2) is shorter than 256 bytes.
 - `ADMIN_PK` is 1,312 bytes.
 - `DEV_ADDR` is 32 bytes and is not a reserved address (01 §3).
+- `DEV_SHARE` is 0 or 1. It is 1 on goosecoin-3, goosecoin-3-rehearsal and goosecoin-3-xmrig and 0 on
+  goosecoin-main and goosecoin-main-rehearsal.
 - `VERSION_SCHEDULE` has the form of 01 §9 (its first pair is at `GENESIS_HEIGHT`), and every
   version in it fits in 16 bits.
 - `REORG_LIMIT < EPOCH_BLOCKS` (07 §5). With `REORG_LIMIT` at 2,880 this is the stronger bound on
@@ -212,8 +215,9 @@ The smallest transaction that can be framed is an oracle set with no keys, 2,431
   of goosecoin-3 (its `ADMIN_PK` and three `ORACLE_KEYS`, their addresses, or its `DEV_ADDR`) does, so
   that no key of the test chain is used again on the main chain. There is no option to override.
   goosecoin-main starts from the empty first state at height 0 (05 §5, 09), takes no state file and no
-  start option that changes a value, and its `DAY_BLOCKS`, `WINDOW_DAYS` and `MIN_ACCOUNTS` are fixed
-  at 2,880, 7 and 3. Its `GENESIS_TIME` is set at launch; until it is built in, a program refuses to
+  start option that changes a value, and its `DAY_BLOCKS`, `WINDOW_DAYS`, `MIN_ACCOUNTS` and `DEV_SHARE`
+  are fixed at 2,880, 7, 3 and 0 (no dev fee on the main chain, g 2026-12-08; its `DEV_ADDR` is kept in
+  the values and is never paid). Its `GENESIS_TIME` is set at launch; until it is built in, a program refuses to
   start goosecoin-main.
 - Rehearsals of the main chain run on `NET_ID = goosecoin-main-rehearsal`: the goosecoin-main values
   with the public test keys, `GENESIS_HEIGHT` 0, the empty first state and a built-in `GENESIS_TIME`
@@ -318,9 +322,9 @@ root and has its own `CHAIN_ID`, which must be the id of these values with that 
 
 | constant | value |
 |---|---|
-| `PARAMS_HASH` | `bac3a8831477ce66a7316a79e9d1ddd7f4a133cab0f160fcb7a28d72c4e8d548` |
+| `PARAMS_HASH` | `32975e7dd2dff0bda690f123817245ca96a77efef54737963bfad5eb3ff6bd46` |
 | root of the first state | `2038cbdfacfa9f315b459ddac7e4f3a68e35018668bde344023f8458543f72fe` |
-| `CHAIN_ID` | `e649e6ff5c951c9105f48a2041bceaa36c94bed25689a72003041fe6c121065a` |
+| `CHAIN_ID` | `a43d1cf9fba5cc6a2261e27940a876724cfa06a25a81db41529f13f6565e260b` |
 
 <!-- main launch pin: node/tools/pin_launch.py --net goosecoin-main writes goosecoin-main's constants here -->
 goosecoin-main's constants are published here when g sets its first time. Until then a program
@@ -354,12 +358,15 @@ PARAMS_HASH = H("params",
     || POW_LIMIT     (32 bytes, big-endian)
     || H("admin-key", ADMIN_PK)
     || DEV_ADDR      (32 bytes)
-    || u8(HEADER_FORMAT), only when HEADER_FORMAT is not 1 )
+    || u8(HEADER_FORMAT), only when HEADER_FORMAT is not 1
+    || u8(DEV_SHARE), only when DEV_SHARE is not 1 )
 ```
 
 `HEADER_FORMAT` is appended only when it is 2, so the hash of every format-1 network is the one it
 had before the parameter existed (g, 2026-12-07). In a hash that also carries the `SCI_PROJECTS` rows (08a §2),
-the `HEADER_FORMAT` byte comes before them, and the rows stay at the very end.
+the `HEADER_FORMAT` byte comes before them, and the rows stay at the very end. `DEV_SHARE` is appended
+the same way, only when it is 0 (g, 2026-12-08), after the `HEADER_FORMAT` byte and before any rows, so
+no goosecoin-3 network's hash changes.
 
 These are the launch values, 27 numbers and five further items (`MAX_BLACKLIST` and `MAX_NOTE` went with the blacklist, and `DEV_ADDR` came, on 2026-12-02). `GENESIS_HEIGHT` and
 `GENESIS_TIME` are not in this hash because the first block carries them in its own fields, and

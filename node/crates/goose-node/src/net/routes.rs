@@ -409,6 +409,8 @@ fn api_stats(n: &Arc<Node>, req: &Request) -> Ans {
     d.insert("circulating".into(), json!((tip.state.mined - burned_all.min(tip.state.mined)).to_string()));
     d.insert("dev_addr".into(), json!(hex(&p.dev_addr)));
     d.insert("dev_balance".into(), json!(tip.state.get(&p.dev_addr).balance.to_string()));
+    // whether the dev wallet takes a share on this network (DEV_SHARE, 06 §1): false on goosecoin-main
+    d.insert("dev_share".into(), json!(p.dev_share));
     let v = Value::Object(d);
     *n.stats_cache.lock().unwrap() = Some((now, v.clone()));
     Ok((200, v))

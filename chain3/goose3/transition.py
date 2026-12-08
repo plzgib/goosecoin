@@ -81,10 +81,11 @@ def due(gross, drip, release, x):
     return u128(gross * min(drip, x - release + 1)) // drip
 
 
-def fee_parts(fee):
+def fee_parts(fee, dev_share=1):
     """03 §3.1: the fee split 40% goose pool, 30% dev wallet, 30% burned (g, 2026-12-02), as
-    (pool, dev, burn). The goose pool takes what rounding leaves, so the three add up to the fee."""
-    dev = fee * 3 // 10
+    (pool, dev, burn); with DEV_SHARE 0 (goosecoin-main, g 2026-12-08) the dev part is 0 and the goose pool has
+    70%. The goose pool takes what rounding leaves, so the three add up to the fee."""
+    dev = fee * 3 // 10 if dev_share else 0
     burn = fee * 3 // 10
     return fee - dev - burn, dev, burn
 
@@ -97,7 +98,7 @@ def apply_send(params, view, tx):
     if tx.nonce == 0:
         a.pk = tx.pk
     view.mut(tx.to).add_balance(tx.amount)
-    pool, dev, burn = fee_parts(tx.fee)
+    pool, dev, burn = fee_parts(tx.fee, params.DEV_SHARE)
     for addr, amt in ((POOL, pool), (params.DEV_ADDR, dev), (BURN, burn)):
         if amt:
             view.mut(addr).add_balance(amt)
@@ -119,7 +120,8 @@ def apply_after_transactions(params, view, hdr, body, plan, trace=None):
     # ---- 03 §4.1 C1 reward
     members = body.split if body.split else [(hdr.miner, 1)]
     W = sum(w for _, w in members)                       # up to about 10^12: more than 32 bits
-    dev_part = plan.reward // 100                        # 1% to the dev wallet, off the top (g, 2026-12-02)
+    # 1% to the dev wallet, off the top (g, 2026-12-02); none with DEV_SHARE 0 (goosecoin-main, g 2026-12-08)
+    dev_part = plan.reward // 100 if params.DEV_SHARE else 0
     rest = plan.reward - dev_part
     miners_total = rest // 5                             # 20% of the rest to the miners (g, 2026-12-02; was 10%)
     paid = 0

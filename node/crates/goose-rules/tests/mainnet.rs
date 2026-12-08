@@ -1,6 +1,6 @@
 //! 06 §1, §2: goosecoin-main, the main chain, and goosecoin-main-rehearsal. The main chain has its own launch
 //! keys (crate::launch_main, written from spec/launch-keys-mainnet.json), goosecoin-3's values except
-//! DAY_BLOCKS 2,880, WINDOW_DAYS 7 and MIN_ACCOUNTS 3, and a GENESIS_TIME that is set at launch. It refuses the
+//! DAY_BLOCKS 2,880, WINDOW_DAYS 7, MIN_ACCOUNTS 3 and no dev share (DEV_SHARE 0), and a GENESIS_TIME that is set at launch. It refuses the
 //! public test keys and goosecoin-3's launch keys in every role, starts from the empty first state at height 0
 //! and takes no change made on purpose. Its rehearsal network has the same values with the public test keys and
 //! takes only a first time of its own.
@@ -13,7 +13,7 @@ use goose_rules::launch_main;
 use goose_rules::params::{
     has_main_values, launch_admin_pk, launch_dev_addr, launch_oracle_keys, main_admin_pk, main_dev_addr,
     main_oracle_keys, public_dev_address, public_oracle_pks, public_test_keys_and_addresses, public_test_pk, Params,
-    Values, HASHED_U64, MAIN_DAY_BLOCKS, MAIN_MIN_ACCOUNTS, MAIN_NET, MAIN_REHEARSAL_GENESIS_TIME, MAIN_REHEARSAL_NET,
+    Values, HASHED_U64, MAIN_DAY_BLOCKS, MAIN_DEV_SHARE, MAIN_MIN_ACCOUNTS, MAIN_NET, MAIN_REHEARSAL_GENESIS_TIME, MAIN_REHEARSAL_NET,
     MAIN_WINDOW_DAYS,
 };
 use goose_rules::pinned::{check_against, check_built_in, pin_of, Deliberate, Pin, Pinned, MAIN_GENESIS_TIME};
@@ -25,9 +25,9 @@ const T: u64 = 1_797_177_600;
 /// The constants of goosecoin-main at `T`, written by the Python reference (`node/tools/pin_launch.py --net
 /// goosecoin-main --genesis-time 1797177600`). The Rust rules must rebuild the same from the same values.
 const MAIN_AT_T: (&str, &str, &str) = (
-    "16c5c07e33c364538d3c84518694a397b44bb82e156f4d80cd64cdc52bfdf33f",
+    "64adc7382085e144ac73204cfaa3382bdb5e081bd8a6856618f8c2d1ffabced9",
     "0a9cee557b125556a80f16bcc849a3454866e6068fe1006a7ed8c6736255d583",
-    "c9e9b04382392a3fb36bcc224e2d0326b43b8ec9ddbb50f8fc9cfa200ead4df5",
+    "482618295d37834271ffed9adaccac64ebc3111b306d423c0b39eb82331d2b8e",
 );
 
 fn repo() -> PathBuf {
@@ -71,6 +71,10 @@ fn goosecoin_main_has_its_launch_keys_and_three_values_built_in() {
         (MAIN_DAY_BLOCKS, MAIN_WINDOW_DAYS, MAIN_MIN_ACCOUNTS)
     );
     assert_eq!((v.day_blocks, v.window_days, v.min_accounts), (2_880, 7, 3));
+    // no dev share (g, 2026-12-08): the dev wallet's address is kept in the values but is never paid
+    assert_eq!((v.dev_share, MAIN_DEV_SHARE), (0, 0));
+    assert!(!Params::new(main_values()).unwrap().dev_share);
+    assert!(Params::new(Values::network("goosecoin-3-test").unwrap()).unwrap().dev_share);
     assert_eq!((v.genesis_height, v.header_format, v.pow_algo, v.oracle_k), (0, 1, 1, 2));
     assert_eq!(v.sci_projects, vec![(1, 79)]);
     assert_eq!(v.version_schedule, vec![(0, 1)]);
@@ -94,6 +98,7 @@ fn goosecoin_main_keeps_every_other_value_of_goosecoin_3() {
     }
     assert_eq!(m.get("POW_ALGO"), g.get("POW_ALGO"));
     assert_eq!(m.get("HEADER_FORMAT"), g.get("HEADER_FORMAT"));
+    assert_eq!((m.get("DEV_SHARE"), g.get("DEV_SHARE")), (Some(0), Some(1)));
     assert_eq!(m.start_target, g.start_target);
     assert_eq!(m.pow_limit, g.pow_limit);
     let p = Params::new(m).unwrap();
@@ -198,8 +203,24 @@ fn goosecoin_main_has_fixed_values_the_empty_first_state_and_header_format_1() {
     for (name, x) in [("DAY_BLOCKS", 120), ("WINDOW_DAYS", 48), ("MIN_ACCOUNTS", 25), ("MIN_ACCOUNTS", 1)] {
         let mut v = main_values();
         assert!(v.set(name, x));
-        refused(v, "DAY_BLOCKS 2,880, WINDOW_DAYS 7 and MIN_ACCOUNTS 3");
+        refused(v, "DAY_BLOCKS 2,880, WINDOW_DAYS 7, MIN_ACCOUNTS 3 and DEV_SHARE 0");
     }
+    // the dev share is refused on the main networks, and its absence on the goosecoin-3 networks
+    for net in [MAIN_NET, MAIN_REHEARSAL_NET] {
+        let mut v = Values::network(net).unwrap();
+        v.genesis_time = T;
+        assert!(v.set("DEV_SHARE", 1));
+        refused(v, "DEV_SHARE 0");
+    }
+    for net in ["goosecoin-3", "goosecoin-3-rehearsal", "goosecoin-3-xmrig"] {
+        let mut v = Values::network(net).unwrap();
+        v.genesis_time = T;
+        v.dev_share = 0;
+        refused(v, "DEV_SHARE 1");
+    }
+    let mut v = Values::network("goosecoin-3-test").unwrap();
+    v.dev_share = 2;
+    refused(v, "DEV_SHARE must be 0 or 1");
     let mut v = main_values();
     v.genesis_height = 5;
     v.version_schedule = vec![(5, 1)];

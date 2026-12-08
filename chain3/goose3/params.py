@@ -62,13 +62,13 @@ DEV_SECRET = bytes(24) + b"goosedev"
 NETWORKS = ("goosecoin-3", "goosecoin-3-test", "goosecoin-3-rehearsal", "goosecoin-3-xmrig",
             "goosecoin-main", "goosecoin-main-rehearsal")
 
-# 06 §1: the main chain and its rehearsal network. They differ from goosecoin-3 in three values only: a
-# payout day of 2,880 blocks (one day, g 2026-12-05), a 7-day credit window (g 2026-12-05, ISSUES O2) and
-# at least 3 science accounts for a payout (g 2026-12-07, lowered from 25).
+# 06 §1: the main chain and its rehearsal network. They differ from goosecoin-3 in four values only: a
+# payout day of 2,880 blocks (one day, g 2026-12-05), a 7-day credit window (g 2026-12-05, ISSUES O2),
+# at least 3 science accounts for a payout (g 2026-12-07, lowered from 25) and no dev share (g 2026-12-08).
 MAIN_NET = "goosecoin-main"
 MAIN_REHEARSAL_NET = "goosecoin-main-rehearsal"
 MAIN_NETWORKS = (MAIN_NET, MAIN_REHEARSAL_NET)
-MAIN_VALUES = dict(DAY_BLOCKS=2_880, WINDOW_DAYS=7, MIN_ACCOUNTS=3)
+MAIN_VALUES = dict(DAY_BLOCKS=2_880, WINDOW_DAYS=7, MIN_ACCOUNTS=3, DEV_SHARE=0)
 # goosecoin-main-rehearsal's built-in GENESIS_TIME; a rehearsal may start with its own (--genesis-time)
 MAIN_REHEARSAL_GENESIS_TIME = 1_800_000_000
 
@@ -141,7 +141,7 @@ class Params:
     POW_LIMIT: int
     VERSION_SCHEDULE: tuple
     ADMIN_PK: bytes
-    DEV_ADDR: bytes          # g, 2026-12-02: the dev wallet; 1% of each block reward and 30% of each fee
+    DEV_ADDR: bytes          # g, 2026-12-02: the dev wallet; 1% of each block reward and 30% of each fee (DEV_SHARE 1)
     GENESIS_TIME: int
     GENESIS_HEIGHT: int
     ORACLE_K: int
@@ -149,6 +149,10 @@ class Params:
     # 01 §5, 06 §1: 1 (194-byte header) or 2 (190-byte XMRig layout, little-endian work check). Hashed into
     # PARAMS_HASH only when it is not 1 (06 §3), so that no format-1 network changes.
     HEADER_FORMAT: int = HEADER_CLASSIC
+    # 03 §3.1, §4.1, 06 §1: 1, the dev wallet takes 1% of each block reward and 30% of each fee (every goosecoin-3
+    # network); 0, there is no dev share (goosecoin-main, g 2026-12-08): the reward is split 20% miners, 30% goose
+    # pool, the rest to the science vault, and a fee 70% goose pool, 30% burned. Hashed only when it is 0 (06 §3).
+    DEV_SHARE: int = 1
     # 01 §9: the one-time change to the state that a version may define, as pairs (version, f) with
     # f a function from a State to a State. It is carried here, is not hashed (like VERSION_SCHEDULE,
     # 06 §3) and is empty on every goosecoin-3 network. Tests give a second version one.
@@ -240,6 +244,8 @@ class Params:
         data += self.DEV_ADDR
         if self.HEADER_FORMAT != HEADER_CLASSIC:
             data += bytes([self.HEADER_FORMAT])
+        if self.DEV_SHARE != 1:
+            data += bytes([self.DEV_SHARE])
         return H(self.NET_ID, "params", data)
 
     # ---- 06 §2 ----
@@ -350,6 +356,13 @@ def check_constraints(p):
         need(p.HEADER_FORMAT == HEADER_CLASSIC, f"{p.NET_ID} has HEADER_FORMAT 1")
     if p.NET_ID == "goosecoin-3-xmrig":
         need(p.HEADER_FORMAT == HEADER_XMRIG, "goosecoin-3-xmrig has HEADER_FORMAT 2")
+    # 06 §1: DEV_SHARE is 1 or 0; the goosecoin-3 networks keep the dev share, the main networks have none, a
+    # variant of goosecoin-3-test may have either
+    need(p.DEV_SHARE in (0, 1) and not isinstance(p.DEV_SHARE, bool), "DEV_SHARE must be 0 or 1")
+    if p.NET_ID in ("goosecoin-3", "goosecoin-3-rehearsal", "goosecoin-3-xmrig"):
+        need(p.DEV_SHARE == 1, f"{p.NET_ID} has DEV_SHARE 1")
+    if p.NET_ID in MAIN_NETWORKS:
+        need(p.DEV_SHARE == 0, f"{p.NET_ID} has DEV_SHARE 0 (no dev share)")
     if p.NET_ID == "goosecoin-3":
         # 06 §1 (the networks): a node refuses the public test keys on goosecoin-3, no option to override:
         # none of the five public keys or their addresses may appear in any role.
@@ -376,7 +389,7 @@ def check_constraints(p):
              "goosecoin-main starts from the empty first state at height 0 (05 §5)")
         # 06 §1: its three values are fixed in the rules
         need(all(getattr(p, k) == v for k, v in MAIN_VALUES.items()),
-             "goosecoin-main has DAY_BLOCKS 2,880, WINDOW_DAYS 7 and MIN_ACCOUNTS 3")
+             "goosecoin-main has DAY_BLOCKS 2,880, WINDOW_DAYS 7, MIN_ACCOUNTS 3 and DEV_SHARE 0")
         need(p.GENESIS_TIME != 0, "goosecoin-main needs GENESIS_TIME (set at launch)")
 
 
@@ -451,8 +464,8 @@ def get_params(net_id, *, admin_pk=None, genesis_time=None, start_target=None,
     other value may be overridden by keyword (tests do this). goosecoin-3-xmrig is the rehearsal's values
     with HEADER_FORMAT 2 and its own built-in GENESIS_TIME.
 
-    goosecoin-main is the main chain: goosecoin-3's values with DAY_BLOCKS 2,880, WINDOW_DAYS 7 and
-    MIN_ACCOUNTS 3, its own launch keys (spec/launch-keys-mainnet.json), GENESIS_TIME set at launch, and the
+    goosecoin-main is the main chain: goosecoin-3's values with DAY_BLOCKS 2,880, WINDOW_DAYS 7,
+    MIN_ACCOUNTS 3 and no dev share (DEV_SHARE 0), its own launch keys (spec/launch-keys-mainnet.json), GENESIS_TIME set at launch, and the
     same refusals as goosecoin-3 plus goosecoin-3's own launch keys. goosecoin-main-rehearsal has
     goosecoin-main's values with the public test keys."""
     # SPEC-Q2: 06 §1 gives no value for ADMIN_PK, GENESIS_TIME and ORACLE_KEYS of goosecoin-3

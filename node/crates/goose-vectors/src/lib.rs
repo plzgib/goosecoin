@@ -108,6 +108,11 @@ pub fn params_from_net(o: &Value) -> Result<Params, String> {
         None => 1,
         Some(_) => num(q, "HEADER_FORMAT")?,
     };
+    // 06 §1: a net without DEV_SHARE has the dev share (1), like every goosecoin-3 network
+    v.dev_share = match q.get("DEV_SHARE") {
+        None => 1,
+        Some(_) => num(q, "DEV_SHARE")?,
+    };
     v.net_id = s(o, "net_id")?.to_string();
     v.start_target = big_hex(s(q, "START_TARGET")?)?;
     v.pow_limit = big_hex(s(q, "POW_LIMIT")?)?;

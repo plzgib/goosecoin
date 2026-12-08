@@ -925,7 +925,7 @@ Outside this rulebook, but 07 §2 states what the guardian must do. Blocks mainn
 **M1. The mainnet column in 06 §1 is a plan, not an approval.**
 Closed: the column is now goosecoin-main, with the values g approved (2026-12-05: fresh chain, start
 difficulty as goosecoin-3, payout day 2,880 blocks, 7-day window, one offline admin key; 2026-12-07:
-header format 1, own port, 3 science accounts). Its `GENESIS_TIME` is set at launch. Still open for mainnet
+header format 1, own port, 3 science accounts; 2026-12-08: no dev share, `DEV_SHARE` 0). Its `GENESIS_TIME` is set at launch. Still open for mainnet
 and not closed by this: O1 (the oracle design), A1 (the admin key), T2 (the difficulty rule) and B1 (the bridge).
 
 **V1. Speed of 80 signature checks in the Python node.**

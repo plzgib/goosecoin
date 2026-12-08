@@ -241,6 +241,7 @@ fn the_stats_call_answers_the_numbers_of_the_day_as_text_and_takes_no_arguments(
         assert!(v[k].is_string(), "{k}: {v}");
     }
     assert_eq!(v["complete"], serde_json::json!(true));
+    assert_eq!(v["dev_share"], serde_json::json!(true), "a goosecoin-3 network keeps the dev share");
     assert_eq!(get(port, "/api/stats?x=1", &host).0, 400);
     n.stop();
     let _ = std::fs::remove_dir_all(&d);

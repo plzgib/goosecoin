@@ -324,6 +324,7 @@ impl PoolStore {
     pub fn reader(&self) -> StatsReader {
         StatsReader {
             path: self.path.clone(),
+            dev_share: true,
         }
     }
 }
@@ -331,6 +332,16 @@ impl PoolStore {
 /// Reads `miner_days` on its own connection (WAL: it does not wait for the pool's writes).
 pub struct StatsReader {
     path: PathBuf,
+    /// DEV_SHARE of the network (06 §1): the miners' part of a reward is 20% after the dev wallet's 1%, or 20%.
+    dev_share: bool,
+}
+
+impl StatsReader {
+    /// The same reader for a network with or without the dev share (goosecoin-main has none).
+    pub fn with_dev_share(mut self, dev_share: bool) -> StatsReader {
+        self.dev_share = dev_share;
+        self
+    }
 }
 
 pub struct StatsRead {
@@ -359,7 +370,7 @@ impl StatsReader {
             miners: miner_totals(&db, now, limit)?,
             hours: hour_rows(&db, now)?,
             recent: block_rows(&db)?,
-            today: paid_today(&db, now)?,
+            today: paid_today(&db, now, self.dev_share)?,
         })
     }
 }
@@ -483,11 +494,11 @@ fn block_rows(db: &Connection) -> Result<Vec<BlockRow>, Fault> {
 }
 
 /// (blocks, sum of rewards, sum of the miners' parts) of the blocks found since 00:00 UTC of `now`'s day.
-fn paid_today(db: &Connection, now: u64) -> Result<(u64, u64, u64), Fault> {
+fn paid_today(db: &Connection, now: u64, dev_share: bool) -> Result<(u64, u64, u64), Fault> {
     db.query_row(
-        "SELECT COUNT(*), COALESCE(SUM(reward), 0), COALESCE(SUM((reward - reward / 100) / 5), 0)
+        "SELECT COUNT(*), COALESCE(SUM(reward), 0), COALESCE(SUM((reward - (reward / 100) * ?) / 5), 0)
          FROM pool_blocks WHERE t >= ?",
-        [(now / DAY * DAY) as i64],
+        [dev_share as i64, (now / DAY * DAY) as i64],
         |r| {
             let n = |i: usize| r.get::<_, i64>(i).map(|v| v.max(0) as u64);
             Ok((n(0)?, n(1)?, n(2)?))
