@@ -188,6 +188,7 @@ textarea.proof-in{font-size:12px;line-height:1.5;word-break:break-all;min-height
 .hint.warn{color:var(--ink);font-weight:600;background:var(--yolk);border-radius:10px;padding:7px 10px;margin-top:-4px}
 .err{font-size:14px;margin:0;min-height:0}
 .err:empty{display:none}
+.sheet p.err{color:var(--clay-t);font-size:14px;font-weight:600}
 .warn{background:var(--yolk);border-radius:16px;padding:13px 16px;font-size:14px;color:var(--ink);display:flex;flex-direction:column;gap:8px;margin:0}
 .warn b{font-weight:700}
 .warn p,.sheet .warn p,.gate .warn p{margin:0;color:var(--ink)}

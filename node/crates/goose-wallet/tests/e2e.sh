@@ -24,6 +24,9 @@ node() { local name=$1; shift; "$BIN/goosenode" --net goosecoin-3-test --data "$
 wait_for() { local what=$1 secs=$2; shift 2; for _ in $(seq 1 "$secs"); do if "$@"; then return 0; fi; sleep 1; done; fail "$what"; }
 
 export GOOSE_WALLET_PASSWORD=correct-horse-battery
+GOOSE_WALLET_PASSWORD=short W --file "$R/s.json" new > "$R/x" && fail "a 5-character password was accepted" || true
+grep -q "at least 10 characters" "$R/x" || fail "short password answer: $(cat "$R/x")"
+[ ! -e "$R/s.json" ] || fail "a key file was written with a short password"
 [ "$(W --file "$R/a.json" new | j '["words"].count(" ")')" = 23 ] || fail "24 words"
 W --file "$R/b.json" new --no-password > /dev/null
 AHEX=$(W --file "$R/a.json" address | j '["hex"]')

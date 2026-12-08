@@ -317,11 +317,13 @@
   // Mining brings up to three payouts for one block (the block reward, the goose pool, the science vault). They are one
   // line a block with the total; its breakdown opens under it. A send, or a receipt from another wallet (its id opens the
   // Explorer), is always its own line.
-  const isPayout = a => a.height != null && (a.kind === 'mined' || a.kind === 'pool' || a.kind === 'vault' || (a.kind === 'received' && !actGo(a) && !a.other));
+  const isReward = a => a.height != null && (a.kind === 'mined' || a.kind === 'pool' || a.kind === 'vault');
+  // a receipt whose sender the wallet could not read joins a block's line only when a payout shares its block
+  const isPayout = (a, heights) => isReward(a) || (a.height != null && a.kind === 'received' && !actGo(a) && !a.other && heights.has(int(a.height)));
   function actEntries(list) {
-    const out = [], at = new Map();
+    const out = [], at = new Map(), heights = new Set(list.filter(isReward).map(a => int(a.height)));
     for (const a of list) {
-      if (!isPayout(a)) { out.push({ a }); continue; }
+      if (!isPayout(a, heights)) { out.push({ a }); continue; }
       const h = int(a.height); let g = at.get(h);
       if (!g) { g = { h, items: [], base: 0n, time: a.time, a: a }; at.set(h, g); out.push(g); }
       g.items.push(a); g.base += toBase(a.amount_goose); if (int(a.time) > int(g.time)) g.time = a.time;
@@ -2166,7 +2168,7 @@
     root.insertAdjacentHTML('beforebegin', '<div class="upbar" id="upbar" role="status" hidden></div>');
     if (G && G.on) G.on('update', setUpdate);   // updates also come while the wallet is locked: they never touch the keys
     // the first close to the tray: the window stays a few seconds, and the wallet says it is still running
-    if (G && G.on) G.on('tray', () => toast('Still running in the tray', 'Mining and science carry on. To stop everything, choose Quit from the goose icon’s menu.', 5000, 'calm', 'tray'));
+    if (G && G.on) G.on('tray', () => { const st = S.settings || {}; toast('Still running in the tray', (st.idle_lock && S.info && S.info.protected ? `Science carries on. Mining stops when the wallet locks after ${st.idle_lock_minutes} minutes. ` : 'Mining and science carry on. ') + 'To stop everything, choose Quit from the goose icon’s menu.', 5000, 'calm', 'tray'); });
     if (!G || !G.call) { root.innerHTML = `<div class="gate"><div class="gate-wrap"><div class="gate-art">${A.gateArt()}</div><main class="gate-in"><h1>The wallet is not here.</h1><p class="why">These screens only work inside the Goose3 wallet app. To try them in a browser, open ui/dev/index.html.</p></main></div></div>`; return; }
     try { S.info = await call('app.info'); route(); }
     catch (e) { root.innerHTML = `<div class="gate"><div class="gate-wrap"><div class="gate-art">${A.gateArt()}</div><main class="gate-in"><h1>The wallet did not answer.</h1><p class="why">${esc(dot(e.message))}</p><div><button class="btn go" data-act="reload">Try again</button></div></main></div></div>`; }

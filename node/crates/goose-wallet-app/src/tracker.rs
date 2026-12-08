@@ -77,10 +77,11 @@ impl Status {
         }
     }
 
-    /// Refused over its number ("number used elsewhere", or a gap): a refusal that a send found in a block
-    /// after all corrects.
+    /// Refused over its number ("number used elsewhere", or a gap) or for lack of funds at the time: a refusal
+    /// that a send found in a block after all corrects (the node's view then was behind, or the money came in
+    /// before the send was seen by a block).
     pub fn refused_over_number(&self) -> bool {
-        matches!(self, Status::Refused(c) if c == "nonce_used_elsewhere" || c == "E_TX_NONCE")
+        matches!(self, Status::Refused(c) if c == "nonce_used_elsewhere" || c == "E_TX_NONCE" || c == "E_TX_FUNDS")
     }
 
     pub fn is_pending(&self) -> bool {
@@ -418,8 +419,9 @@ pub fn apply(items: &mut [Item], looked: &Looked, acc_nonce: u64) -> Moves {
                 m.undone.push(x.id.clone().unwrap_or_default());
             }
             (Status::InBlock(_), Answer::Waiting | Answer::Unknown) if looked.exact => m.conflict = true,
-            (Status::Refused(c), Answer::Mined { height, .. }) if c == "nonce_used_elsewhere" || c == "E_TX_NONCE" => {
-                // a send called refused over its number that the node has in a block: it landed after all
+            (Status::Refused(_), Answer::Mined { height, .. }) if x.status.refused_over_number() => {
+                // a send called refused (over its number, or for lack of funds) that the node has in a block:
+                // it landed after all
                 // (an earlier version did not look far enough back, or the node was behind). Its cost counts
                 // as for any send that lands, unless the balance this is measured from already has it.
                 if !x.nonce.is_some_and(|n| n < acc_nonce) {
@@ -544,7 +546,7 @@ impl Schedule {
         }
     }
 
-    /// Sends refused over their number ("number used elsewhere", or a gap) that are still within
+    /// Sends refused over their number ("number used elsewhere", or a gap) or for lack of funds that are still within
     /// [`RECHECK_BLOCKS`] of the highest tip this run saw when it first asked (a few at a look, the newest
     /// first): the node is asked where they are, so one that lands after all is corrected. Nothing is asked,
     /// and no window starts, while the node's tip (`tip`, None when it does not say) is below `floor`, the
@@ -778,7 +780,7 @@ mod tests {
         assert_eq!(v[0].status, Status::InBlock(9));
         assert_eq!((m.out, m.landed.len()), (0, 1), "the balance changed long ago");
         // another refusal is left alone
-        let mut v = vec![item(Status::Refused("E_TX_FUNDS".into()), 3, false)];
+        let mut v = vec![item(Status::Refused("E_TX_AMOUNT".into()), 3, false)];
         assert!(Schedule::default().recheck(&v, Some(100), 0).is_empty());
         apply(
             &mut v,
@@ -791,7 +793,23 @@ mod tests {
             ),
             4,
         );
-        assert_eq!(v[0].status, Status::Refused("E_TX_FUNDS".into()));
+        assert_eq!(v[0].status, Status::Refused("E_TX_AMOUNT".into()));
+    }
+
+    #[test]
+    fn a_send_refused_for_lack_of_funds_that_lands_later_is_shown_so_and_counted_once() {
+        let mined = Answer::Mined {
+            height: 9,
+            confirmations: 1,
+        };
+        let mut v = vec![item(Status::Refused("E_TX_FUNDS".into()), 3, false)];
+        assert_eq!(Schedule::default().recheck(&v, Some(100), 0).len(), 1, "it is asked about again");
+        let m = apply(&mut v, &looked(mined, true), 4);
+        assert_eq!((m.out, m.landed.len()), (101, 1));
+        assert_eq!(v[0].status, Status::InBlock(9));
+        // looked at again, it is not counted twice
+        let m = apply(&mut v, &looked(mined, true), 4);
+        assert_eq!((m.out, m.landed.len()), (0, 0));
     }
 
     #[test]

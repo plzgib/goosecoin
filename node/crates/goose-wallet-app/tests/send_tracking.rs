@@ -796,7 +796,7 @@ fn a_gap_that_nothing_of_the_wallet_fills_refuses_the_sends_behind_it() {
                                                                        // the node refuses number 0 for another reason, and says "number" to number 1
     r.pool.post_for.lock().unwrap().insert(
         r.raw_of(0),
-        json!({"ok": false, "status": "rejected", "code": "E_TX_FUNDS"}),
+        json!({"ok": false, "status": "rejected", "code": "E_TX_AMOUNT"}),
     );
     *r.pool.post.lock().unwrap() = json!({"ok": false, "status": "rejected", "code": "E_TX_NONCE"});
     r.block();
@@ -805,16 +805,44 @@ fn a_gap_that_nothing_of_the_wallet_fills_refuses_the_sends_behind_it() {
     r.w.tick();
     assert_eq!(
         r.statuses(),
-        ["refused (E_TX_FUNDS)", "on its way"],
+        ["refused (E_TX_AMOUNT)", "on its way"],
         "number 0 is still open for number 1's offer"
     );
     r.block();
     r.w.offer_sends_again_now();
     r.w.tick();
-    assert_eq!(r.statuses(), ["refused (E_TX_FUNDS)", "refused (E_TX_NONCE)"]);
+    assert_eq!(r.statuses(), ["refused (E_TX_AMOUNT)", "refused (E_TX_NONCE)"]);
     // a new send takes number 0 again
     *r.pool.post.lock().unwrap() = json!({"ok": true, "status": "known"});
     ok(r.w.call("wallet.send", &json!({"to": to, "amount": "0.01"})));
+}
+
+#[test]
+fn a_send_refused_for_lack_of_funds_that_lands_later_is_followed_and_counted_once() {
+    let r = rig("funds-lands");
+    r.pool.post_for.lock().unwrap().insert(
+        r.raw_of(0),
+        json!({"ok": false, "status": "rejected", "code": "E_TX_FUNDS"}),
+    );
+    r.block();
+    r.w.tick();
+    r.w.offer_sends_again_now();
+    r.w.tick();
+    assert_eq!(r.statuses(), ["refused (E_TX_FUNDS)"]);
+    // it lands after all: the number moves past it and the balance pays its cost
+    r.pool.nonce.store(1, Ordering::SeqCst);
+    r.pool.balance.fetch_sub(r.p.coin / 2 + r.p.min_fee, Ordering::SeqCst);
+    *r.pool.tx.lock().unwrap() = Tx::Mined(5003);
+    r.block();
+    r.w.tick();
+    r.block();
+    r.w.tick();
+    assert_eq!(r.statuses(), ["in block 5003"]);
+    assert_eq!(r.received_lines(), 0, "its cost is no receipt");
+    r.block();
+    r.w.tick();
+    assert_eq!(r.statuses(), ["in block 5003"]);
+    assert_eq!(r.received_lines(), 0);
 }
 
 #[test]
@@ -936,7 +964,7 @@ fn gap_rig(name: &str) -> Rig {
     ok(r.w.call("wallet.send", &json!({"to": to, "amount": "0.01"})));
     r.pool.post_for.lock().unwrap().insert(
         r.raw_of(0),
-        json!({"ok": false, "status": "rejected", "code": "E_TX_FUNDS"}),
+        json!({"ok": false, "status": "rejected", "code": "E_TX_AMOUNT"}),
     );
     *r.pool.post.lock().unwrap() = json!({"ok": false, "status": "rejected", "code": "E_TX_NONCE"});
     r.block();
@@ -946,7 +974,7 @@ fn gap_rig(name: &str) -> Rig {
     r.block();
     r.w.offer_sends_again_now();
     r.w.tick();
-    assert_eq!(r.statuses(), ["refused (E_TX_FUNDS)", "refused (E_TX_NONCE)"]);
+    assert_eq!(r.statuses(), ["refused (E_TX_AMOUNT)", "refused (E_TX_NONCE)"]);
     r
 }
 
@@ -962,7 +990,7 @@ fn a_send_refused_over_a_gap_that_lands_costs_what_it_cost_and_no_more() {
     *r.pool.tx.lock().unwrap() = Tx::Mined(5003);
     r.block();
     r.w.tick();
-    assert_eq!(r.statuses(), ["refused (E_TX_FUNDS)", "in block 5003"]);
+    assert_eq!(r.statuses(), ["refused (E_TX_AMOUNT)", "in block 5003"]);
     let a = r.w.call("wallet.activity", &json!({}));
     let lines: Vec<&Value> = a["items"]
         .as_array()
@@ -987,7 +1015,7 @@ fn a_send_refused_over_a_gap_that_lands_alone_writes_no_received_line() {
     *r.pool.tx.lock().unwrap() = Tx::Mined(5003);
     r.block();
     r.w.tick();
-    assert_eq!(r.statuses(), ["refused (E_TX_FUNDS)", "in block 5003"]);
+    assert_eq!(r.statuses(), ["refused (E_TX_AMOUNT)", "in block 5003"]);
     assert_eq!(r.received_lines(), 0);
     // and the number moving past a refused send that no look has found yet is no receipt either
     let r = gap_rig("gap-passed");
@@ -998,7 +1026,7 @@ fn a_send_refused_over_a_gap_that_lands_alone_writes_no_received_line() {
     *r.pool.tx.lock().unwrap() = Tx::Mined(5003);
     r.block();
     r.w.tick();
-    assert_eq!(r.statuses(), ["refused (E_TX_FUNDS)", "in block 5003"]);
+    assert_eq!(r.statuses(), ["refused (E_TX_AMOUNT)", "in block 5003"]);
     assert_eq!(r.received_lines(), 0);
 }
 

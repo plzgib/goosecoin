@@ -104,6 +104,14 @@ fn parse(argv: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
+/// The shortest password for a NEW key file, as in the wallet app (`PASSWORD_MIN` there). Opening an older, shorter
+/// one still works.
+const PASSWORD_MIN: usize = 10;
+
+fn too_short() -> String {
+    format!("a password needs at least {PASSWORD_MIN} characters: a short one is easy to guess, and a copy of the key file can end up in a synced folder (or use --no-password)")
+}
+
 struct Input {
     lines: std::io::Lines<std::io::StdinLock<'static>>,
 }
@@ -171,6 +179,9 @@ fn run(a: Args) -> Result<Value, String> {
         };
         params_for(&net, &a.test_param, a.genesis_time)?;
         let pw = if a.no_password { None } else { Some(inp.password()?) };
+        if pw.as_ref().is_some_and(|p| p.chars().count() < PASSWORD_MIN) {
+            return Err(too_short());
+        }
         let text = keyfile::seal(&keys, &net, pw.as_ref().map(|p| p.as_bytes()))?;
         keyfile::write_new(&file, &text)?;
         let mut warnings = vec![];
@@ -283,5 +294,16 @@ fn main() {
             println!("{}", json!({"ok": false, "error": e}));
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_short_password_words_name_the_floor() {
+        assert!(too_short().contains("at least 10 characters"));
+        assert_eq!(PASSWORD_MIN, 10);
     }
 }
