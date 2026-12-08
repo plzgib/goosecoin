@@ -42,8 +42,11 @@ A smaller target means more work. `MAX = 2^256 - 1`.
 chain.
 
 ```
+A = 2 + 4 * RETARGET_WINDOW          # the anchor block, counted from the first block (242)
 if r <= 2:
     next_target = START_TARGET
+else if ASERT_HALF_LIFE != 0 and r > A:
+    next_target = asert(T_a, t_(h-1) - t_a, (h-1) - a)    where a = GENESIS_HEIGHT + A
 else:
     n    = min(r - 2, RETARGET_WINDOW)
     avg  = (T_(h-n) + ... + T_(h-1)) // n
@@ -65,6 +68,30 @@ else:
 - The target changes with every block. It can at most double or halve relative to the average
   of the window.
 - `POW_LIMIT` is the easiest target allowed.
+
+**ASERT** (goosecoin-main and its rehearsal, `ASERT_HALF_LIFE` 3,600; issue 29, g 2026-12-08). The first `A`
+blocks (about two hours) take the average rule above, so a launch-day rush is met at its speed. After the
+anchor block `a`, the target is the anchor's target times `2^((time from a to the parent - BLOCK_TIME *
+blocks from a to the parent) / ASERT_HALF_LIFE)`: every hour the chain runs behind the schedule halves the
+difficulty, every hour ahead doubles it. It reads only the anchor and the parent, so a burst miner's block
+times do no damage once an honestly timed block follows. This is aserti3-2d of Bitcoin Cash (2020), in
+whole numbers:
+
+```
+asert(T_a, dt, dh):
+    exponent = ((dt - BLOCK_TIME * dh) * 65536) // ASERT_HALF_LIFE      # floor, also when negative
+    shifts   = exponent >> 16                                           # floor
+    frac     = exponent - shifts * 65536                                # 0 .. 65535
+    factor   = 65536 + ((195766423245049 * frac + 971821376 * frac^2
+                         + 5127 * frac^3 + 2^47) >> 48)                 # 2^(frac/65536) * 65536
+    if shifts >= 256: return POW_LIMIT
+    t = T_a * factor
+    t = t << (shifts - 16)  if shifts >= 16  else  t >> (16 - shifts)
+    return max(1, min(POW_LIMIT, t))
+```
+
+- `T_a * factor` needs up to 273 bits, and `t << (shifts - 16)` up to 512.
+- Every goosecoin-3 network has `ASERT_HALF_LIFE` 0 and keeps the average rule for every block.
 
 ## 3. Time
 
@@ -119,8 +146,12 @@ without the owner's signature.
   has cancelled, because the oracles then sign the keep and not the move (08 §9);
 - mine about 20% more blocks per day than the schedule by choosing times (§3).
 
-**Anyone with a burst of hash power can stall the chain for hours.** The difficulty rule is a
-plain 60-block (30-minute) average that moves by at most a factor of two per block. The recovery
+**Anyone with a burst of hash power can slow the chain for hours.** On goosecoin-main (ASERT, §2),
+simulated with 30-second blocks (issue 29, a model, not a measured chain): after a hundredfold burst of
+one hour the chain is back to normal speed in about 6 hours (median of 60 random runs; longest gap between
+two blocks about 40 minutes median, 2 hours at worst), whether the burst stamps its blocks honestly or one
+second apart. The rest of this paragraph is the average rule, which every goosecoin-3 network keeps.
+The difficulty rule is a plain 60-block (30-minute) average that moves by at most a factor of two per block. The recovery
 times below were measured with 60-second blocks and a 30-block window, also 30 minutes; with
 30-second blocks they have not been measured yet.
 
@@ -132,8 +163,9 @@ times below were measured with 60-second blocks and a 30-block window, also 30 m
   recover); a hundredfold burst of one hour leaves it 257 times too high (about 33 hours).
 - A natural hundredfold drop in miners takes about 20 hours to recover from.
 
-This is a property of the difficulty rule g chose; changing it is an economic decision for before
-mainnet (ISSUES T2).
+This is a property of the average rule. For goosecoin-main g chose ASERT with a one-hour half-life (ISSUES T2,
+issue 29, 2026-12-08); simulated, the same hundredfold burst costs about 18 hours (honest times) or 27 hours
+(one second apart) under the average rule at 30-second blocks.
 
 **A block finder can** add a bounded amount of state per block (ISSUES R1) and choose the split.
 It can no longer write anyone's science credit: the numbers come only from snapshots signed by

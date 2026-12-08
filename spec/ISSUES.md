@@ -870,7 +870,10 @@ Numbers in 04 §5: about 2 to 20 hours after an ordinary burst, and up to 33 hou
 miner also stamps its blocks one second apart. The 30-block average is on g's list of fixed
 economics, and it is what goosecoin-2 does today. A tighter limit in the "harder" direction or a different rule (ASERT)
 would fix it. Both are economic decisions. Recommendation: keep for the test chain, decide before
-mainnet.
+mainnet. **Decided (g, 2026-12-08, issue 29): goosecoin-main uses ASERT with a one-hour half-life after
+an anchor at block 242 (04 §2); the goosecoin-3 networks keep the average rule.** Simulated at 30-second
+blocks, a hundredfold one-hour burst now costs about 6 hours instead of 18 to 27. Still to measure on the
+rehearsal chain.
 
 **T3. A node that is behind can be handed a cheap branch. Narrowed by the reorg limit of
 07 §2, not closed.**

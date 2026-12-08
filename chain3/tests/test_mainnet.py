@@ -13,9 +13,9 @@ from goose3.hashing import address_of
 T = 1_797_177_600            # 2026-12-13 16:00:00 UTC, a first time for tests
 # a LAUNCH_SEED for tests, in the form of a Bitcoin block hash (issue 28); the real one is set with the launch pin
 S = bytes.fromhex("000000000000000000010538edbfd2d5b809a33dd83f284aeea41c6d0d96968a")
-MAIN_AT_T = ("e0c35a7c72af3eaa4b521a625827870e7ec0c92b581644058b29ca2a65644b91",
+MAIN_AT_T = ("573df7d9544cffc5f708a12e5d985c07c9c9e5ab3973ccbe77760f4f330bb7a9",
              "0a9cee557b125556a80f16bcc849a3454866e6068fe1006a7ed8c6736255d583",
-             "86a8bc7df8d9f5b52ae86cfb022461877846a8c3c33bf13832203103825acb22")
+             "c1c62d9821ae34912391fa6ef7855935d78b1555a44fad06d3e5b10601d0a7a1")
 SPEC = pathlib.Path(__file__).resolve().parents[2] / "spec"
 
 

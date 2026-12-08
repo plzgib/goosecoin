@@ -28,9 +28,9 @@ const S: &str = "000000000000000000010538edbfd2d5b809a33dd83f284aeea41c6d0d96968
 /// The constants of goosecoin-main at `T`, written by the Python reference (`node/tools/pin_launch.py --net
 /// goosecoin-main --genesis-time 1797177600`). The Rust rules must rebuild the same from the same values.
 const MAIN_AT_T: (&str, &str, &str) = (
-    "e0c35a7c72af3eaa4b521a625827870e7ec0c92b581644058b29ca2a65644b91",
+    "573df7d9544cffc5f708a12e5d985c07c9c9e5ab3973ccbe77760f4f330bb7a9",
     "0a9cee557b125556a80f16bcc849a3454866e6068fe1006a7ed8c6736255d583",
-    "86a8bc7df8d9f5b52ae86cfb022461877846a8c3c33bf13832203103825acb22",
+    "c1c62d9821ae34912391fa6ef7855935d78b1555a44fad06d3e5b10601d0a7a1",
 );
 
 fn repo() -> PathBuf {

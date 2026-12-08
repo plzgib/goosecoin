@@ -73,6 +73,9 @@ pub const MAIN_WINDOW_DAYS: u64 = 7;
 pub const MAIN_MIN_ACCOUNTS: u64 = 3;
 /// goosecoin-main's DEV_SHARE: 0, no dev share (g, 2026-12-08). Every goosecoin-3 network has 1.
 pub const MAIN_DEV_SHARE: u64 = 0;
+/// goosecoin-main's ASERT_HALF_LIFE (04 §2; issue 29, g 2026-12-08): 3,600 seconds. Every goosecoin-3 network has 0
+/// (the 60-block average rule for every block).
+pub const MAIN_ASERT_HALF_LIFE: u64 = 3_600;
 /// goosecoin-main-rehearsal's built-in GENESIS_TIME; a rehearsal may start with its own (`--genesis-time`).
 pub const MAIN_REHEARSAL_GENESIS_TIME: u64 = 1_800_000_000;
 
@@ -210,6 +213,10 @@ pub struct Values {
     /// 30% goose pool, the rest to the science vault, and a fee 70% goose pool, 30% burned. Kept wide so that
     /// a value out of range is refused by a constraint. Hashed (06 §3) only when it is 0.
     pub dev_share: u64,
+    /// 04 §2, 06 §1 (issue 29): 0, the 60-block average rule for every block (every goosecoin-3 network);
+    /// otherwise the half-life in seconds of the ASERT rule that takes over after block `2 + 4 * RETARGET_WINDOW`
+    /// (goosecoin-main and its rehearsal: 3,600). Hashed (06 §3) only when it is not 0.
+    pub asert_half_life: u64,
     /// Kept wide so that a value over 256 bits is refused by a constraint, not by a parser.
     pub start_target: U512,
     pub pow_limit: U512,
@@ -297,6 +304,7 @@ impl Values {
             "POW_ALGO" => self.pow_algo,
             "HEADER_FORMAT" => self.header_format,
             "DEV_SHARE" => self.dev_share,
+            "ASERT_HALF_LIFE" => self.asert_half_life,
             _ => return None,
         })
     }
@@ -333,6 +341,7 @@ impl Values {
             "POW_ALGO" => &mut self.pow_algo,
             "HEADER_FORMAT" => &mut self.header_format,
             "DEV_SHARE" => &mut self.dev_share,
+            "ASERT_HALF_LIFE" => &mut self.asert_half_life,
             _ => return false,
         };
         *slot = v;
@@ -395,6 +404,8 @@ impl Values {
             header_format: if xmrig { HEADER_XMRIG as u64 } else { HEADER_CLASSIC as u64 },
             // 06 §1 (g, 2026-12-08): no dev share on the main networks
             dev_share: if main_values { MAIN_DEV_SHARE } else { 1 },
+            // 04 §2 (issue 29, g 2026-12-08): ASERT on the main networks
+            asert_half_life: if main_values { MAIN_ASERT_HALF_LIFE } else { 0 },
             // test: half the difficulty of 60-second blocks; otherwise about 2,000 hashes a second for 30 s
             start_target: if test {
                 max.divrem_u64(1 << 11).0
@@ -503,6 +514,8 @@ pub struct Params {
     pub header_format: u8,
     /// 03 §3.1, §4.1: whether the dev wallet takes its share (a checked [`Values::dev_share`]).
     pub dev_share: bool,
+    /// 04 §2: 0, the average rule; otherwise the ASERT half-life in seconds (a checked [`Values::asert_half_life`]).
+    pub asert_half_life: u64,
     pub start_target: [u8; 32],
     pub pow_limit: [u8; 32],
     pub version_schedule: Vec<(u64, u64)>,
@@ -701,6 +714,18 @@ pub fn check_constraints(v: &Values, has_first_state: bool) -> Result<(), ParamE
     if has_main_values(&v.net_id) {
         need(v.dev_share == MAIN_DEV_SHARE, "this network has DEV_SHARE 0 (no dev share)")?;
     }
+    // 04 §2, 06 §1 (issue 29): ASERT_HALF_LIFE is 0 (the average rule) or from BLOCK_TIME to 2^32 seconds; 0 on every
+    // goosecoin-3 network, 3,600 on the main networks
+    need(
+        v.asert_half_life == 0 || (v.block_time <= v.asert_half_life && v.asert_half_life <= 1 << 32),
+        "ASERT_HALF_LIFE must be 0 or from BLOCK_TIME to 2^32",
+    )?;
+    if v.net_id == "goosecoin-3" || v.net_id == "goosecoin-3-rehearsal" || v.net_id == "goosecoin-3-xmrig" {
+        need(v.asert_half_life == 0, "this network has ASERT_HALF_LIFE 0")?;
+    }
+    if has_main_values(&v.net_id) {
+        need(v.asert_half_life == MAIN_ASERT_HALF_LIFE, "this network has ASERT_HALF_LIFE 3,600")?;
+    }
     // 06 §1: LAUNCH_SEED is 32 bytes; all zero (none) on every goosecoin-3 network and on goosecoin-main-rehearsal
     need(v.launch_seed.len() == 32, "LAUNCH_SEED must be 32 bytes")?;
     let no_seed = v.launch_seed.iter().all(|&b| b == 0);
@@ -809,6 +834,11 @@ impl Params {
         if v.launch_seed.iter().any(|&b| b != 0) {
             data.extend_from_slice(&v.launch_seed);
         }
+        // 06 §3 (issue 29): ASERT_HALF_LIFE is hashed only when it is not 0, so no goosecoin-3 network's hash changes
+        if v.asert_half_life != 0 {
+            data.extend_from_slice(b"asert");
+            data.extend_from_slice(&v.asert_half_life.to_le_bytes());
+        }
         // 08a §2: with more than one project, u8(rows) || per row (u8(id) || u32(team)) at the end
         if v.sci_projects.len() > 1 {
             data.push(v.sci_projects.len() as u8);
@@ -851,6 +881,7 @@ impl Params {
             pow_algo: v.pow_algo,
             header_format: v.header_format as u8,
             dev_share: v.dev_share == 1,
+            asert_half_life: v.asert_half_life,
             start_target,
             pow_limit,
             version_schedule: v.version_schedule.clone(),

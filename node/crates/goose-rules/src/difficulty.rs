@@ -19,6 +19,18 @@ pub fn next_target_at(
     if r <= 2 {
         return Some(start.to_be32().unwrap());
     }
+    // 04 §2 (issue 29): after the anchor block, ASERT
+    let anchor_r = 2 + 4 * p.retarget_window as i128;
+    if p.asert_half_life != 0 && r > anchor_r {
+        let a = p.genesis_height + anchor_r as u64;
+        let time_delta = time_at(h - 1)? as i128 - time_at(a)? as i128;
+        let height_delta = (h - 1 - a) as i128;
+        return Some(
+            asert_target(p, &target_at(a)?, time_delta, height_delta)
+                .to_be32()
+                .unwrap(),
+        );
+    }
     let n = std::cmp::min(r - 2, p.retarget_window as i128) as u64;
     let mut total = U512::ZERO;
     for i in h - n..h {
@@ -35,6 +47,39 @@ pub fn next_target_at(
     let t = if x < limit { x } else { limit };
     let t = if t.is_zero() { U512::from_u64(1) } else { t };
     Some(t.to_be32().unwrap())
+}
+
+/// 04 §2 (issue 29): the ASERT rule (aserti3-2d of Bitcoin Cash): the anchor's target times
+/// 2^((time_delta - BLOCK_TIME * height_delta) / ASERT_HALF_LIFE), with 2^x for x in [0, 1) by a cubic in 16-bit
+/// fixed point. Both deltas run from the anchor block to the parent; floors throughout. Mirrors `asert_target` in
+/// `chain3/goose3/difficulty.py`.
+pub fn asert_target(p: &Params, anchor_target: &U512, time_delta: i128, height_delta: i128) -> U512 {
+    let limit = U512::from_be32(&p.pow_limit);
+    // times differ by less than 2^64 and heights by less than 2^64: the product fits in i128
+    let exponent = ((time_delta - p.block_time as i128 * height_delta) * 65536).div_euclid(p.asert_half_life as i128);
+    let shifts = exponent >> 16; // floor
+    let frac = (exponent - (shifts << 16)) as u128; // 0 ..= 65535
+    let factor = 65536u128
+        + ((195_766_423_245_049u128 * frac
+            + 971_821_376u128 * frac * frac
+            + 5_127u128 * frac * frac * frac
+            + (1u128 << 47))
+            >> 48); // 65536 ..= 131071
+    if shifts >= 256 {
+        return limit; // at least 2^256: past any POW_LIMIT
+    }
+    let t = mul_i128(anchor_target, factor); // below 2^273
+    let t = if shifts >= 16 {
+        t.shl((shifts - 16) as u32)
+    } else {
+        t.shr((16 - shifts).min(512) as u32)
+    };
+    let t = if t < limit { t } else { limit };
+    if t.is_zero() {
+        U512::from_u64(1)
+    } else {
+        t
+    }
 }
 
 fn mul_i128(a: &U512, m: u128) -> U512 {
