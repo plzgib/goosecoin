@@ -792,6 +792,7 @@ fn a_fresh_pool_answers_empty_lists_and_zeros() {
     let r = e.p.max_supply / e.p.emission_k;
     assert_eq!(v["pool"]["reward"], r);
     assert_eq!(v["pool"]["miners_part"], (r - r / 100) / 5);
+    assert_eq!(v["pool"]["dev_share"], true, "a goosecoin-3-test network pays the dev share");
 }
 
 #[test]

@@ -179,6 +179,8 @@ def build_all():
     add(make("tiny-body", "short rules, an empty first state and MAX_BODY_BYTES = 121: three split entries fit exactly", MAX_BODY_BYTES=121))
     add(make("short-versions", "as short, with a second version at height 30: the same CHAIN_ID as short, since "
                                "VERSION_SCHEDULE is in no hash (06 §1)", version_schedule=((0, 1), (30, 2))))
+    add(make("short-no-dev-share", "as short, with DEV_SHARE 0 (no dev share, as on the main networks): its own "
+                                   "PARAMS_HASH and CHAIN_ID, the first state of short", DEV_SHARE=0))
     add(make("short-versions-three", "as short, with versions 2 at height 25 and 3 at height 60: again the CHAIN_ID of short",
              version_schedule=((0, 1), (25, 2), (60, 3))))
     from goose3.params import get_params
@@ -187,4 +189,8 @@ def build_all():
     add(Net("rehearsal", rp, first_state(rp, ro, {}, (), rp.GENESIS_HEIGHT), ro,
             "NET_ID goosecoin-3-rehearsal with exactly the goosecoin-3 column of 06 §1 (the public test keys where the table says "
             "set at launch, EPOCH_BLOCKS 2,048, START_TARGET = MAX // 120,000, RandomX), the empty first state"))
+    mp = get_params("goosecoin-main-rehearsal")
+    add(Net("main-rehearsal", mp, first_state(mp, ro, {}, (), mp.GENESIS_HEIGHT), ro,
+            "NET_ID goosecoin-main-rehearsal: goosecoin-main's column of 06 §1 (DAY_BLOCKS 2,880, WINDOW_DAYS 7, "
+            "MIN_ACCOUNTS 3, DEV_SHARE 0) with the public test keys, GENESIS_TIME 1,800,000,000, the empty first state"))
     return nets

@@ -165,7 +165,9 @@ address. What follows from that decision is in C1 to C4.
 
 **F1. No dev fund. Decided; partly reversed on 2026-12-02.**
 g now wants 1% of every block reward and 30% of every fee paid to a dev wallet (`DEV_ADDR`,
-06 §1; 03 §3.1, §4.1). There is still no `DEV_FUND_PCT` and no `TREASURY`. The text from
+06 §1; 03 §3.1, §4.1). There is still no `DEV_FUND_PCT` and no `TREASURY`. On 2026-12-08 g removed
+the dev share on the main chain (`DEV_SHARE` 0 on goosecoin-main: the reward splits 20/30/50 and a fee
+70% goose pool, 30% burned); goosecoin-3 keeps it. The text from
 2026-12-01, for the record:
 There is no `DEV_FUND_PCT` and no `TREASURY`. Pool payouts share out the whole budget and a
 vault release pays its whole `gross` (03 §2.4, §4.8); no address is treated apart from the
@@ -531,7 +533,8 @@ On the first payout day with gains, all of it goes to whoever has a gain that da
 (S3-13) worked out the size: after 480 blocks without gains the pool holds about 21.10 GOOSE
 and the vault 73.85 (an upper bound, counted from an empty chain), plus whatever goosecoin-2
 left in both, against 11.87 GOOSE for one hour of science pay later on. On the test chain
-`MIN_ACCOUNTS` is 1, so a single first account takes all of it. The mainnet plan has 25.
+`MIN_ACCOUNTS` is 1, so a single first account takes all of it. goosecoin-main has 3 (g, 2026-12-07;
+the plan had 25), and its 24 payout days of spread are 24 real days.
 
 Review 3 also measured a launch with 600 sign-ups under the earlier limit of 256 confirms per
 snapshot (E3-10): they were confirmed in three groups, with first pay at blocks 420, 660 and
@@ -922,6 +925,10 @@ balances (G1, file 09). Its hybrid switch goes (K1).
 Outside this rulebook, but 07 §2 states what the guardian must do. Blocks mainnet.
 
 **M1. The mainnet column in 06 §1 is a plan, not an approval.**
+Closed: the column is now goosecoin-main, with the values g approved (2026-12-05: fresh chain, start
+difficulty as goosecoin-3, payout day 2,880 blocks, 7-day window, one offline admin key; 2026-12-07:
+header format 1, own port, 3 science accounts; 2026-12-08: no dev share, `DEV_SHARE` 0). Its `GENESIS_TIME` is set at launch. Still open for mainnet
+and not closed by this: O1 (the oracle design), A1 (the admin key), T2 (the difficulty rule) and B1 (the bridge).
 
 **V1. Speed of 80 signature checks in the Python node.**
 Measured in work package 1.2a: 80 checks take about 8 milliseconds. Closed.

@@ -12,7 +12,7 @@ The steps run in exactly this order.
 |---|---|---|
 | A | §2 | the reward, the day's pool payout and the day's vault set-aside are worked out from `S` |
 | B | §3 | transactions: sends move coins; admin entries are noted |
-| C1 | §4.1 | reward: 1% to the dev wallet; of the rest 20% to the miners, 30% to the goose pool and what is left to the science vault |
+| C1 | §4.1 | reward: 1% to the dev wallet (none with `DEV_SHARE` 0); of the rest 20% to the miners, 30% to the goose pool and what is left to the science vault |
 | C2 | §4.2 | the goose pool pays out (payout days only) |
 | C3 | §4.3 | science drip: locked pool payouts unlock a little |
 | C4 | §4.4 | today's pool payout becomes new locked tranches (payout days only) |
@@ -89,11 +89,11 @@ Transactions are applied in body order to the running view (02 §6), which start
 ```
 balance[from] -= amount + fee
 balance[to]   += amount
-dev_fee   = fee * 3 // 10                          (30% to the dev wallet)
+dev_fee   = fee * 3 // 10 if DEV_SHARE is 1, else 0   (30% to the dev wallet)
 burn_fee  = fee * 3 // 10                          (30% burned)
 balance[DEV_ADDR] += dev_fee
 balance[BURN]     += burn_fee
-balance[POOL]     += fee - dev_fee - burn_fee      (40%, and what the rounding leaves)
+balance[POOL]     += fee - dev_fee - burn_fee      (40%, or 70% with DEV_SHARE 0, and what the rounding leaves)
 nonce[from]   += 1
 if nonce was 0: key[from] = pk
 ```
@@ -101,7 +101,9 @@ if nonce was 0: key[from] = pk
 Every coin of the balance can be sent, however recently it arrived. The fee split is g's
 (2026-12-02); with the least fee of 0.01 GOOSE it is 0.004 to the goose pool, 0.003 to the dev wallet
 and 0.003 burned. A part of 0 changes nothing (no account is made for it). `DEV_ADDR` is an ordinary
-address (06 §1): its coins are g's and move by its key like any others.
+address (06 §1): its coins are g's and move by its key like any others. On a network with `DEV_SHARE` 0
+(goosecoin-main, g 2026-12-08) there is no dev part: 70% of a fee goes to the goose pool and 30% is
+burned.
 
 ### 3.2 Not used
 
@@ -132,7 +134,7 @@ Where a step visits several addresses, the order of the visits does not change t
 ```
 members      = the split entries, or [(header.miner, 1)] if the split is empty
 W            = sum of the weights                    (up to about 10^12: more than 32 bits)
-dev_part     = r // 100                             (1% to the dev wallet, taken first)
+dev_part     = r // 100 if DEV_SHARE is 1, else 0   (1% to the dev wallet, taken first)
 rest         = r - dev_part
 miners_total = rest // 5                             (20% of the rest)
 for each (a, weight) in members:
@@ -148,7 +150,9 @@ mined             += r
 Rounding dust from the members' division goes to the vault. The split is g's (2026-12-02): 1% of
 every reward to the dev wallet, then 20% / 30% / 50% to the miners, the goose pool and the science
 vault (was 10% / 20% / 70% with no dev share). In block 1 that is 2,197,954 base units to the dev
-wallet, 43,519,506 to the miners, 65,279,259 to the goose pool and 108,798,765 to the vault.
+wallet, 43,519,506 to the miners, 65,279,259 to the goose pool and 108,798,765 to the vault. On a
+network with `DEV_SHARE` 0 (goosecoin-main, g 2026-12-08) there is no dev part: the whole reward is
+split 20% / 30% / 50%.
 
 ### 4.2 Goose pool pays out
 

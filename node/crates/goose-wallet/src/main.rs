@@ -34,7 +34,7 @@ const USAGE: &str = "usage: goosewallet --file FILE [--net NET] [--node URL] COM
 commands: new [--no-password] [--passphrase] | restore [--no-password] [--passphrase] | address | words | balance |
           send TO AMOUNT [--fee AMOUNT] | signin POOL_NAME [--hours N] | sign-message TEXT
        goosewallet verify-message [PROOF_FILE]   (no --file: reads the proof from PROOF_FILE or stdin)
-a test node's chain (goosecoin-3-test only): [--test-param NAME=N]... [--genesis-time SECONDS]";
+a test node's chain: [--test-param NAME=N]... (goosecoin-3-test) [--genesis-time SECONDS] (goosecoin-3-test, goosecoin-main-rehearsal)";
 
 const PASSPHRASE_WARNING: &str = "a passphrase: the 24 words restore this wallet only with the same passphrase, \
 and nobody can recover a forgotten one; forgetting it means losing access for good";

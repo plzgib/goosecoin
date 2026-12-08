@@ -247,6 +247,35 @@ fn a_literal_address_is_linked_to_names_reached_at_it() {
 }
 
 #[test]
+fn a_main_chain_table_welcomes_its_own_port_and_counts_the_test_port() {
+    use goose_node::net::peers::{MAIN_PORT, TEST_PORT};
+    let peers = Peers::new(NetLimits::default(), false, 0).with_default_port(MAIN_PORT);
+    peers.add_named("https://seed.example").unwrap();
+    // two other ports of one host (ports_per_host), then no more
+    assert!(peers.learn(&format!("http://{ATTACKER}:10000"), "http://t1.example"));
+    assert!(peers.learn(&format!("http://{ATTACKER}:10001"), "http://t2.example"));
+    assert!(!peers.learn(&format!("http://{ATTACKER}:10002"), "http://t3.example"));
+    // the test chain's port is just another port here; the main port is always welcome
+    assert!(!peers.learn(&format!("http://{ATTACKER}:{TEST_PORT}"), "http://t4.example"));
+    assert!(peers.learn(&format!("http://{ATTACKER}:{MAIN_PORT}"), "http://t5.example"));
+}
+
+#[test]
+fn a_node_expects_its_peers_on_its_networks_port() {
+    for (net, port) in [("goosecoin-main-rehearsal", 8475), ("goosecoin-3-test", 8470)] {
+        let dir = std::env::temp_dir().join(format!("goose-hostile-peers-{}-port-{net}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = Arc::new(Params::new(test_values(net, &[], None).unwrap()).unwrap());
+        let core = Core::open(p, &dir, None, &[], U512::ZERO, Limits::default()).unwrap();
+        let node = Node::new(core, NetLimits::default(), opts(vec![]), Some(&dir)).unwrap();
+        assert_eq!(node.peers.default_port(), port, "{net}");
+        drop(node);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
 fn a_peer_on_another_chain_is_not_learned_again_for_a_long_time() {
     let lim = NetLimits { peer_retry_seconds: 0.0, ..NetLimits::default() };
     let peers = Peers::new(lim, false, 0);

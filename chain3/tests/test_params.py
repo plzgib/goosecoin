@@ -262,7 +262,9 @@ def test_the_reference_computes_the_constants_published_in_06_section_2():
     so the twins cannot drift apart. goosecoin-3 is published at launch, not before."""
     tables = _spec_06_section_2_tables()
     launched = ["goosecoin-3"] if P.LAUNCH_GENESIS_TIME is not None else []
-    assert sorted(tables) == launched + ["goosecoin-3-rehearsal", "goosecoin-3-test", "goosecoin-3-xmrig"]
+    main = ["goosecoin-main"] if P.MAIN_GENESIS_TIME is not None else []
+    assert sorted(tables) == sorted(launched + main + ["goosecoin-3-rehearsal", "goosecoin-3-test", "goosecoin-3-xmrig",
+                                                       "goosecoin-main-rehearsal"])
     for net, t in tables.items():
         p = P.get_params(net)
         assert p.PARAMS_HASH.hex() == t["params_hash"], net

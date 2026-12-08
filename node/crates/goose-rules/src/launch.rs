@@ -1,6 +1,6 @@
 //! goosecoin-3's launch keys (06 §1 "set at launch"), public keys only.
 //!
-//! Written by `node/tools/launch_keys.py --write` from `spec/launch-keys.json`; CI checks the two agree.
+//! Written by `node/tools/launch_keys.py --write` from `spec/launch-keys.json`; a test (run in CI) checks the two agree.
 //! Do not edit by hand. `GENESIS_TIME` is not here: it is set with the launch pin (pinned.rs).
 
 /// ADMIN_PK: the admin key, ML-DSA-44, 1,312 bytes as hex.

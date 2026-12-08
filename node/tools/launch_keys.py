@@ -1,11 +1,14 @@
-"""Write (or check) node/crates/goose-rules/src/launch.rs from spec/launch-keys.json.
+"""Write (or check) the Rust launch-key modules from the public launch-key files.
 
-spec/launch-keys.json holds goosecoin-3's public launch values exactly as the maintainer made them: the
-admin key, the dev wallet address and the three oracle keys (06 §1 "set at launch"), and the release and
-recovery keys of the wallet's update log. Only public keys are in it. The Rust rules read them from the
-module this tool writes; the Python reference reads the JSON file itself. CI runs `--check`.
+- spec/launch-keys.json gives node/crates/goose-rules/src/launch.rs (goosecoin-3, the test chain).
+- spec/launch-keys-mainnet.json gives node/crates/goose-rules/src/launch_main.rs (goosecoin-main).
 
-    python3 -I node/tools/launch_keys.py --check     # exit 1 if launch.rs is not what the JSON gives
+Each file holds one network's public launch values exactly as the maintainer made them: the admin key,
+the dev wallet address and the three oracle keys (06 §1 "set at launch"), and the release and recovery
+keys of the wallet's update log. Only public keys are in them. The Rust rules read them from the modules
+this tool writes; the Python reference reads the JSON files itself. CI runs `--check`, which checks both.
+
+    python3 -I node/tools/launch_keys.py --check     # exit 1 if a module is not what its JSON gives
     python3 -I node/tools/launch_keys.py --write
 """
 import json
@@ -14,13 +17,17 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-SRC = os.path.join(ROOT, "spec", "launch-keys.json")
-OUT = os.path.join(ROOT, "node", "crates", "goose-rules", "src", "launch.rs")
+RULES = os.path.join(ROOT, "node", "crates", "goose-rules", "src")
+# (network, its public launch-key file, the Rust module written from it)
+FILES = (
+    ("goosecoin-3", os.path.join(ROOT, "spec", "launch-keys.json"), os.path.join(RULES, "launch.rs")),
+    ("goosecoin-main", os.path.join(ROOT, "spec", "launch-keys-mainnet.json"), os.path.join(RULES, "launch_main.rs")),
+)
 HEX = re.compile(r"[0-9a-f]+")
 
 
-def load():
-    with open(SRC, encoding="utf-8") as f:
+def load(src):
+    with open(src, encoding="utf-8") as f:
         d = json.load(f)
 
     def key(v, n, what):
@@ -38,12 +45,13 @@ def load():
     return admin, dev, d["dev_address"], oracles
 
 
-def render():
-    admin, dev, dev_address, oracles = load()
+def render(net, src):
+    admin, dev, dev_address, oracles = load(src)
+    name = os.path.basename(src)
     out = [
-        "//! goosecoin-3's launch keys (06 §1 \"set at launch\"), public keys only.",
+        f"//! {net}'s launch keys (06 §1 \"set at launch\"), public keys only.",
         "//!",
-        "//! Written by `node/tools/launch_keys.py --write` from `spec/launch-keys.json`; CI checks the two agree.",
+        f"//! Written by `node/tools/launch_keys.py --write` from `spec/{name}`; a test (run in CI) checks the two agree.",
         "//! Do not edit by hand. `GENESIS_TIME` is not here: it is set with the launch pin (pinned.rs).",
         "",
         "/// ADMIN_PK: the admin key, ML-DSA-44, 1,312 bytes as hex.",
@@ -64,25 +72,29 @@ def render():
 
 
 def main(argv):
-    want = render()
-    if argv == ["--write"]:
-        with open(OUT, "w", encoding="utf-8", newline="\n") as f:
-            f.write(want)
-        print(f"wrote {os.path.relpath(OUT, ROOT)}")
-        return 0
-    if argv == ["--check"]:
+    if argv not in (["--write"], ["--check"]):
+        print(__doc__)
+        return 2
+    bad = 0
+    for net, src, out in FILES:
+        want = render(net, src)
+        rel_out, rel_src = os.path.relpath(out, ROOT), os.path.relpath(src, ROOT)
+        if argv == ["--write"]:
+            with open(out, "w", encoding="utf-8", newline="\n") as f:
+                f.write(want)
+            print(f"wrote {rel_out}")
+            continue
         try:
-            with open(OUT, encoding="utf-8") as f:
+            with open(out, encoding="utf-8") as f:
                 have = f.read()
         except FileNotFoundError:
             have = None
         if have != want:
-            print(f"{os.path.relpath(OUT, ROOT)} does not match spec/launch-keys.json: run --write")
-            return 1
-        print("launch keys: launch.rs matches spec/launch-keys.json")
-        return 0
-    print(__doc__)
-    return 2
+            print(f"{rel_out} does not match {rel_src}: run --write")
+            bad = 1
+        else:
+            print(f"launch keys: {rel_out} matches {rel_src}")
+    return bad
 
 
 if __name__ == "__main__":

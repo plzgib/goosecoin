@@ -50,7 +50,8 @@ pub fn test_values(net: &str, test_params: &[String], genesis_time: Option<i128>
     )
 }
 
-/// `v` with the test changes made. Changes are for goosecoin-3-test only.
+/// `v` with the test changes made. Test parameters are for goosecoin-3-test only; a first time for
+/// goosecoin-3-test and goosecoin-main-rehearsal.
 fn with_test_changes(mut v: Values, test_params: &[String], genesis_time: Option<i128>) -> Result<Values, String> {
     let net = v.net_id.clone();
     for t in test_params {
@@ -83,8 +84,10 @@ fn with_test_changes(mut v: Values, test_params: &[String], genesis_time: Option
         }
     }
     if let Some(g) = genesis_time {
-        if net != TEST_NET {
-            return Err("--genesis-time is for goosecoin-3-test only".into());
+        // 06 §1: goosecoin-main-rehearsal also takes a first time of its own, so that the exact build of
+        // a release can rehearse the main chain's values at any time
+        if net != TEST_NET && net != goose_rules::params::MAIN_REHEARSAL_NET {
+            return Err("--genesis-time is for goosecoin-3-test and goosecoin-main-rehearsal only".into());
         }
         if !(0 < g && g < (1i128 << 63)) {
             return Err("--genesis-time wants seconds since 1970".into());

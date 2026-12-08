@@ -275,10 +275,26 @@ pub fn check_and_apply_tx(p: &Params, tx: &Tx, _h: u64, view: &mut View, verify_
 
 /// 03 §3.1: the fee split 40% goose pool, 30% dev wallet, 30% burned (g, 2026-12-02), as
 /// (pool, dev, burn). The goose pool takes what rounding leaves.
-pub fn fee_parts(fee: u64) -> (u64, u64, u64) {
-    let dev = fee * 3 / 10;
+///
+/// With DEV_SHARE 0 (`dev_share` false: goosecoin-main, g 2026-12-08) the dev part is 0 and the goose pool has 70%.
+pub fn fee_parts(fee: u64, dev_share: bool) -> (u64, u64, u64) {
+    let dev = if dev_share { fee * 3 / 10 } else { 0 };
     let burn = fee * 3 / 10;
     (fee - dev - burn, dev, burn)
+}
+
+/// 03 §4.1: the dev wallet's part of a block reward: 1% off the top, or 0 with DEV_SHARE 0 (goosecoin-main).
+pub fn dev_part(reward: u64, dev_share: bool) -> u64 {
+    if dev_share {
+        reward / 100
+    } else {
+        0
+    }
+}
+
+/// 03 §4.1: what the miners of a block share: 20% of the reward after the dev wallet's part.
+pub fn miners_part(reward: u64, dev_share: bool) -> u64 {
+    (reward - dev_part(reward, dev_share)) / 5
 }
 
 /// 03 §3.1. The caller has checked the send (02 §6.4).
@@ -290,7 +306,7 @@ pub fn apply_send(p: &Params, view: &mut View, t: &Send) -> R<()> {
         a.pk = t.pk.as_deref().map(|k| k.into());
     }
     view.mut_acc(&t.to).add_balance(t.amount).map_err(width)?;
-    let (pool, dev, burn) = fee_parts(t.fee);
+    let (pool, dev, burn) = fee_parts(t.fee, p.dev_share);
     for (addr, amt) in [(POOL, pool), (p.dev_addr, dev), (BURN, burn)] {
         if amt > 0 {
             view.mut_acc(&addr).add_balance(amt).map_err(width)?;
@@ -402,7 +418,8 @@ pub fn apply_after_transactions(p: &Params, view: &mut View, hdr: &Header, body:
         body.split.clone()
     };
     let w_total: u128 = members.iter().map(|m| m.1 as u128).sum();
-    let dev_part = plan.reward / 100; // 1% to the dev wallet, off the top (g, 2026-12-02)
+    // 1% to the dev wallet, off the top (g, 2026-12-02); none with DEV_SHARE 0 (goosecoin-main, g 2026-12-08)
+    let dev_part = dev_part(plan.reward, p.dev_share);
     let rest = plan.reward - dev_part;
     let miners_total = rest / 5; // 20% of the rest to the miners
     let mut paid = 0u64;

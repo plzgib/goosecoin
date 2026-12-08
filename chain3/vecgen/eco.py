@@ -145,7 +145,7 @@ class Eco:
         else:
             c["miner_in_split" if any(a == hdr.miner for a, _ in members) else "miner_not_in_split"] += 1
         reward = tr["reward"]
-        rest = reward - reward // 100        # 1% to the dev wallet first (g, 2026-12-02)
+        rest = reward - (reward // 100 if p.DEV_SHARE else 0)   # 1% to the dev wallet first (g, 2026-12-02)
         mt = rest // 5                       # 20% of the rest to the miners
         Wt = sum(x for _, x in members)
         paid = 0

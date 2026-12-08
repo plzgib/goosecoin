@@ -50,6 +50,17 @@ jobs:
         shell: bash
         run: ./vendor/check-pins.sh
 
+      # The Linux runner has little free disk: the restored build cache plus a build after a version change
+      # (every crate of the workspace compiled again) does not fit. Remove preinstalled tools this job never
+      # uses, before the cache is restored. Nothing here changes what is built or tested.
+      - name: Free disk space (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
       # Build cache: the crates downloaded and the compiled dependencies, keyed on the OS, the lockfile and
       # the vendored pins (a hit only skips compiling what did not change; every test still runs). The
       # reproducible-build job never uses it. actions/cache v4.2.3, pinned to its commit.

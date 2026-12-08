@@ -60,7 +60,7 @@ pub fn day(core: &Core, now: u64) -> Result<ChainDay, Fault> {
                 d.txs += 1;
                 d.sent += s.amount as u128;
                 d.fees += s.fee as u128;
-                d.burned += fee_parts(s.fee).2 as u128;
+                d.burned += fee_parts(s.fee, core.params.dev_share).2 as u128;
                 if s.to == BURN {
                     d.burned += s.amount as u128;
                 }

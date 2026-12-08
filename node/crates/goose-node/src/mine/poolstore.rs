@@ -324,6 +324,7 @@ impl PoolStore {
     pub fn reader(&self) -> StatsReader {
         StatsReader {
             path: self.path.clone(),
+            dev_share: true,
         }
     }
 }
@@ -331,6 +332,16 @@ impl PoolStore {
 /// Reads `miner_days` on its own connection (WAL: it does not wait for the pool's writes).
 pub struct StatsReader {
     path: PathBuf,
+    /// DEV_SHARE of the network (06 §1): the miners' part of a reward is 20% after the dev wallet's 1%, or 20%.
+    dev_share: bool,
+}
+
+impl StatsReader {
+    /// The same reader for a network with or without the dev share (goosecoin-main has none).
+    pub fn with_dev_share(mut self, dev_share: bool) -> StatsReader {
+        self.dev_share = dev_share;
+        self
+    }
 }
 
 pub struct StatsRead {
@@ -343,7 +354,7 @@ pub struct StatsRead {
     /// The newest blocks, newest first.
     pub recent: Vec<BlockRow>,
     /// Blocks the pool found on today's UTC day, the sum of their rewards and of the miners' part of each
-    /// (per block, as the chain splits it: (r - r/100)/5).
+    /// (per block, as the chain splits it: (r - r/100)/5, or r/5 without the dev share).
     pub today: (u64, u64, u64),
 }
 
@@ -359,7 +370,7 @@ impl StatsReader {
             miners: miner_totals(&db, now, limit)?,
             hours: hour_rows(&db, now)?,
             recent: block_rows(&db)?,
-            today: paid_today(&db, now)?,
+            today: paid_today(&db, now, self.dev_share)?,
         })
     }
 }
@@ -483,11 +494,11 @@ fn block_rows(db: &Connection) -> Result<Vec<BlockRow>, Fault> {
 }
 
 /// (blocks, sum of rewards, sum of the miners' parts) of the blocks found since 00:00 UTC of `now`'s day.
-fn paid_today(db: &Connection, now: u64) -> Result<(u64, u64, u64), Fault> {
+fn paid_today(db: &Connection, now: u64, dev_share: bool) -> Result<(u64, u64, u64), Fault> {
     db.query_row(
-        "SELECT COUNT(*), COALESCE(SUM(reward), 0), COALESCE(SUM((reward - reward / 100) / 5), 0)
+        "SELECT COUNT(*), COALESCE(SUM(reward), 0), COALESCE(SUM((reward - (reward / 100) * ?) / 5), 0)
          FROM pool_blocks WHERE t >= ?",
-        [(now / DAY * DAY) as i64],
+        [dev_share as i64, (now / DAY * DAY) as i64],
         |r| {
             let n = |i: usize| r.get::<_, i64>(i).map(|v| v.max(0) as u64);
             Ok((n(0)?, n(1)?, n(2)?))
@@ -590,6 +601,19 @@ mod tests {
         assert_eq!((r.recent[0].t, r.recent[0].addr, r.recent[0].reward), (T + 4, A, 1_000));
         // today's blocks: two, 1000 each, the miners' part (1000 - 10) / 5 = 198 each
         assert_eq!(r.today, (2, 2_000, 396));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn without_the_dev_share_the_miners_part_of_today_is_a_fifth_of_the_reward() {
+        let d = dir("no-dev-share");
+        let mut s = open(&d);
+        s.add_share(&A, T, block(5), 0, 1.0, 0.25).unwrap();
+        s.add_share(&A, T + 1, block(6), 0, 1.0, 0.25).unwrap();
+        // two blocks of 1000: (1000 - 10) / 5 = 198 each with the dev share, 1000 / 5 = 200 each without
+        assert_eq!(s.reader().read(T + 10, 10).unwrap().today, (2, 2_000, 396));
+        assert_eq!(s.reader().with_dev_share(true).read(T + 10, 10).unwrap().today, (2, 2_000, 396));
+        assert_eq!(s.reader().with_dev_share(false).read(T + 10, 10).unwrap().today, (2, 2_000, 400));
         let _ = std::fs::remove_dir_all(&d);
     }
 

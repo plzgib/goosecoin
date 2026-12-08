@@ -40,6 +40,9 @@ def net_object(name, p, first_state_bytes, note):
     if p.HEADER_FORMAT != 1:
         # 06 §1: written only when it is not 1, so that the networks of spec/vectors are unchanged
         params["HEADER_FORMAT"] = n(p.HEADER_FORMAT)
+    if p.DEV_SHARE != 1:
+        # 06 §1: written only when it is not 1, like HEADER_FORMAT
+        params["DEV_SHARE"] = n(p.DEV_SHARE)
     obj = {"name": name, "net_id": p.NET_ID, "params": params, "genesis_height": n(p.GENESIS_HEIGHT),
             "genesis_time": n(p.GENESIS_TIME),
             "version_schedule": [[n(h), n(v)] for h, v in p.VERSION_SCHEDULE],
@@ -82,7 +85,8 @@ def params_from_net(o):
                 ADMIN_PK=bytes.fromhex(q["ADMIN_PK"]), DEV_ADDR=bytes.fromhex(q["DEV_ADDR"]),
                 GENESIS_HEIGHT=int(o["genesis_height"]), GENESIS_TIME=int(o["genesis_time"]),
                 VERSION_SCHEDULE=tuple((int(a), int(b)) for a, b in o["version_schedule"]),
-                ORACLE_K=k, ORACLE_KEYS=keys, HEADER_FORMAT=int(q.get("HEADER_FORMAT", "1")))
+                ORACLE_K=k, ORACLE_KEYS=keys, HEADER_FORMAT=int(q.get("HEADER_FORMAT", "1")),
+                DEV_SHARE=int(q.get("DEV_SHARE", "1")))
     p = Params(**vals)
     state, h = statefile.read_state(p, fs)
     p = p.replace(FIRST_STATE=state)

@@ -275,7 +275,8 @@ impl Node {
             None => "0".repeat(64),
         };
         let server = Server::bind(&opts.host, opts.port, routes::all(&lim), opts.proxies.clone(), &lim)?;
-        let peers = Peers::new(lim.clone(), opts.allow_private, opts.clock_offset);
+        let peers = Peers::new(lim.clone(), opts.allow_private, opts.clock_offset)
+            .with_default_port(crate::net::peers::default_port(&params.net_id));
         for u in &opts.peers {
             peers.add_named(u).map_err(std::io::Error::other)?;
         }

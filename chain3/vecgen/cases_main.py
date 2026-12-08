@@ -1,0 +1,156 @@
+"""goosecoin-main's four values (06 §1) on vector networks: a payout day of 2,880 blocks, a 7-day credit window
+(20,160 blocks), at least 3 science accounts with gains for a payout, and no dev share (DEV_SHARE 0: the reward
+is split 20% miners, 30% goose pool, the rest to the vault, and a fee 70% goose pool, 30% burned; one send with
+a fee in each walk, and the dev wallet is never paid). The networks are variants of
+goosecoin-3-test with those four values (06 §1 "Variants for tests"): the NET_ID, the keys and the proof of work
+differ from goosecoin-main, the rules that read the four values are the same.
+
+Each network starts ten blocks before the eighth payout day (height 23,040), past one whole window, so the chain
+crosses a payout day, its tidy-up (05 §2) and the window's edge (08 §6) with the real numbers (one user has bookings
+just below, at, and one and two above the edge, so both the gains and the tidy-up are pinned to the exact height):
+
+- main-values: four users with gains (one only through the window's edge, one at FLOOR_MILLI exactly, one above
+  CAP_MILLI) and one 1 below the floor; the first payout's pile is taken and 1/24 of it is paid (08 §6.1).
+- main-values-three: exactly MIN_ACCOUNTS (3) gains: the payout happens.
+- main-values-two: two gains, one below MIN_ACCOUNTS: no gains that day, the pile waits.
+- main-values-off-day: as main-values, but across height 22,920, a multiple of 120 (goosecoin-3's payout day) and
+  not of 2,880: nothing is paid and nothing is tidied there.
+
+Locked payouts drip with D = 2,880 (03 §4.3): presence counts of 0, 1, 3 and all 2,880 blocks, and entries just
+inside and just outside the day."""
+from . import nets as N
+from .scn import Scn
+from goose3.params import POOL, VAULT
+
+D = 2_880
+WINDOW_DAYS = 7
+PAYOUT = 8 * D                      # 23,040: the eighth payout day
+OFF_DAY = PAYOUT - 120              # 22,920: a payout day at 120 blocks a day, not at 2,880
+MAIN = dict(DAY_BLOCKS=D, WINDOW_DAYS=WINDOW_DAYS, MIN_ACCOUNTS=3, DEV_SHARE=0,
+            # the rest of goosecoin-main's column (06 §1), where SHORT has shortened values
+            HOLD_BLOCKS=1_440, VAULT_DRIP_BLOCKS=2_880, REBIND_BLOCKS=20_160, SNAP_AGE_BLOCKS=240,
+            ORACLE_DELAY_BLOCKS=20_160, RETARGET_WINDOW=60)
+
+
+def ceil_div(a, b):
+    return -(-a // b)
+
+
+def main_params(h0):
+    from goose3.params import params_for_test, get_params
+    kw = dict(N.SHORT)
+    kw.update(MAIN)
+    # the values above are goosecoin-main's (its rehearsal network has the same column and a first time of its own)
+    ref = get_params("goosecoin-main-rehearsal")
+    assert all(getattr(ref, k) == v for k, v in MAIN.items()), "cases_main.MAIN no longer matches goosecoin-main"
+    o = N.oracle_set("public3")
+    p = params_for_test(GENESIS_HEIGHT=h0, VERSION_SCHEDULE=((h0, 1),), **kw)
+    return p.replace(ORACLE_K=o[0], ORACLE_KEYS=tuple(pk for pk, _ in o[1])), o
+
+
+def main_net(name, gains, note, day=PAYOUT):
+    """`gains` 4 (main-values), 3 or 2: how many users have a gain on the payout day. `day`: the height the chain
+    crosses (the network starts ten blocks before it)."""
+    H0 = day - 10
+    p, o = main_params(H0)
+    assert p.WINDOW_BLOCKS == 20_160 and p.CAP_MILLI == 24_192_000_000
+    boundary = (day - 1) - p.WINDOW_BLOCKS              # 2,879 at the payout day (08 §6: tip - WINDOW_BLOCKS)
+    floor, cap = p.FLOOR_MILLI, p.CAP_MILLI
+    team = p.SCI_TEAM
+    W = [N.wallet(i) for i in range(8)]
+    a = {}
+    # W0: mines; a locked payout with presence in all of the last D blocks (n = D at the next block)
+    a[W[0].addr] = N.acc(balance=10**12, vesting=[(10**12, 10**12), (14_400, 14_400)],
+                         presence=list(range(H0 - D + 1, H0 + 1)))
+    # W1: presence just outside the day (p + D < h) and 3 entries inside; thresholds of n = 3
+    c3 = ceil_div(5 * D * D, D + 4 * 3)
+    a[W[1].addr] = N.acc(balance=10**9, vesting=[(c3 - 1, c3 - 1), (c3, c3), (c3 + 1, c3 + 1)],
+                         presence=[H0 - D - 1, H0 - D, H0 - 2, H0 - 1, H0])
+    # W2: no presence: 20% of orig per day, never less than 1 (n = 0, 5 * D = 14,400)
+    a[W[2].addr] = N.acc(balance=10**9, vesting=[(1, 1), (14_399, 14_399), (14_400, 14_400), (14_401, 14_401)])
+    # W3: one presence entry (n = 1)
+    c1 = ceil_div(5 * D * D, D + 4)
+    a[W[3].addr] = N.acc(balance=10**9, vesting=[(c1, c1), (10**6, 10**6)], presence=[H0 - 5])
+    for i in range(4, 8):
+        a[W[i].addr] = N.acc(balance=10**9)
+    a[POOL] = N.acc(balance=50_000_000_007)
+    a[VAULT] = N.acc(balance=80_000_000_011)
+
+    def user(uid, w, booked):
+        last = booked[-1][1]
+        return N.mkuser(uid, w.addr, since=100, elig=last, booked=booked, milli=last % 1_000_000, team=team, at=booked[-1][0])
+
+    recent = H0 - 10
+    users = [
+        # a gain of 5,000,000 from the booking at the window's edge (height <= boundary), not the one below it (gain
+        # 6,000,000) nor the one above it (4,000,000); the tidy-up of the payout day (c = boundary + 1) keeps the
+        # bookings from boundary + 1 on, not those from boundary nor only those from boundary + 2
+        user(1, W[4], [(boundary - 1, 9_000_000), (boundary, 10_000_000), (boundary + 1, 11_000_000),
+                       (boundary + 2, 12_000_000), (recent, 15_000_000)]),
+        # the latest booking at or below the edge is an old one: then = elig at height 100 (gain 15,000,000), not the
+        # one at boundary + 1 (gain 6,000,000)
+        user(2, W[5], [(100, 1_000_000), (boundary + 1, 10_000_000), (recent, 16_000_000)]),
+    ]
+    if gains >= 3:
+        # exactly FLOOR_MILLI: counts
+        users.append(user(3, W[6], [(boundary, 5_000_000), (recent, 5_000_000 + floor)]))
+    else:
+        users.append(user(3, W[6], [(boundary, 5_000_000), (recent, 5_000_000 + floor - 1)]))
+    # 1 below FLOOR_MILLI: no gain
+    users.append(user(4, W[7], [(boundary, 7_000_000), (recent, 7_000_000 + floor - 1)]))
+    if gains >= 4:
+        # above CAP_MILLI: the gain is CAP_MILLI
+        users.append(user(5, W[1], [(boundary, 0), (recent, cap + 12_345)]))
+    first = N.first_state(p, o, a, users, H0, pile=(255, 0, 0))
+    return N.Net(name, p, first, o, note, W)
+
+
+NETS = (
+    ("main-values", 4, "goosecoin-main's DAY_BLOCKS 2,880, WINDOW_DAYS 7 and MIN_ACCOUNTS 3 on goosecoin-3-test, the first "
+                       "block 10 below the payout day at 23,040: four gains (the window's edge, FLOOR_MILLI exactly, above "
+                       "CAP_MILLI), one 1 below the floor, the first payout's pile not taken yet (255, 0, 0)"),
+    ("main-values-three", 3, "as main-values with exactly 3 gains (MIN_ACCOUNTS): the payout happens"),
+    ("main-values-two", 2, "as main-values with 2 gains, one below MIN_ACCOUNTS: no gains on the payout day, the pile waits"),
+)
+# a network that crosses a multiple of 120 that is not a payout day at 2,880 blocks
+OFF = ("main-values-off-day", 4, f"as main-values, the first block 10 below height {OFF_DAY}: a multiple of 120 and not of "
+                                 "2,880, so no payout and no tidy-up there; the pile stays (255, 0, 0)")
+
+
+def gen(w, ctx, nets):
+    import json
+    A = "main"
+    for name, gains, note, day in [n + (PAYOUT,) for n in NETS] + [OFF + (OFF_DAY,)]:
+        net = main_net(name, gains, note, day)
+        w.text(f"nets/{name}.json", json.dumps(net.obj, sort_keys=True, indent=1) + "\n")
+        nets[name] = net
+        S = Scn(w, net, f"{name}-walk")
+        what = "the payout day" if day == PAYOUT else "the height (not a payout day)"
+        S.note = (f"empty blocks and a split of W0 to W3 across {what} at {day} (08 §6, 08 §6.1, 03 §4.3, 05 §2), "
+                  f"{gains} users with gains")
+        split = [(S.W[i].addr, i + 1) for i in range(4)]
+        p = net.p
+        dev_before = S.state.get(p.DEV_ADDR).balance
+        while S.height < day + 3:
+            h = S.height + 1
+            if h == day - 4:
+                # a send with a fee: 70% to the goose pool, 30% burned, nothing to the dev wallet (03 §3.1)
+                fee = 10 * p.MIN_FEE + 7
+                tx = S.W[4].send(p, S.W[5].addr, 123_456, fee, nonce=S.state.get(S.W[4].addr).nonce)
+                S.case(A, f"{name}/h{h}-send", S.build(txs=[tx]), f"03 §3.1, §4.1 with DEV_SHARE 0: a fee of {fee}, "
+                       "70% to the goose pool and 30% burned; the reward without a dev part", expect="accept")
+                S.extend(txs=[tx])
+                continue
+            if h >= day - 1:
+                d = S.state.sci.pile[0]
+                S.case(A, f"{name}/h{h}-empty", S.build(), f"08 §6.1, 03 §4.3: the block at height {h}; pile.days is {d} "
+                       f"before it; {gains} users with gains on {what}", expect="accept")
+                S.case(A, f"{name}/h{h}-split", S.build(split=split), "03 §4.1, §4.5: the same height with W0 to W3 in the "
+                       "split", expect="accept")
+            S.extend(split=split if h % 2 else ())
+        assert S.state.get(p.DEV_ADDR).balance == dev_before, f"{name}: the dev wallet was paid"
+        days = S.state.sci.pile[0]
+        want = 255 if gains < 3 or day != PAYOUT else 23
+        assert days == want, f"{name}: pile.days {days}, wanted {want}"
+        S.covers = {"pile_days_after": str(days), "gains": str(gains)}
+        S.finish()

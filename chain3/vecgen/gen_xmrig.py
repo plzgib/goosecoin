@@ -71,10 +71,10 @@ def net_vectors(o, nets):
           "and not in the first state")
     bad = "prim/net-bad.jsonl"
 
-    def variant(name, fmt_, vid, note):
+    def variant(name, fmt_, vid, note, key="HEADER_FORMAT"):
         obj = json.loads(json.dumps(nets[name].obj))
         obj.pop("out")
-        obj["params"]["HEADER_FORMAT"] = fmt_
+        obj["params"][key] = fmt_
         o.vec(bad, vid, "net_bad", {"net": obj}, note)
     variant("xmrig", "1", "net_bad/xmrig-header-format-1", "06 §1: goosecoin-3-xmrig has HEADER_FORMAT 2")
     variant("xmrig", "2", "net_bad/xmrig-header-format-1-twin", "06 §1: goosecoin-3-xmrig has HEADER_FORMAT 2 (control)")
@@ -84,6 +84,9 @@ def net_vectors(o, nets):
         variant("xmrig-short", v, f"net_bad/header-format-{v}", "06 §1: HEADER_FORMAT is 1 or 2")
     variant("xmrig-short", "2", "net_bad/header-format-3-twin", "06 §1: HEADER_FORMAT is 1 or 2 (2, control)")
     variant("xmrig-short", "1", "net_bad/header-format-0-twin", "06 §1: HEADER_FORMAT is 1 or 2 (1, control)")
+    variant("xmrig", "0", "net_bad/xmrig-dev-share-0", "06 §1: goosecoin-3-xmrig has DEV_SHARE 1 (0 here)", key="DEV_SHARE")
+    variant("xmrig", "1", "net_bad/xmrig-dev-share-0-twin", "06 §1: goosecoin-3-xmrig has DEV_SHARE 1 (written out, control)",
+            key="DEV_SHARE")
 
 
 # ---------------------------------------------------------------- 01 §5

@@ -8,9 +8,11 @@
 //! `VERSION_SCHEDULE` is in none of the three constants (06 §2), so the pin cannot catch a changed
 //! default schedule.
 //!
-//! goosecoin-3 itself is **not pinned yet**: its launch keys are built in, and its first time is set by g at launch.
-//! Until its row holds the published constants, [`check_built_in`] refuses it, and it refuses any
-//! value changed on purpose on goosecoin-3 for good.
+//! goosecoin-3 is pinned (it launched 2026-12-04). goosecoin-main is **not pinned yet**: its launch keys are
+//! built in (`crate::launch_main`, from `spec/launch-keys-mainnet.json`), and its first time is set by g at
+//! launch. Until its row holds the published constants, [`check_built_in`] refuses it, and it refuses any
+//! value changed on purpose on goosecoin-main for good. The steps below were written for goosecoin-3;
+//! `node/tools/pin_launch.py --net goosecoin-main` does steps 1 and 2 for the main chain.
 //!
 //! # Pinning goosecoin-3 at launch
 //!
@@ -50,11 +52,16 @@ pub enum Pinned {
 }
 
 /// goosecoin-3's GENESIS_TIME (06 §1, set at launch), seconds since 1970; 0 until the launch pin.
-/// `node/tools/pin_launch.py` sets it together with goosecoin-3's row of [`PINNED`].
+/// `node/tools/pin_launch.py --net goosecoin-3` set it together with goosecoin-3's row of [`PINNED`].
 pub const LAUNCH_GENESIS_TIME: u64 = 1796376600;
 
+/// goosecoin-main's GENESIS_TIME (06 §1, set at launch), seconds since 1970; 0 until the launch pin,
+/// which `Params::new` refuses. `node/tools/pin_launch.py --net goosecoin-main` sets it together with
+/// goosecoin-main's row of [`PINNED`].
+pub const MAIN_GENESIS_TIME: u64 = 0;
+
 /// One row for every name in [`crate::params::NETWORKS`], in the same order (a test keeps them in step).
-pub const PINNED: [(&str, Pinned); 4] = [
+pub const PINNED: [(&str, Pinned); 6] = [
     // Set at launch: g makes the launch keys and picks the first time, then 06 §2 publishes the
     // three constants and they go here. Until then the program refuses to start goosecoin-3.
     ("goosecoin-3",
@@ -87,6 +94,18 @@ pub const PINNED: [(&str, Pinned); 4] = [
             params_hash: "d113c8b3d51c6999cf19579e3183908c6a374834809423161194ed45cf920a6a",
             first_state_root: "5dd0dbe4bb484a24d4ff68918b20a96d95e0b291fb34c171125e06e88eaa44ee",
             chain_id: "d4e6a5f27a4e5735488a4516ec998b0c8d1aae3eee75f3c08eea83a69bc59149",
+        }),
+    ),
+    // Set at launch: g picks the first time, then 06 §2 publishes the three constants and they go here.
+    // Until then the program refuses to start goosecoin-main.
+    ("goosecoin-main", Pinned::NotYet),
+    // 06 §2: goosecoin-main's values with the public test keys. Written by the Python reference.
+    (
+        "goosecoin-main-rehearsal",
+        Pinned::Yes(Pin {
+            params_hash: "32975e7dd2dff0bda690f123817245ca96a77efef54737963bfad5eb3ff6bd46",
+            first_state_root: "2038cbdfacfa9f315b459ddac7e4f3a68e35018668bde344023f8458543f72fe",
+            chain_id: "a43d1cf9fba5cc6a2261e27940a876724cfa06a25a81db41529f13f6565e260b",
         }),
     ),
 ];
@@ -140,13 +159,20 @@ fn differs(net: &str, what: &str, got: &str, pinned: &str, whose: &str) -> Param
     ))
 }
 
-/// goosecoin-3 and goosecoin-3-xmrig (06 §1: "no state file and no start option that changes a value")
-/// start only with their built-in values: no test parameter, first time or first state.
+/// goosecoin-3, goosecoin-3-xmrig and goosecoin-main (06 §1: "no state file and no start option that
+/// changes a value") start only with their built-in values: no test parameter, first time or first state.
+/// goosecoin-main-rehearsal takes one change only: a first time of its own (`--genesis-time`).
 fn launch_takes_no_change(net: &str, deliberate: Deliberate) -> Result<(), ParamError> {
-    if (net == "goosecoin-3" || net == "goosecoin-3-xmrig") && deliberate != Deliberate::default() {
+    let none = net == "goosecoin-3" || net == "goosecoin-3-xmrig" || net == crate::params::MAIN_NET;
+    if none && deliberate != Deliberate::default() {
         return Err(ParamError(format!(
             "{net} starts only with its built-in values: a test parameter, a first time or a first \
              state changed on purpose is refused on it"
+        )));
+    }
+    if net == crate::params::MAIN_REHEARSAL_NET && (deliberate.params || deliberate.first_state) {
+        return Err(ParamError(format!(
+            "{net} takes only a first time of its own: a test parameter or a first state is refused on it"
         )));
     }
     Ok(())
@@ -163,7 +189,8 @@ pub fn check_built_in(p: &Params, deliberate: Deliberate) -> Result<(), ParamErr
 
 /// The comparison of [`check_built_in`], with the built-in values and their pinned constants given.
 ///
-/// 1. goosecoin-3 and goosecoin-3-xmrig take no change made on purpose.
+/// 1. goosecoin-3, goosecoin-3-xmrig and goosecoin-main take no change made on purpose;
+///    goosecoin-main-rehearsal takes only a first time of its own.
 /// 2. `built_in` is rebuilt into a first block and all three constants must equal `pin`, whatever was
 ///    changed on purpose.
 /// 3. The first block of `p`, the parameters this start really runs with, is rebuilt and each constant

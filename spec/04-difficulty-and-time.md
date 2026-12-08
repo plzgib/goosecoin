@@ -143,5 +143,5 @@ account has not earned.
 
 **Whoever holds enough oracle keys can** sign false credit totals, link or move any science
 account to any address, and so steer the science
-payouts, which are 79.2% of every reward (80% of what is left after the 1% dev share, 03 §4.1), until the admin replaces the keys, which takes 7 days
+payouts, which are 79.2% of every reward (80% of what is left after the 1% dev share, 03 §4.1; 80% on goosecoin-main, which has no dev share), until the admin replaces the keys, which takes 7 days
 (08 §5, ISSUES O1). The chain rules do not check a snapshot against the science project.

@@ -37,8 +37,8 @@
    "vectors": "19"
   },
   "prim/net-bad.jsonl": {
-   "sha256": "f2eae297f24b082f21eef17bc80d355aad2f0b96aaf11e713c4527eac36d50be",
-   "vectors": "9"
+   "sha256": "e2da7bc039dc6755d4496716c073494314e7fc9147f98f8e0ecfd6408cd0fc9a",
+   "vectors": "11"
   },
   "prim/nets.jsonl": {
    "sha256": "2b86ff2485a379da6a978774b19ef6117b40329185a627d5f21d66ad60e2a3e7",
@@ -64,5 +64,5 @@
  "seeds": [
   "20261207"
  ],
- "total": "101"
+ "total": "103"
 }
