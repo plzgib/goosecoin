@@ -26,9 +26,11 @@ pub const LOG_MAX: usize = 2000;
 pub const MORE_KEYS: [&str; 11] = [
     "id", "doing", "contact", "edition", "tab", "uptime", "mining", "science", "chain", "cpu", "log",
 ];
-/// reports one peer may send, and all peers together, in one hour
+/// reports one signed-in address may send, and all together, in one hour; a session that has handed in no
+/// accepted share yet may use only `PER_POOL_NEW` of the `PER_POOL`, so work-doing members keep the rest
 pub const PER_PEER: usize = 3;
 pub const PER_POOL: usize = 60;
+pub const PER_POOL_NEW: usize = 20;
 const HOUR: Duration = Duration::from_secs(3600);
 /// Discord's embed bounds: a description of 4,096 characters, 6,000 for the whole embed
 const DESC_MAX: usize = 4000;
@@ -50,7 +52,8 @@ pub fn parse_webhook(url: &str) -> Option<(&str, &str)> {
 }
 
 struct Counts {
-    all: VecDeque<Instant>,
+    /// (when, sent by a session with no accepted share yet)
+    all: VecDeque<(Instant, bool)>,
     peers: HashMap<String, VecDeque<Instant>>,
 }
 
@@ -94,11 +97,12 @@ impl Desk {
         self.url.is_some()
     }
 
-    /// Takes one report from `peer` at time `now`, or says why not (429).
-    fn admit(&self, peer: &str, now: Instant) -> W<()> {
+    /// Takes one report from the signed-in address and the IP it comes from (`keys`: each may send `PER_PEER` an hour) at time `now`, or says why not (429). `proven`: its
+    /// session has handed in an accepted share.
+    fn admit(&self, keys: [&str; 2], proven: bool, now: Instant) -> W<()> {
         let mut c = self.counts.lock().unwrap();
         let old = |t: &Instant| now.saturating_duration_since(*t) >= HOUR;
-        while c.all.front().is_some_and(old) {
+        while c.all.front().is_some_and(|(t, _)| old(t)) {
             c.all.pop_front();
         }
         c.peers.retain(|_, q| {
@@ -107,22 +111,25 @@ impl Desk {
             }
             !q.is_empty()
         });
-        let mine = c.peers.get(peer).map_or(0, |q| q.len());
-        if c.all.len() >= PER_POOL || mine >= PER_PEER {
+        let mine = keys.iter().map(|k| c.peers.get(*k).map_or(0, |q| q.len())).max().unwrap_or(0);
+        let fresh = c.all.iter().filter(|(_, f)| *f).count();
+        if c.all.len() >= PER_POOL || mine >= PER_PEER || (!proven && fresh >= PER_POOL_NEW) {
             return Err(Refused::new(
                 "too_many",
                 "the report desk has had enough reports for now, try later",
                 429,
             ));
         }
-        c.all.push_back(now);
-        c.peers.entry(peer.to_string()).or_default().push_back(now);
+        c.all.push_back((now, !proven));
+        for k in keys {
+            c.peers.entry(k.to_string()).or_default().push_back(now);
+        }
         Ok(())
     }
 
     /// Checks the report, takes it into the limits and sends it on a background thread. `more` is what a
     /// newer wallet adds (None from an older one).
-    pub fn report(&self, text: &str, app: &str, os: &str, more: Option<&Value>, peer: &str) -> W<()> {
+    pub fn report(&self, text: &str, app: &str, os: &str, more: Option<&Value>, who: (&str, &str), proven: bool) -> W<()> {
         let Some(url) = self.url.clone() else {
             return Err(Refused::new("not_ready", "the report desk is closed", 503));
         };
@@ -131,7 +138,8 @@ impl Desk {
             None => More::default(),
         };
         let msg = message(&text_ok(text)?, &field_ok(app, "app")?, &field_ok(os, "os")?, &more);
-        self.admit(peer, Instant::now())?;
+        // the signed-in address and the IP it comes from each have their own 3 an hour: new keys are free
+        self.admit([who.0, who.1], proven, Instant::now())?;
         let send = self.send.clone();
         std::thread::spawn(move || {
             if !send(&url, &msg) {
@@ -287,12 +295,18 @@ fn scrub_words(line: &str) -> String {
             *s = r;
         }
     }
-    // a run of 12 or more words of 3 to 8 lowercase letters reads like secret words
-    let short = |s: &str| (3..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase());
+    // a run of 12 or more words of 3 to 8 letters reads like secret words: lowercase, Capitalised or numbered ("1.abandon")
+    let short = |s: &str| {
+        let s = s.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start_matches(['.', ')']);
+        match s.as_bytes().first() {
+            Some(c) if c.is_ascii_uppercase() => (2..=7).contains(&(s.len() - 1)) && s[1..].bytes().all(|b| b.is_ascii_lowercase()),
+            _ => (3..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase()),
+        }
+    };
     let idx: Vec<usize> = parts
         .iter()
         .enumerate()
-        .filter(|(_, (w, _))| *w)
+        .filter(|(_, (w, s))| *w && !s.trim_end_matches(['.', ')']).bytes().all(|b| b.is_ascii_digit()))
         .map(|(i, _)| i)
         .collect();
     let mut i = 0;
@@ -332,6 +346,10 @@ fn scrub_word(w: &str) -> Option<String> {
     }
     if low.contains("goose1") {
         return Some("[address]".into());
+    }
+    // a home folder anywhere in the word ("--data-dir=/home/x", "dir:/Users/x", "opening home/x")
+    if ["/home/", "/users/", "\\users\\", ":\\"].iter().any(|p| low.contains(p)) || low.starts_with("home/") {
+        return Some("[path]".into());
     }
     if let Some(i) = w.find("://") {
         return Some(format!("{}[link]", &w[..i + 3]));
@@ -373,6 +391,7 @@ fn scrub_word(w: &str) -> Option<String> {
 /// `::` or five colons, so a time like 12:30:45 stays).
 fn is_ip(w: &str) -> bool {
     let w = w.trim_end_matches('.');
+    let w = w.split_once('%').map_or(w, |(a, _)| a); // fe80::1%eth0
     let v4 = |s: &str| {
         let p: Vec<&str> = s.split('.').collect();
         p.len() == 4
@@ -391,6 +410,16 @@ fn is_ip(w: &str) -> bool {
         && w.bytes().all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
         && (w.contains("::") || colons >= 5)
         && w != "::1"
+}
+
+/// Whether text a person typed looks like it holds a key, an address, a password or secret words (the same
+/// detection as [`scrub`], leaving out paths, links, e-mails and IPs). The wallet warns before Send; it never
+/// changes or refuses what the person wrote.
+pub fn looks_secret(text: &str) -> bool {
+    let s = scrub(text);
+    ["[address]", "[hex]", "[removed]", "[words]"]
+        .iter()
+        .any(|m| s.contains(m) && !text.contains(m))
 }
 
 /// Text a person typed, made safe for Discord: its own code fences become quotes and every `@` is broken, so
@@ -492,12 +521,28 @@ mod tests {
         let t0 = Instant::now();
         for p in 0..PER_POOL / PER_PEER {
             for _ in 0..PER_PEER {
-                d.admit(&format!("peer{p}"), t0).unwrap();
+                d.admit([&format!("peer{p}"), &format!("ip{p}")], true, t0).unwrap();
             }
-            assert_eq!(d.admit(&format!("peer{p}"), t0).unwrap_err().status, 429);
+            assert_eq!(d.admit([&format!("peer{p}"), &format!("ip{p}")], true, t0).unwrap_err().status, 429);
         }
-        assert_eq!(d.admit("another", t0).unwrap_err().status, 429); // the pool is full
-        d.admit("another", t0 + HOUR).unwrap(); // an hour later all is forgotten
+        assert_eq!(d.admit(["another", "ip-527"], true, t0).unwrap_err().status, 429); // the pool is full
+        d.admit(["another", "ip-528"], true, t0 + HOUR).unwrap(); // an hour later all is forgotten
+    }
+
+    #[test]
+    fn senders_with_no_accepted_share_cannot_use_up_the_whole_allowance() {
+        let d = Desk::closed();
+        let t0 = Instant::now();
+        // many new sessions fill only their part of the hour ...
+        for p in 0..PER_POOL_NEW {
+            d.admit([&format!("new{p}"), &format!("ip{p}")], false, t0).unwrap();
+        }
+        assert_eq!(d.admit(["new-late", "ip-539"], false, t0).unwrap_err().status, 429);
+        // ... and a member that has done work still gets in, until the whole hour is full
+        for p in 0..PER_POOL - PER_POOL_NEW {
+            d.admit([&format!("worker{p}"), &format!("ip{p}")], true, t0).unwrap();
+        }
+        assert_eq!(d.admit(["worker-late", "ip-544"], true, t0).unwrap_err().status, 429);
     }
 
     fn desc(m: &Value) -> &str {
@@ -588,6 +633,37 @@ mod tests {
         assert_eq!(scrub(k), k);
         let w = "abandon ability able about above absent absorb abstract absurd abuse access accident";
         assert_eq!(scrub(w).matches("[words]").count(), 12);
+    }
+
+    #[test]
+    fn scrub_catches_home_folders_zones_and_the_other_forms_of_secret_words() {
+        for (t, gone) in [
+            ("--data-dir=/home/alice/.goose3", "alice"),
+            ("dir:/home/alice/x", "alice"),
+            ("opening home/alice/wallet", "alice"),
+            ("at /Users/bob/x and D:\\Stuff", "bob"),
+            ("peer fe80::1%eth0 left", "fe80"),
+            ("1.abandon 2.ability 3.able 4.about 5.above 6.absent 7.absorb 8.abstract 9.absurd 10.abuse 11.access 12.accident", "abandon"),
+            ("1. abandon 2. ability 3. able 4. about 5. above 6. absent 7. absorb 8. abstract 9. absurd 10. abuse 11. access 12. accident", "abandon"),
+            ("Abandon Ability Able About Above Absent Absorb Abstract Absurd Abuse Access Accident", "Abandon"),
+        ] {
+            let s = scrub(t);
+            assert!(!s.contains(gone), "{gone} in {s}");
+        }
+        // plain log lines are left alone
+        let k = "12:30:45 INFO block 1234 from 127.0.0.1:9 took 1/64 of a block, peer count 3";
+        assert_eq!(scrub(k), k);
+    }
+
+    #[test]
+    fn typed_text_that_looks_like_a_secret_is_flagged_and_plain_text_is_not() {
+        assert!(looks_secret("my words: abandon ability able about above absent absorb abstract absurd abuse access accident"));
+        assert!(looks_secret("1.abandon 2.ability 3.able 4.about 5.above 6.absent 7.absorb 8.abstract 9.absurd 10.abuse 11.access 12.accident"));
+        assert!(looks_secret("password: hunter2"));
+        assert!(looks_secret("sent to goose1abcdefghijklmnopqrstuvwxyz0123"));
+        assert!(looks_secret("key 0123456789abcdef0123456789abcdef0123"));
+        assert!(!looks_secret("The Send tab froze when I pressed the button twice"));
+        assert!(!looks_secret("it crashed at /home/alice/x with 192.168.1.20 and a@example.org"));
     }
 
     #[test]

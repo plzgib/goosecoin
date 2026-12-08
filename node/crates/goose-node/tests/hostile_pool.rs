@@ -651,12 +651,25 @@ fn fake_desk(url: Option<&str>) -> (Desk, Sent) {
     (Desk::new(url.map(String::from), send), sent)
 }
 
+/// Signs in as the test member (one session, whoever asks) and returns its session.
+fn member_session(port: u16) -> String {
+    let p = params();
+    let (pk, sk) = crypto::wallet_keys(&[7u8; 32]);
+    let expiry = GENESIS + 3600;
+    let sig = crypto::sign(&sk, &signin_message(&p, NAME, expiry), &signin_context(&p), &[9u8; 32]);
+    let hello = json!({"addr": hex(&address_of(&pk)), "pk": hex(&pk), "expiry": expiry.to_string(), "sig": hex(&sig)});
+    let (st, v) = call(port, "POST", "/pool/hello", Some(&hello));
+    assert_eq!(st, 200, "{v}");
+    v["session"].as_str().unwrap().to_string()
+}
+
 fn report(port: u16, text: &str, app: &str, os: &str) -> (u16, Value) {
+    let session = member_session(port);
     call(
         port,
         "POST",
         "/pool/report",
-        Some(&json!({"text": text, "app": app, "os": os})),
+        Some(&json!({"text": text, "app": app, "os": os, "session": session})),
     )
 }
 
@@ -724,7 +737,7 @@ fn a_good_report_is_passed_on_without_the_sender_or_a_mention() {
     let more = json!({"doing": "pressing Send", "contact": "goose.fan", "edition": "full", "tab": "send", "uptime": 125,
         "mining": "mining pool 3 threads", "science": "off bundled",
         "log": "1765100000 INFO peer 198.51.100.7:8333 joined\n1765100001 INFO tip 42"});
-    let body = json!({"text": "it froze again", "app": "1.6.1", "os": "Linux", "more": more});
+    let body = json!({"text": "it froze again", "app": "1.6.1", "os": "Linux", "more": more, "session": member_session(n.port())});
     assert_eq!(call(n.port(), "POST", "/pool/report", Some(&body)).0, 200);
     let got = sent_soon(&sent, 2);
     let e = &got[1].1["embeds"][0];
@@ -765,14 +778,15 @@ fn a_bad_report_is_refused_and_not_sent() {
             "{t:?} {a:?} {o:?}"
         );
     }
+    let ss = member_session(port);
     for body in [
-        json!({"text": "fine text", "app": "1"}),
-        json!({"text": "fine text", "app": "1", "os": "x", "addr": "y"}),
-        json!({"text": 5, "app": "1", "os": "x"}),
-        json!({"text": "fine text", "app": "1", "os": "x", "more": {"addr": "y"}}),
-        json!({"text": "fine text", "app": "1", "os": "x", "more": {"contact": "<@1>"}}),
-        json!({"text": "fine text", "app": "1", "os": "x", "more": {"uptime": -1}}),
-        json!({"text": "fine text", "app": "1", "os": "x", "more": "words"}),
+        json!({"text": "fine text", "app": "1", "session": ss}),
+        json!({"text": "fine text", "app": "1", "os": "x", "addr": "y", "session": ss}),
+        json!({"text": 5, "app": "1", "os": "x", "session": ss}),
+        json!({"text": "fine text", "app": "1", "os": "x", "more": {"addr": "y"}, "session": ss}),
+        json!({"text": "fine text", "app": "1", "os": "x", "more": {"contact": "<@1>"}, "session": ss}),
+        json!({"text": "fine text", "app": "1", "os": "x", "more": {"uptime": -1}, "session": ss}),
+        json!({"text": "fine text", "app": "1", "os": "x", "more": "words", "session": ss}),
     ] {
         assert_eq!(call(port, "POST", "/pool/report", Some(&body)).0, 400, "{body}");
     }
@@ -795,6 +809,32 @@ fn the_report_desk_limits_each_peer() {
 }
 
 #[test]
+fn a_report_needs_a_live_pool_session() {
+    let d = dir("desk-session");
+    let n = pool_node(&d, NetLimits::default());
+    let (desk, sent) = fake_desk(Some(&hook("discord.com", "123/abc-DEF_9")));
+    n.set_desk(desk);
+    let port = n.port();
+    // no session (a wallet from before the rule), a session nobody gave, one that does not read: all refused
+    let plain = json!({"text": "the wallet froze", "app": "1", "os": "x"});
+    let (st, v) = call(port, "POST", "/pool/report", Some(&plain));
+    assert_eq!((st, v["error"].as_str()), (401, Some("no_session")));
+    for bad in [json!("abcdef0123456789"), json!("NOT A SESSION"), json!(5)] {
+        let mut b = plain.clone();
+        b["session"] = bad.clone();
+        let (st, v) = call(port, "POST", "/pool/report", Some(&b));
+        assert!(st == 401 || st == 400, "{bad} {st} {v}");
+        assert_ne!(st, 200);
+    }
+    assert_eq!(sent.lock().unwrap().len(), 0);
+    // a signed-in session may send: 3 an hour for its address, the same however many IPs it comes from
+    for _ in 0..3 {
+        assert_eq!(report(port, "the wallet froze", "1", "x").0, 200);
+    }
+    assert_eq!(report(port, "the wallet froze", "1", "x").0, 429);
+}
+
+#[test]
 fn a_node_that_is_no_pool_has_no_report_desk() {
     let d = dir("desk-nopool");
     let core = Core::open(params(), &d.join("node"), None, &[], U512::ZERO, Limits::default()).unwrap();
@@ -813,7 +853,8 @@ fn a_node_that_is_no_pool_has_no_report_desk() {
     };
     let n = Node::new(core, NetLimits::default(), opts, None).unwrap();
     n.start();
-    assert_eq!(report(n.port(), "the wallet froze", "1", "x").0, 404);
+    let b = json!({"text": "the wallet froze", "app": "1", "os": "x", "session": "abc"});
+    assert_eq!(call(n.port(), "POST", "/pool/report", Some(&b)).0, 404);
 }
 
 #[test]

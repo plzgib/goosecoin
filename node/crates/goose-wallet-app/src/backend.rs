@@ -1903,13 +1903,18 @@ impl Backend {
         };
         let more = self.report_more(&doing, &contact, &tab, with_log);
         if preview {
-            return Ok(json!({"preview": report_preview(&text, os, &more)}));
+            // `warn`: what was typed looks like a key, a password or secret words (a warning, never a block)
+            let warn = desk::looks_secret(&text) || desk::looks_secret(&doing);
+            return Ok(json!({"preview": report_preview(&text, os, &more), "warn": warn}));
         }
         let url = lock(&self.inner).settings.pool_url.clone();
         if url.is_empty() {
             return Err("Reports go through your goose pool.".into());
         }
         self.pool_url_ok(&url)?;
+        // the desk takes a report only from a signed-in session (a sign-in names this pool and is signed by the wallet)
+        let keys = self.keys().map_err(|_| "Unlock your wallet to send a report: the desk takes reports from signed-in wallets.".to_string())?;
+        let hello = self.signin(&keys).map_err(|_| "The goose pool did not answer. Try again in a moment.".to_string())?;
         let (scheme, host, port) =
             goose_node::net::wire::peer_address(&url).ok_or("the pool's address does not read")?;
         let lim = goose_node::net::limits::NetLimits::default();
@@ -1936,18 +1941,30 @@ impl Backend {
         };
         let mut more = more;
         more["id"] = json!(id);
-        let mut body = json!({"text": text, "app": VERSION, "os": os, "more": more});
+        let session = NodeClient::new(&url, &self.p)?
+            .call("POST", "/pool/hello", Some(&hello))
+            .ok()
+            .and_then(|r| r.get("session").and_then(Value::as_str).map(str::to_string))
+            .ok_or("The goose pool did not sign you in. Try again in a moment.")?;
+        let mut body = json!({"text": text, "app": VERSION, "os": os, "more": more, "session": session});
         let (mut status, mut o, _) = post(&body)?;
         if status == 400 {
-            // a pool from before `more` refuses the key: the plain report still goes
-            body.as_object_mut().unwrap().remove("more");
-            (status, o, _) = post(&body)?;
+            // a pool from before `more` and the sign-in rule refuses the keys: the plain report still goes
+            let b = body.as_object_mut().unwrap();
+            b.remove("more");
+            b.remove("session");
+            let again = post(&body)?;
+            if again.0 != 401 {
+                // a pool that knows the sign-in rule answers a plain report 401: keep its first, truer answer
+                (status, o, _) = again;
+            }
         }
         match (status, o.get("error").and_then(Value::as_str)) {
             (200, _) if o.get("ok") == Some(&json!(true)) => {
                 Ok(json!({"id": if body.get("more").is_some() { json!(id) } else { Value::Null }}))
             }
             (429, _) => Err("The report desk is busy. Try again later.".into()),
+            (401, _) => Err("The goose pool did not know your sign-in. Try again in a moment.".into()),
             (503, _) => Err("The report desk of your goose pool is closed. Try again later.".into()),
             (404, _) => Err("This goose pool does not take reports yet.".into()),
             (400, _) | (_, Some("bad_request")) => Err("The text has characters the desk does not take.".into()),

@@ -1758,19 +1758,23 @@
     <label class="sw-t"><input type="checkbox" id="r-log" checked><span>Add the recent log (addresses, keys, paths and IPs are taken out first)</span></label>
     <details id="r-prev-box"><summary>See what gets sent</summary><pre class="proofbox" id="r-prev" style="height:180px">…</pre></details>
     <p class="mut">Sent to your goose pool and read by the team. Do not paste keys, passwords or secret words.</p>
+    <p class="err" id="r-warn" role="status"></p>
     <p class="err" id="r-err" role="alert">${REPORT.solo() ? 'Reports go through your goose pool.' : ''}</p>
     <div style="display:flex;gap:10px"><button class="btn" type="button" data-act="close">Cancel</button><button class="btn go big" id="r-go" style="flex:1" disabled>Send</button></div></form>`); };
   // lengths count characters (code points) of the trimmed text, as the desk does; a long paste is never cut, Send waits
   const REPORT = { solo: () => !!S.mining && S.mining.mode === 'alone', n: v => [...v.trim()].length,
     args: () => ({ text: $('#r-text').value, doing: $('#r-doing').value, contact: $('#r-contact').value, tab: REPORT.tab || S.prevTab || S.tab, log: $('#r-log').checked }),
+    // a warning (never a block) when what was typed looks like a key, a password or secret words
+    warn: () => { clearTimeout(REPORT.wt); REPORT.wt = setTimeout(async () => { const w = $('#r-warn'); if (!w) return;
+      try { const r = await call('report.send', Object.assign(REPORT.args(), { preview: true })); if (w.isConnected) w.textContent = r && r.warn ? 'This looks like it holds a key, a password or secret words. Take them out before you send.' : ''; } catch (e) { if (w.isConnected) w.textContent = ''; } }, 400); },
     prev: async () => { const box = $('#r-prev-box'), pre = $('#r-prev'); if (!box || !box.open) return;
       try { const r = await call('report.send', Object.assign(REPORT.args(), { preview: true })); if (pre.isConnected) pre.textContent = r.preview; }
       catch (e) { if (pre.isConnected) pre.textContent = 'No preview yet: ' + dot(e && e.message); } } };
-  IN['r-text'] = t => { const n = REPORT.n(t.value), long = n > 1000; $('#r-go').disabled = n < 5 || long || REPORT.solo();
+  IN['r-text'] = t => { REPORT.warn(); const n = REPORT.n(t.value), long = n > 1000; $('#r-go').disabled = n < 5 || long || REPORT.solo();
     $('#r-n').textContent = n + ' / 1000' + (long ? '. Too long: shorten it to send.' : ''); $('#r-err').textContent = REPORT.solo() ? 'Reports go through your goose pool.' : ''; };
   CH['r-log'] = () => REPORT.prev();
   document.addEventListener('toggle', e => { if (e.target && e.target.id === 'r-prev-box') REPORT.prev(); }, true);
-  IN['r-doing'] = IN['r-contact'] = () => REPORT.prev();
+  IN['r-doing'] = IN['r-contact'] = () => { REPORT.prev(); REPORT.warn(); };
   FORMS.report = async f => { const inp = $('#r-text'), btn = $('#r-go'), named = !!$('#r-contact').value.trim(); if (btn.disabled) return; btn.disabled = inp.readOnly = true; btn.textContent = 'Sending…';
     try { const r = await call('report.send', REPORT.args()); if (!f.isConnected) return;
       sheetBody('<p class="center" role="status"><b>Sent' + (r && /^[0-9A-F]{4}$/.test(r.id || '') ? ' as report #' + r.id : '') + '.</b> Thank you. The team will read it' + (named ? ' and may reply on Discord.' : '.') + '</p><div class="btns" style="justify-content:center"><button class="btn go big" data-act="close" data-focus>Done</button></div>'); const d = $('.sheet [data-focus]'); if (d) d.focus(); }

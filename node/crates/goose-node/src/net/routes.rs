@@ -603,28 +603,41 @@ fn pool_hello(n: &Arc<Node>, req: &Request) -> Ans {
     mining::pool_hello(n, &a, &req.addr)
 }
 
-/// A bug report from a wallet, passed on to the maintainer's Discord (see net/desk.rs). The sender's
-/// address is kept in memory for up to an hour for the rate limit only; it is never sent or written.
-/// A web page may not post here (the native wallet sends no Origin).
+/// A bug report from a wallet, passed on to the maintainer's Discord (see net/desk.rs). It needs the
+/// sender's live pool session (`session`, as `/pool/hello` gave it): the limits count the signed-in address,
+/// not the peer address, and a session that has done work counts for more. The address is kept in memory for
+/// up to an hour for the rate limit only; it is never sent or written. A web page may not post here (the
+/// native wallet sends no Origin).
 fn pool_report(n: &Arc<Node>, req: &Request) -> Ans {
     if req.header("origin").is_some() {
         return Err(Refused::new("not_allowed", "Origin", 403));
     }
     // a newer wallet adds `more` (issue #198); an older one sends the three keys only
     let a = wire::parse_object(&req.body, n.lim.json_depth_max)?;
+    if !n.desk().is_open() {
+        return Err(Refused::new("not_ready", "the report desk is closed", 503));
+    }
+    // no session, no report (a wallet from before the sign-in rule gets the 401 and its words)
+    let Some(session) = a.get("session") else {
+        return Err(Refused::new("no_session", "sign in to the pool to send a report", 401));
+    };
     let keys: &[&str] = if a.contains_key("more") {
-        &["text", "app", "os", "more"]
+        &["text", "app", "os", "more", "session"]
     } else {
-        &["text", "app", "os"]
+        &["text", "app", "os", "session"]
     };
     wire::exact_keys(&a, keys)?;
+    let session = mining::session_text(session, "session", 64)?;
+    // the desk answers 503 / 404 without a lookup when it is closed; the lookup comes before any text work
+    let (who, proven) = mining::report_sender(n, session)?;
     let s = |k: &str| a[k].as_str().ok_or_else(|| bad(format!("{k}: text")));
     n.desk().report(
         s("text")?,
         s("app")?,
         s("os")?,
         a.get("more"),
-        &mining::peer_key(&req.addr),
+        (&who, &mining::peer_key(&req.addr)),
+        proven,
     )?;
     Ok((200, json!({"ok": true})))
 }

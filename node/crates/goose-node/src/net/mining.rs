@@ -804,6 +804,16 @@ pub fn pool_hello(n: &Arc<Node>, a: &Map<String, Value>, peer: &str) -> W<(u16, 
     ))
 }
 
+/// Who a pool session is (its address as hex) and whether it has done work, for the report desk. An unknown or
+/// ended session is a 401 `no_session`.
+pub fn report_sender(n: &Arc<Node>, session: String) -> W<(String, bool)> {
+    let r = pool_call(n, move |pool, _core, now, _heard| Ok(Ok(pool.who_is(&session, now))))?;
+    match r {
+        Some((addr, proven)) => Ok((crate::hex(&addr), proven)),
+        None => Err(Refused::new("no_session", "sign in to the pool to send a report", 401)),
+    }
+}
+
 pub fn pool_work(n: &Arc<Node>, session: String) -> W<(u16, Value)> {
     let r = pool_call(n, move |pool, core, now, heard| pool.work(core, &session, now, heard))?;
     Ok((

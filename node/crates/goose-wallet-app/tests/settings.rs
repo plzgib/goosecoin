@@ -852,10 +852,20 @@ fn desk(answers: Vec<(u16, &'static str)>) -> (String, Sent) {
     let got = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
     let g = got.clone();
     std::thread::spawn(move || {
-        for ((status, body), s) in answers.into_iter().zip(l.incoming().flatten()) {
+        let mut answers = answers.into_iter();
+        for s in l.incoming().flatten() {
             let mut r = BufReader::new(s.try_clone().unwrap());
             let mut line = String::new();
             r.read_line(&mut line).unwrap();
+            // the sign-in the report needs (the pool's name, then a session) is answered on the side, not kept
+            let side = if line.contains("/pool/info") {
+                Some(r#"{"ok":true,"name":"127.0.0.1","share_work":"1/64 of a block"}"#)
+            } else if line.contains("/pool/hello") {
+                Some(r#"{"ok":true,"session":"abc123.4","extranonce":"1","until":"9999999999"}"#)
+            } else {
+                None
+            };
+            let Some((status, body)) = side.map(|b| (200, b)).or_else(|| answers.next()) else { break };
             let (mut len, mut heads) = (0, String::new());
             loop {
                 let mut h = String::new();
@@ -870,7 +880,9 @@ fn desk(answers: Vec<(u16, &'static str)>) -> (String, Sent) {
             }
             let mut b = vec![0; len];
             r.read_exact(&mut b).unwrap();
-            g.lock().unwrap().push((line.trim().to_string(), serde_json::from_slice(&b).unwrap(), heads));
+            if side.is_none() {
+                g.lock().unwrap().push((line.trim().to_string(), serde_json::from_slice(&b).unwrap(), heads));
+            }
             let mut s = s;
             let _ = write!(s, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         }
@@ -912,18 +924,21 @@ fn a_bug_report_goes_to_the_pool_with_the_text_the_version_and_the_system_only()
     ]);
     let dir = std::env::temp_dir().join(format!("goose-app-report-{}", std::process::id()));
     let b = report_wallet(&dir, &url);
-    // no wallet yet (and none unlocked): a report is still sent
     let send = |t: &str| b.call("report.send", &json!({ "text": t }));
     assert_eq!(b.call("app.info", &json!({}))["wallet"], "none");
     // too short, or too long in characters: refused before anything is sent
     assert_eq!(send(" hi ")["ok"], false);
     assert_eq!(send(&"x".repeat(1001))["ok"], false);
+    // the desk takes reports from signed-in wallets: with no wallet unlocked nothing is sent, and the words say why
+    let r = send("The send button does nothing");
+    assert_eq!(r["ok"], false);
+    assert!(r["error"].as_str().unwrap().contains("Unlock your wallet"), "{r}");
     assert_eq!(got.lock().unwrap().len(), 0);
 
-    let r = send("  The send button does nothing  ");
-    assert_eq!(r["ok"], true);
-    assert_eq!(r["id"].as_str().unwrap().len(), 4);
     let a = b.call("wallet.create", &json!({"password": null, "passphrase": null}));
+    let r = send("  The send button does nothing  ");
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["id"].as_str().unwrap().len(), 4);
     {
         let g = got.lock().unwrap();
         assert_eq!(g[0].0, "POST /pool/report HTTP/1.1");
@@ -931,7 +946,8 @@ fn a_bug_report_goes_to_the_pool_with_the_text_the_version_and_the_system_only()
         let o = g[0].1.as_object().unwrap();
         let mut keys: Vec<_> = o.keys().cloned().collect();
         keys.sort();
-        assert_eq!(keys, ["app", "more", "os", "text"]);
+        assert_eq!(keys, ["app", "more", "os", "session", "text"]);
+        assert_eq!(o["session"], "abc123.4");
         assert_eq!(o["text"], "The send button does nothing");
         let more = o["more"].as_object().unwrap();
         assert!(
@@ -980,7 +996,7 @@ fn a_bug_report_goes_to_the_pool_with_the_text_the_version_and_the_system_only()
             .contains(" INFO test line for [address] at [ip]"));
         assert!(!g[7].1["more"]["log"].as_str().unwrap().starts_with("17"), "UNIX times read as a UTC clock");
         assert!(
-            g[8].1.get("more").is_none(),
+            g[8].1.get("more").is_none() && g[8].1.get("session").is_none(),
             "the plain report after an old pool's refusal"
         );
         assert!(!g[7].1.to_string().contains(a["address"].as_str().unwrap()));
@@ -1020,6 +1036,7 @@ fn a_bug_report_goes_to_the_pool_with_the_text_the_version_and_the_system_only()
 fn a_bug_report_says_so_when_the_pool_does_not_answer() {
     let dir = std::env::temp_dir().join(format!("goose-app-report-down-{}", std::process::id()));
     let b = report_wallet(&dir, "http://127.0.0.1:9");
+    b.call("wallet.create", &json!({"password": null, "passphrase": null}));
     let r = b.call("report.send", &json!({"text": "nobody home"}));
     assert_eq!(r["error"], "The goose pool did not answer. Try again in a moment.");
     let _ = std::fs::remove_dir_all(&dir);
