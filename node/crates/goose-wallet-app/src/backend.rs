@@ -734,12 +734,13 @@ impl Backend {
         }
         crate::proxy::set(&settings.proxy)?;
         let engine = start_engine(&cfg, &p, edition, &settings.pool_url)?;
-        let update = crate::update::Updater::new(
+        let update = crate::update::Updater::with_launch(
             cfg.data.clone(),
             crate::update::Sources::official(),
             std::env::current_exe().ok(),
             VERSION,
             crate::update::enabled(),
+            save, // a look (--check) is no start of the program: it counts nothing
         );
         let watch = crate::science::Watch::with_bundle(crate::bundle::Bundle::find());
         // a restart into an update: mining and science carry on as they were. Science resumes only if the
@@ -3391,6 +3392,11 @@ impl Backend {
     /// log-off and shutdown. Closing twice is harmless.
     pub fn close(&self) {
         self.shut();
+    }
+
+    /// The person quit on purpose (not a crash or an error exit): this start of an updated program was fine.
+    pub fn quit_ok(&self) {
+        self.update.quit_ok();
     }
 
     /// [`Backend::close`]; true when its stop is what stopped science (`science::Watch::stop`).

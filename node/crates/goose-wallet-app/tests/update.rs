@@ -7,9 +7,9 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
+use goose_ffi::mldsa44;
 use goose_update::{hex, sha256, signed_bytes, Hash, Key, CONTEXT};
 use goose_wallet_app::update::{Sources, Updater};
-use goose_ffi::mldsa44;
 use serde_json::{json, Value};
 
 type Files = Arc<Mutex<HashMap<String, (u16, Vec<u8>, Option<String>)>>>;
@@ -173,7 +173,10 @@ fn the_update_flow() {
         b"program 1.0.0",
         "nothing installed during the wait"
     );
-    let words = format!("by itself {} after", goose_update::wait_words(goose_update::DELAY_SECONDS));
+    let words = format!(
+        "by itself {} after",
+        goose_update::wait_words(goose_update::DELAY_SECONDS)
+    );
     assert!(s["note"].as_str().unwrap().contains(&words), "{s}");
 
     // a mainnet build (issue 193): the same release waits a day, says so, and nothing installs inside the day
@@ -268,5 +271,162 @@ fn the_update_flow() {
     let e = u3.run(false, ready).unwrap_err();
     assert_eq!(e.0, "refused");
     assert!(e.1.contains("signature"), "{}", e.1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn test_sources(base: &str, signer: &Signer) -> Sources {
+    Sources {
+        log_url: format!("{base}/log"),
+        releases_url: format!("{base}/dl/"),
+        root_key: Box::new(signer.key()),
+        recovery_key: None,
+        log_name: "goosecoin-wallet".into(),
+        manifest: "goosecoin-wallet-manifest.json".into(),
+        package: Some("goosecoin-wallet-test".into()),
+        checkpoint: None,
+        auto_install_seconds: goose_update::DELAY_SECONDS,
+        check_seconds: 600,
+        local_test: true,
+    }
+}
+
+fn fresh_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("goose-app-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// An update whose program will not start: after its tries the next start puts the old program back,
+/// restarts into it, and never installs that version again.
+#[test]
+fn a_new_program_that_will_not_start_is_put_back() {
+    let signer = Signer::new(b"app rollback test key");
+    let dir = fresh_dir("rollback");
+    let exe = dir.join("goosecoin-wallet");
+    std::fs::write(&exe, b"program 1.0.1 (broken)").unwrap();
+    std::fs::write(dir.join("goosecoin-wallet.prev"), b"program 1.0.0").unwrap();
+    let mut l = goose_update::Launch::default();
+    l.installed(goose_update::Version(1, 0, 1));
+    std::fs::write(dir.join("launch.json"), l.to_bytes()).unwrap();
+    let src = test_sources("http://127.0.0.1:1", &signer);
+    // the first starts of 1.0.1 (it crashed, so none got to its healthy minute): the program stays
+    for _ in 0..goose_update::MAX_START_TRIES {
+        let u = Updater::new(dir.clone(), src.clone(), Some(exe.clone()), "1.0.1", true);
+        assert!(!u.restart_wanted());
+        assert_eq!(std::fs::read(&exe).unwrap(), b"program 1.0.1 (broken)");
+    }
+    let u = Updater::new(dir.clone(), src.clone(), Some(exe.clone()), "1.0.1", true);
+    assert_eq!(std::fs::read(&exe).unwrap(), b"program 1.0.0");
+    assert!(u.restart_wanted(), "the wallet restarts into the old program");
+    assert!(u.status()["note"]
+        .as_str()
+        .unwrap()
+        .contains("put the previous version back"));
+    let l = goose_update::Launch::from_bytes(&std::fs::read(dir.join("launch.json")).unwrap());
+    assert_eq!(l.refused, [goose_update::Version(1, 0, 1)]);
+    // the old program starts: nothing to undo, and the version stays refused
+    let u = Updater::new(dir.clone(), src, Some(exe.clone()), "1.0.0", true);
+    assert!(!u.restart_wanted());
+    assert_eq!(std::fs::read(&exe).unwrap(), b"program 1.0.0");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A program that did run well is never put back, however many starts follow.
+#[test]
+fn a_new_program_that_ran_well_stays() {
+    let signer = Signer::new(b"app rollback test key 2");
+    let dir = fresh_dir("stays");
+    let exe = dir.join("goosecoin-wallet");
+    std::fs::write(&exe, b"program 1.0.1").unwrap();
+    std::fs::write(dir.join("goosecoin-wallet.prev"), b"program 1.0.0").unwrap();
+    let mut l = goose_update::Launch::default();
+    l.installed(goose_update::Version(1, 0, 1));
+    std::fs::write(dir.join("launch.json"), l.to_bytes()).unwrap();
+    let src = test_sources("http://127.0.0.1:1", &signer);
+    let u = Updater::new(dir.clone(), src.clone(), Some(exe.clone()), "1.0.1", true);
+    u.quit_ok(); // a quit of its own accord
+    for _ in 0..10 {
+        let u = Updater::new(dir.clone(), src.clone(), Some(exe.clone()), "1.0.1", true);
+        assert!(!u.restart_wanted());
+    }
+    assert_eq!(std::fs::read(&exe).unwrap(), b"program 1.0.1");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A release withdrawn after it was put in place but before the restart: the old program goes back and the
+/// wallet does not restart into the withdrawn one.
+#[test]
+fn a_release_withdrawn_before_the_restart_is_put_back() {
+    let signer = Signer::new(b"app withdraw test key");
+    let (base, files) = serve();
+    let dir = fresh_dir("withdraw");
+    let exe = dir.join("goosecoin-wallet");
+    std::fs::write(&exe, b"program 1.0.0").unwrap();
+    let src = test_sources(&base, &signer);
+    let prog = b"program 1.0.1".to_vec();
+    let man = manifest(&base, "1.0.1", &prog);
+    let line = release_line(&signer, 0, &[0; 32], "1.0.1", &man);
+    {
+        let mut f = files.lock().unwrap();
+        f.insert("/log".into(), (200, format!("{line}\n").into_bytes(), None));
+        f.insert(
+            "/dl/goosecoin-wallet-1.0.1/goosecoin-wallet-manifest.json".into(),
+            (200, man.clone(), None),
+        );
+        f.insert(
+            "/dl/goosecoin-wallet-1.0.1/goosecoin-wallet-manifest.json.sig".into(),
+            (200, hex(&signer.sign(&man)).into_bytes(), None),
+        );
+        f.insert(
+            "/dl/goosecoin-wallet-1.0.1/goosecoin-wallet-test".into(),
+            (200, prog.clone(), None),
+        );
+    }
+    let u = Updater::new(dir.clone(), src, Some(exe.clone()), "1.0.0", true);
+    u.check_now();
+    assert_eq!(wait_done(&u)["state"], "waiting");
+    u.install_now().unwrap();
+    assert_eq!(wait_done(&u)["state"], "installed");
+    assert_eq!(std::fs::read(&exe).unwrap(), b"program 1.0.1");
+    assert!(u.restart_wanted());
+    // the log withdraws 1.0.1 (a validly signed line that follows the release)
+    let w = json!({"kind": "withdraw", "log": "goosecoin-wallet", "n": 1, "prev": hex(&sha256(line.as_bytes())),
+        "time": 1_800_000_100u64, "version": "1.0.1", "why": "test"});
+    let body = serde_json::to_string(&w).unwrap();
+    let wline = format!("{} {body}", hex(&signer.sign(&signed_bytes(&body))));
+    files
+        .lock()
+        .unwrap()
+        .insert("/log".into(), (200, format!("{line}\n{wline}\n").into_bytes(), None));
+    let _ = u.run(false, 1_800_000_200);
+    assert_eq!(std::fs::read(&exe).unwrap(), b"program 1.0.0");
+    assert!(!u.restart_wanted(), "no restart into a withdrawn release");
+    let l = goose_update::Launch::from_bytes(&std::fs::read(dir.join("launch.json")).unwrap());
+    assert_eq!(l.refused, [goose_update::Version(1, 0, 1)]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A look (`--check`) is no start of the program: any number of them never put the old program back.
+#[test]
+fn a_look_counts_no_starts() {
+    let signer = Signer::new(b"app rollback test key 3");
+    let dir = fresh_dir("look");
+    let exe = dir.join("goosecoin-wallet");
+    std::fs::write(&exe, b"program 1.0.1").unwrap();
+    std::fs::write(dir.join("goosecoin-wallet.prev"), b"program 1.0.0").unwrap();
+    let mut l = goose_update::Launch::default();
+    l.installed(goose_update::Version(1, 0, 1));
+    std::fs::write(dir.join("launch.json"), l.to_bytes()).unwrap();
+    let src = test_sources("http://127.0.0.1:1", &signer);
+    for _ in 0..10 {
+        let u = Updater::with_launch(dir.clone(), src.clone(), Some(exe.clone()), "1.0.1", true, false);
+        assert!(!u.restart_wanted());
+    }
+    assert_eq!(std::fs::read(&exe).unwrap(), b"program 1.0.1");
+    assert_eq!(
+        goose_update::Launch::from_bytes(&std::fs::read(dir.join("launch.json")).unwrap()).starts,
+        0
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

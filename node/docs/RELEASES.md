@@ -192,6 +192,11 @@ for people's funds. The wait is a wallet setting, not a chain rule, so it ships 
 
 ## Limits (said plainly)
 
+- An update keeps the program it replaced beside it (`<name>.prev`). If the new program starts and stops
+  four times in a row without a healthy minute (or a quit of its own), the next start puts the old one back,
+  restarts into it and never installs that version again. A release withdrawn in the log after it was put
+  in place but before the restart is put back the same way. A build that dies before the wallet's own
+  start-up code runs cannot do this, and one that does not run at all needs a download by hand.
 - A thief with the release key could still publish a bad release, in the open, and wallets would install
   it after the wait (20 minutes on the test network, a day on mainnet) unless someone notices and g
   withdraws it in that time (g still has the key too, so g can). The log makes that loud; it cannot make it impossible. Watching the log is part of the chain-watch work (anyone

@@ -545,6 +545,9 @@ fn run(backend: Arc<Backend>, smoke: bool) -> i32 {
             }
             // app.quit (the wallet is closed already; closing twice is harmless), the tray's Quit or the smoke test
             Event::UserEvent(Ui::Quit(code)) => {
+                if code == 0 {
+                    backend.quit_ok(); // chosen by the person; the error exits (3 to 6) are not
+                }
                 *flow = ControlFlow::ExitWithCode(code);
                 leave(&window, &backend, &mut tray, code);
             }
@@ -584,6 +587,7 @@ fn run(backend: Arc<Backend>, smoke: bool) -> i32 {
                     }
                     CloseAction::Quit => {
                         *flow = ControlFlow::Exit;
+                        backend.quit_ok();
                         leave(&window, &backend, &mut tray, 0);
                     }
                 }

@@ -943,9 +943,10 @@ pub fn save(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// Puts the new program in place of `exe`: written beside it first under a name of its own (see
 /// [`create_beside`]: two wallets run from one program file never meet), synced and read back, then renamed
 /// over it. On Linux the rename is one step, so a cut at any moment leaves one whole program. On Windows the
-/// running file must be renamed to `<name>.old` first (Windows allows that, not a write): a cut between the
-/// two renames leaves the program as `<name>.old` (rename it back by hand); [`clean_old`] removes it at the
-/// next start. The running program keeps running; the new one starts next time.
+/// running file must be renamed aside first (Windows allows that, not a write): a cut between the two renames
+/// leaves the program as `<name>.prev` (rename it back by hand). Either way the program it replaced stays
+/// beside it as `<name>.prev`, so [`put_back`] can undo the update. The running program keeps running; the
+/// new one starts next time.
 pub fn install(exe: &Path, bytes: &[u8]) -> Result<(), String> {
     let err = |what: &str, e: std::io::Error| format!("cannot {what}: {e}");
     let (new, mut f) = create_beside(exe, "new").map_err(|e| err("write the update", e))?;
@@ -976,21 +977,138 @@ fn mark_runnable(exe: &Path, f: &File) -> std::io::Result<()> {
     Ok(())
 }
 
+/// `<name>.<ext>` beside the program.
+fn beside_as(exe: &Path, ext: &str) -> PathBuf {
+    let name = exe.file_name().unwrap_or_default().to_string_lossy();
+    exe.with_file_name(format!("{name}.{ext}"))
+}
+
 fn swap_in(exe: &Path, new: &Path) -> Result<(), (&'static str, std::io::Error)> {
+    let prev = beside_as(exe, "prev");
     if cfg!(windows) {
-        let name = exe.file_name().unwrap_or_default().to_string_lossy();
-        let old = exe.with_file_name(format!("{name}.old"));
-        let _ = std::fs::remove_file(&old);
-        std::fs::rename(exe, &old).map_err(|e| ("move the running program aside", e))?;
+        let _ = std::fs::remove_file(&prev);
+        std::fs::rename(exe, &prev).map_err(|e| ("move the running program aside", e))?;
         if let Err(e) = std::fs::rename(new, exe) {
-            let _ = std::fs::rename(&old, exe);
+            let _ = std::fs::rename(&prev, exe);
             return Err(("put the update in place", e));
         }
     } else {
-        std::fs::rename(new, exe).map_err(|e| ("put the update in place", e))?;
+        // a second name for the program that is about to be replaced (the rename below unlinks only the old
+        // name); a copy where the file system cannot link. A failure here stops the update: no way back, no update.
+        let _ = std::fs::remove_file(&prev);
+        if std::fs::hard_link(exe, &prev).is_err() {
+            std::fs::copy(exe, &prev).map_err(|e| ("keep the old program beside it", e))?;
+        }
+        if let Err(e) = std::fs::rename(new, exe) {
+            let _ = std::fs::remove_file(&prev);
+            return Err(("put the update in place", e));
+        }
     }
     sync_folder(exe);
     Ok(())
+}
+
+/// Puts the program an update replaced (`<name>.prev`) back in place of `exe`: what a wallet does when the new
+/// program will not start or its release was withdrawn. The file that was `exe` is removed (Windows: it is
+/// renamed aside first, as the running program may be it, and [`clean_old`] removes it at the next start).
+pub fn put_back(exe: &Path) -> Result<(), String> {
+    let prev = beside_as(exe, "prev");
+    if !prev.is_file() {
+        return Err("the program the update replaced is not beside it any more".into());
+    }
+    let err = |what: &str, e: std::io::Error| format!("cannot {what}: {e}");
+    if cfg!(windows) {
+        let old = beside_as(exe, "old");
+        let _ = std::fs::remove_file(&old);
+        std::fs::rename(exe, &old).map_err(|e| err("move the new program aside", e))?;
+        if let Err(e) = std::fs::rename(&prev, exe) {
+            let _ = std::fs::rename(&old, exe);
+            return Err(err("put the old program back", e));
+        }
+    } else {
+        std::fs::rename(&prev, exe).map_err(|e| err("put the old program back", e))?;
+    }
+    sync_folder(exe);
+    Ok(())
+}
+
+/// Starts of a new program that never reached "healthy" before the wallet puts the old program back.
+pub const MAX_START_TRIES: u32 = 3;
+
+/// How the program an update put in place has fared (`launch.json` in the wallet's data folder; nothing
+/// secret). The wallet counts starts of an installed version that never ran a healthy minute (or quit on
+/// its own); after [`MAX_START_TRIES`] the next start puts the old program back and refuses that version.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Launch {
+    /// The version an update last put in place, and how its starts went.
+    pub version: Option<Version>,
+    pub starts: u32,
+    pub healthy: bool,
+    /// Versions that would not start on this computer: never installed again.
+    pub refused: Vec<Version>,
+}
+
+impl Launch {
+    /// A missing or unreadable file is a fresh start (it only ever loses a count, never makes a refusal up).
+    pub fn from_bytes(b: &[u8]) -> Launch {
+        let Ok(v) = serde_json::from_slice::<Value>(b) else {
+            return Launch::default();
+        };
+        let ver = |x: &Value| x.as_str().and_then(Version::parse);
+        Launch {
+            version: v.get("version").and_then(ver),
+            starts: v.get("starts").and_then(Value::as_u64).unwrap_or(0).min(1000) as u32,
+            healthy: v.get("healthy").and_then(Value::as_bool).unwrap_or(false),
+            refused: v
+                .get("refused")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(ver).take(64).collect())
+                .unwrap_or_default(),
+        }
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let j = json!({"version": self.version.map(|v| v.to_string()), "starts": self.starts, "healthy": self.healthy,
+                       "refused": self.refused.iter().map(|v| v.to_string()).collect::<Vec<_>>()});
+        (serde_json::to_string_pretty(&j).unwrap() + "\n").into_bytes()
+    }
+
+    /// A version was just put in place.
+    pub fn installed(&mut self, v: Version) {
+        self.version = Some(v);
+        self.starts = 0;
+        self.healthy = false;
+    }
+
+    /// The running program (`current`) starts. True when it is an installed version that never proved itself
+    /// and has used up its tries: put the old program back.
+    pub fn start(&mut self, current: Version) -> bool {
+        if self.version != Some(current) || self.healthy {
+            return false;
+        }
+        self.starts += 1;
+        self.starts > MAX_START_TRIES
+    }
+
+    /// The running program has run well (a minute, or a quit of its own). True when that changed the record.
+    pub fn mark_healthy(&mut self, current: Version) -> bool {
+        if self.version != Some(current) || self.healthy {
+            return false;
+        }
+        self.healthy = true;
+        true
+    }
+
+    /// `v` is put back or withdrawn: never installed again by this wallet.
+    pub fn refuse(&mut self, v: Version) {
+        if !self.refused.contains(&v) {
+            self.refused.push(v);
+        }
+        if self.version == Some(v) {
+            self.version = None;
+            self.starts = 0;
+        }
+    }
 }
 
 /// Whether [`install`] can write beside `exe`, found out before anything is downloaded (a file of its own,
@@ -1038,6 +1156,7 @@ pub fn clean_beside(path: &Path, kind: &str) {
 pub fn clean_old(exe: &Path) {
     if let Some(name) = exe.file_name() {
         let name = name.to_string_lossy();
+        // `.old` is a program put aside by a [`put_back`] on Windows (`.prev` stays: it is the way back)
         let _ = std::fs::remove_file(exe.with_file_name(format!("{name}.old")));
         // the one name earlier versions used
         let _ = std::fs::remove_file(exe.with_file_name(format!("{name}.new")));
