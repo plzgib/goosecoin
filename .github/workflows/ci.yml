@@ -9,11 +9,52 @@ on:
 permissions:
   contents: read
 
+env:
+  # Faster CI builds: no incremental state (it only grows the cache) and no debug info in the dev and test
+  # profiles (less to compile and link, much less to cache, most of all on Windows). Nothing is built
+  # differently in release, so the reproducible build and every test result are unchanged.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # A pull request that touches only the top-level notes (README, CHANGELOG, REPO-MAP, SECURITY, CLAUDE) and
+  # the top-level docs/ folder skips the heavy jobs below; they then count as passed for the required checks.
+  # Every push to main runs everything, and anything this step cannot read runs everything too.
+  changes:
+    name: Which files changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.f.outputs.code }}
+    steps:
+      - id: f
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then echo code=true >> "$GITHUB_OUTPUT"; exit 0; fi
+          if ! files=$(gh api "repos/$REPO/pulls/$PR/files?per_page=100" --paginate --jq '.[].filename') || [ -z "$files" ]; then
+            echo code=true >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          code=false
+          while IFS= read -r f; do
+            case "$f" in
+              README.md|CHANGELOG.md|REPO-MAP.md|SECURITY.md|CLAUDE.md|docs/*) ;;
+              *) code=true ;;
+            esac
+          done <<< "$files"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
   # The repository's standing rules (tools/repo_policy.py): the wallet makes no sound, and nothing private is
   # published.
   policy:
@@ -28,14 +69,24 @@ jobs:
       - name: Policy check
         run: python3 -I tools/repo_policy.py
 
+  # The Rust checks run as parallel parts per OS (build and app checks, tests, release-profile checks) so the
+  # slowest OS no longer runs them one after another. Every step that ran before still runs, in one part. The
+  # two "Rust (<os>)" jobs further down are the required checks: each passes only when all of its parts passed.
   rust:
-    name: Rust (${{ matrix.os }})
+    name: Rust part (${{ matrix.os }}, ${{ matrix.part }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - { os: windows-latest, part: build }
+          - { os: windows-latest, part: test }
+          - { os: windows-latest, part: vectors }
+          - { os: ubuntu-latest, part: main }
+          - { os: ubuntu-latest, part: release }
     defaults:
       run:
         working-directory: node
@@ -71,25 +122,28 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             node/target
-          key: rust-${{ runner.os }}-${{ hashFiles('node/Cargo.lock', 'node/vendor/PINS') }}
-          restore-keys: rust-${{ runner.os }}-
+          key: rust-${{ runner.os }}-${{ matrix.part }}-${{ hashFiles('node/Cargo.lock', 'node/vendor/PINS') }}
+          restore-keys: rust-${{ runner.os }}-${{ matrix.part }}-
 
       # The wallet app's window is the system webview: WebKitGTK on Linux (WebView2 comes with Windows).
       - name: Webview libraries (Linux)
-        if: runner.os == 'Linux'
+        if: matrix.part == 'main'
         shell: bash
         run: sudo apt-get update -q && sudo apt-get install -y -q libwebkit2gtk-4.1-dev libgtk-3-dev xvfb
 
       # Rust, cmake and the C/C++ compilers come with the GitHub runner images.
       - name: Build
+        if: matrix.part == 'build' || matrix.part == 'main'
         run: cargo build --locked
 
       - name: Test
+        if: matrix.part == 'test' || matrix.part == 'main'
         run: cargo test --locked
 
       # The wallet app starts on this OS in both ways (light mode, its own node), with the screens
       # built in; --check opens the wallet without a window and prints app.info and chain.status.
       - name: Wallet app starts (both modes)
+        if: matrix.part == 'build' || matrix.part == 'main'
         shell: bash
         run: |
           app=target/debug/goosecoin-wallet
@@ -101,6 +155,7 @@ jobs:
       # The real window opens (WebKitGTK under a virtual screen on Linux, WebView2 on Windows), the
       # screens load and talk to the wallet; --smoke then quits with 0.
       - name: Wallet window opens and its screens work
+        if: matrix.part == 'build' || matrix.part == 'main'
         shell: bash
         run: |
           app=target/debug/goosecoin-wallet
@@ -110,7 +165,7 @@ jobs:
       # Windows: the window keeps a sane size when it is resized, maximized and restored (a test on a real
       # PC saw its height jump to 65,535 px), and closes on WM_CLOSE like the X button.
       - name: Wallet window resizes and restores (Windows)
-        if: runner.os == 'Windows'
+        if: matrix.part == 'build'
         shell: pwsh
         run: |
           Add-Type @'
@@ -144,21 +199,23 @@ jobs:
 
       # The Rust rules engine must give the reference's answer on every vector (spec/vectors/README.md).
       - name: Test vectors (goose-rules against spec/vectors)
+        if: matrix.part == 'vectors' || matrix.part == 'release'
         run: cargo run --release --locked -p goose-vectors --bin goose-vectors -- ../spec/vectors
       - name: Vectors through the node core (goose-node)
+        if: matrix.part == 'vectors' || matrix.part == 'release'
         run: cargo run --release --locked -p goose-vectors --bin core-vectors -- ../spec/vectors
 
       # Fuzzing (R5): mutated inputs, seeded by spec/vectors, to every decoder that takes bytes from a
       # peer, a pool or a file. A panic fails the job and prints the input (add it to spec/vectors/regress).
       - name: Fuzz the decoders (Linux, 2 minutes)
-        if: runner.os == 'Linux'
+        if: matrix.part == 'release'
         shell: bash
         run: cargo run --release --locked -p goose-fuzz -- ../spec/vectors --seconds 120 --seed "${GITHUB_RUN_NUMBER:-1}"
 
       # 08a (a second science project) is Rust-only: its vectors are written by the Rust generator,
       # must be reproduced byte for byte, pass both runners, and pass the hand check (hashlib only).
       - name: Two-project vectors (spec 08a)
-        if: runner.os == 'Linux'
+        if: matrix.part == 'release'
         shell: bash
         run: |
           cargo run --release --locked -p goose-vectors --bin gen-two-projects -- "$RUNNER_TEMP/v2" --report "$RUNNER_TEMP/v2-report.json"
@@ -172,7 +229,7 @@ jobs:
       # then the slow mining tests: N10 (mining alone only while a peer answers) and N11 (a goose pool,
       # two members and a miner alone as five processes).
       - name: Network tests of the reference against the Rust node (Linux)
-        if: runner.os == 'Linux'
+        if: matrix.part == 'release'
         shell: bash
         working-directory: .
         run: |
@@ -193,7 +250,7 @@ jobs:
       # The wallet core (goose-wallet) against Rust nodes: mining to a wallet, a send, a goose pool
       # sign-in, and the key file's refusals.
       - name: Wallet core end to end (Linux)
-        if: runner.os == 'Linux'
+        if: matrix.part == 'main'
         shell: bash
         run: |
           cargo build --release --locked -p goose-node -p goose-wallet
@@ -204,9 +261,33 @@ jobs:
           cargo build --release --locked -p goose-wallet-app -p goose-node -p goose-wallet
           python3 tools/footprint.py target/release
 
+  # The required checks "Rust (ubuntu-latest)" and "Rust (windows-latest)". Each passes only when every Rust
+  # part, on both systems, passed, or the pull request changed notes only and the parts were skipped on
+  # purpose. A failed, cancelled or missing part fails the check.
+  rust-gate:
+    name: Rust (${{ matrix.os }})
+    needs: [changes, rust]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - env:
+          CODE: ${{ needs.changes.outputs.code }}
+          CHANGES: ${{ needs.changes.result }}
+          RUST: ${{ needs.rust.result }}
+        run: |
+          [ "$CHANGES" = success ] || { echo "file check: $CHANGES"; exit 1; }
+          if [ "$CODE" = false ] && [ "$RUST" = skipped ]; then echo "notes only: Rust parts skipped"; exit 0; fi
+          [ "$RUST" = success ] || { echo "Rust parts: $RUST"; exit 1; }
+
   # Clippy with every warning an error (audit G-18), on one pinned toolchain so a new Rust release can't
   # turn the build red by itself; raise the version here on purpose. Linux only: the GUI crate needs WebKitGTK.
   clippy:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: clippy (Rust 1.97.0)
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -240,6 +321,8 @@ jobs:
   # which can't run code that calls C. Needs a nightly Rust, pinned to a date; the C and C++ libraries are
   # built with the same sanitizer through CFLAGS/CXXFLAGS. Any sanitizer report fails the job.
   asan:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: AddressSanitizer (goose-ffi)
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -273,6 +356,8 @@ jobs:
 
   # The Python reference of the rules (chain3) and the three science fetchers.
   reference:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: Python reference and fetchers
     runs-on: ubuntu-latest
     timeout-minutes: 10      # a good run takes about 3 minutes; a hang now fails in 10, not 30 (issue 77)
@@ -304,6 +389,8 @@ jobs:
 
   # The release programs built twice in two folders must be byte for byte the same (node/tools/repro.sh).
   reproducible:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: Reproducible build
     runs-on: ubuntu-22.04
     timeout-minutes: 60
