@@ -241,7 +241,7 @@ framed (§8).
 | 32 | `from` | bytes[32] | sender |
 | 32 | `to` | bytes[32] | recipient |
 | 8 | `amount` | u64 | base units |
-| 8 | `fee` | u64 | base units: 40% to the goose pool, 30% to the dev wallet, 30% burned (03 §3.1) |
+| 8 | `fee` | u64 | base units: 40% to the goose pool, 30% to the dev wallet, 30% burned; with `DEV_SHARE` 0 (goosecoin-main) 70% to the goose pool, 30% burned (03 §3.1) |
 | 8 | `nonce` | u64 | 0 for the sender's first send, then 1, 2, ... |
 | 1312 | `pk` | bytes[1312] | present **if and only if** `nonce == 0` |
 | 2420 | `sig` | bytes[2420] | |

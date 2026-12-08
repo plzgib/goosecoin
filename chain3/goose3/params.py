@@ -387,7 +387,7 @@ def check_constraints(p):
         # 05 §5, 09: fresh balances, from the empty first state at height 0
         need(p.GENESIS_HEIGHT == 0 and p.FIRST_STATE is None,
              "goosecoin-main starts from the empty first state at height 0 (05 §5)")
-        # 06 §1: its three values are fixed in the rules
+        # 06 §1: its four values (MAIN_VALUES) are fixed in the rules
         need(all(getattr(p, k) == v for k, v in MAIN_VALUES.items()),
              "goosecoin-main has DAY_BLOCKS 2,880, WINDOW_DAYS 7, MIN_ACCOUNTS 3 and DEV_SHARE 0")
         need(p.GENESIS_TIME != 0, "goosecoin-main needs GENESIS_TIME (set at launch)")

@@ -1190,15 +1190,23 @@ mod tests {
         assert_eq!(vault_note(true, seen(120, 5, 1_000_000), 120, P, 4, 120, 1), None, "same height");
         assert_eq!(vault_note(true, seen(125, 5, 1_000_000), 120, P, 4, 120, 1), None, "back");
         assert_eq!(vault_note(true, None, 120, P, 4, 120, 1), None, "nothing seen before");
-        // no dev share (goosecoin-main): the vault's part is 50% of the whole reward, so the set-aside is 5,000 more here
-        let with = vault_note(true, seen(119, 2_000_000, 1_000_000), 120, P, 2_000_000, 120, 5).unwrap();
-        let without = vault_note(false, seen(119, 2_000_000, 1_000_000), 120, P, 2_000_000, 120, 5).unwrap();
-        assert_eq!((with.set_aside, without.set_aside), (495_000, 500_000));
         assert_eq!(vault_note(true, seen(119, 5, 1_000_000), 120, P, 4, 0, 1), None, "day_blocks 0");
         assert_eq!(
             vault_note(true, seen(u64::MAX, 5, 1_000_000), 0, P, 4, 120, 1),
             None,
             "no overflow"
         );
+    }
+
+    #[test]
+    fn without_the_dev_share_the_vault_gains_half_of_the_whole_reward() {
+        // no dev share (goosecoin-main): the vault's part is 50% of the whole reward (500,000 of 1,000,000), not
+        // half of what is left after the dev's 1% (495,000), so the same vault shows 5,000 more set aside
+        let with = vault_note(true, seen(119, 2_000_000, 1_000_000), 120, P, 2_000_000, 120, 5).unwrap();
+        let without = vault_note(false, seen(119, 2_000_000, 1_000_000), 120, P, 2_000_000, 120, 5).unwrap();
+        assert_eq!((with.set_aside, without.set_aside), (495_000, 500_000));
+        // a day where the vault only grew by its gain notes zero either way
+        assert_eq!(vault_note(false, seen(239, 2_000_000, 1_000_000), 240, P, 2_500_000, 120, 5).unwrap().set_aside, 0);
+        assert_eq!(vault_note(false, seen(239, 2_000_000, 1_000_000), 240, P, 2_495_000, 120, 5).unwrap().set_aside, 5_000);
     }
 }

@@ -566,9 +566,11 @@ def nets_vectors(o, nets):
     for name in sorted(nets):
         o.vec("prim/nets.jsonl", "net/" + name, "net", {"net": name}, "06 §2, §3: the parameter hash, the root of the first state, the first block and CHAIN_ID of this network")
     for a, b_ in (("short", "short-versions"), ("short", "short-versions-three"), ("short-versions", "short-versions-three"),
-                  ("short", "short-unsorted-oracles"), ("short", "late-start")):
+                  ("short", "short-unsorted-oracles"), ("short", "late-start"),
+                  ("short", "short-no-dev-share")):
         o.vec("prim/nets.jsonl", f"net_same_id/{a}/{b_}", "net_same_id", {"a": a, "b": b_},
-              "06 §1: two variants have the same CHAIN_ID when only VERSION_SCHEDULE differs (no hash covers it); any other difference changes it")
+              "06 §1, §3: two variants have the same CHAIN_ID when only VERSION_SCHEDULE differs (no hash covers it); any other "
+              "difference changes it (DEV_SHARE 0 is hashed, 1 is not)")
     # a first state of a rehearsal network that is not the starting science state (05 §6 item 6)
     import copy
     rb = nets["rehearsal"]
@@ -757,6 +759,29 @@ def nets_vectors(o, nets):
     pair("first-state-wrong-height", lambda ob: ob.update(genesis_height="1", version_schedule=[["1", "1"]]),
          other_net(GENESIS_HEIGHT=1, VERSION_SCHEDULE=((1, 1),)), "05 §6 item 6: the first state's height is GENESIS_HEIGHT (0 against 1)",
          "05 §6 item 6: GENESIS_HEIGHT 1 with a first state of height 1")
+    # 06 §1: DEV_SHARE is 0 or 1, written only when it is not 1; the goosecoin-3 networks keep the dev share (1),
+    # the main networks have none (0), a variant of goosecoin-3-test may have either
+    pair("dev-share-2", setp("DEV_SHARE", "2"), setp("DEV_SHARE", "0"), "06 §1: DEV_SHARE is 0 or 1 (2 here)",
+         "06 §1: DEV_SHARE 0 is allowed on a variant of goosecoin-3-test")
+    assert bad("dev-share-1-written", setp("DEV_SHARE", "1"),
+               "06 §1: DEV_SHARE 1 written out is the same as left out, and is accepted") is True
+
+    def on_net(name, vid, value, note, want):
+        obj = copy.deepcopy(nets[name].obj)
+        del obj["out"]
+        if value is None:
+            obj["params"].pop("DEV_SHARE", None)
+        else:
+            obj["params"]["DEV_SHARE"] = value
+        assert o.vec("prim/net-bad.jsonl", "net_bad/" + vid, "net_bad", {"net": obj}, note)["ok"] is want, vid
+    on_net("rehearsal", "rehearsal-dev-share-0", "0", "06 §1: goosecoin-3-rehearsal has DEV_SHARE 1 (0 here)", False)
+    on_net("rehearsal", "rehearsal-dev-share-0-twin", "1", "06 §1: goosecoin-3-rehearsal has DEV_SHARE 1 (written out, accepted)", True)
+    on_net("main-rehearsal", "main-rehearsal-dev-share-1", "1", "06 §1: goosecoin-main-rehearsal has DEV_SHARE 0 (1 here)", False)
+    on_net("main-rehearsal", "main-rehearsal-dev-share-absent", None,
+           "06 §1: goosecoin-main-rehearsal has DEV_SHARE 0 (left out, so 1)", False)
+    on_net("main-rehearsal", "main-rehearsal-dev-share-absent-twin", "0",
+           "06 §1: goosecoin-main-rehearsal has DEV_SHARE 0 (written out, accepted)", True)
+    on_net("main-rehearsal", "main-rehearsal-dev-share-1-twin", "0", "06 §1: goosecoin-main-rehearsal has DEV_SHARE 0 (accepted)", True)
 
 
 # ---------------------------------------------------------------- 05 §6

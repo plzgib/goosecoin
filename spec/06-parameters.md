@@ -48,7 +48,7 @@ file and no other `GENESIS_HEIGHT`.
 | `FLOOR_MILLI` | 1,000 | same | same | least credit gain that counts (1 credit) |
 | `HOLD_BLOCKS` | 1,440 | same | same | vault hold, 12 hours, the same for everyone (g, 2026-12-04; was 1 day) |
 | `VAULT_DRIP_BLOCKS` | 2,880 | same | same | vault drip, 24 more hours (g, 2026-12-04; was 3 days) |
-| `MIN_FEE` | 1,000,000 | same | same | 0.01 GOOSE (g, 2026-12-02); a fee is split 40% goose pool, 30% dev wallet, 30% burned (03 §3.1) |
+| `MIN_FEE` | 1,000,000 | same | same | 0.01 GOOSE (g, 2026-12-02); a fee is split 40% goose pool, 30% dev wallet, 30% burned; with `DEV_SHARE` 0 (goosecoin-main) 70% goose pool, 30% burned (03 §3.1) |
 | `MAX_TXS` | 80 | same | same | transactions per block |
 | `MAX_SPLIT` | 1,024 | same | same | pool members paid per block (ISSUES L1) |
 | `MAX_NEW_MEMBERS` | 16 | same | same | addresses among a block's members that are not yet in the state (02 §6.1, ISSUES N1) |
@@ -68,7 +68,7 @@ file and no other `GENESIS_HEIGHT`.
 | `VERSION_SCHEDULE` | `[(GENESIS_HEIGHT, 1)]` | same | same | 01 §9 |
 | `HEADER_FORMAT` | 1 | 1 (a variant may use 2) | 1 | the header layout and work check of the whole chain: 1 is the 194-byte header, 2 the 190-byte layout that stock XMRig mines with the Monero-style work check (01 §5, 04 §1; g, 2026-12-07). Only goosecoin-3-xmrig (below) and test variants use 2; goosecoin-main launches with 1 (g, 2026-12-07) |
 | `ADMIN_PK` | set at launch: `admin_pk` of [launch-keys.json](launch-keys.json) | fixed test key | `admin_pk` of [launch-keys-mainnet.json](launch-keys-mainnet.json): one offline key (g, 2026-12-05; ISSUES A1) | admin public key, 1,312 bytes; its only power is the oracle set (01 §7.4), a temporary stopgap (g, 2026-12-02, 08 §3.3) |
-| `DEV_ADDR` | set at launch: `dev_addr_hex` of [launch-keys.json](launch-keys.json) | fixed test address | `dev_addr_hex` of [launch-keys-mainnet.json](launch-keys-mainnet.json); never paid (`DEV_SHARE` 0) | the dev wallet, 32 bytes: 1% of every block reward and 30% of every fee when `DEV_SHARE` is 1 (03 §3.1, §4.1; g, 2026-12-02) |
+| `DEV_ADDR` | set at launch: `dev_addr_hex` of [launch-keys.json](launch-keys.json) | fixed test address | `dev_addr_hex` of [launch-keys-mainnet.json](launch-keys-mainnet.json); gets no share (`DEV_SHARE` 0) | the dev wallet, 32 bytes: 1% of every block reward and 30% of every fee when `DEV_SHARE` is 1 (03 §3.1, §4.1; g, 2026-12-02) |
 | `DEV_SHARE` | 1 | 1 (a variant may use 0) | 0 | whether the dev wallet takes its share: 1, 1% of every block reward and 30% of every fee; 0, none, so the reward is split 20% / 30% / 50% and a fee 70% goose pool, 30% burned (03 §3.1, §4.1; g, 2026-12-08: no dev fee on the main chain) |
 | `ORACLE_K` | 2 | same | 2 under the current rules; open (ISSUES O1) | how many oracle keys must sign a snapshot; fixed in the rules at 2 (01 §7.4) |
 | `ORACLE_KEYS` | set at launch: the 3 `oracle_keys` of [launch-keys.json](launch-keys.json) | 3 fixed test keys | the 3 `oracle_keys` of [launch-keys-mainnet.json](launch-keys-mainnet.json) under the current rules; open (ISSUES O1) | the launch oracle set, exactly 3 keys in ascending byte order (08 §2) |
@@ -183,7 +183,8 @@ The smallest transaction that can be framed is an oracle set with no keys, 2,431
   oracle key is used for nothing else: it is not the admin key and not the key of any address
   (08 §9). `DEV_ADDR` is g's dev wallet, an ordinary address with a key of g's; it gets 1% of every
   block reward and 30% of every fee and nothing else (g, 2026-12-02, which takes back the "no dev fund"
-  of 2026-12-01). It has no other power: no rule reads it except those two payments. There is no
+  of 2026-12-01). On goosecoin-main (`DEV_SHARE` 0, g 2026-12-08) it gets neither. It has no other
+  power: no rule reads it except those two payments. There is no
   treasury key.
 - On goosecoin-3-test `ADMIN_PK` comes from the 32-byte wallet secret `00...01` (31 zero bytes,
   then `0x01`) by the derivation in 01 §4: `ADMIN_PK` is its public key. The three
@@ -217,7 +218,7 @@ The smallest transaction that can be framed is an oracle set with no keys, 2,431
   goosecoin-main starts from the empty first state at height 0 (05 §5, 09), takes no state file and no
   start option that changes a value, and its `DAY_BLOCKS`, `WINDOW_DAYS`, `MIN_ACCOUNTS` and `DEV_SHARE`
   are fixed at 2,880, 7, 3 and 0 (no dev fee on the main chain, g 2026-12-08; its `DEV_ADDR` is kept in
-  the values and is never paid). Its `GENESIS_TIME` is set at launch; until it is built in, a program refuses to
+  the values and gets no share). Its `GENESIS_TIME` is set at launch; until it is built in, a program refuses to
   start goosecoin-main.
 - Rehearsals of the main chain run on `NET_ID = goosecoin-main-rehearsal`: the goosecoin-main values
   with the public test keys, `GENESIS_HEIGHT` 0, the empty first state and a built-in `GENESIS_TIME`
@@ -368,7 +369,7 @@ the `HEADER_FORMAT` byte comes before them, and the rows stay at the very end. `
 the same way, only when it is 0 (g, 2026-12-08), after the `HEADER_FORMAT` byte and before any rows, so
 no goosecoin-3 network's hash changes.
 
-These are the launch values, 27 numbers and five further items (`MAX_BLACKLIST` and `MAX_NOTE` went with the blacklist, and `DEV_ADDR` came, on 2026-12-02). `GENESIS_HEIGHT` and
+These are the launch values, 27 numbers and five further items (`MAX_BLACKLIST` and `MAX_NOTE` went with the blacklist, and `DEV_ADDR` came, on 2026-12-02), and the two optional bytes `HEADER_FORMAT` and `DEV_SHARE` above. `GENESIS_HEIGHT` and
 `GENESIS_TIME` are not in this hash because the first block carries them in its own fields, and
 the launch oracle set is not in it because the first block's `state_root` commits to it (05 §5).
 `VERSION_SCHEDULE` is deliberately not part of the hash: later

@@ -354,7 +354,7 @@ pub struct StatsRead {
     /// The newest blocks, newest first.
     pub recent: Vec<BlockRow>,
     /// Blocks the pool found on today's UTC day, the sum of their rewards and of the miners' part of each
-    /// (per block, as the chain splits it: (r - r/100)/5).
+    /// (per block, as the chain splits it: (r - r/100)/5, or r/5 without the dev share).
     pub today: (u64, u64, u64),
 }
 
@@ -601,6 +601,19 @@ mod tests {
         assert_eq!((r.recent[0].t, r.recent[0].addr, r.recent[0].reward), (T + 4, A, 1_000));
         // today's blocks: two, 1000 each, the miners' part (1000 - 10) / 5 = 198 each
         assert_eq!(r.today, (2, 2_000, 396));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn without_the_dev_share_the_miners_part_of_today_is_a_fifth_of_the_reward() {
+        let d = dir("no-dev-share");
+        let mut s = open(&d);
+        s.add_share(&A, T, block(5), 0, 1.0, 0.25).unwrap();
+        s.add_share(&A, T + 1, block(6), 0, 1.0, 0.25).unwrap();
+        // two blocks of 1000: (1000 - 10) / 5 = 198 each with the dev share, 1000 / 5 = 200 each without
+        assert_eq!(s.reader().read(T + 10, 10).unwrap().today, (2, 2_000, 396));
+        assert_eq!(s.reader().with_dev_share(true).read(T + 10, 10).unwrap().today, (2, 2_000, 396));
+        assert_eq!(s.reader().with_dev_share(false).read(T + 10, 10).unwrap().today, (2, 2_000, 400));
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -51,7 +51,7 @@ fn refused(v: Values, want: &str) {
 }
 
 #[test]
-fn goosecoin_main_has_its_launch_keys_and_three_values_built_in() {
+fn goosecoin_main_has_its_launch_keys_and_fixed_values_built_in() {
     let v = Values::network(MAIN_NET).unwrap();
     assert_eq!(v.admin_pk, main_admin_pk());
     assert_eq!(v.dev_addr, main_dev_addr().to_vec());
@@ -375,4 +375,27 @@ fn the_mainnet_launch_key_file_is_the_one_built_in() {
     let t3 = std::fs::read_to_string(repo().join("spec/launch-keys.json")).unwrap();
     assert!(!t3.contains(launch_main::ADMIN_PK_HEX) && !t3.contains(launch_main::DEV_ADDR_HEX));
     assert!(launch_main::ORACLE_KEYS_HEX.iter().all(|k| !t3.contains(k)));
+}
+
+#[test]
+fn without_the_dev_share_the_reward_and_fees_split_with_no_dev_part() {
+    use goose_rules::block::{dev_part, fee_parts, miners_part};
+    // a reward of 2,200,000 base units: 1% to the dev wallet and a fifth of the rest to the miners on goosecoin-3,
+    // no dev part and a fifth of the whole on goosecoin-main
+    assert_eq!((dev_part(2_200_000, true), miners_part(2_200_000, true)), (22_000, 435_600));
+    assert_eq!((dev_part(2_200_000, false), miners_part(2_200_000, false)), (0, 440_000));
+    // rounding: 99 base units leave the dev 0 either way, 199 give it 1 only with the share
+    assert_eq!((dev_part(99, true), miners_part(99, true)), (0, 19));
+    assert_eq!((dev_part(199, true), miners_part(199, true), miners_part(199, false)), (1, 39, 39));
+    // a fee: 40% pool, 30% dev, 30% burned with the share; 70% pool, 30% burned without
+    assert_eq!(fee_parts(1_000, true), (400, 300, 300));
+    assert_eq!(fee_parts(1_000, false), (700, 0, 300));
+    assert_eq!(fee_parts(17, true), (7, 5, 5));
+    assert_eq!(fee_parts(17, false), (12, 0, 5));
+    for fee in [0u64, 1, 9, 10, 11, 1_000_003] {
+        for share in [true, false] {
+            let (pool, dev, burn) = fee_parts(fee, share);
+            assert_eq!(pool + dev + burn, fee, "{fee} {share}");
+        }
+    }
 }

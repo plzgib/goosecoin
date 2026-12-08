@@ -679,7 +679,8 @@ pub fn pool_stats(n: &Arc<Node>) -> W<(u16, Value)> {
 /// The answer of `GET /pool/stats` from the pool's numbers in memory and in its file.
 ///
 /// History (Rust node addition, issue 130): `pool.reward` (the next block, base units) and `pool.miners_part` (the
-/// miners' total in spec 4.1, (r - r/100)/5); `pool.hours` (UTC hours of the last day with shares, oldest first:
+/// miners' total in spec 4.1: (r - r/100)/5, or r/5 on a network without the dev share); `pool.dev_share` (true
+/// when the network pays the dev share of 03 §4.1, false on goosecoin-main); `pool.hours` (UTC hours of the last day with shares, oldest first:
 /// `t` the hour's start, `seconds` 3600 or the time so far for the current hour, `work` in hashes, `blocks`,
 /// `expected` the blocks the shares were worth); `pool.luck_24h` (their sums); `pool.recent_blocks` (the newest 10,
 /// `effort` the blocks worth of shares since the block before, so 1.0 is average luck); `pool.paid_today`
@@ -749,7 +750,7 @@ pub fn stats_json(
            "pool": {"hashrate": st.hashrate.round() as u64, "miners": st.members, "sessions": st.sessions,
                     "miners_all_time": s.miners_all, "window_shares": st.shares,
                     "shares": three(s.shares), "blocks": three(s.blocks), "blocks_found": st.blocks_found,
-                    "reward": st.reward, "miners_part": miners_part, "hours": hours,
+                    "reward": st.reward, "miners_part": miners_part, "dev_share": st.dev_share, "hours": hours,
                     "luck_24h": {"blocks": lb, "expected": r4(le)}, "recent_blocks": recent,
                     "paid_today": {"blocks": s.today.0, "miners": s.today.2}, "vault": vault},
            "miners": miners})

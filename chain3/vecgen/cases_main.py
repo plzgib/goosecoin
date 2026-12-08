@@ -2,8 +2,8 @@
 (20,160 blocks), at least 3 science accounts with gains for a payout, and no dev share (DEV_SHARE 0: the reward
 is split 20% miners, 30% goose pool, the rest to the vault, and a fee 70% goose pool, 30% burned; one send with
 a fee in each walk, and the dev wallet is never paid). The networks are variants of
-goosecoin-3-test with those three values (06 §1 "Variants for tests"): the NET_ID, the keys and the proof of work
-differ from goosecoin-main, the rules that read the three values are the same.
+goosecoin-3-test with those four values (06 §1 "Variants for tests"): the NET_ID, the keys and the proof of work
+differ from goosecoin-main, the rules that read the four values are the same.
 
 Each network starts ten blocks before the eighth payout day (height 23,040), past one whole window, so the chain
 crosses a payout day, its tidy-up (05 §2) and the window's edge (08 §6) with the real numbers (one user has bookings

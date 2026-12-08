@@ -93,7 +93,7 @@ dev_fee   = fee * 3 // 10 if DEV_SHARE is 1, else 0   (30% to the dev wallet)
 burn_fee  = fee * 3 // 10                          (30% burned)
 balance[DEV_ADDR] += dev_fee
 balance[BURN]     += burn_fee
-balance[POOL]     += fee - dev_fee - burn_fee      (40%, and what the rounding leaves)
+balance[POOL]     += fee - dev_fee - burn_fee      (40%, or 70% with DEV_SHARE 0, and what the rounding leaves)
 nonce[from]   += 1
 if nonce was 0: key[from] = pk
 ```

@@ -417,7 +417,7 @@
    "vectors": "0"
   },
   "nets/main-rehearsal.json": {
-   "sha256": "cd0d2fc170dd4fa084667fe241581970e06d8ceda4bfe42f8d2d4cd1b3ad5995",
+   "sha256": "18f4b75c63eae7145660db8c06eb4d5202df5dc83a2c198ac914fd062503b327",
    "vectors": "0"
   },
   "nets/main-values-off-day.json": {
@@ -450,6 +450,10 @@
   },
   "nets/rehearsal.json": {
    "sha256": "fc901b5222a7166f3ddc71b55dcfff17b4daaddfb652c829377fc03caf60c053",
+   "vectors": "0"
+  },
+  "nets/short-no-dev-share.json": {
+   "sha256": "15c329b2d47136e41411d5248b13b794a50b4a79c05594ee19f3c2d9534f3f82",
    "vectors": "0"
   },
   "nets/short-unsorted-oracles.json": {
@@ -509,12 +513,12 @@
    "vectors": "58"
   },
   "prim/net-bad.jsonl": {
-   "sha256": "efbc39d704a30d4fa037d8ca2ced6ebc9fc03019478bdde8a935d1d7c491c95e",
-   "vectors": "208"
+   "sha256": "5998b0e2e6142399647ad64364a5e1bf957b706e6323568d64f4f5e2f8145a9b",
+   "vectors": "217"
   },
   "prim/nets.jsonl": {
-   "sha256": "fbe25bc80669e553f4a05bf8edb52fd20f28eddd0050b8f6d7e9c9719f2c4834",
-   "vectors": "18"
+   "sha256": "a22d25272c370a60a3a3005e2e40152e794a7519e2d225d17974c7f262457102",
+   "vectors": "20"
   },
   "prim/pow-randomx.jsonl": {
    "sha256": "23a48a65db85e05c1001c32c51d0e2b0476deb762c23031c173de5bedd3606d2",
@@ -585,5 +589,5 @@
   "14",
   "15"
  ],
- "total": "3377"
+ "total": "3388"
 }

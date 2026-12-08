@@ -165,7 +165,9 @@ address. What follows from that decision is in C1 to C4.
 
 **F1. No dev fund. Decided; partly reversed on 2026-12-02.**
 g now wants 1% of every block reward and 30% of every fee paid to a dev wallet (`DEV_ADDR`,
-06 §1; 03 §3.1, §4.1). There is still no `DEV_FUND_PCT` and no `TREASURY`. The text from
+06 §1; 03 §3.1, §4.1). There is still no `DEV_FUND_PCT` and no `TREASURY`. On 2026-12-08 g removed
+the dev share on the main chain (`DEV_SHARE` 0 on goosecoin-main: the reward splits 20/30/50 and a fee
+70% goose pool, 30% burned); goosecoin-3 keeps it. The text from
 2026-12-01, for the record:
 There is no `DEV_FUND_PCT` and no `TREASURY`. Pool payouts share out the whole budget and a
 vault release pays its whole `gross` (03 §2.4, §4.8); no address is treated apart from the

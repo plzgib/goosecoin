@@ -12,7 +12,7 @@
  },
  "name": "main-rehearsal",
  "net_id": "goosecoin-main-rehearsal",
- "note": "NET_ID goosecoin-main-rehearsal: goosecoin-main's column of 06 \u00a71 (DAY_BLOCKS 2,880, WINDOW_DAYS 7, MIN_ACCOUNTS 3) with the public test keys, GENESIS_TIME 1,800,000,000, the empty first state",
+ "note": "NET_ID goosecoin-main-rehearsal: goosecoin-main's column of 06 \u00a71 (DAY_BLOCKS 2,880, WINDOW_DAYS 7, MIN_ACCOUNTS 3, DEV_SHARE 0) with the public test keys, GENESIS_TIME 1,800,000,000, the empty first state",
  "out": {
   "chain_id": "a43d1cf9fba5cc6a2261e27940a876724cfa06a25a81db41529f13f6565e260b",
   "first_block": "01000000000000000000000000000000000000000000000000000000000000000000000000000000000000d2496b000000000001179ec9cbd821dc3a6faf2c19ab138636571bb75d40948c5b344ad1fcff0b000000000000000000000000000000000000000000000000000000000000000032975e7dd2dff0bda690f123817245ca96a77efef54737963bfad5eb3ff6bd462038cbdfacfa9f315b459ddac7e4f3a68e35018668bde344023f8458543f72fe00000000000000000000000000000000",

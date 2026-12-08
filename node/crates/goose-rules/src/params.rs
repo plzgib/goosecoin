@@ -353,7 +353,7 @@ impl Values {
         let launch = net_id == "goosecoin-3";
         let xmrig = net_id == "goosecoin-3-xmrig";
         let main = net_id == MAIN_NET;
-        // 06 §1: goosecoin-main and its rehearsal network differ from goosecoin-3 in three values only
+        // 06 §1: goosecoin-main and its rehearsal network differ from goosecoin-3 in four values only
         let main_values = has_main_values(net_id);
         Ok(Values {
             net_id: net_id.to_string(),

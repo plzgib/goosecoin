@@ -256,7 +256,8 @@ the table `miner_days` in the pool's file (made when missing; the Python referen
 answer is kept for 15 s. It changes no rule of the chain.
 
 The pool's history (Rust node addition, issue 130) adds to `pool`: `reward` (base units of the next block) and
-`miners_part` (the miners' total of §4.1, `(r - r/100) // 5`); `hours`, the UTC hours of the last day that have
+`miners_part` (the miners' total of §4.1, `(r - r/100) // 5`, or `r // 5` on a network with DEV_SHARE 0);
+`dev_share` (true when the network pays the dev share, false on goosecoin-main); `hours`, the UTC hours of the last day that have
 shares, oldest first, each `{t (the hour's start), seconds (3600, or the time so far for the current hour),
 work (hashes), blocks, expected (blocks the shares were worth)}`; `luck_24h` as `{blocks, expected}`, the sums
 over `hours`; `recent_blocks`, the newest 10 as `{height, time, addr, effort, reward}` (`effort` is the blocks

@@ -89,6 +89,11 @@ starting science state and an admin_nonce of 0), and compares `out`. That compar
 pseudo-vector `net/<name>`; a network that does not load fails it, and every vector that uses the
 network fails with that reason.
 
+`params` holds `DEV_SHARE` (a decimal string) only when it is not 1; a network without it has
+DEV_SHARE 1 (06 §1), and `"DEV_SHARE": "1"` written out means the same. `main-rehearsal`,
+`short-no-dev-share` and the `main-values*` networks have DEV_SHARE 0: no dev part of the reward
+and no dev part of a fee (03 §3.1, §4.1).
+
 The network `rehearsal` has NET_ID `goosecoin-3-rehearsal` and exactly the goosecoin-3 column of
 06 §1: the public test keys where the table says "set at launch", EPOCH_BLOCKS 4,096, START_TARGET
 = MAX // 60,000, the RandomX proof of work, and the empty first state. The RandomX vectors
