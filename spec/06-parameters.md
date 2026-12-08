@@ -73,6 +73,7 @@ file and no other `GENESIS_HEIGHT`.
 | `ORACLE_K` | 2 | same | 2 under the current rules; open (ISSUES O1) | how many oracle keys must sign a snapshot; fixed in the rules at 2 (01 §7.4) |
 | `ORACLE_KEYS` | set at launch: the 3 `oracle_keys` of [launch-keys.json](launch-keys.json) | 3 fixed test keys | the 3 `oracle_keys` of [launch-keys-mainnet.json](launch-keys-mainnet.json) under the current rules; open (ISSUES O1) | the launch oracle set, exactly 3 keys in ascending byte order (08 §2) |
 | `GENESIS_TIME` | set at launch | 1,800,000,000 | set at launch | time of the first block |
+| `LAUNCH_SEED` | none (all zero; also on goosecoin-3-rehearsal and goosecoin-3-xmrig) | none (a variant may have one) | set at launch: the hash of a Bitcoin block named in advance, the 32 bytes in the order block explorers show them | 32 bytes nobody knew before launch day, hashed into `PARAMS_HASH` (§3) and so carried by the first block: no block of the chain can be mined before it is known (issue 28, g 2026-12-08). goosecoin-main-rehearsal has none |
 
 `MAX = 2^256 - 1`. `START_TARGET` for goosecoin-3 assumes 2,000 hashes per second at launch (60,000 hashes for one block in 30 seconds).
 
@@ -128,6 +129,8 @@ cannot itself overflow.
 - `DEV_ADDR` is 32 bytes and is not a reserved address (01 §3).
 - `DEV_SHARE` is 0 or 1. It is 1 on goosecoin-3, goosecoin-3-rehearsal and goosecoin-3-xmrig and 0 on
   goosecoin-main and goosecoin-main-rehearsal.
+- `LAUNCH_SEED` is 32 bytes. It is all zero (none) on goosecoin-3, goosecoin-3-rehearsal, goosecoin-3-xmrig and
+  goosecoin-main-rehearsal, and not all zero on goosecoin-main.
 - `VERSION_SCHEDULE` has the form of 01 §9 (its first pair is at `GENESIS_HEIGHT`), and every
   version in it fits in 16 bits.
 - `REORG_LIMIT < EPOCH_BLOCKS` (07 §5). With `REORG_LIMIT` at 2,880 this is the stronger bound on
@@ -328,8 +331,8 @@ root and has its own `CHAIN_ID`, which must be the id of these values with that 
 | `CHAIN_ID` | `a43d1cf9fba5cc6a2261e27940a876724cfa06a25a81db41529f13f6565e260b` |
 
 <!-- main launch pin: node/tools/pin_launch.py --net goosecoin-main writes goosecoin-main's constants here -->
-goosecoin-main's constants are published here when g sets its first time. Until then a program
-refuses to start goosecoin-main.
+goosecoin-main's constants are published here when g sets its first time and its `LAUNCH_SEED`. Until
+then a program refuses to start goosecoin-main.
 <!-- end main launch pin -->
 
 <!-- launch pin: node/tools/pin_launch.py --net goosecoin-3 writes goosecoin-3's constants here -->
@@ -360,16 +363,22 @@ PARAMS_HASH = H("params",
     || H("admin-key", ADMIN_PK)
     || DEV_ADDR      (32 bytes)
     || u8(HEADER_FORMAT), only when HEADER_FORMAT is not 1
-    || u8(DEV_SHARE), only when DEV_SHARE is not 1 )
+    || u8(DEV_SHARE), only when DEV_SHARE is not 1
+    || LAUNCH_SEED   (32 bytes), only when it is not all zero )
 ```
 
 `HEADER_FORMAT` is appended only when it is 2, so the hash of every format-1 network is the one it
 had before the parameter existed (g, 2026-12-07). In a hash that also carries the `SCI_PROJECTS` rows (08a §2),
 the `HEADER_FORMAT` byte comes before them, and the rows stay at the very end. `DEV_SHARE` is appended
 the same way, only when it is 0 (g, 2026-12-08), after the `HEADER_FORMAT` byte and before any rows, so
-no goosecoin-3 network's hash changes.
+no goosecoin-3 network's hash changes. `LAUNCH_SEED` is appended the same way, only when it is not all zero
+(issue 28, g 2026-12-08), after the `DEV_SHARE` byte and before any rows, so no network without one changes.
+Because `PARAMS_HASH` is a field of the first block, the seed is in `CHAIN_ID` and in every block after it:
+on goosecoin-main, whose seed is the hash of a Bitcoin block named in advance, no block can be mined before
+that Bitcoin block exists (anyone who has the hash and the program before the others has only that head start). Nodes do not ask Bitcoin: the value is built in with the launch pin, and anyone can
+check it against the public Bitcoin chain and rebuild `CHAIN_ID` with `node/tools/pin_launch.py`.
 
-These are the launch values, 27 numbers and five further items (`MAX_BLACKLIST` and `MAX_NOTE` went with the blacklist, and `DEV_ADDR` came, on 2026-12-02), and the two optional bytes `HEADER_FORMAT` and `DEV_SHARE` above. `GENESIS_HEIGHT` and
+These are the launch values, 27 numbers and five further items (`MAX_BLACKLIST` and `MAX_NOTE` went with the blacklist, and `DEV_ADDR` came, on 2026-12-02), the two optional bytes `HEADER_FORMAT` and `DEV_SHARE`, and the optional 32 bytes of `LAUNCH_SEED` above. `GENESIS_HEIGHT` and
 `GENESIS_TIME` are not in this hash because the first block carries them in its own fields, and
 the launch oracle set is not in it because the first block's `state_root` commits to it (05 §5).
 `VERSION_SCHEDULE` is deliberately not part of the hash: later
