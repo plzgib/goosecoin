@@ -60,6 +60,11 @@ pub const LAUNCH_GENESIS_TIME: u64 = 1796376600;
 /// goosecoin-main's row of [`PINNED`].
 pub const MAIN_GENESIS_TIME: u64 = 0;
 
+/// goosecoin-main's LAUNCH_SEED (06 §1, set at launch, issue 28): the hash of a named Bitcoin block, as hex the way
+/// block explorers show it; all zero until the launch pin, which `Params::new` refuses.
+/// `node/tools/pin_launch.py --net goosecoin-main --launch-seed` sets it with MAIN_GENESIS_TIME.
+pub const MAIN_LAUNCH_SEED: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
 /// One row for every name in [`crate::params::NETWORKS`], in the same order (a test keeps them in step).
 pub const PINNED: [(&str, Pinned); 6] = [
     // Set at launch: g makes the launch keys and picks the first time, then 06 §2 publishes the
