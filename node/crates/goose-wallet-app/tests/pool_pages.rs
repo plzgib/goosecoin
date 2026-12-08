@@ -137,9 +137,26 @@ fn an_older_pool_without_history_luck_or_payout_numbers_comes_through_empty() {
     );
     let w = wallet(&dir("older"), &url);
     let ps = ok(w.call("pool.stats", &json!({})));
+    assert!(ps["dev_share"].is_null(), "an older pool does not say: the screen assumes the dev share");
     assert!(ps["reward"].is_null() && ps["miners_part"].is_null() && ps["luck_24h"].is_null() && ps["paid_today"].is_null(), "{ps}");
     let me = &ps["list"][0];
     assert_eq!((ps["hours"].clone(), ps["recent_blocks"].clone(), me["cut"].clone()), (json!([]), json!([]), json!(null)), "{ps}");
     // and the pages this pool does not have read as "not ready"
     assert_eq!(ok(w.call("pool.team", &json!({}))), json!({"ok": true, "ready": false}));
+}
+
+#[test]
+fn the_pools_dev_share_flag_comes_through_so_goosecoin_main_draws_no_dev_part() {
+    for flag in [true, false] {
+        let (url, pages) = fake_pool();
+        pages.lock().unwrap().insert(
+            "/pool/stats".into(),
+            (200, json!({"time": 1796000000, "pool": {"hashrate": 10, "miners": 0, "sessions": 0, "miners_all_time": 0,
+                "window_shares": 0, "blocks_found": 0, "reward": 220000000, "miners_part": 44000000, "dev_share": flag,
+                "shares": {"day": 0, "week": 0, "all": 0}, "blocks": {"day": 0, "week": 0, "all": 0}}, "miners": []}).to_string()),
+        );
+        let w = wallet(&dir(if flag { "dev-on" } else { "dev-off" }), &url);
+        let ps = ok(w.call("pool.stats", &json!({})));
+        assert_eq!(ps["dev_share"], json!(flag), "{ps}");
+    }
 }

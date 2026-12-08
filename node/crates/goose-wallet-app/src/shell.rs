@@ -134,25 +134,31 @@ fn usage() -> String {
         .to_string()
 }
 
-/// The wallet's folder: %APPDATA%\GOOSECOIN-3\<net> on Windows, else $XDG_DATA_HOME/goosecoin-3/<net>
-/// (~/.local/share/...). Its own node keeps its chain in `node/` inside it.
+/// The wallet's folder: %APPDATA%\GOOSECOIN\<net> on Windows, else $XDG_DATA_HOME/goosecoin/<net>
+/// (~/.local/share/...) for goosecoin-main and its rehearsal network; the goosecoin-3 networks keep
+/// GOOSECOIN-3 / goosecoin-3, so a testnet wallet's keys and a mainnet wallet's never share a folder.
+/// Its own node keeps its chain in `node/` inside it.
 fn default_data(net: &str) -> PathBuf {
+    let name = crate::backend::data_folder_name(net);
     let base = if cfg!(windows) {
-        std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("GOOSECOIN-3"))
+        std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join(name.to_uppercase()))
     } else {
         std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))
-            .map(|d| d.join("goosecoin-3"))
+            .map(|d| d.join(name))
     };
-    base.unwrap_or_else(|| PathBuf::from("goosecoin-3")).join(net)
+    base.unwrap_or_else(|| PathBuf::from(name)).join(net)
 }
 
-pub use crate::backend::{LAUNCH_POOL, TEST_NET_GENESIS, TEST_NET_POOL};
+pub use crate::backend::{LAUNCH_POOL, MAIN_POOL, TEST_NET_GENESIS, TEST_NET_POOL};
 
-/// The network a plain start joins: goosecoin-3 once this program has its constants pinned (06 §2, at
-/// launch), the public test network before that.
+/// The network a plain start joins: goosecoin-main once this program has its constants pinned (06 §2, at
+/// launch); else goosecoin-3 when that is pinned, the public test network before that.
 pub fn default_net() -> &'static str {
+    if matches!(goose_rules::pinned::pin_of("goosecoin-main"), Some(goose_rules::pinned::Pinned::Yes(_))) {
+        return "goosecoin-main";
+    }
     match goose_rules::pinned::pin_of("goosecoin-3") {
         Some(goose_rules::pinned::Pinned::Yes(_)) => "goosecoin-3",
         _ => "goosecoin-3-test",
@@ -165,13 +171,15 @@ fn no_pool_chosen(data: &std::path::Path) -> bool {
     s.pool_url.is_empty() && !s.solo
 }
 
-/// Fills in goosecoin-3's goose pool for a plain start, unless one was given or chosen before.
+/// Fills in the launch network's goose pool (goosecoin-3 or goosecoin-main) for a plain start, unless one was given or chosen before.
 fn launch_defaults(cfg: &mut Config) {
-    if cfg.net != "goosecoin-3" {
-        return;
-    }
+    let pool = match cfg.net.as_str() {
+        "goosecoin-3" => LAUNCH_POOL,
+        "goosecoin-main" => MAIN_POOL,
+        _ => return,
+    };
     if cfg.pool_url.is_none() && no_pool_chosen(&cfg.data) {
-        cfg.pool_url = Some(LAUNCH_POOL.into());
+        cfg.pool_url = Some(pool.into());
     }
 }
 

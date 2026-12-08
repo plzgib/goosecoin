@@ -110,17 +110,32 @@ pub const SIGNIN_HOURS: u64 = 6;
 /// stops mining, like the Lock button.
 pub const IDLE_LOCK_SECONDS: u64 = 15 * 60;
 
-/// A start on `net` when a plain start joins `default_net`: a program that joins goosecoin-3 by itself refuses
-/// every other network (the test and rehearsal networks) unless the person said `--dev-test-net`, so a released
-/// wallet cannot be pointed at the wrong chain by a stray flag. A program whose plain start is not
-/// goosecoin-3 (its constants not pinned) refuses nothing here.
+/// A start on `net` when a plain start joins `default_net`: a program that joins a launch network by itself
+/// (goosecoin-3 or goosecoin-main) refuses every other network (the test and rehearsal networks, and the other
+/// launch network) unless the person said `--dev-test-net`, so a released wallet cannot be pointed at the wrong
+/// chain by a stray flag. A program whose plain start is not a launch network (its constants not pinned)
+/// refuses nothing here.
 pub fn check_net(default_net: &str, net: &str, dev_test_net: bool) -> Result<(), String> {
-    if net == default_net || dev_test_net || default_net != "goosecoin-3" {
+    if net == default_net || dev_test_net || !is_launch_net(default_net) {
         return Ok(());
     }
     Err(format!(
-        "this wallet joins goosecoin-3 and refuses {net}: to join a test network on purpose, start it with --dev-test-net"
+        "this wallet joins {default_net} and refuses {net}: to join another network on purpose, start it with --dev-test-net"
     ))
+}
+
+/// The folder name (lowercase) a network's wallet data lives under.
+pub fn data_folder_name(net: &str) -> &'static str {
+    if net.starts_with("goosecoin-main") {
+        "goosecoin"
+    } else {
+        "goosecoin-3"
+    }
+}
+
+/// The two networks a released wallet joins by itself once its constants are pinned (06 §2).
+pub fn is_launch_net(net: &str) -> bool {
+    net == "goosecoin-3" || net == "goosecoin-main"
 }
 
 /// The public Rust test network's first block time and goose pool. The pool and fetcher addresses
@@ -143,6 +158,15 @@ pub const LAUNCH_FETCHERS: [&str; 3] = [
     "https://fetcher-a.goose3.plzgib.info",
     "https://fetcher-b.goose3.plzgib.info",
     "https://fetcher-c.goose3.plzgib.info",
+];
+
+/// goosecoin-main's public services (names on plzgib.info, never a hosting provider's own hostname). A wallet
+/// started on goosecoin-main uses this goose pool and these three fetchers unless the person set others.
+pub const MAIN_POOL: &str = "https://pool.plzgib.info";
+pub const MAIN_FETCHERS: [&str; 3] = [
+    "https://fetcher-a.plzgib.info",
+    "https://fetcher-b.plzgib.info",
+    "https://fetcher-c.plzgib.info",
 ];
 
 pub struct Config {
@@ -360,7 +384,9 @@ fn pool_extras(p: &Value, mine: Option<&str>) -> Value {
     let paid = &p["paid_today"];
     let vault = &p["vault"];
     let vault = vault.is_object().then(|| Some(json!({"height": whole(&vault["height"])?, "time": whole(&vault["time"])?, "set_aside": whole(&vault["set_aside"])?}))).flatten();
-    json!({"reward": whole(&p["reward"]), "miners_part": whole(&p["miners_part"]), "hours": pool_hours(&p["hours"]),
+    // whether the dev wallet takes a share of each reward: false on goosecoin-main; a pool that does not say reads null
+    let dev_share = p["dev_share"].as_bool();
+    json!({"reward": whole(&p["reward"]), "miners_part": whole(&p["miners_part"]), "dev_share": dev_share, "hours": pool_hours(&p["hours"]),
         "luck_24h": luck.is_object().then(|| json!({"blocks": count(&luck["blocks"]), "expected": amount(&luck["expected"]).unwrap_or(0.0)})),
         "recent_blocks": pool_blocks(&p["recent_blocks"], mine),
         "paid_today": paid.is_object().then(|| json!({"blocks": count(&paid["blocks"]), "miners": count(&paid["miners"])})),
@@ -723,6 +749,10 @@ impl Backend {
         // goosecoin-3: its fetchers, unless the person set others
         if settings.fetchers.is_empty() && cfg.net == "goosecoin-3" {
             settings.fetchers = LAUNCH_FETCHERS.iter().map(|s| s.to_string()).collect();
+        }
+        // goosecoin-main: its fetchers, unless the person set others
+        if settings.fetchers.is_empty() && cfg.net == "goosecoin-main" {
+            settings.fetchers = MAIN_FETCHERS.iter().map(|s| s.to_string()).collect();
         }
         let edition = if settings.own_node { Edition::Full } else { Edition::Mini };
         if edition == Edition::Mini && settings.pool_url.is_empty() {

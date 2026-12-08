@@ -26,6 +26,19 @@ use crate::backend::Config;
 /// answer. Names only (never IP addresses), so a seed can move without a new wallet.
 pub const SEEDS: &[&str] = &["https://seed.goose3.plzgib.info", "https://seed2.goose3.plzgib.info"];
 
+/// goosecoin-main's seeds: one name on each of two domains (plzgib.info and gary.is), each name served by
+/// seed hosts at different providers, so the wallet finds the chain when a domain or a host is down.
+pub const MAIN_SEEDS: &[&str] = &["https://seeds.plzgib.info", "https://seeds.gary.is"];
+
+/// The built-in seeds of a network: goosecoin-main its own, every other network goosecoin-3's.
+pub fn seeds_for(net: &str) -> &'static [&'static str] {
+    if net == "goosecoin-main" {
+        MAIN_SEEDS
+    } else {
+        SEEDS
+    }
+}
+
 const PEERS_FILE: &str = "peers.json";
 const SAVE_EVERY: Duration = Duration::from_secs(60);
 const SAVE_MAX: usize = 16;
@@ -115,7 +128,7 @@ impl FullNode {
             host: "127.0.0.1".into(),
             port: 0, // any free port, on this PC only
             public: false,
-            peers: start_peers(&cfg.peers, SEEDS, pool),
+            peers: start_peers(&cfg.peers, seeds_for(&cfg.net), pool),
             proxies: vec![],
             allow_private: cfg.allow_private_peers,
             origins: vec![],
@@ -218,6 +231,14 @@ mod tests {
             assert!(!host.contains('/') && !host.contains(':'), "bare host: {u}");
             assert!(host.contains('.') && host.split('.').any(|l| l.chars().any(|c| c.is_ascii_alphabetic())), "a name, not an IP: {u}");
             assert!(!SEEDS[..i].contains(u), "duplicate: {u}");
+        }
+    }
+
+    #[test]
+    fn mainnet_seeds_are_the_two_domains_and_only_for_goosecoin_main() {
+        assert_eq!(seeds_for("goosecoin-main"), ["https://seeds.plzgib.info", "https://seeds.gary.is"]);
+        for net in ["goosecoin-3", "goosecoin-3-test", "goosecoin-main-rehearsal"] {
+            assert_eq!(seeds_for(net), SEEDS, "{net}");
         }
     }
 
