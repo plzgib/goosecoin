@@ -130,6 +130,12 @@ jobs:
           key: rust-${{ runner.os }}-${{ matrix.part }}-${{ hashFiles('node/Cargo.lock', 'node/vendor/PINS') }}
           restore-keys: rust-${{ runner.os }}-${{ matrix.part }}-
 
+      # A self-hosted runner keeps its toolchain between runs: bring stable up to date like a fresh GitHub image.
+      - name: Rust stable up to date (self-hosted)
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: rustup update stable --no-self-update && rustc --version
+
       # The wallet app's window is the system webview: WebKitGTK on Linux (WebView2 comes with Windows).
       - name: Webview libraries (Linux)
         if: matrix.part == 'main'
@@ -397,7 +403,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     name: Reproducible build
-    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-22.04"') }}
+    # stays on GitHub's ubuntu-22.04 on purpose: the release workflow builds Linux there
+    runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
       # actions/checkout v4.2.2, pinned to its commit
