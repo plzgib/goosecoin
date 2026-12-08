@@ -43,9 +43,11 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
         run: |
           if [ "$EVENT" != pull_request ]; then echo code=true >> "$GITHUB_OUTPUT"; exit 0; fi
-          if ! files=$(gh api "repos/$REPO/pulls/$PR/files?per_page=100" --paginate --jq '.[].filename') || [ -z "$files" ]; then
+          if ! files=$(gh api "repos/$REPO/pulls/$PR/files?per_page=100" --paginate --jq '.[] | .filename, (.previous_filename // empty)') || [ -z "$files" ]; then
             echo code=true >> "$GITHUB_OUTPUT"; exit 0
           fi
+          # the API lists at most 3000 files: a pull request that big runs everything
+          [ "$(printf '%s\n' "$files" | wc -l)" -ge 3000 ] && { echo code=true >> "$GITHUB_OUTPUT"; exit 0; }
           code=false
           while IFS= read -r f; do
             case "$f" in
