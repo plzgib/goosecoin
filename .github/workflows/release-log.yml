@@ -225,6 +225,6 @@ jobs:
           install -m 600 /dev/null "$KEYFILE"
           printf '%s\n' "$RELEASE_LOG_KEY" > "$KEYFILE"
           trap 'rm -f "$KEYFILE"' EXIT
-          GIT_SSH_COMMAND="ssh -i $KEYFILE -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" \
-            git -C "$LOG" push --quiet "git@github.com:${GITHUB_REPOSITORY}.git" HEAD:release-log
+          GIT_SSH_COMMAND="ssh -l git -i $KEYFILE -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" \
+            git -C "$LOG" push --quiet "ssh://github.com/${GITHUB_REPOSITORY}.git" HEAD:release-log
           echo "Appended. The log is at https://github.com/${GITHUB_REPOSITORY}/blob/release-log/goosecoin-wallet.log"
