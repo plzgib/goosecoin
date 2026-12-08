@@ -13,6 +13,16 @@ fn a_wallet_that_joins_goosecoin_3_refuses_the_test_networks_without_the_dev_fla
 }
 
 #[test]
+fn a_wallet_that_joins_goosecoin_main_refuses_every_other_network_without_the_dev_flag() {
+    for other in ["goosecoin-3", "goosecoin-3-test", "goosecoin-main-rehearsal"] {
+        let e = check_net("goosecoin-main", other, false).unwrap_err();
+        assert!(e.contains("goosecoin-main") && e.contains("--dev-test-net") && e.contains(other), "{e}");
+        assert!(check_net("goosecoin-main", other, true).is_ok(), "{other} on purpose");
+    }
+    assert!(check_net("goosecoin-main", "goosecoin-main", false).is_ok());
+}
+
+#[test]
 fn a_program_whose_plain_start_is_not_goosecoin_3_refuses_nothing_here() {
     assert!(check_net("goosecoin-3-test", "goosecoin-3-test", false).is_ok());
     assert!(check_net("goosecoin-3-test", "goosecoin-3-rehearsal", false).is_ok());

@@ -110,17 +110,23 @@ pub const SIGNIN_HOURS: u64 = 6;
 /// stops mining, like the Lock button.
 pub const IDLE_LOCK_SECONDS: u64 = 15 * 60;
 
-/// A start on `net` when a plain start joins `default_net`: a program that joins goosecoin-3 by itself refuses
-/// every other network (the test and rehearsal networks) unless the person said `--dev-test-net`, so a released
-/// wallet cannot be pointed at the wrong chain by a stray flag. A program whose plain start is not
-/// goosecoin-3 (its constants not pinned) refuses nothing here.
+/// A start on `net` when a plain start joins `default_net`: a program that joins a launched network by itself
+/// (goosecoin-3 or goosecoin-main) refuses every other network (the test and rehearsal networks, and the other
+/// launched one) unless the person said `--dev-test-net`, so a released wallet cannot be pointed at the wrong
+/// chain by a stray flag. A program whose plain start is not a launched network (its constants not pinned)
+/// refuses nothing here.
 pub fn check_net(default_net: &str, net: &str, dev_test_net: bool) -> Result<(), String> {
-    if net == default_net || dev_test_net || default_net != "goosecoin-3" {
+    if net == default_net || dev_test_net || !is_launch_net(default_net) {
         return Ok(());
     }
     Err(format!(
-        "this wallet joins goosecoin-3 and refuses {net}: to join a test network on purpose, start it with --dev-test-net"
+        "this wallet joins {default_net} and refuses {net}: to join another network on purpose, start it with --dev-test-net"
     ))
+}
+
+/// The networks a released wallet joins by itself once their constants are pinned.
+pub fn is_launch_net(net: &str) -> bool {
+    net == "goosecoin-3" || net == "goosecoin-main"
 }
 
 /// The public Rust test network's first block time and goose pool. The pool and fetcher addresses
@@ -143,6 +149,16 @@ pub const LAUNCH_FETCHERS: [&str; 3] = [
     "https://fetcher-a.goose3.plzgib.info",
     "https://fetcher-b.goose3.plzgib.info",
     "https://fetcher-c.goose3.plzgib.info",
+];
+
+/// goosecoin-main's public services: names on plzgib.info, never a hosting provider's own hostname. A wallet
+/// started on goosecoin-main uses this goose pool unless the person set another, and these three fetchers for
+/// the Kessler link unless the person set others.
+pub const MAIN_POOL: &str = "https://pool.plzgib.info";
+pub const MAIN_FETCHERS: [&str; 3] = [
+    "https://fetcher-a.plzgib.info",
+    "https://fetcher-b.plzgib.info",
+    "https://fetcher-c.plzgib.info",
 ];
 
 pub struct Config {
@@ -723,6 +739,10 @@ impl Backend {
         // goosecoin-3: its fetchers, unless the person set others
         if settings.fetchers.is_empty() && cfg.net == "goosecoin-3" {
             settings.fetchers = LAUNCH_FETCHERS.iter().map(|s| s.to_string()).collect();
+        }
+        // goosecoin-main: its fetchers, unless the person set others
+        if settings.fetchers.is_empty() && cfg.net == "goosecoin-main" {
+            settings.fetchers = MAIN_FETCHERS.iter().map(|s| s.to_string()).collect();
         }
         let edition = if settings.own_node { Edition::Full } else { Edition::Mini };
         if edition == Edition::Mini && settings.pool_url.is_empty() {
@@ -1823,7 +1843,9 @@ impl Backend {
         let mut out = json!({"time": count(&o["time"]), "hashrate": count(&p["hashrate"]), "miners": count(&p["miners"]),
             "sessions": count(&p["sessions"]), "miners_all_time": count(&p["miners_all_time"]),
             "window_shares": count(&p["window_shares"]), "blocks_found": count(&p["blocks_found"]),
-            "shares": three(&p["shares"]), "blocks": three(&p["blocks"]), "list": list});
+            "shares": three(&p["shares"]), "blocks": three(&p["blocks"]), "list": list,
+            // whether this chain's rules give the dev wallet a share (03 §4.1): the wallet's own rules, not the pool's word
+            "dev_share": self.p.dev_share});
         if let (Some(out), Some(extra)) = (out.as_object_mut(), pool_extras(p, mine.as_deref()).as_object()) {
             out.extend(extra.iter().map(|(k, v)| (k.clone(), v.clone())));
         }

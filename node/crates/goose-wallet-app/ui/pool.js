@@ -6,8 +6,13 @@
 'use strict';
 const GOOSE_POOL = (() => {
   const P = { x: null, stats: null, team: null, gpus: null, err: false, at: 0, teamAt: 0, gpuAt: 0, gpuErr: false, found: null, sci: null, scene: null };
-  // each block's reward, as the chain's rules split it (spec/03, 4.1): 1% dev, then 20% miners, 30% goose pool, 50% science vault
-  const SPLIT = [['Miners', 0.198, 'var(--clay)'], ['Goose pool', 0.297, 'var(--mint)'], ['Science vault', 0.495, 'var(--yolk)'], ['Dev', 0.01, 'var(--ink-l)']];
+  // each block's reward, as the chain's rules split it (spec/03, 4.1): with a dev share 1% dev, then 20% miners, 30% goose
+  // pool, 50% science vault of the rest; without one (goosecoin-main) the three parts share the whole reward. The wallet's
+  // own rules say which (pool.stats `dev_share`); until the numbers arrive, the split without a dev part.
+  const SPLIT_PARTS = [['Miners', 0.2, 'var(--clay)'], ['Goose pool', 0.3, 'var(--mint)'], ['Science vault', 0.5, 'var(--yolk)']];
+  const split = () => P.stats && P.stats.dev_share === true
+    ? SPLIT_PARTS.map(s => [s[0], s[1] * 0.99, s[2]]).concat([['Dev', 0.01, 'var(--ink-l)']])
+    : SPLIT_PARTS;
   const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const dayText = s => { const d = new Date(s * 1000); return d.getUTCDate() + ' ' + MON[d.getUTCMonth()]; };
   const big = n => n >= 1e6 ? (n / 1e6).toFixed(2) + ' M' : n >= 1e4 ? Math.round(n / 1e3) + ' k' : P.x.num(n);
@@ -24,8 +29,7 @@ const GOOSE_POOL = (() => {
       <div class="two"><div class="pcol"><h2 class="wfh">Mining <small>RandomX</small></h2>
         <div class="card strip h1" id="pStrip"></div>
         <div class="card c h2"><div class="k"><span>POOL SPEED, 24 H</span><span class="tap" id="pSpeedD"></span></div><div class="fig wide" id="pSpeed"></div></div>
-        <div class="card c h3"><div class="k">EVERY BLOCK IS SPLIT LIKE THIS</div><div class="psplit">${SPLIT.map(s => `<div style="flex:${s[1]};background:${s[2]}">${s[1] > 0.15 ? Math.round(s[1] * 100) + '%' : ''}</div>`).join('')}</div>
-          <div class="legend">${SPLIT.map(s => `<i style="background:${s[2]}"></i><span>${s[0]}</span><b>${(s[1] * 100).toFixed(1)}%</b>`).join('')}</div></div>
+        <div class="card c h3" id="pSplit"></div>
         <div class="card c h4"><div class="k">RECENT POOL BLOCKS</div><div class="bls" id="pBlocks"></div><p class="sd bnote" id="pBlocksN"></p></div>
         <div class="card c h5"><div class="k"><span id="pMinersK">MINERS</span><span class="tap">tap a row</span></div><div class="lst" id="pMiners"></div></div>
       </div><div class="pcol"><h2 class="wfh sci">Science <small>Kessler@Home · team 79</small></h2>
@@ -41,6 +45,9 @@ const GOOSE_POOL = (() => {
   function paint() {
     const x = P.x, s = P.stats, t = P.team, G = P.gpus && P.gpus.ready && Array.isArray(P.gpus.workers) ? P.gpus : null, sci = x.S.sci, $ = x.$, set = (id, html) => { const e = $(id); if (e && e.dataset.h !== html) { e.dataset.h = html; e.innerHTML = html; } };
     if (!$('#pStrip')) return;
+    const sp = split();
+    set('#pSplit', `<div class="k">EVERY BLOCK IS SPLIT LIKE THIS</div><div class="psplit">${sp.map(q => `<div style="flex:${q[1]};background:${q[2]}">${q[1] > 0.15 ? Math.round(q[1] * 100) + '%' : ''}</div>`).join('')}</div>
+      <div class="legend">${sp.map(q => `<i style="background:${q[2]}"></i><span>${q[0]}</span><b>${(q[1] * 100).toFixed(1)}%</b>`).join('')}</div>`);
     const hp = s ? x.hashParts(s.hashrate) : ['–', ''], m = me(), cut = s ? x.cut(s) : null, mine = x.S.mining || {}, myHp = x.hashParts(mine.on ? mine.hashrate : 0);
     set('#pMine', `<span class="k">MINING · RANDOMX</span><span class="pbig">${hp[0]}<small>${hp[1]}</small></span>` + (s ? `<span class="pt">${x.num(s.miners)} miner${s.miners === 1 ? '' : 's'} · ${x.num(s.blocks.day)} block${s.blocks.day === 1 ? '' : 's'} today</span><span class="ps">${P.err ? 'The goose pool is not answering: these are its last numbers.' : x.num(s.window_shares) + ' shares in the pay window'}</span>`
       : `<span class="pt">${P.err ? 'The goose pool is not answering. Trying again.' : 'Asking the goose pool…'}</span>`));
