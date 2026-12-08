@@ -21,7 +21,8 @@ env:
 # they run on the maintainer's own runner (no GitHub minutes); unset or deleted, they run on GitHub's
 # runners as before. Job and check names are the same either way.
 # The Windows jobs work the same way with WINDOWS_RUNNER (JSON), for example ["self-hosted","windows","spaceship-win"];
-# unset or deleted, they run on GitHub's windows-latest. The reproducible build follows LINUX_RUNNER.
+# unset or deleted, they run on GitHub's windows-latest. WINDOWS_BUILD_RUNNER, when set, overrides it for the
+# Windows build part only (the wallet window tests), so that part can stay on GitHub while test and vectors move. The reproducible build follows LINUX_RUNNER.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -83,7 +84,7 @@ jobs:
     name: Rust part (${{ matrix.os }}, ${{ matrix.part }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') || fromJSON(vars.WINDOWS_RUNNER || '"windows-latest"') }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') || fromJSON((matrix.part == 'build' && vars.WINDOWS_BUILD_RUNNER) || vars.WINDOWS_RUNNER || '"windows-latest"') }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
