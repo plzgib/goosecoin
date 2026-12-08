@@ -7,7 +7,7 @@ permissions: {}
 jobs:
   merge-guard:
     name: Merge guard
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}  # LINUX_RUNNER: see ci.yml
     steps:
       - if: contains(github.event.pull_request.labels.*.name, 'do-not-merge')
         run: echo "Label do-not-merge is set" && exit 1
