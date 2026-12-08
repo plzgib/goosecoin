@@ -268,7 +268,7 @@ impl Bundle {
     }
 
     #[cfg(not(any(windows, target_os = "linux")))]
-    fn find_here(net: &str) -> Option<Bundle> {
+    fn find_here(_net: &str) -> Option<Bundle> {
         None
     }
 
@@ -373,10 +373,10 @@ impl Bundle {
 }
 
 /// The folder above `science` for a network: the goosecoin-3 networks keep `GOOSECOIN-3`; goosecoin-main and its
-/// rehearsal network get `GOOSECOIN`, so a testnet wallet and a mainnet wallet never share one BOINC client.
+/// rehearsal network get `GOOSECOIN-MAIN` (not `GOOSECOIN`: that is the goosecoin-2 wallet's folder), so the two never share a client folder.
 pub fn science_root(net: &str) -> &'static str {
     if net.starts_with("goosecoin-main") {
-        "GOOSECOIN"
+        "GOOSECOIN-MAIN"
     } else {
         "GOOSECOIN-3"
     }
@@ -807,7 +807,7 @@ mod tests {
         assert_eq!(data_dir_in(t, None, None), None);
         for net in ["goosecoin-main", "goosecoin-main-rehearsal"] {
             let m = data_dir_in(net, os("/x/share"), None).unwrap();
-            assert_eq!(m, PathBuf::from("/x/share/GOOSECOIN/science"), "mainnet's client folder is its own");
+            assert_eq!(m, PathBuf::from("/x/share/GOOSECOIN-MAIN/science"), "mainnet's client folder is its own");
             assert_ne!(Some(m), data_dir_in(t, os("/x/share"), None));
         }
         for d in ["/var/lib/boinc", "/var/lib/boinc-client"] {
