@@ -14,6 +14,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-log-rehearsal
+  cancel-in-progress: false
+
 env:
   TEST_BRANCH: release-log-test
 
@@ -52,7 +56,11 @@ jobs:
           git -C "$LOG" add README.md rehearsal.log
           git -C "$LOG" commit --quiet -m "Rehearsal: key appends (run ${GITHUB_RUN_ID})"
           git -C "$LOG" push --quiet "$URL" "HEAD:${TEST_BRANCH}"
-          echo "PASS: the deploy key appended to ${TEST_BRANCH}."
+          # a second commit on top: a fast-forward update, which is what the real append does
+          echo "rehearsal line 2 $(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$LOG/rehearsal.log"
+          git -C "$LOG" commit --quiet -am "Rehearsal: key appends again (run ${GITHUB_RUN_ID})"
+          git -C "$LOG" push --quiet "$URL" "HEAD:${TEST_BRANCH}"
+          echo "PASS: the deploy key created ${TEST_BRANCH} and appended to it."
 
   others-refused:
     needs: key-appends
@@ -66,7 +74,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -uo pipefail
+          set -euo pipefail
           gh auth setup-git
           URL="https://github.com/${GITHUB_REPOSITORY}.git"
           LOG="$RUNNER_TEMP/log"
@@ -74,22 +82,27 @@ jobs:
           git -C "$LOG" config user.name "rehearsal"
           git -C "$LOG" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           bad=0
+          # a refusal counts only when it is the ruleset's (GH013), not a network or auth error
+          refused() {
+            local what="$1"; shift
+            if out=$("$@" 2>&1); then
+              echo "::error::FAIL: the token could ${what}. Is ${TEST_BRANCH} covered by release-log-lock?"; bad=1
+            elif grep -q "GH013" <<< "$out"; then
+              echo "PASS: ${what} refused by the ruleset."
+            else
+              echo "::error::FAIL: ${what} failed, but not with a ruleset refusal (GH013):"; echo "$out" | sed 's/^/    /'; bad=1
+            fi
+          }
           # 1. a plain append
           echo "should be refused" >> "$LOG/rehearsal.log"
           git -C "$LOG" commit --quiet -am "Rehearsal: token append (must be refused)"
-          if git -C "$LOG" push --quiet "$URL" "HEAD:${TEST_BRANCH}"; then
-            echo "::error::FAIL: the token could append. Is ${TEST_BRANCH} covered by release-log-lock?"; bad=1
-          else echo "PASS: token append refused."; fi
-          # 2. a rewrite of history
+          refused "append" git -C "$LOG" push "$URL" "HEAD:${TEST_BRANCH}"
+          # 2. a rewrite of history (the update rule also refuses this; non_fast_forward is checked in the ruleset page)
           git -C "$LOG" reset --quiet --hard HEAD~1
           git -C "$LOG" commit --quiet --amend -m "Rehearsal: rewritten (must be refused)"
-          if git -C "$LOG" push --quiet --force "$URL" "HEAD:${TEST_BRANCH}"; then
-            echo "::error::FAIL: the token could rewrite history."; bad=1
-          else echo "PASS: force push refused."; fi
+          refused "rewrite history" git -C "$LOG" push --force "$URL" "HEAD:${TEST_BRANCH}"
           # 3. a delete
-          if git -C "$LOG" push --quiet "$URL" ":${TEST_BRANCH}"; then
-            echo "::error::FAIL: the token could delete the branch."; bad=1
-          else echo "PASS: delete refused."; fi
+          refused "delete the branch" git -C "$LOG" push "$URL" ":${TEST_BRANCH}"
           exit $bad
 
   cleanup:
