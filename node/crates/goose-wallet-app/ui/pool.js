@@ -10,8 +10,13 @@ const GOOSE_POOL = (() => {
   // (the pool says so in dev_share; goosecoin-main has none), then 20% miners, 30% goose pool, 50% science vault
   const SPLIT_DEV = [['Miners', 0.198, 'var(--clay)'], ['Goose pool', 0.297, 'var(--mint)'], ['Science vault', 0.495, 'var(--yolk)'], ['Dev', 0.01, 'var(--ink-l)']];
   const SPLIT_NO_DEV = [['Miners', 0.2, 'var(--clay)'], ['Goose pool', 0.3, 'var(--mint)'], ['Science vault', 0.5, 'var(--yolk)']];
-  // a pool that does not say (an older one) is a network with the dev share
-  const splitFor = s => (s && s.dev_share === false ? SPLIT_NO_DEV : SPLIT_DEV);
+  // the pool's dev_share says; with no answer (no pool yet, solo, an older pool) the wallet's own network decides:
+  // goosecoin-main and its rehearsal net have no dev share
+  const splitFor = s => {
+    const net = (P.x && P.x.S && P.x.S.info && P.x.S.info.net) || '';
+    const dev = s && typeof s.dev_share === 'boolean' ? s.dev_share : !/^goosecoin-main/.test(net);
+    return dev ? SPLIT_DEV : SPLIT_NO_DEV;
+  };
   const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const dayText = s => { const d = new Date(s * 1000); return d.getUTCDate() + ' ' + MON[d.getUTCMonth()]; };
   const big = n => n >= 1e6 ? (n / 1e6).toFixed(2) + ' M' : n >= 1e4 ? Math.round(n / 1e3) + ' k' : P.x.num(n);
@@ -44,8 +49,8 @@ const GOOSE_POOL = (() => {
   function paint() {
     const x = P.x, s = P.stats, t = P.team, G = P.gpus && P.gpus.ready && Array.isArray(P.gpus.workers) ? P.gpus : null, sci = x.S.sci, $ = x.$, set = (id, html) => { const e = $(id); if (e && e.dataset.h !== html) { e.dataset.h = html; e.innerHTML = html; } };
     if (!$('#pStrip')) return;
-    const sp = splitFor(s);
-    set('#pSplit', `<div class="psplit">${sp.map(r => `<div style="flex:${r[1]};background:${r[2]}">${r[1] > 0.15 ? Math.round(r[1] * 100) + '%' : ''}</div>`).join('')}</div><div class="legend">${sp.map(r => `<i style="background:${r[2]}"></i><span>${r[0]}</span><b>${(r[1] * 100).toFixed(1)}%</b>`).join('')}</div>`);
+    const split = splitFor(s);
+    set('#pSplit', `<div class="psplit">${split.map(r => `<div style="flex:${r[1]};background:${r[2]}">${r[1] > 0.15 ? Math.round(r[1] * 100) + '%' : ''}</div>`).join('')}</div><div class="legend">${split.map(r => `<i style="background:${r[2]}"></i><span>${r[0]}</span><b>${(r[1] * 100).toFixed(1)}%</b>`).join('')}</div>`);
     const hp = s ? x.hashParts(s.hashrate) : ['–', ''], m = me(), cut = s ? x.cut(s) : null, mine = x.S.mining || {}, myHp = x.hashParts(mine.on ? mine.hashrate : 0);
     set('#pMine', `<span class="k">MINING · RANDOMX</span><span class="pbig">${hp[0]}<small>${hp[1]}</small></span>` + (s ? `<span class="pt">${x.num(s.miners)} miner${s.miners === 1 ? '' : 's'} · ${x.num(s.blocks.day)} block${s.blocks.day === 1 ? '' : 's'} today</span><span class="ps">${P.err ? 'The goose pool is not answering: these are its last numbers.' : x.num(s.window_shares) + ' shares in the pay window'}</span>`
       : `<span class="pt">${P.err ? 'The goose pool is not answering. Trying again.' : 'Asking the goose pool…'}</span>`));
