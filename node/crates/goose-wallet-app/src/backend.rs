@@ -2279,12 +2279,12 @@ impl Backend {
                     Want::Battery => format!("{} ", w.words()),
                     // the card's temperature is measured only while it can be read now
                     Want::Hot if sc.temp_c.is_some() => format!("{} ", w.words()),
-                    Want::Hot => "Paused: the GPU was above your temperature limit. ".to_string(),
+                    Want::Hot => "Paused: the GPU was at or above your temperature limit. ".to_string(),
                     _ => String::new(),
                 },
                 sc.boinc.trim_end_matches('.')
             ),
-            Want::Hot if sc.temp_c.is_none() => "Paused: the GPU was above your temperature limit, and its \
+            Want::Hot if sc.temp_c.is_none() => "Paused: the GPU was at or above your temperature limit, and its \
                 temperature cannot be read now. Science goes on once a reading shows the card has cooled; turning \
                 science off and on again ends the pause."
                 .to_string(),

@@ -892,7 +892,7 @@ impl Want {
             Want::Off => "GPU science is off. It stays off until you turn it on.",
             Want::Paused => "GPU science is paused.",
             Want::Battery => "Paused while the PC runs on battery.",
-            Want::Hot => "Paused: the GPU is above your temperature limit.",
+            Want::Hot => "Paused: the GPU is at or above your temperature limit.",
         }
     }
 }
@@ -1478,10 +1478,13 @@ impl Watch {
         if self.bundle.is_some() {
             if let Some(mut p) = self.proc.take() {
                 let rpc = Boinc::bundled(self.port.unwrap_or(bundle::PORT), p.password()).for_stop();
+                // The client is ended below whatever it answers, so the stop is always ours: the next start
+                // reads "off" and tells the new client "never" (a client too slow to answer here would
+                // otherwise come back on its saved "auto").
+                *held = true;
                 // the lasting stop, whatever the mode in force (a hold in force is not a stop)
                 let asked = match rpc.set_gpu_mode("never", 0) {
                     Ok(()) => {
-                        *held = true;
                         let _ = rpc.set_cpu_mode("never", 0); // as in `end_client`
                         rpc.quit().is_ok()
                     }
@@ -1501,10 +1504,20 @@ impl Watch {
         let mut stopped_it = false;
         if let Ok(rpc) = Boinc::new(self.port.unwrap_or(PORT), self.boinccmd.as_deref()).map(Boinc::for_stop) {
             // the lasting mode counts: "never" in force now can be a hold that ends by itself
-            if let Ok(cc) = rpc.cc() {
-                if !cc.stopped_for_good() && rpc.set_gpu_mode("never", 0).is_ok() {
-                    *held = true;
-                    stopped_it = cc.gpu_mode != 3;
+            match rpc.cc() {
+                Ok(cc) => {
+                    if !cc.stopped_for_good() && rpc.set_gpu_mode("never", 0).is_ok() {
+                        *held = true;
+                        stopped_it = cc.gpu_mode != 3;
+                    }
+                }
+                // The status call failed or ran out of time (a cold `boinccmd` start, a busy PC). "Never" over
+                // an existing "never" does no harm, so it is sent anyway. Whether it changed anything is not
+                // known, so an update restart does not give the GPU back (`stopped_it` stays false).
+                Err(_) => {
+                    if rpc.set_gpu_mode("never", 0).is_ok() {
+                        *held = true;
+                    }
                 }
             }
         }
