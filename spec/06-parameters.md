@@ -13,7 +13,7 @@ Three columns:
   balances (09), its own launch keys and the goosecoin-3 values except a payout day of one real day,
   a 7-day credit window and at least 3 science accounts for a payout. Its `GENESIS_TIME` is set at
   launch. Its rehearsal network, `goosecoin-main-rehearsal`, has the same values with the public test
-  keys (below).
+  keys and a short payout day and vault (below).
 
 **Variants for tests.** The test vectors and the tests of both nodes also use variants of
 goosecoin-3-test: the same `NET_ID` and the same `POW_ALGO`, with other values from the
@@ -227,7 +227,10 @@ The smallest transaction that can be framed is an oracle set with no keys, 2,431
   the values and gets no share). Its `GENESIS_TIME` is set at launch; until it is built in, a program refuses to
   start goosecoin-main.
 - Rehearsals of the main chain run on `NET_ID = goosecoin-main-rehearsal`: the goosecoin-main values
-  with the public test keys, `GENESIS_HEIGHT` 0, the empty first state and a built-in `GENESIS_TIME`
+  with the public test keys, except a short payout day and vault so that one rehearsal sees a payout day
+  and a vault hold and drip in about 3 hours (g, 2026-12-08): `DAY_BLOCKS` 240 (2 hours), `HOLD_BLOCKS` 120
+  (1 hour) and `VAULT_DRIP_BLOCKS` 240 (2 hours), goosecoin-main's at 1/12 the length. goosecoin-main keeps
+  2,880, 1,440 and 2,880. Then `GENESIS_HEIGHT` 0, the empty first state and a built-in `GENESIS_TIME`
   of 1,800,000,000. So that the exact build of a release can rehearse at any time, it may be started
   with its own `GENESIS_TIME` (goosenode `--genesis-time`), and with no other change: no test parameter
   and no state file.
@@ -323,15 +326,16 @@ with the public test keys, `HEADER_FORMAT` 2, `GENESIS_TIME` 1,796,601,600 (2026
 | `CHAIN_ID` | `d4e6a5f27a4e5735488a4516ec998b0c8d1aae3eee75f3c08eea83a69bc59149` |
 
 The constants of goosecoin-main-rehearsal, for the values a program has built in for it: those of the
-goosecoin-main column of §1 with the public test keys, `GENESIS_TIME` 1,800,000,000, `GENESIS_HEIGHT` 0
+goosecoin-main column of §1 with the public test keys, `DAY_BLOCKS` 240, `HOLD_BLOCKS` 120, `VAULT_DRIP_BLOCKS`
+240, `GENESIS_TIME` 1,800,000,000, `GENESIS_HEIGHT` 0
 and the empty first state. A rehearsal started with its own `GENESIS_TIME` keeps `PARAMS_HASH` and the
 root and has its own `CHAIN_ID`, which must be the id of these values with that time:
 
 | constant | value |
 |---|---|
-| `PARAMS_HASH` | `b9874133a529ff435ed42d219446d2d5d5d0fcfb89a6eb9cf4f64bb655f57a1c` |
+| `PARAMS_HASH` | `449587f277dde39a2b6fc38d20321c7e340eccc345cd6e0f00faf49bda5e9c33` |
 | root of the first state | `2038cbdfacfa9f315b459ddac7e4f3a68e35018668bde344023f8458543f72fe` |
-| `CHAIN_ID` | `cd0fd0f86af5097459094cb8cb5c026b2e79d59731f8a62a8b0556957add45e2` |
+| `CHAIN_ID` | `ffa5e089fd9ed2f3818943fc48015f22c2d789f9b7c879b13584417104e3dc2e` |
 
 <!-- main launch pin: node/tools/pin_launch.py --net goosecoin-main writes goosecoin-main's constants here -->
 goosecoin-main's constants are published here when g sets its first time and its `LAUNCH_SEED`. Until

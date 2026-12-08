@@ -13,7 +13,8 @@ use goose_rules::launch_main;
 use goose_rules::params::{
     has_main_values, launch_admin_pk, launch_dev_addr, launch_oracle_keys, main_admin_pk, main_dev_addr,
     main_oracle_keys, public_dev_address, public_oracle_pks, public_test_keys_and_addresses, public_test_pk, Params,
-    Values, HASHED_U64, MAIN_DAY_BLOCKS, MAIN_DEV_SHARE, MAIN_MIN_ACCOUNTS, MAIN_NET, MAIN_REHEARSAL_GENESIS_TIME, MAIN_REHEARSAL_NET,
+    Values, HASHED_U64, MAIN_DAY_BLOCKS, MAIN_DEV_SHARE, MAIN_MIN_ACCOUNTS, MAIN_NET, MAIN_REHEARSAL_DAY_BLOCKS,
+    MAIN_REHEARSAL_GENESIS_TIME, MAIN_REHEARSAL_HOLD_BLOCKS, MAIN_REHEARSAL_NET, MAIN_REHEARSAL_VAULT_DRIP_BLOCKS,
     MAIN_WINDOW_DAYS,
 };
 use goose_rules::pinned::{check_against, check_built_in, pin_of, Deliberate, Pin, Pinned, MAIN_GENESIS_TIME, MAIN_LAUNCH_SEED};
@@ -270,6 +271,31 @@ fn goosecoin_main_takes_no_change_made_on_purpose_even_once_pinned() {
 }
 
 #[test]
+fn only_the_rehearsal_has_the_short_payout_day_and_goosecoin_main_is_unchanged() {
+    // g, 2026-12-08: a short rehearsal (2-hour payout day, 1-hour hold, 2 hours of drip); goosecoin-main keeps its
+    // one-day payout day and vault, and its PARAMS_HASH, first root and CHAIN_ID at T are the same as before
+    assert_eq!(
+        (MAIN_REHEARSAL_DAY_BLOCKS, MAIN_REHEARSAL_HOLD_BLOCKS, MAIN_REHEARSAL_VAULT_DRIP_BLOCKS),
+        (240, 120, 240)
+    );
+    let r = Values::network(MAIN_REHEARSAL_NET).unwrap();
+    let m = main_values();
+    assert_eq!((r.day_blocks, r.hold_blocks, r.vault_drip_blocks), (240, 120, 240));
+    assert_eq!((m.day_blocks, m.hold_blocks, m.vault_drip_blocks), (2_880, 1_440, 2_880));
+    assert_eq!(MAIN_DAY_BLOCKS, 2_880);
+    let pm = Params::new(m).unwrap();
+    assert_eq!(
+        (to_hex(&pm.params_hash), to_hex(&pm.genesis_state_root()), to_hex(&pm.chain_id())),
+        (MAIN_AT_T.0.to_string(), MAIN_AT_T.1.to_string(), MAIN_AT_T.2.to_string())
+    );
+    assert_ne!(Params::new(r).unwrap().params_hash, pm.params_hash);
+    for net in ["goosecoin-3", "goosecoin-3-rehearsal", "goosecoin-3-xmrig"] {
+        let g = Values::network(net).unwrap();
+        assert_eq!((g.day_blocks, g.hold_blocks, g.vault_drip_blocks), (120, 1_440, 2_880), "{net}");
+    }
+}
+
+#[test]
 fn the_main_chain_shares_no_id_or_signing_context_with_the_test_chain() {
     // the same first time on every network: only the network's own values and keys tell them apart
     let mut ids = Vec::new();
@@ -297,7 +323,14 @@ fn goosecoin_main_rehearsal_has_the_main_values_with_the_public_test_keys() {
     let v = Values::network(MAIN_REHEARSAL_NET).unwrap();
     let m = main_values();
     for name in HASHED_U64 {
-        assert_eq!(v.get(name), m.get(name), "{name}");
+        // g, 2026-12-08: the rehearsal alone has a short payout day and vault
+        let want = match name {
+            "DAY_BLOCKS" => Some(MAIN_REHEARSAL_DAY_BLOCKS),
+            "HOLD_BLOCKS" => Some(MAIN_REHEARSAL_HOLD_BLOCKS),
+            "VAULT_DRIP_BLOCKS" => Some(MAIN_REHEARSAL_VAULT_DRIP_BLOCKS),
+            _ => m.get(name),
+        };
+        assert_eq!(v.get(name), want, "{name}");
     }
     assert_eq!((v.start_target, v.pow_limit, v.pow_algo, v.header_format), (m.start_target, m.pow_limit, 1, 1));
     assert_eq!(v.admin_pk, public_test_pk().to_vec());

@@ -200,6 +200,7 @@ def build_all():
             "set at launch, EPOCH_BLOCKS 2,048, START_TARGET = MAX // 120,000, RandomX), the empty first state"))
     mp = get_params("goosecoin-main-rehearsal")
     add(Net("main-rehearsal", mp, first_state(mp, ro, {}, (), mp.GENESIS_HEIGHT), ro,
-            "NET_ID goosecoin-main-rehearsal: goosecoin-main's column of 06 §1 (DAY_BLOCKS 2,880, WINDOW_DAYS 7, "
-            "MIN_ACCOUNTS 3, DEV_SHARE 0) with the public test keys, GENESIS_TIME 1,800,000,000, the empty first state"))
+            "NET_ID goosecoin-main-rehearsal: goosecoin-main's column of 06 §1 (WINDOW_DAYS 7, MIN_ACCOUNTS 3, "
+            "DEV_SHARE 0) with the public test keys, a short payout day and vault (DAY_BLOCKS 240, HOLD_BLOCKS 120, "
+            "VAULT_DRIP_BLOCKS 240), GENESIS_TIME 1,800,000,000, the empty first state"))
     return nets

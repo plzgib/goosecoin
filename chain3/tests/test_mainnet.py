@@ -104,11 +104,26 @@ def test_goosecoin_main_rehearsal_has_the_main_values_and_the_test_keys():
     r = P.get_params("goosecoin-main-rehearsal")
     m = main()
     for name in P.HASHED_U64:
-        assert getattr(r, name) == getattr(m, name), name
+        want = P.MAIN_REHEARSAL_SHORT.get(name, getattr(m, name))
+        assert getattr(r, name) == want, name
     pk, _, _ = P.public_test_keys()
     assert r.ADMIN_PK == pk and r.DEV_ADDR == P.public_dev_address()
     assert r.ORACLE_KEYS == tuple(k for k, _ in P.public_oracle_keys())
     assert (r.GENESIS_TIME, r.GENESIS_HEIGHT, r.HEADER_FORMAT) == (P.MAIN_REHEARSAL_GENESIS_TIME, 0, 1)
+
+
+def test_only_the_rehearsal_has_the_short_payout_day_and_goosecoin_main_is_unchanged():
+    # g, 2026-12-08: a short rehearsal (2-hour payout day, 1-hour hold, 2 hours of drip); goosecoin-main keeps
+    # its one-day payout day and vault, and its PARAMS_HASH, first root and CHAIN_ID at T are the same as before
+    assert P.MAIN_REHEARSAL_SHORT == dict(DAY_BLOCKS=240, HOLD_BLOCKS=120, VAULT_DRIP_BLOCKS=240)
+    r, m = P.get_params("goosecoin-main-rehearsal"), main()
+    assert (r.DAY_BLOCKS, r.HOLD_BLOCKS, r.VAULT_DRIP_BLOCKS, r.WINDOW_BLOCKS) == (240, 120, 240, 1_680)
+    assert (m.DAY_BLOCKS, m.HOLD_BLOCKS, m.VAULT_DRIP_BLOCKS, m.WINDOW_BLOCKS) == (2_880, 1_440, 2_880, 20_160)
+    assert (m.PARAMS_HASH.hex(), m.genesis_state_root.hex(), m.CHAIN_ID.hex()) == MAIN_AT_T
+    assert r.PARAMS_HASH != m.PARAMS_HASH
+    for net in ("goosecoin-3", "goosecoin-3-rehearsal", "goosecoin-3-xmrig"):
+        p = P.get_params(net, genesis_time=T) if net == "goosecoin-3" else P.get_params(net)
+        assert (p.DAY_BLOCKS, p.HOLD_BLOCKS, p.VAULT_DRIP_BLOCKS) == (120, 1_440, 2_880), net
 
 
 def test_no_two_networks_share_an_id_or_a_signing_context():

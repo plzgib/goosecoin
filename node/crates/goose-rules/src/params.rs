@@ -78,6 +78,14 @@ pub const MAIN_DEV_SHARE: u64 = 0;
 pub const MAIN_ASERT_HALF_LIFE: u64 = 3_600;
 /// goosecoin-main-rehearsal's built-in GENESIS_TIME; a rehearsal may start with its own (`--genesis-time`).
 pub const MAIN_REHEARSAL_GENESIS_TIME: u64 = 1_800_000_000;
+/// goosecoin-main-rehearsal only (06 §1; g, 2026-12-08 "short rehearsal, launch tonight"): goosecoin-main's payout
+/// day and vault at 1/12 the length, so one rehearsal sees a payout day and a vault hold and drip in about 3 hours.
+/// A 2-hour payout day. goosecoin-main keeps [`MAIN_DAY_BLOCKS`].
+pub const MAIN_REHEARSAL_DAY_BLOCKS: u64 = 240;
+/// goosecoin-main-rehearsal's vault hold: 1 hour (goosecoin-main: 1,440, 12 hours).
+pub const MAIN_REHEARSAL_HOLD_BLOCKS: u64 = 120;
+/// goosecoin-main-rehearsal's vault drip: 2 hours (goosecoin-main: 2,880, 24 hours).
+pub const MAIN_REHEARSAL_VAULT_DRIP_BLOCKS: u64 = 240;
 
 /// Whether `net_id` has goosecoin-main's values (goosecoin-main and its rehearsal network).
 pub fn has_main_values(net_id: &str) -> bool {
@@ -370,6 +378,8 @@ impl Values {
         let main = net_id == MAIN_NET;
         // 06 §1: goosecoin-main and its rehearsal network differ from goosecoin-3 in four values only
         let main_values = has_main_values(net_id);
+        // 06 §1 (g, 2026-12-08): the rehearsal network alone has a short payout day and vault
+        let rehearsal = net_id == MAIN_REHEARSAL_NET;
         Ok(Values {
             net_id: net_id.to_string(),
             coin: 100_000_000,
@@ -377,13 +387,19 @@ impl Values {
             emission_k: 4_549_684,
             block_time: 30,
             retarget_window: 60,
-            day_blocks: if main_values { MAIN_DAY_BLOCKS } else { 120 },
+            day_blocks: if rehearsal {
+                MAIN_REHEARSAL_DAY_BLOCKS
+            } else if main_values {
+                MAIN_DAY_BLOCKS
+            } else {
+                120
+            },
             window_days: if main_values { MAIN_WINDOW_DAYS } else { 48 },
             min_accounts: if main_values { MAIN_MIN_ACCOUNTS } else { 1 },
             cap_milli_per_sec: 40_000,
             floor_milli: 1_000,
-            hold_blocks: 1_440,
-            vault_drip_blocks: 2_880,
+            hold_blocks: if rehearsal { MAIN_REHEARSAL_HOLD_BLOCKS } else { 1_440 },
+            vault_drip_blocks: if rehearsal { MAIN_REHEARSAL_VAULT_DRIP_BLOCKS } else { 2_880 },
             min_fee: 1_000_000,
             max_txs: 80,
             max_split: 1_024,

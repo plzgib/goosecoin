@@ -71,6 +71,10 @@ MAIN_NETWORKS = (MAIN_NET, MAIN_REHEARSAL_NET)
 MAIN_VALUES = dict(DAY_BLOCKS=2_880, WINDOW_DAYS=7, MIN_ACCOUNTS=3, DEV_SHARE=0, ASERT_HALF_LIFE=3_600)
 # goosecoin-main-rehearsal's built-in GENESIS_TIME; a rehearsal may start with its own (--genesis-time)
 MAIN_REHEARSAL_GENESIS_TIME = 1_800_000_000
+# 06 §1 (g, 2026-12-08: "short rehearsal, launch tonight"): goosecoin-main-rehearsal only has a short payout day and
+# vault, goosecoin-main's ratios at 1/12 the length: a 2-hour payout day, a 1-hour hold and 2 hours of drip. So one
+# rehearsal sees a payout day and a vault tranche hold and drip in about 3 hours. goosecoin-main keeps its values.
+MAIN_REHEARSAL_SHORT = dict(DAY_BLOCKS=240, HOLD_BLOCKS=120, VAULT_DRIP_BLOCKS=240)
 
 
 @functools.lru_cache(maxsize=None)
@@ -510,7 +514,7 @@ def get_params(net_id, *, admin_pk=None, genesis_time=None, start_target=None,
     goosecoin-main is the main chain: goosecoin-3's values with DAY_BLOCKS 2,880, WINDOW_DAYS 7,
     MIN_ACCOUNTS 3 and no dev share (DEV_SHARE 0), its own launch keys (spec/launch-keys-mainnet.json), GENESIS_TIME set at launch, and the
     same refusals as goosecoin-3 plus goosecoin-3's own launch keys, and a LAUNCH_SEED set at launch. goosecoin-main-rehearsal has
-    goosecoin-main's values with the public test keys."""
+    goosecoin-main's values with the public test keys and a short payout day and vault (MAIN_REHEARSAL_SHORT)."""
     # SPEC-Q2: 06 §1 gives no value for ADMIN_PK, GENESIS_TIME and ORACLE_KEYS of goosecoin-3
     # ("set at launch"). Reading: goosecoin-3 must be given all three. The rehearsal
     # network has a GENESIS_TIME and a GENESIS_HEIGHT "chosen for each rehearsal"; it takes the test
@@ -521,6 +525,8 @@ def get_params(net_id, *, admin_pk=None, genesis_time=None, start_target=None,
     v["NET_ID"] = net_id
     if net_id in MAIN_NETWORKS:
         v.update(MAIN_VALUES)
+    if net_id == MAIN_REHEARSAL_NET:
+        v.update(MAIN_REHEARSAL_SHORT)
     if net_id == "goosecoin-3-test":
         v["POW_ALGO"] = POW_TEST
         v["START_TARGET"] = MAX >> 11            # half the difficulty of 60-second blocks: same hash rate, 30 s
