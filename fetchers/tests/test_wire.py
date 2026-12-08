@@ -107,6 +107,123 @@ def test_bounded_server_keeps_threads_flat():
     srv.shutdown()
 
 
+# ------------------------------------------------------------------------------- slow clients (#222)
+
+class _Quick(wire.DeadlineHandler):
+    protocol_version = "HTTP/1.1"
+    head_deadline = body_deadline = 1.5
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    def do_POST(self):
+        self.read_body(int(self.headers["Content-Length"]))
+        self.do_GET()
+
+
+def _status(s):
+    """The status line the server sent on s, or b"" when it closed the connection without an answer."""
+    try:
+        return s.recv(64).split(b"\r\n")[0]
+    except OSError:
+        return b""
+
+
+def _get(port):
+    s = socket.create_connection(("127.0.0.1", port), timeout=3)
+    try:
+        s.sendall(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        return _status(s)
+    except OSError:
+        return b""
+    finally:
+        s.close()
+
+
+def _drip(port, first, more, stop, every=0.4):
+    """A client that sends first, then more every few tenths of a second (well inside READ_TIMEOUT)."""
+    s = socket.create_connection(("127.0.0.1", port))
+    s.sendall(first)
+
+    def run():
+        try:
+            while not stop.wait(every):
+                s.sendall(more)
+        except OSError:
+            pass
+    threading.Thread(target=run, daemon=True).start()
+    return s
+
+
+def test_slow_clients_are_dropped_by_the_whole_request_deadline():
+    # the review's proof: 4 slots, 4 clients each sending one header line now and then
+    srv = wire.BoundedThreadingHTTPServer(("127.0.0.1", 0), _Quick, max_threads=4)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+    stop = threading.Event()
+    try:
+        slow = [_drip(port, b"GET / HTTP/1.1\r\n", b"X-Slow: 1\r\n", stop) for _ in range(4)]
+        time.sleep(0.3)
+        assert _get(port) == b""                               # every slot is held
+        time.sleep(2.0)                                        # past the head deadline
+        assert _get(port) == b"HTTP/1.1 200 OK"
+        for s in slow:
+            s.settimeout(1)
+            assert _status(s) == b""                           # dropped without an answer
+        # a body sent one byte at a time is dropped by the body deadline
+        t0 = time.monotonic()
+        s = _drip(port, b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n", b"x", stop)
+        s.settimeout(4)
+        assert _status(s) == b"" and time.monotonic() - t0 < 3
+    finally:
+        stop.set()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_connections_per_address_are_capped():
+    srv = wire.BoundedThreadingHTTPServer(("127.0.0.1", 0), _Quick, max_per_address=2)
+    ips = ["192.0.2.7", "192.0.2.7", "192.0.2.7", "192.0.2.8", "127.0.0.1", "2001:db8::1", "2001:db8::2",
+           "2001:db8::3"]
+    pairs = [socket.socketpair() for _ in ips]
+    try:
+        for (a, _), ip in zip(pairs, ips):
+            srv.process_request(a, (ip, 1000))
+        for i, (_, b) in enumerate(pairs):
+            b.settimeout(0.1)
+            if i in (2, 7):                                    # a third from one address (or one /64)
+                assert b.recv(1) == b""
+            else:                                              # still open, waiting for a request
+                with pytest.raises(socket.timeout):
+                    b.recv(1)
+        deadline = time.monotonic() + 8                        # the head deadline drops the rest
+        while srv._per and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert srv._per == {}
+    finally:
+        for a, b in pairs:
+            b.close()
+        srv.server_close()
+
+
+def test_oracle_body_cap_and_per_address_cap_from_conf():
+    peers = {1: "", 2: ""}
+    assert wire.body_limit("/oracle/proposal", "1", peers) == wire.MAX_ORACLE_BODY
+    for frm in (None, "", "x", "0", "9", "-1"):
+        assert wire.body_limit("/oracle/proposal", frm, peers) == wire.MAX_SUBMIT_BODY
+    assert wire.body_limit("/oracle/proposal") == wire.MAX_ORACLE_BODY  # fetcher C keeps its cap
+    assert wire.body_limit("/submit", "1", peers) == wire.MAX_SUBMIT_BODY
+    assert wire.per_address_cap({}) == wire.MAX_PER_ADDRESS
+    assert wire.per_address_cap({"client_ip_header": "X-Real-IP"}) == 0  # behind the proxy
+    assert wire.per_address_cap({"client_ip_header": "X-Real-IP", "max_per_address": 32}) == 32
+
+
 # ------------------------------------------------------------------------------- the three front doors
 
 class Seen:
@@ -138,6 +255,11 @@ def _cases(post, seen):
     assert st in (413, None)
     st, _ = post(path, b"{}", {}, length=-1)
     assert st in (413, None)
+    # a large /oracle/* body is refused before it is read unless X-Goose-From names a peer
+    assert post(path, b"{}", {"X-Goose-From": "9"}, length=wire.MAX_SUBMIT_BODY + 1)[0] in (413, None)
+    # a peer's body over that size gets past the size check (it fails on its content, 400 or 403, not on its size)
+    big = b" " * (wire.MAX_SUBMIT_BODY + 100)
+    assert post(path, big, {"X-Goose-From": "1"})[0] in (400, 403)
 
 
 def _serve(handler):

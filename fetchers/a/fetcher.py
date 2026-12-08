@@ -7,7 +7,6 @@ import threading
 import time
 import urllib.request
 from email.utils import parsedate_to_datetime
-from http.server import BaseHTTPRequestHandler
 
 from goose3 import crypto, get_params
 from goose3.codec import _frame_snapshot, _Reader
@@ -326,7 +325,8 @@ class Fetcher:
         host, port = self.conf["listen"].rsplit(":", 1)
         global FET
         FET = self
-        srv = wire.BoundedThreadingHTTPServer((host, int(port)), Handler)
+        srv = wire.BoundedThreadingHTTPServer((host, int(port)), Handler,
+                                              max_per_address=wire.per_address_cap(self.conf))
         srv.daemon_threads = True
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         threading.Thread(target=self.store.worker, args=(self.stop,), daemon=True).start()
@@ -763,9 +763,8 @@ class Fetcher:
 FET = None
 
 
-class Handler(BaseHTTPRequestHandler):
+class Handler(wire.DeadlineHandler):
     protocol_version = "HTTP/1.1"
-    timeout = wire.READ_TIMEOUT
 
     def log_message(self, *a):
         pass
@@ -778,10 +777,6 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _body(self, limit):
-        n = wire.content_length(self.headers.get("Content-Length"), limit)
-        return self.rfile.read(n) if n else b""
-
     def do_GET(self):
         if self.path.split("?")[0] == "/status":
             return self._send(200, FET.status())
@@ -790,10 +785,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = self.path.split("?")[0]
         try:
-            raw = self._body(wire.body_limit(path))
+            n = wire.content_length(self.headers.get("Content-Length"),
+                                    wire.body_limit(path, self.headers.get("X-Goose-From"), FET.peers))
         except Exception:
             self.close_connection = True
             return self._send(413, {"error": "body missing its length or too large"})
+        raw = self.read_body(n)
         try:
             obj = json.loads(raw or b"{}")
         except Exception:

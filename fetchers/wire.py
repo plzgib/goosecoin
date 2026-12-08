@@ -5,20 +5,24 @@ checks a snapshot: the bytes of 08 sections 9 and 10 stay each program's own cod
   X-Goose-Wire, an ML-DSA-44 signature by the sender's oracle key over the route, both positions and the
   body. A message whose signature does not check against the key at that position of the oracle list
   in force is refused and changes nothing.
-- Limits: request bodies, downloads and the unpacked user file have a size cap, and the threaded
-  servers have a cap on threads and a timeout on every read.
+- Limits: request bodies, downloads and the unpacked user file have a size cap. The threaded servers
+  have a cap on threads and on connections per client address, and a deadline for each whole request
+  (head, then body), so a client that sends a byte now and then cannot hold a thread.
 - The sender of a wallet record: the socket's address, or the address the hosting platform's proxy
   puts in a set header. X-Goose-Sender is read only when the test harness turns it on.
 """
 import hashlib
+import io
+import socket
 import ipaddress
 import json
 import logging
 import os
 import sys
 import threading
+import time
 import zlib
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MAX_SUBMIT_BODY = 64 * 1024              # one record of 08 10.1/10.2 as hex in JSON is a few kB
 MAX_ORACLE_BODY = 8 * 1024 * 1024        # a proposal with the records behind its confirms
@@ -27,7 +31,13 @@ MAX_USER_GZ = 64 * 1024 * 1024
 MAX_USER_FILE = 256 * 1024 * 1024        # the real unpacked user file is a few hundred kB
 MAX_NODE_ANSWER = 64 * 1024 * 1024     # up to 100 blocks from the fetcher's own node
 MAX_THREADS = 128
-READ_TIMEOUT = 15                        # seconds a connection may sit between reads
+READ_TIMEOUT = 15                        # seconds a write may block
+HEAD_DEADLINE = 10                       # seconds for a whole request line and headers
+BODY_DEADLINE = 20                       # seconds for a whole body
+# Connections at once from one address (an IPv6 /64 counts as one). 0 turns the cap off. Behind the
+# hosting platform's proxy every connection comes from the proxy's address, so a cap there would let
+# one slow client shut everyone out: see per_address_cap(). Loopback is never counted (tests, a local proxy).
+MAX_PER_ADDRESS = 32                     # more than one fetcher's worker count, so peers on one host are not shut out
 
 ORACLE_ROUTES = ("/oracle/proposal", "/oracle/answer", "/oracle/signature", "/oracle/snapshot",
                  "/oracle/records")
@@ -83,8 +93,26 @@ def verified_sender(params, keys, own, path, obj, frm_text, sig_text):
 
 # ------------------------------------------------------------------------------- limits
 
-def body_limit(path):
-    return MAX_ORACLE_BODY if path.startswith("/oracle/") else MAX_SUBMIT_BODY
+def body_limit(path, frm_text=None, peers=None):
+    """The body cap for a route. With peers given, an /oracle/* body may be large only when X-Goose-From
+    (frm_text) names one of them; the signature is checked after the body is read. Fetcher C passes no
+    peers and keeps the old cap."""
+    if not path.startswith("/oracle/"):
+        return MAX_SUBMIT_BODY
+    if peers is None:
+        return MAX_ORACLE_BODY
+    try:
+        return MAX_ORACLE_BODY if int(frm_text) in peers else MAX_SUBMIT_BODY
+    except (TypeError, ValueError):
+        return MAX_SUBMIT_BODY
+
+
+def per_address_cap(conf):
+    """The cap per address for a fetcher's server: conf["max_per_address"] if set, else off when
+    conf names client_ip_header (the socket address is then the proxy's), else MAX_PER_ADDRESS."""
+    if "max_per_address" in conf:
+        return int(conf["max_per_address"])
+    return 0 if conf.get("client_ip_header") else MAX_PER_ADDRESS
 
 
 def content_length(text, limit):
@@ -124,23 +152,116 @@ def gunzip(data, limit=MAX_USER_FILE):
     return bytes(out)
 
 
+class _DeadlineIO(io.RawIOBase):
+    """The socket under a DeadlineHandler's rfile. Before each read the socket timeout is set to what is
+    left of the handler's deadline; afterwards it goes back to the handler's timeout for writes."""
+
+    def __init__(self, handler):
+        self.h = handler
+
+    def readable(self):
+        return True
+
+    def readinto(self, b):
+        left = self.h.deadline - time.monotonic()
+        if left <= 0:
+            raise socket.timeout("request deadline passed")
+        sock = self.h.connection
+        sock.settimeout(left)
+        try:
+            return sock.recv_into(b)
+        finally:
+            sock.settimeout(self.h.timeout)
+
+
+class DeadlineHandler(BaseHTTPRequestHandler):
+    """A request handler with a deadline for the whole head (head_deadline seconds from when the server
+    starts waiting for it) and for the whole body (body_deadline seconds from read_body). A client that
+    misses one is dropped: http.server closes the connection on TimeoutError."""
+    timeout = READ_TIMEOUT
+    head_deadline = HEAD_DEADLINE
+    body_deadline = BODY_DEADLINE
+    deadline = 0.0
+
+    def setup(self):
+        super().setup()
+        self.rfile.close()
+        self.rfile = io.BufferedReader(_DeadlineIO(self))
+
+    def handle_one_request(self):
+        self.deadline = time.monotonic() + self.head_deadline
+        super().handle_one_request()
+
+    def read_body(self, n):
+        self.deadline = time.monotonic() + self.body_deadline
+        return self.rfile.read(n) if n else b""
+
+
+def _addr_key(client_address):
+    """The address counted by the per-address cap: None (not counted) for loopback or a non-IP peer."""
+    try:
+        ip = ipaddress.ip_address(client_address[0])
+    except (TypeError, ValueError, IndexError):
+        return None
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if ip.is_loopback:
+        return None
+    if ip.version == 6:
+        return str(ipaddress.ip_network((ip, 64), strict=False))
+    return str(ip)
+
+
 class BoundedThreadingHTTPServer(ThreadingHTTPServer):
-    """A ThreadingHTTPServer with at most max_threads connections at once; one more is closed at once."""
+    """A ThreadingHTTPServer with at most max_threads connections at once and at most max_per_address
+    from one address; one more is closed at once."""
     daemon_threads = True
     max_threads = MAX_THREADS
+    max_per_address = MAX_PER_ADDRESS
 
-    def __init__(self, *a, **kw):
+    def __init__(self, *a, max_threads=None, max_per_address=None, **kw):
         super().__init__(*a, **kw)
+        if max_threads is not None:
+            self.max_threads = max_threads
+        if max_per_address is not None:
+            self.max_per_address = max_per_address
         self._slots = threading.BoundedSemaphore(self.max_threads)
+        self._per_lock = threading.Lock()
+        self._per = {}
+
+    def _take(self, key):
+        if key is None or not self.max_per_address:
+            return True
+        with self._per_lock:
+            if self._per.get(key, 0) >= self.max_per_address:
+                return False
+            self._per[key] = self._per.get(key, 0) + 1
+            return True
+
+    def _give(self, key):
+        if key is None or not self.max_per_address:
+            return
+        with self._per_lock:
+            left = self._per.get(key, 0) - 1
+            if left > 0:
+                self._per[key] = left
+            else:
+                self._per.pop(key, None)
 
     def process_request(self, request, client_address):
+        key = _addr_key(client_address)
+        if not self._take(key):
+            self.shutdown_request(request)
+            return
         if not self._slots.acquire(blocking=False):
+            self._give(key)
             self.shutdown_request(request)
             return
         try:
             super().process_request(request, client_address)
         except Exception:
             self._slots.release()
+            self._give(key)
             raise
 
     def process_request_thread(self, request, client_address):
@@ -148,6 +269,7 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
             super().process_request_thread(request, client_address)
         finally:
             self._slots.release()
+            self._give(_addr_key(client_address))
 
     def handle_error(self, request, client_address):
         """A client that hangs up mid-reply is routine: one debug line, no stack trace. Anything else is unchanged."""

@@ -3,7 +3,6 @@ import json
 import os
 import sys
 import threading
-from http.server import BaseHTTPRequestHandler
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HERE)), "chain3"))
@@ -15,9 +14,8 @@ from fetchers.b.store import sender_of    # noqa: E402
 ORACLE = None
 
 
-class H(BaseHTTPRequestHandler):
+class H(wire.DeadlineHandler):
     protocol_version = "HTTP/1.1"
-    timeout = wire.READ_TIMEOUT
 
     def log_message(self, *a):
         pass
@@ -38,11 +36,12 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         path = self.path.split("?")[0]
         try:
-            n = wire.content_length(self.headers.get("Content-Length"), wire.body_limit(path))
+            n = wire.content_length(self.headers.get("Content-Length"),
+                                    wire.body_limit(path, self.headers.get("X-Goose-From"), ORACLE.peers))
         except Exception:
             self.close_connection = True
             return self._send(413, {"error": "body missing its length or too large"})
-        raw = self.rfile.read(n) if n else b""
+        raw = self.read_body(n)
         try:
             msg = json.loads(raw or b"{}")
         except Exception:
@@ -77,7 +76,7 @@ def main():
     conf = json.load(open(sys.argv[1]))
     ORACLE = Oracle(conf)
     host, port = conf["listen"].rsplit(":", 1)
-    srv = wire.BoundedThreadingHTTPServer((host, int(port)), H)
+    srv = wire.BoundedThreadingHTTPServer((host, int(port)), H, max_per_address=wire.per_address_cap(conf))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     ORACLE.start()
     print("fetcher b at position %s on %s" % (conf["position"], conf["listen"]), flush=True)
