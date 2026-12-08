@@ -153,6 +153,11 @@ class Params:
     # network); 0, there is no dev share (goosecoin-main, g 2026-12-08): the reward is split 20% miners, 30% goose
     # pool, the rest to the science vault, and a fee 70% goose pool, 30% burned. Hashed only when it is 0 (06 §3).
     DEV_SHARE: int = 1
+    # 06 §1, §3: 32 bytes nobody knew before launch day, chosen by g at launch (the hash of a named Bitcoin block,
+    # issue 28: no blocks mined before the launch). All zero means none: every goosecoin-3 network and the main
+    # rehearsal network. goosecoin-main needs one. Hashed into PARAMS_HASH only when it is not all zero (06 §3), so
+    # no other network's hash changes; through PARAMS_HASH it is in the first block, so in CHAIN_ID and every block.
+    LAUNCH_SEED: bytes = bytes(32)
     # 01 §9: the one-time change to the state that a version may define, as pairs (version, f) with
     # f a function from a State to a State. It is carried here, is not hashed (like VERSION_SCHEDULE,
     # 06 §3) and is empty on every goosecoin-3 network. Tests give a second version one.
@@ -246,6 +251,8 @@ class Params:
             data += bytes([self.HEADER_FORMAT])
         if self.DEV_SHARE != 1:
             data += bytes([self.DEV_SHARE])
+        if self.LAUNCH_SEED != bytes(32):
+            data += self.LAUNCH_SEED
         return H(self.NET_ID, "params", data)
 
     # ---- 06 §2 ----
@@ -363,6 +370,10 @@ def check_constraints(p):
         need(p.DEV_SHARE == 1, f"{p.NET_ID} has DEV_SHARE 1")
     if p.NET_ID in MAIN_NETWORKS:
         need(p.DEV_SHARE == 0, f"{p.NET_ID} has DEV_SHARE 0 (no dev share)")
+    # 06 §1: LAUNCH_SEED is 32 bytes; all zero (none) on every goosecoin-3 network and on goosecoin-main-rehearsal
+    need(isinstance(p.LAUNCH_SEED, bytes) and len(p.LAUNCH_SEED) == 32, "LAUNCH_SEED must be 32 bytes")
+    if p.NET_ID in ("goosecoin-3", "goosecoin-3-rehearsal", "goosecoin-3-xmrig", MAIN_REHEARSAL_NET):
+        need(p.LAUNCH_SEED == bytes(32), f"{p.NET_ID} has no LAUNCH_SEED")
     if p.NET_ID == "goosecoin-3":
         # 06 §1 (the networks): a node refuses the public test keys on goosecoin-3, no option to override:
         # none of the five public keys or their addresses may appear in any role.
@@ -391,6 +402,8 @@ def check_constraints(p):
         need(all(getattr(p, k) == v for k, v in MAIN_VALUES.items()),
              "goosecoin-main has DAY_BLOCKS 2,880, WINDOW_DAYS 7, MIN_ACCOUNTS 3 and DEV_SHARE 0")
         need(p.GENESIS_TIME != 0, "goosecoin-main needs GENESIS_TIME (set at launch)")
+        # 06 §1 (issue 28): a value nobody knew before launch day is in the first block, so no block can be mined early
+        need(p.LAUNCH_SEED != bytes(32), "goosecoin-main needs LAUNCH_SEED (set at launch)")
 
 
 # goosecoin-3's GENESIS_TIME (06 §1, set at launch); None until the launch pin (node/tools/pin_launch.py)
@@ -402,6 +415,10 @@ XMRIG_GENESIS_TIME = 1_796_601_600
 # goosecoin-main's GENESIS_TIME (06 §1, set at launch); None until the launch pin
 # (node/tools/pin_launch.py --net goosecoin-main)
 MAIN_GENESIS_TIME = None
+
+# goosecoin-main's LAUNCH_SEED (06 §1, set at launch: the hash of a named Bitcoin block, as hex the way block
+# explorers show it); None until the launch pin (node/tools/pin_launch.py --net goosecoin-main --launch-seed)
+MAIN_LAUNCH_SEED = None
 
 def _spec_path(name):
     import os
@@ -453,7 +470,7 @@ _COMMON = dict(
 
 
 def get_params(net_id, *, admin_pk=None, genesis_time=None, start_target=None,
-               genesis_height=None, oracle_keys=None, first_state=None, dev_addr=None, **overrides):
+               genesis_height=None, oracle_keys=None, first_state=None, dev_addr=None, launch_seed=None, **overrides):
     """The parameters of one network (06 §1).
 
     goosecoin-3 has launch values that are 'set at launch': its ADMIN_PK, DEV_ADDR and three ORACLE_KEYS
@@ -466,7 +483,7 @@ def get_params(net_id, *, admin_pk=None, genesis_time=None, start_target=None,
 
     goosecoin-main is the main chain: goosecoin-3's values with DAY_BLOCKS 2,880, WINDOW_DAYS 7,
     MIN_ACCOUNTS 3 and no dev share (DEV_SHARE 0), its own launch keys (spec/launch-keys-mainnet.json), GENESIS_TIME set at launch, and the
-    same refusals as goosecoin-3 plus goosecoin-3's own launch keys. goosecoin-main-rehearsal has
+    same refusals as goosecoin-3 plus goosecoin-3's own launch keys, and a LAUNCH_SEED set at launch. goosecoin-main-rehearsal has
     goosecoin-main's values with the public test keys."""
     # SPEC-Q2: 06 §1 gives no value for ADMIN_PK, GENESIS_TIME and ORACLE_KEYS of goosecoin-3
     # ("set at launch"). Reading: goosecoin-3 must be given all three. The rehearsal
@@ -507,6 +524,10 @@ def get_params(net_id, *, admin_pk=None, genesis_time=None, start_target=None,
             genesis_time = MAIN_GENESIS_TIME
         if genesis_time is None:
             raise ParamError("goosecoin-main needs GENESIS_TIME (set at launch)")
+        if launch_seed is None and MAIN_LAUNCH_SEED is not None:
+            launch_seed = bytes.fromhex(MAIN_LAUNCH_SEED)
+        if launch_seed is None:
+            raise ParamError("goosecoin-main needs LAUNCH_SEED (set at launch)")
         if genesis_height not in (None, 0) or first_state is not None:
             raise ParamError("goosecoin-main starts from the empty first state at height 0 (05 §5)")
         v["ADMIN_PK"], v["DEV_ADDR"], v["ORACLE_KEYS"] = main_launch_keys()
@@ -523,6 +544,8 @@ def get_params(net_id, *, admin_pk=None, genesis_time=None, start_target=None,
         v["DEV_ADDR"] = bytes(dev_addr)
     if genesis_time is not None:
         v["GENESIS_TIME"] = genesis_time
+    if launch_seed is not None:
+        v["LAUNCH_SEED"] = bytes(launch_seed)
     if genesis_height is not None:
         v["GENESIS_HEIGHT"] = genesis_height
     if oracle_keys is not None:

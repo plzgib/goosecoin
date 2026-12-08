@@ -452,6 +452,10 @@
    "sha256": "fc901b5222a7166f3ddc71b55dcfff17b4daaddfb652c829377fc03caf60c053",
    "vectors": "0"
   },
+  "nets/short-launch-seed.json": {
+   "sha256": "c025a548fe735fc35de223696c5a6ed9a8713cd2b54866d08e8a4a2d62bd4685",
+   "vectors": "0"
+  },
   "nets/short-no-dev-share.json": {
    "sha256": "15c329b2d47136e41411d5248b13b794a50b4a79c05594ee19f3c2d9534f3f82",
    "vectors": "0"
@@ -517,8 +521,8 @@
    "vectors": "217"
   },
   "prim/nets.jsonl": {
-   "sha256": "a22d25272c370a60a3a3005e2e40152e794a7519e2d225d17974c7f262457102",
-   "vectors": "20"
+   "sha256": "39f587c480f1b3beb7a96dc9842c3ac077594d54c5f23ba9ab90d431b4b3a4c4",
+   "vectors": "21"
   },
   "prim/pow-randomx.jsonl": {
    "sha256": "23a48a65db85e05c1001c32c51d0e2b0476deb762c23031c173de5bedd3606d2",
@@ -589,5 +593,5 @@
   "14",
   "15"
  ],
- "total": "3388"
+ "total": "3389"
 }

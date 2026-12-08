@@ -223,6 +223,12 @@ pub struct Values {
     /// 08a §2: the science projects (id, team) in priority order. Kept wide so that a value out of
     /// range is refused by a constraint, not by a parser.
     pub sci_projects: Vec<(u64, u64)>,
+    /// 06 §1, §3 (issue 28): 32 bytes nobody knew before launch day, set at launch (the hash of a named Bitcoin
+    /// block). All zero means none: every goosecoin-3 network and goosecoin-main-rehearsal. goosecoin-main needs
+    /// one. Hashed only when it is not all zero, so it is in the first block and so in `CHAIN_ID` and every block
+    /// after: no block of goosecoin-main can be mined before the value is known. Kept wide so that a value of
+    /// another length is refused by a constraint, not by a parser.
+    pub launch_seed: Vec<u8>,
 }
 
 /// The 27 numbers hashed into PARAMS_HASH, in the order of 06 §3.
@@ -434,6 +440,12 @@ impl Values {
             // 08a §2: every built-in network launches with Kessler@Home alone (g, 2026-12-03:
             // Asteroids@home comes after launch, as a rule change at a block height).
             sci_projects: vec![(1, 79)],
+            // 06 §1 (issue 28): only goosecoin-main has one, set with the launch pin
+            launch_seed: if main {
+                crate::codec::from_hex(crate::pinned::MAIN_LAUNCH_SEED).expect("MAIN_LAUNCH_SEED is hex")
+            } else {
+                vec![0; 32]
+            },
         })
     }
 
@@ -689,6 +701,12 @@ pub fn check_constraints(v: &Values, has_first_state: bool) -> Result<(), ParamE
     if has_main_values(&v.net_id) {
         need(v.dev_share == MAIN_DEV_SHARE, "this network has DEV_SHARE 0 (no dev share)")?;
     }
+    // 06 §1: LAUNCH_SEED is 32 bytes; all zero (none) on every goosecoin-3 network and on goosecoin-main-rehearsal
+    need(v.launch_seed.len() == 32, "LAUNCH_SEED must be 32 bytes")?;
+    let no_seed = v.launch_seed.iter().all(|&b| b == 0);
+    if ["goosecoin-3", "goosecoin-3-rehearsal", "goosecoin-3-xmrig", MAIN_REHEARSAL_NET].contains(&v.net_id.as_str()) {
+        need(no_seed, "this network has no LAUNCH_SEED")?;
+    }
     if v.net_id == "goosecoin-3" {
         // A node refuses the public test keys on goosecoin-3, with no option to override: none of
         // the five public keys or their addresses may appear in any role.
@@ -729,6 +747,9 @@ pub fn check_constraints(v: &Values, has_first_state: bool) -> Result<(), ParamE
         )?;
         // 06 §1: GENESIS_TIME is set at launch; until then the built-in value is 0 and is refused.
         need(v.genesis_time != 0, "goosecoin-main needs GENESIS_TIME (set at launch)")?;
+        // 06 §1 (issue 28): a value nobody knew before launch day is in the first block, so no block can be
+        // mined early; until the launch pin the built-in value is all zero and is refused.
+        need(!no_seed, "goosecoin-main needs LAUNCH_SEED (set at launch)")?;
     }
     Ok(())
 }
@@ -783,6 +804,10 @@ impl Params {
         // 06 §3: DEV_SHARE is hashed only when it is 0, so no goosecoin-3 network's hash changes
         if v.dev_share != 1 {
             data.push(v.dev_share as u8);
+        }
+        // 06 §3 (issue 28): LAUNCH_SEED is hashed only when it is not all zero, so no other network's hash changes
+        if v.launch_seed.iter().any(|&b| b != 0) {
+            data.extend_from_slice(&v.launch_seed);
         }
         // 08a §2: with more than one project, u8(rows) || per row (u8(id) || u32(team)) at the end
         if v.sci_projects.len() > 1 {

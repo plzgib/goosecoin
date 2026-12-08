@@ -116,6 +116,11 @@ def deep_users(p, W, h0):
     return u
 
 
+# 32 bytes in the form of a Bitcoin block hash as explorers show it (leading zero bytes), the kind of value goosecoin-main
+# takes as LAUNCH_SEED. A test value only: nothing checks it against Bitcoin.
+SEED_TEST = "000000000000000000010538edbfd2d5b809a33dd83f284aeea41c6d0d96968a"
+
+
 class Net:
     """One network of the vectors."""
 
@@ -181,6 +186,10 @@ def build_all():
                                "VERSION_SCHEDULE is in no hash (06 §1)", version_schedule=((0, 1), (30, 2))))
     add(make("short-no-dev-share", "as short, with DEV_SHARE 0 (no dev share, as on the main networks): its own "
                                    "PARAMS_HASH and CHAIN_ID, the first state of short", DEV_SHARE=0))
+    # 06 §1, §3 (issue 28): a seed of the form goosecoin-main gets at launch
+    add(make("short-launch-seed", "as short-no-dev-share, with a LAUNCH_SEED (32 bytes in the form of a Bitcoin block "
+                                  "hash, as goosecoin-main gets one at launch): its own PARAMS_HASH and CHAIN_ID",
+             DEV_SHARE=0, LAUNCH_SEED=bytes.fromhex(SEED_TEST)))
     add(make("short-versions-three", "as short, with versions 2 at height 25 and 3 at height 60: again the CHAIN_ID of short",
              version_schedule=((0, 1), (25, 2), (60, 3))))
     from goose3.params import get_params
