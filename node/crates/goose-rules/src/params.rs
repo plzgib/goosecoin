@@ -906,6 +906,12 @@ impl Params {
         })
     }
 
+    /// 04 §2 (issue 29): the height of the ASERT anchor block, `GENESIS_HEIGHT + 2 + 4 * RETARGET_WINDOW`, on a
+    /// network with `ASERT_HALF_LIFE` not 0; None on the others (the average rule for every block).
+    pub fn asert_anchor_height(&self) -> Option<u64> {
+        (self.asert_half_life != 0).then(|| self.genesis_height + 2 + 4 * self.retarget_window)
+    }
+
     pub fn h(&self, kind: &str, data: &[u8]) -> Hash {
         h(&self.net_id, kind, data)
     }

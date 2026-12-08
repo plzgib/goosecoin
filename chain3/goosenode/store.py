@@ -140,6 +140,10 @@ class Store:
     def children(self, bid):
         return self.q(f"SELECT {self._COLS} FROM headers WHERE parent=? ORDER BY seq", (bid,)).fetchall()
 
+    def ids_at_height(self, height):
+        """The ids of every header held at `height` (04 §2: the ASERT anchor without a walk when it is the only one)."""
+        return [bytes(r[0]) for r in self.q("SELECT id FROM headers WHERE height=?", (height,)).fetchall()]
+
     def child_count(self, bid):
         return self.q("SELECT COUNT(*) FROM headers WHERE parent=?", (bid,)).fetchone()[0]
 

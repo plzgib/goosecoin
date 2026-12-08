@@ -20,9 +20,7 @@ pub fn next_target_at(
         return Some(start.to_be32().unwrap());
     }
     // 04 §2 (issue 29): after the anchor block, ASERT
-    let anchor_r = 2 + 4 * p.retarget_window as i128;
-    if p.asert_half_life != 0 && r > anchor_r {
-        let a = p.genesis_height + anchor_r as u64;
+    if let Some(a) = p.asert_anchor_height().filter(|&a| h > a) {
         let time_delta = time_at(h - 1)? as i128 - time_at(a)? as i128;
         let height_delta = (h - 1 - a) as i128;
         return Some(
@@ -115,6 +113,9 @@ pub struct HeaderChain {
     pub targets: Vec<[u8; 32]>,
     /// Chain work counts heights GENESIS_HEIGHT + 1 .. tip (04 §4).
     pub work: U512,
+    /// A view that holds only the last headers (a node's) keeps the ASERT anchor block here, as
+    /// (height, time, target), when it lies below `g0`: 04 §2 reads it for every block after it.
+    pub anchor: Option<(u64, u64, [u8; 32])>,
 }
 
 impl HeaderChain {
@@ -125,6 +126,7 @@ impl HeaderChain {
             times: vec![p.genesis_time],
             targets: vec![p.start_target],
             work: U512::ZERO,
+            anchor: None,
         }
     }
 
@@ -138,11 +140,17 @@ impl HeaderChain {
         *self.times.last().unwrap()
     }
     pub fn target_at(&self, h: u64) -> Option<U512> {
+        if let Some((_, _, at)) = self.anchor.filter(|a| a.0 == h && h < self.g0) {
+            return Some(U512::from_be32(&at));
+        }
         h.checked_sub(self.g0)
             .and_then(|i| self.targets.get(i as usize))
             .map(U512::from_be32)
     }
     pub fn time_at(&self, h: u64) -> Option<u64> {
+        if let Some((_, at, _)) = self.anchor.filter(|a| a.0 == h && h < self.g0) {
+            return Some(at);
+        }
         h.checked_sub(self.g0).and_then(|i| self.times.get(i as usize)).copied()
     }
     pub fn id_at(&self, h: u64) -> Option<Hash> {
@@ -176,6 +184,7 @@ impl HeaderChain {
             times: self.times[..n].to_vec(),
             targets,
             work,
+            anchor: self.anchor,
         }
     }
 }

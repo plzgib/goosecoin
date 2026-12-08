@@ -262,6 +262,11 @@ class Params:
         return H(self.NET_ID, "params", data)
 
     @property
+    def asert_anchor_height(self):
+        """04 §2: the height of the ASERT anchor block, or None on a network with the average rule only."""
+        return self.GENESIS_HEIGHT + self.ASERT_ANCHOR if self.ASERT_HALF_LIFE else None
+
+    @property
     def ASERT_ANCHOR(self):
         """04 §2: the block, counted from the first block, after which ASERT sets the target: 2 + 4 * RETARGET_WINDOW
         (242: about two hours of the average rule first, so a launch-day rush is met at the average rule's speed)."""

@@ -558,6 +558,10 @@ def targets(o, rng, nets):
     asert("floor-at-1", 5, 300_000, 300_000, "a parent far ahead of the schedule: at least 1")
     asert("anchor-target-1-slow", 1, BT + HL, 1, "an anchor target of 1, one half-life slow: 2")
     asert("anchor-at-pow-limit-fast", lim, BT * 100 - HL, 100, "an anchor target at POW_LIMIT, one half-life fast: half of it")
+    asert("shift-left-uncapped", 5, BT + 100 * HL, 1, "100 half-lives slow from an anchor target of 5: 5 * 2^100, shifted left")
+    asert("shift-255", 1, BT + 255 * HL, 1, "exactly 255 half-lives slow from target 1: 2^255, capped at POW_LIMIT")
+    asert("shift-256", 1, BT + 256 * HL, 1, "exactly 256 half-lives slow: past 2^256, POW_LIMIT without the product")
+    asert("shift-minus-16", lim, BT * 20000 - 16 * HL, 20000, "16 half-lives fast: the product shifted right by 32")
     asert("product-over-256-bits", lim, BT * 2 + HL // 2, 2, "anchor target times the factor needs more than 256 bits")
 
 # ---------------------------------------------------------------- 04 §1
@@ -819,6 +823,28 @@ def nets_vectors(o, nets):
     on_net("main-rehearsal", "main-rehearsal-dev-share-absent-twin", "0",
            "06 §1: goosecoin-main-rehearsal has DEV_SHARE 0 (written out, accepted)", True)
     on_net("main-rehearsal", "main-rehearsal-dev-share-1-twin", "0", "06 §1: goosecoin-main-rehearsal has DEV_SHARE 0 (accepted)", True)
+    # 04 §2, 06 §1 (issue 29): ASERT_HALF_LIFE is 0 or from BLOCK_TIME to 2^32; 0 on goosecoin-3-rehearsal, 3,600 on
+    # goosecoin-main-rehearsal; written only when it is not 0
+    pair("asert-half-life-below-block-time", setp("ASERT_HALF_LIFE", "29"), setp("ASERT_HALF_LIFE", "30"),
+         "06 §1: ASERT_HALF_LIFE is 0 or at least BLOCK_TIME (29 here)", "06 §1: ASERT_HALF_LIFE = BLOCK_TIME on a variant of goosecoin-3-test")
+    pair("asert-half-life-over-2-32", setp("ASERT_HALF_LIFE", n((1 << 32) + 1)), setp("ASERT_HALF_LIFE", n(1 << 32)),
+         "06 §1: ASERT_HALF_LIFE is at most 2^32 (2^32 + 1 here)", "06 §1: ASERT_HALF_LIFE = 2^32")
+
+    def on_net_asert(name, vid, value, note, want):
+        obj = copy.deepcopy(nets[name].obj)
+        del obj["out"]
+        if value is None:
+            obj["params"].pop("ASERT_HALF_LIFE", None)
+        else:
+            obj["params"]["ASERT_HALF_LIFE"] = value
+        assert o.vec("prim/net-bad.jsonl", "net_bad/" + vid, "net_bad", {"net": obj}, note)["ok"] is want, vid
+    on_net_asert("rehearsal", "rehearsal-asert-3600", "3600", "06 §1: goosecoin-3-rehearsal has ASERT_HALF_LIFE 0 (3,600 here)", False)
+    on_net_asert("main-rehearsal", "main-rehearsal-asert-absent", None,
+                 "06 §1: goosecoin-main-rehearsal has ASERT_HALF_LIFE 3,600 (left out, so 0)", False)
+    on_net_asert("main-rehearsal", "main-rehearsal-asert-3601", "3601", "06 §1: goosecoin-main-rehearsal has ASERT_HALF_LIFE 3,600 (3,601 here)", False)
+    on_net_asert("rehearsal", "rehearsal-asert-3600-twin", None, "06 §1: goosecoin-3-rehearsal has ASERT_HALF_LIFE 0 (left out, accepted)", True)
+    on_net_asert("main-rehearsal", "main-rehearsal-asert-absent-twin", "3600", "06 §1: goosecoin-main-rehearsal has ASERT_HALF_LIFE 3,600 (accepted)", True)
+    on_net_asert("main-rehearsal", "main-rehearsal-asert-3601-twin", "3600", "06 §1: goosecoin-main-rehearsal has ASERT_HALF_LIFE 3,600 (accepted)", True)
 
 
 # ---------------------------------------------------------------- 05 §6

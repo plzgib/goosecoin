@@ -92,6 +92,13 @@ asert(T_a, dt, dh):
 
 - `T_a * factor` needs up to 273 bits, and `t << (shifts - 16)` up to 512.
 - Every goosecoin-3 network has `ASERT_HALF_LIFE` 0 and keeps the average rule for every block.
+- One difference from Bitcoin Cash: the exponent's division here is a floor, where Bitcoin Cash's C code
+  truncates toward zero. They differ by one unit of 1/65,536 only when the chain is ahead of the schedule
+  by an amount that does not divide evenly; Rust and Python both floor.
+- A node keeps the anchor block's time and target beside the last `RETARGET_WINDOW` headers it holds,
+  for every chain view: the rule reads it for every block after it (07).
+- The target eases only when a block is found (it reads the parent's time). After a fall to 1/10,000 of
+  the hash power, the next block takes days; no difficulty rule that reads only finished blocks avoids that.
 
 ## 3. Time
 
@@ -107,7 +114,8 @@ time.**
   hash power, about 19% at 75% or more. A majority miner that builds on everyone's blocks, and
   any minority miner, gains nothing measurable from choosing times. (These figures were measured
   with 60-second blocks and a 30-block window. With the 30-second blocks and 60-block window of
-  2026-12-02 they have not been measured yet.)
+  2026-12-02 they have not been measured yet.) They are for the average rule; on goosecoin-main after block 242 ASERT applies, and §5 says what
+  choosing times gains there.
 - "Not too far in the future" is not a chain rule, because clocks differ. It is node policy, and
   every node MUST apply it (07 §1).
 - A block with the largest possible time, `2^64 - 1`, passes the rule and can never have a
@@ -144,7 +152,11 @@ without the owner's signature.
   pay, and 24 of every 26 hours cost them 24% to 34% (REVIEW-LOG E3-15). It cannot send
   anyone's pay to another address, and it cannot push a move through that the current wallet
   has cancelled, because the oracles then sign the keep and not the move (08 §9);
-- mine about 20% more blocks per day than the schedule by choosing times (§3).
+- mine about 20% more blocks per day than the schedule by choosing times (§3), under the average rule of
+  the goosecoin-3 networks. Under ASERT (goosecoin-main after block 242) the target follows the time from
+  the anchor, so stamping times gains once at most the 120 seconds a node accepts ahead (07 §1), and
+  whoever mines the first 242 blocks alone can stamp them early, which leaves later blocks easier by
+  2^(seconds early / 3,600) until the chain catches up (it needs more work than the honest miners to win).
 
 **Anyone with a burst of hash power can slow the chain for hours.** On goosecoin-main (ASERT, §2),
 simulated with 30-second blocks (issue 29, a model, not a measured chain): after a hundredfold burst of

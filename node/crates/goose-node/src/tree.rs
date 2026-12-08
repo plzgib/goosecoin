@@ -69,6 +69,10 @@ pub fn extended(p: &Params, v: &HeaderChain, bid: Id, time: u64, target: [u8; 32
     n.times.push(time);
     n.targets.push(target);
     if n.ids.len() > window_keep(p) {
+        // 04 §2 (issue 29): the ASERT anchor stays in the view when it leaves the window
+        if p.asert_anchor_height() == Some(n.g0) {
+            n.anchor = Some((n.g0, n.times[0], n.targets[0]));
+        }
         n.ids.remove(0);
         n.times.remove(0);
         n.targets.remove(0);
@@ -192,13 +196,52 @@ impl Tree {
         }
         ents.reverse();
         let low = rec.height + 1 - ents.len() as u64;
+        // 04 §2 (issue 29): ASERT reads the anchor block for every block after it, far below the window
+        let anchor = match p.asert_anchor_height() {
+            Some(a) if a < low && rec.height >= a => {
+                let r = self
+                    .ancestor_at(st, rec, a)?
+                    .ok_or_else(|| Fault("the ASERT anchor header is missing".into()))?;
+                Some((r.height, r.time, r.target))
+            }
+            _ => None,
+        };
         Ok(HeaderChain {
             g0: low,
             ids: ents.iter().map(|e| e.0).collect(),
             times: ents.iter().map(|e| e.1).collect(),
             targets: ents.iter().map(|e| e.2).collect(),
             work: U512::ZERO,
+            anchor,
         })
+    }
+
+    /// The block at `height` on the chain that ends in `rec` (`height <= rec.height`): walks down the side
+    /// branch to the best chain, then reads the best chain at that height.
+    pub fn ancestor_at(&self, st: &Store, rec: &Arc<Hdr>, height: u64) -> Result<Option<Arc<Hdr>>, Fault> {
+        // every chain through `height` passes one header held at that height: when only one is held, it is that one
+        if rec.height >= height {
+            if let [only] = st.ids_at_height(height)?[..] {
+                return self.get(st, &only);
+            }
+        }
+        let mut cur = Some(rec.clone());
+        while let Some(c) = cur {
+            if c.height == height {
+                return Ok(Some(c));
+            }
+            if c.height < height {
+                return Ok(None);
+            }
+            if self.on_best(st, &c)? {
+                return match st.best_id(height)? {
+                    Some(id) => self.get(st, &id),
+                    None => Ok(None),
+                };
+            }
+            cur = self.get(st, &c.parent)?;
+        }
+        Ok(None)
     }
 
     /// (fork, path): `fork` is the last block of the best chain that `rec` descends from (or is),
