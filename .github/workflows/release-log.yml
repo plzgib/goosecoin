@@ -6,8 +6,9 @@ name: release-log
 # This workflow is only the courier. Each line is signed on g's signing device (node/tools/release_log.py);
 # here it is checked against the whole log and against every file of the release (both programs, both .sig
 # files, GitHub's build record naming the release workflow at that tag, the tag on the default branch, the
-# program's own version), then appended to the `release-log` branch, which wallets read. It holds no key and
-# cannot make a line wallets accept.
+# program's own version), then appended to the `release-log` branch, which wallets read. The branch is locked by
+# the release-log-lock ruleset: only a write deploy key (secret RELEASE_LOG_KEY) may change it, so the append job
+# pushes with that key and holds no other write permission. It cannot make a line wallets accept.
 
 on:
   release:
@@ -142,7 +143,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write
+      contents: read
     # one append at a time, never two racing for the same line number (only this job: a queued append
     # is never replaced by a test run)
     concurrency:
@@ -184,6 +185,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
           LINE: ${{ inputs.line }}
+          # the write deploy key: the only actor the release-log-lock ruleset lets change the branch
+          RELEASE_LOG_KEY: ${{ secrets.RELEASE_LOG_KEY }}
         run: |
           set -euo pipefail
           IN="$RUNNER_TEMP/in"
@@ -217,5 +220,11 @@ jobs:
           git -C "$LOG" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git -C "$LOG" add goosecoin-wallet.log README.md
           git -C "$LOG" commit --quiet -m "Release log: line $(($(wc -l < "$LOG/goosecoin-wallet.log") - 1)) (${TAG:-pasted line})"
-          git -C "$LOG" push --quiet origin HEAD:release-log
+          [ -n "$RELEASE_LOG_KEY" ] || { echo "::error::secret RELEASE_LOG_KEY is not set"; exit 1; }
+          KEYFILE="$RUNNER_TEMP/release-log-key"
+          install -m 600 /dev/null "$KEYFILE"
+          printf '%s\n' "$RELEASE_LOG_KEY" > "$KEYFILE"
+          trap 'rm -f "$KEYFILE"' EXIT
+          GIT_SSH_COMMAND="ssh -i $KEYFILE -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" \
+            git -C "$LOG" push --quiet "git@github.com:${GITHUB_REPOSITORY}.git" HEAD:release-log
           echo "Appended. The log is at https://github.com/${GITHUB_REPOSITORY}/blob/release-log/goosecoin-wallet.log"
