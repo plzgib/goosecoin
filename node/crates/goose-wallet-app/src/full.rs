@@ -266,6 +266,8 @@ mod tests {
         assert_eq!(first_peers("goosecoin-main-rehearsal", &given, "").unwrap(), given);
         assert_eq!(first_peers("goosecoin-main-rehearsal", &[], "https://pool.example").unwrap(), ["https://pool.example"]);
         assert_eq!(first_peers("goosecoin-3", &[], "").unwrap(), SEEDS);
+        assert_eq!(first_peers("goosecoin-3-test", &[], "").unwrap(), SEEDS);
+        assert_eq!(first_peers("goosecoin-main", &[], "").unwrap(), MAIN_SEEDS);
     }
 
     #[test]
