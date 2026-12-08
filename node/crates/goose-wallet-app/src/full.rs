@@ -30,12 +30,14 @@ pub const SEEDS: &[&str] = &["https://seed.goose3.plzgib.info", "https://seed2.g
 /// seed hosts at different providers, so the wallet finds the chain when a domain or a host is down.
 pub const MAIN_SEEDS: &[&str] = &["https://seeds.plzgib.info", "https://seeds.gary.is"];
 
-/// The built-in seeds of a network: goosecoin-main its own, every other network goosecoin-3's.
+/// The built-in seeds of a network: goosecoin-main its own; goosecoin-main-rehearsal none (issue 39: the mainnet
+/// seed names serve mainnet, and goosecoin-3's seeds run another chain), so a rehearsal wallet is started with
+/// --peer; every goosecoin-3 network goosecoin-3's.
 pub fn seeds_for(net: &str) -> &'static [&'static str] {
-    if net == "goosecoin-main" {
-        MAIN_SEEDS
-    } else {
-        SEEDS
+    match net {
+        "goosecoin-main" => MAIN_SEEDS,
+        "goosecoin-main-rehearsal" => &[],
+        _ => SEEDS,
     }
 }
 
@@ -54,6 +56,18 @@ pub fn start_peers(given: &[String], seeds: &[&str], pool: &str) -> Vec<String> 
         v.push(pool.to_string());
     }
     v
+}
+
+/// The peers to start from, or why there are none: a network without built-in seeds (the rehearsal network)
+/// needs a --peer, or a pool whose node it can start from.
+pub fn first_peers(net: &str, given: &[String], pool: &str) -> Result<Vec<String>, String> {
+    let v = start_peers(given, seeds_for(net), pool);
+    if v.is_empty() {
+        return Err(format!(
+            "{net} has no built-in seeds: start the wallet with --peer URL (a node of that network)"
+        ));
+    }
+    Ok(v)
 }
 
 /// The peers kept from an earlier run; a missing or damaged file is no peers.
@@ -119,6 +133,7 @@ impl FullNode {
     /// `pool`: the goose pool's node, the first peer when no peers were given (it is a node the
     /// person already chose to trust for light mode).
     pub fn start(cfg: &Config, p: Arc<Params>, pool: &str) -> Result<FullNode, String> {
+        let peers = first_peers(&cfg.net, &cfg.peers, pool)?;
         let dir = cfg.data.join("node");
         std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make the node's folder: {e}"))?;
         let lock = lock_folder(&dir)?;
@@ -128,7 +143,7 @@ impl FullNode {
             host: "127.0.0.1".into(),
             port: 0, // any free port, on this PC only
             public: false,
-            peers: start_peers(&cfg.peers, seeds_for(&cfg.net), pool),
+            peers,
             proxies: vec![],
             allow_private: cfg.allow_private_peers,
             origins: vec![],
@@ -237,9 +252,20 @@ mod tests {
     #[test]
     fn mainnet_seeds_are_the_two_domains_and_only_for_goosecoin_main() {
         assert_eq!(seeds_for("goosecoin-main"), ["https://seeds.plzgib.info", "https://seeds.gary.is"]);
-        for net in ["goosecoin-3", "goosecoin-3-test", "goosecoin-main-rehearsal"] {
+        for net in ["goosecoin-3", "goosecoin-3-test"] {
             assert_eq!(seeds_for(net), SEEDS, "{net}");
         }
+    }
+
+    #[test]
+    fn rehearsal_has_no_built_in_seeds_and_asks_for_a_peer() {
+        assert!(seeds_for("goosecoin-main-rehearsal").is_empty());
+        let e = first_peers("goosecoin-main-rehearsal", &[], "").unwrap_err();
+        assert!(e.contains("--peer"), "{e}");
+        let given = vec!["https://node.example".to_string()];
+        assert_eq!(first_peers("goosecoin-main-rehearsal", &given, "").unwrap(), given);
+        assert_eq!(first_peers("goosecoin-main-rehearsal", &[], "https://pool.example").unwrap(), ["https://pool.example"]);
+        assert_eq!(first_peers("goosecoin-3", &[], "").unwrap(), SEEDS);
     }
 
     #[test]
