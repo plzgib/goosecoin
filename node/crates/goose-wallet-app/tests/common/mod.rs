@@ -121,6 +121,12 @@ impl Fake {
         }
     }
 
+    /// From now on the stand-in takes 3 seconds to attach an account, so that a sign-in is still running when the
+    /// wallet answers it, whatever the machine's speed (without it, a fast client can end the job first).
+    pub fn slow_attach(&self) {
+        std::fs::write(self.root.join("state/slow_attach"), "").unwrap();
+    }
+
     pub fn read(&self, f: &str) -> String {
         std::fs::read_to_string(self.root.join(f)).unwrap_or_default()
     }
@@ -326,6 +332,10 @@ fn serve(mut c: std::net::TcpStream, root: &std::path::Path) {
             log(root, "cmd.log", &format!("abort_result {name}"));
             "<success/>".into()
         } else if req.contains("<project_attach>") {
+            // a test that must see a sign-in while it runs makes the attach slow (see `Fake::slow_attach`)
+            if root.join("state/slow_attach").exists() {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+            }
             let key = tag(&req, "authenticator").unwrap_or("").to_string();
             let _ = std::fs::write(root.join("state/attached"), "");
             let _ = std::fs::write(

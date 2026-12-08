@@ -179,6 +179,7 @@ fn signing_in_signs_out_and_leaves_no_secret_behind() {
     );
 
     // the right one: the client starts, the key is handed over, the team is joined, the client leaves (science is off)
+    f.slow_attach();
     let r = b.call("science.sign_in", &json!({"email": EMAIL, "password": PASSWORD}));
     assert_eq!(r["ok"], true, "{r}");
     assert_eq!(r["account"], "working", "answers at once with the job running: {r}");
@@ -453,6 +454,7 @@ fn a_pasted_account_key_signs_in_and_is_kept_nowhere() {
 
     // the form the Kessler site shows: user id, underscore, 32 hex digits (whitespace around it is dropped)
     let pasted = format!("  570_{KEY}\n");
+    f.slow_attach();
     let r = b.call("science.sign_in_key", &json!({"key": pasted}));
     assert_eq!(r["ok"], true, "{r}");
     assert_eq!(r["account"], "working", "{r}");
