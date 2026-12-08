@@ -22,6 +22,6 @@
 - Words: "mining", "science vault", "goose pool" (the GPU science side; CPU mining is "RandomX", never "goose pool").
   Keep the wallet UI minimal.
 - Every crate and the wallet app share one version; the wallet's is in `node/crates/goose-wallet-app/Cargo.toml`.
-  The version changes only in a release PR.
+  The version changes only in a release PR (setting 1.0.0 in the repo's first PR was the one exception).
 - **Flow:** issue first, `type/issue-words` branch, one small PR on `main`, a second-model review, squash merge.
   Plans and private working files live in the private ops repo, never here.
