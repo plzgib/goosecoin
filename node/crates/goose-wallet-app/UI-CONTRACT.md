@@ -188,7 +188,8 @@ key read from a BOINC account file.
 ### Updates (the public release log, node/docs/RELEASES.md)
 
 The wallet installs only releases that are in the public release log, and by itself only 20 minutes after it
-first saw one there (it looks every 10 minutes, so a new release is installed within the hour). The person
+first saw one there (it looks every 10 minutes, so a new release is installed within the hour). On mainnet
+the wait is a day and it looks every hour (issue 193); the `note` names the wait. The person
 can install sooner with "Update now"; every check still applies. Once a new version is installed (`state`
 "installed"), the wallet restarts into it by itself when it is idle: no send on its way or being made, and
 not a password wallet that is open (the restart would lock it; that one restarts when it is locked or

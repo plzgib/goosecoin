@@ -4,7 +4,8 @@ g's decision (card, 2026-12-02 08:46 UTC): the release key moves to a hardware k
 **every release goes in a public log**, and **wallets wait before installing an update by
 themselves** unless the person clicks "Update now". The wait was one day; for the launch the maintainer
 set it to **20 minutes, with a look at the log every 10 minutes**, so testers have a new release within the
-hour (2026-12-04). A release key move still waits a week. This page is the format and the rules. The key move is
+hour (2026-12-04). **Mainnet waits a day, with a look every hour** (issue 193): see "The wait on mainnet"
+below. A release key move still waits a week. This page is the format and the rules. The key move is
 [RELEASE-KEY.md](RELEASE-KEY.md).
 
 ## Why
@@ -83,7 +84,7 @@ request, and only in release builds (a build from source makes no update request
    The log must also hold the lines the running version was made after (its checkpoint, below), and a key
    move inside them is already trusted: a fresh install does not wait a week for an old move.
 3. Picks the newest release above the running version that is not withdrawn. If this wallet first saw it
-   less than 20 minutes ago, it waits (the screen shows when it will install, and an "Update now" button).
+   less than the wait ago (20 minutes on the test network, a day on mainnet), it waits (the screen shows when it will install, and an "Update now" button).
    "First saw" is never earlier than the line's own time, so a computer whose clock is far behind cannot
    start the wait in the past. A clock pushed far ahead can still shorten the wait: that is a limit.
 4. Fetches the release's `goosecoin-wallet-manifest.json` and its `.sig` from
@@ -161,7 +162,8 @@ versions make two different programs. It runs on every PR that touches it; a tag
 
    Then the append job checks the line and every file once more and appends it. The checking tool comes
    from the default branch, not from the tagged commit. From that moment wallets see it, and install it by
-   themselves 20 minutes later (within the hour, counting the log append, GitHub's cache and the 10-minute looks). If a check fails, nothing is appended: fix the release (or withdraw it) and run
+   themselves 20 minutes later on the test network (within the hour, counting the log append, GitHub's cache
+   and the 10-minute looks), and a day later on mainnet. If a check fails, nothing is appended: fix the release (or withdraw it) and run
    the workflow by hand with the tag.
 
 **Pulling a release back** during its day: `prepare withdraw --version 3.0.1 --why "..."`, sign the line,
@@ -169,11 +171,30 @@ then run the `release-log` workflow by hand (Actions, release-log, Run workflow)
 `release-log-entry.txt` into `line`. Wallets that have not installed it never will; the ones that did
 (by clicking) show that their version was withdrawn.
 
+## The wait on mainnet (issue 193)
+
+A withdraw is the only defence against a stolen release key or a bad build, and it has to land inside the
+wait: notice the line, write and sign a `withdraw` line on the offline device, run the release-log workflow,
+then up to 5 more minutes of GitHub's cache. That takes hours, so 20 minutes is fine for testers and too short
+for people's funds. The wait is a wallet setting, not a chain rule, so it ships in a normal release.
+
+- The settings are `AUTO_INSTALL_SECONDS` and `CHECK_SECONDS` in `goose_update::official`
+  (`node/crates/goose-update/src/lib.rs`). The test network: 20 minutes and 10 minutes. **The mainnet repo
+  sets 86,400 (a day) and 3,600 (an hour).**
+- A build whose release key or log address is not the test network's (compared by SHA-256, so editing or
+  replacing the text does not fool it) is a mainnet build: it never waits less than a day and never looks
+  less often than hourly, whatever the settings say, and the test `mainnet_waits_a_day` fails until the
+  settings say so too.
+- "Update now" still installs at once, with every check. A key move still waits its week.
+- Text outside the wallet also names the wait: `node/tools/package_wallet.py` (the README in each download),
+  `node/tools/release_log.py`'s help, the top-level README and `UI-CONTRACT.md`. The mainnet repo changes
+  them to "a day" with the settings.
+
 ## Limits (said plainly)
 
 - A thief with the release key could still publish a bad release, in the open, and wallets would install
-  it 20 minutes later (the launch setting; it was a day) unless someone notices and g withdraws it in that
-  time (g still has the key too, so g can). The log makes that loud; it cannot make it impossible. Watching the log is part of the chain-watch work (anyone
+  it after the wait (20 minutes on the test network, a day on mainnet) unless someone notices and g
+  withdraws it in that time (g still has the key too, so g can). The log makes that loud; it cannot make it impossible. Watching the log is part of the chain-watch work (anyone
   can: `verify` prints every line).
 - The log lives on GitHub. Someone who controls GitHub could show one wallet a log nobody else sees; that
   wallet only notices if it had seen the real log before. A second copy of the log elsewhere, which

@@ -50,7 +50,7 @@ Public services of goosecoin-3:
     node/target/release/goosecoin-wallet
 
 Wallet 1.0.0 is the first signed release: see [Releases](https://github.com/4gary/goose3/releases). Every release is in
-a public, signed, append-only log and a wallet waits 20 minutes before it installs one, so testers have it within the hour ([node/docs/RELEASES.md](node/docs/RELEASES.md)).
+a public, signed, append-only log and a wallet waits 20 minutes before it installs one, so testers have it within the hour (mainnet will wait a day) ([node/docs/RELEASES.md](node/docs/RELEASES.md)).
 
 ## The wallet's promises
 

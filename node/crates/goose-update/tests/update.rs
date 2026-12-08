@@ -742,3 +742,90 @@ fn a_move_back_to_an_earlier_key_waits_its_own_week() {
         d => panic!("{d:?}"),
     }
 }
+
+#[test]
+fn the_test_network_waits_20_minutes_and_looks_every_10() {
+    // goose3's own settings are the test network's (maintainer, 12-04); in a mainnet build this checks nothing
+    if official::LOG_URL.contains("/4gary/goose3/") {
+        assert!(official::is_test_network());
+        assert_eq!(official::auto_install_seconds(), 20 * 60);
+        assert_eq!(official::check_seconds(), 10 * 60);
+    }
+    assert_eq!(official::auto_install_seconds(), DELAY_SECONDS.max(if official::is_test_network() { 0 } else { 86_400 }));
+}
+
+#[test]
+#[allow(clippy::assertions_on_constants)] // the settings are constants: this checks what a fork set them to
+fn mainnet_waits_a_day() {
+    // issue 193: a build with any other release key or log is a mainnet one. Its settings must say a day and
+    // an hourly look (so the screen and the docs say what it does), and the wallet never waits less anyway.
+    if !official::is_test_network() {
+        assert!(
+            official::AUTO_INSTALL_SECONDS >= MAINNET_MIN_AUTO_INSTALL_SECONDS,
+            "mainnet waits at least a day (issue 193)"
+        );
+        assert!(
+            official::CHECK_SECONDS <= MAINNET_MAX_CHECK_SECONDS,
+            "mainnet looks at the log at least every hour"
+        );
+    }
+    assert!(official::auto_install_seconds() >= official::AUTO_INSTALL_SECONDS);
+    assert!(official::check_seconds() <= official::CHECK_SECONDS);
+    assert_eq!(MAINNET_MIN_AUTO_INSTALL_SECONDS, 86_400);
+    assert_eq!(MAINNET_MAX_CHECK_SECONDS, 3_600);
+}
+
+#[test]
+fn a_day_s_wait_holds_until_the_day_is_over_and_a_withdraw_in_it_wins() {
+    const DAY: u64 = 86_400;
+    let log = first_lines(2); // 1.0.0 and 1.0.1
+    let mut seen = Seen::default();
+    let t0 = 2_000_000_000u64;
+    seen.record(&log, t0);
+    // 20 minutes, an hour, a second short of the day: still waiting, ready a day after the first sighting
+    for t in [t0 + 20 * 60, t0 + 3_600, t0 + DAY - 1] {
+        match decide_after(&log, &seen, v("1.0.0"), t, false, DAY) {
+            Decision::Waiting { ready_at, hand_ok, .. } => {
+                assert_eq!(ready_at, t0 + DAY);
+                assert!(hand_ok, "Update now still works during the day");
+            }
+            d => panic!("{d:?}"),
+        }
+    }
+    assert!(matches!(
+        decide_after(&log, &seen, v("1.0.0"), t0 + 20 * 60, true, DAY),
+        Decision::Install { by_hand: true, .. }
+    ));
+    assert!(matches!(
+        decide_after(&log, &seen, v("1.0.0"), t0 + DAY, false, DAY),
+        Decision::Install { by_hand: false, .. }
+    ));
+    // a withdraw line written hours into the day: nothing installs, by itself or by hand
+    let three = {
+        let text = String::from_utf8(file("good.log")).unwrap();
+        let t: String = text.lines().take(3).map(|l| format!("{l}\n")).collect();
+        Log::parse(t.as_bytes(), &keys().0, None, "goosecoin-wallet").unwrap()
+    };
+    seen.record(&three, t0 + 6 * 3_600);
+    assert_eq!(
+        decide_after(&three, &seen, v("1.0.0"), t0 + DAY, false, DAY),
+        Decision::UpToDate
+    );
+    assert_eq!(
+        decide_after(&three, &seen, v("1.0.0"), t0 + DAY, true, DAY),
+        Decision::UpToDate
+    );
+}
+
+#[test]
+fn waits_in_plain_words() {
+    assert_eq!(wait_words(20 * 60), "20 minutes");
+    assert_eq!(wait_words(60), "a minute");
+    assert_eq!(wait_words(90), "2 minutes");
+    assert_eq!(wait_words(0), "a minute");
+    assert_eq!(wait_words(3_600), "an hour");
+    assert_eq!(wait_words(2 * 3_600), "2 hours");
+    assert_eq!(wait_words(86_400), "a day");
+    assert_eq!(wait_words(2 * 86_400), "2 days");
+    assert_eq!(wait_words(86_400 + 3_600), "25 hours");
+}

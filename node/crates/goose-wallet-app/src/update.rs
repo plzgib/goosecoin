@@ -1,9 +1,9 @@
 //! The wallet's own updates (g's release key hardening, card 08:46 UTC 12-02), with the rules of
-//! [`goose_update`]: every release must be in the public release log, an automatic install waits 20 minutes
-//! from when this wallet first saw it (the person can click "Update now"), and what is installed is
-//! exactly the signed file. The new program is put in place, and the wallet restarts into it once it is
-//! idle: no send on its way, and not a password wallet that is open (a restart would lock it). Mining and
-//! science carry on as they were; science that was off stays off (crate::backend, `restart.json`).
+//! [`goose_update`]: every release must be in the public release log, an automatic install waits (20 minutes
+//! on the test network, a day on mainnet) from when this wallet first saw it (the person can click "Update
+//! now"), and what is installed is exactly the signed file. The new program is put in place, and the wallet
+//! restarts into it once it is idle: no send on its way, and not a password wallet that is open (a restart
+//! would lock it). Mining and science carry on as they were; science that was off stays off (crate::backend, `restart.json`).
 //!
 //! Only release builds update themselves (built with `GOOSE_UPDATES=on`). A build from source makes no
 //! update request at all. Requests go through the proxy setting like everything else (docs/RELEASES.md).
@@ -17,10 +17,10 @@ use goose_node::net::limits::NetLimits;
 use goose_update::{official, Checkpoint, Decision, Installed, Key, Log, Seen, Version};
 use serde_json::{json, Value};
 
-/// How often the wallet looks at the log (and the first look, this long after start). With the 20-minute wait,
-/// a published release is installed within the hour: the log append and GitHub's 5-minute cache (about 10
-/// minutes), one look to see it, the wait, one more look to install it.
-pub const CHECK_SECONDS: u64 = 10 * 60;
+/// The first look at the log, this long after start. After it the wallet looks every
+/// [`official::check_seconds`]: on the test network every 10 minutes, so with its 20-minute wait a published
+/// release is installed within the hour (the log append and GitHub's 5-minute cache, about 10 minutes, one
+/// look to see it, the wait, one more look to install it); on mainnet every hour, inside a day's wait.
 pub const FIRST_CHECK_SECONDS: u64 = 120;
 /// "Check now" at most this often.
 pub const MANUAL_GAP_SECONDS: u64 = 60;
@@ -44,6 +44,11 @@ pub struct Sources {
     pub package: Option<String>,
     /// The log as this build knew it ([`official::CHECKPOINT`]).
     pub checkpoint: Option<Checkpoint>,
+    /// How long an automatic install waits after this wallet first saw a release
+    /// ([`official::auto_install_seconds`]: 20 minutes on the test network, a day on mainnet).
+    pub auto_install_seconds: u64,
+    /// How often the wallet looks at the log ([`official::check_seconds`]).
+    pub check_seconds: u64,
     /// Tests only: plain http to this computer. Otherwise every request (redirects too) is https to
     /// github.com or *.githubusercontent.com.
     pub local_test: bool,
@@ -60,6 +65,8 @@ impl Sources {
             manifest: official::MANIFEST.into(),
             package: goose_update::platform_package().map(str::to_string),
             checkpoint: official::checkpoint(),
+            auto_install_seconds: official::auto_install_seconds(),
+            check_seconds: official::check_seconds(),
             local_test: false,
         }
     }
@@ -198,6 +205,13 @@ impl Updater {
         } else {
             "This build does not update itself: a new version is a download from the project's release page."
         };
+        // off the test network a day's wait and an hourly look, whoever made these Sources (issue 193)
+        let mut src = src;
+        if !src.local_test && !official::is_test_network() {
+            src.auto_install_seconds = src.auto_install_seconds.max(goose_update::MAINNET_MIN_AUTO_INSTALL_SECONDS);
+            src.check_seconds = src.check_seconds.min(goose_update::MAINNET_MAX_CHECK_SECONDS);
+        }
+        let check_seconds = src.check_seconds;
         Arc::new(Updater {
             dir,
             src,
@@ -215,7 +229,7 @@ impl Updater {
             }),
             busy: AtomicBool::new(false),
             // the first look a little after start, not during it
-            last: AtomicU64::new(now().saturating_sub(CHECK_SECONDS) + FIRST_CHECK_SECONDS),
+            last: AtomicU64::new(now().saturating_sub(check_seconds) + FIRST_CHECK_SECONDS),
             changed: AtomicBool::new(false),
             by_hand: Mutex::new(None),
             installed: Mutex::new(None),
@@ -256,9 +270,9 @@ impl Updater {
         }
     }
 
-    /// From the backend's tick: a look at the log every 10 minutes, in the background.
+    /// From the backend's tick: a look at the log every [`Sources::check_seconds`], in the background.
     pub fn tick(self: &Arc<Self>) {
-        if self.on && now() >= self.last.load(Ordering::Acquire) + CHECK_SECONDS {
+        if self.on && now() >= self.last.load(Ordering::Acquire) + self.src.check_seconds {
             self.start(false);
         }
     }
@@ -271,7 +285,7 @@ impl Updater {
         self.status()
     }
 
-    /// `update.now`: the person clicked "Update now": install the newest release without the 20-minute wait.
+    /// `update.now`: the person clicked "Update now": install the newest release without the wait.
     pub fn install_now(self: &Arc<Self>) -> Result<Value, String> {
         if !self.on {
             return Err(lock(&self.st).note.clone());
@@ -290,7 +304,9 @@ impl Updater {
             );
         }
         if latest.is_some() && latest == lock(&self.installed).map(|v| v.to_string()) {
-            return Err("that version is already installed: the wallet restarts into it when no send is on its way".into());
+            return Err(
+                "that version is already installed: the wallet restarts into it when no send is on its way".into(),
+            );
         }
         match latest {
             Some(v) => *lock(&self.by_hand) = Some(v),
@@ -369,7 +385,7 @@ impl Updater {
         save(&seen).map_err(|e| ("failed", e))?;
         let withdrawn = log.withdrawn(self.current).is_some();
         let wanted = if by_hand { lock(&self.by_hand).take() } else { None };
-        let d = goose_update::decide(&log, &seen, self.current, t, by_hand);
+        let d = goose_update::decide_after(&log, &seen, self.current, t, by_hand, self.src.auto_install_seconds);
         let named = match &d {
             Decision::UpToDate => None,
             Decision::Waiting { release, .. } | Decision::Install { release, .. } => Some(release.version),
@@ -408,7 +424,10 @@ impl Updater {
             } => {
                 let v = release.version.to_string();
                 let note = if hand_ok {
-                    format!("Version {v} is in the public release log. It installs by itself 20 minutes after this wallet first saw it, or now if you click Update now.")
+                    format!(
+                        "Version {v} is in the public release log. It installs by itself {} after this wallet first saw it, or now if you click Update now.",
+                        goose_update::wait_words(self.src.auto_install_seconds)
+                    )
                 } else {
                     format!("Version {v} is signed by a new release key. After a key move every wallet waits a week before installing, so people have time to check the move was real.")
                 };

@@ -113,6 +113,8 @@ fn the_update_flow() {
         manifest: "goosecoin-wallet-manifest.json".into(),
         package: Some("goosecoin-wallet-test".into()),
         checkpoint: None,
+        auto_install_seconds: goose_update::DELAY_SECONDS,
+        check_seconds: 600,
         local_test: true,
     };
     // the log has 1.0.1; the program sits behind a redirect, like GitHub's downloads
@@ -170,6 +172,29 @@ fn the_update_flow() {
         std::fs::read(&exe).unwrap(),
         b"program 1.0.0",
         "nothing installed during the wait"
+    );
+    let words = format!("by itself {} after", goose_update::wait_words(goose_update::DELAY_SECONDS));
+    assert!(s["note"].as_str().unwrap().contains(&words), "{s}");
+
+    // a mainnet build (issue 193): the same release waits a day, says so, and nothing installs inside the day
+    let mut day = src.clone();
+    day.auto_install_seconds = 86_400;
+    std::fs::create_dir_all(dir.join("day")).unwrap();
+    let d = Updater::new(dir.join("day"), day, Some(exe.clone()), "1.0.0", true);
+    d.check_now();
+    let s = wait_done(&d);
+    assert_eq!(s["state"], "waiting", "{s}");
+    assert_eq!(s["update_now"], true, "Update now still works during the day");
+    assert!(s["note"].as_str().unwrap().contains("by itself a day after"), "{s}");
+    let seen: Value = serde_json::from_slice(&std::fs::read(dir.join("day").join("update.json")).unwrap()).unwrap();
+    let day_ready = s["ready_at"].as_u64().unwrap();
+    assert_eq!(day_ready, seen["first_seen"]["1.0.1"].as_u64().unwrap() + 86_400);
+    d.run(false, day_ready - 1).unwrap();
+    assert_eq!(d.status()["state"], "waiting");
+    assert_eq!(
+        std::fs::read(&exe).unwrap(),
+        b"program 1.0.0",
+        "nothing installed inside the day"
     );
 
     // a day later (the clock passed in), it installs by itself, checked, through the redirect

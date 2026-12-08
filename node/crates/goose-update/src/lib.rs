@@ -5,8 +5,8 @@
 //!    release key and chained to the line before it by its SHA-256. The wallet remembers how much of
 //!    the log it has seen ([`Seen`]) and refuses to update at all if the log ever stops extending
 //!    what it saw (a line changed, removed or reordered): a rewritten log is the alarm.
-//! 2. **An automatic install waits 20 minutes** ([`DELAY_SECONDS`]) from the moment this wallet first
-//!    saw the release in the log, by its own clock, so nobody can backdate it. The person can click
+//! 2. **An automatic install waits** ([`DELAY_SECONDS`]: 20 minutes on this test network, a day on mainnet)
+//!    from the moment this wallet first saw the release in the log, by its own clock, so nobody can backdate it. The person can click
 //!    "Update now" to skip the wait; every check below still applies. A release withdrawn in the log
 //!    during the wait is never installed.
 //! 3. **What is installed is exactly what was signed**: the release's `manifest.json` must hash to the
@@ -37,9 +37,16 @@ pub const CONTEXT: &[u8] = b"goosecoin|release";
 pub type Key = [u8; mldsa44::PUBLIC_KEY_BYTES];
 /// Hex digits of a signature, in a log line and in `manifest.json.sig`.
 pub const SIG_HEX: usize = 2 * mldsa44::SIGNATURE_BYTES;
-/// How long an automatic install waits after this wallet first saw a release in the log: time to withdraw
-/// a bad release, short enough that testers have a new release within the hour (maintainer, 12-04).
-pub const DELAY_SECONDS: u64 = 20 * 60;
+/// How long an automatic install waits after this wallet first saw a release in the log, as set in
+/// [`official::AUTO_INSTALL_SECONDS`]. The wallet uses [`official::auto_install_seconds`], which off the test
+/// network never goes below a day.
+pub const DELAY_SECONDS: u64 = official::AUTO_INSTALL_SECONDS;
+/// What a mainnet wallet waits at least (issue 193): a withdraw must fit in the wait. Writing and signing a
+/// `withdraw` line on the offline device, running the release-log workflow and GitHub's 5-minute cache take
+/// hours, not minutes, so a stolen release key or a bad build would otherwise reach every online wallet.
+pub const MAINNET_MIN_AUTO_INSTALL_SECONDS: u64 = 86_400;
+/// The longest a mainnet wallet goes between looks at the log, so a withdraw reaches it well inside the day.
+pub const MAINNET_MAX_CHECK_SECONDS: u64 = 3_600;
 /// After the release key moves (a `key` line), releases signed by the new key wait this long from when
 /// this wallet first saw the move, even with "Update now": a week for people to notice a move nobody
 /// announced.
@@ -71,6 +78,15 @@ pub mod official {
     /// The release's manifest file name. Not `manifest.json`: goosecoin-2's wallets read that one from the
     /// latest release, and must never be handed this wallet's.
     pub const MANIFEST: &str = "goosecoin-wallet-manifest.json";
+    /// How long an automatic install waits after this wallet first saw a release in the log ("Update now"
+    /// skips it). The test network: 20 minutes, so testers have a new release within the hour (maintainer,
+    /// 12-04). Mainnet: a day (issue 193), so there is time to withdraw a bad release. Off the test network
+    /// the wallet never waits less than [`super::MAINNET_MIN_AUTO_INSTALL_SECONDS`], whatever this says
+    /// ([`auto_install_seconds`]).
+    pub const AUTO_INSTALL_SECONDS: u64 = 20 * 60;
+    /// How often the wallet looks at the log. The test network: 10 minutes. Mainnet: an hour; off the test
+    /// network never longer than [`super::MAINNET_MAX_CHECK_SECONDS`] ([`check_seconds`]).
+    pub const CHECK_SECONDS: u64 = 10 * 60;
 
     /// The release log as it stood when this version was made: `<lines> <SHA-256 of the last line>`, as
     /// `release_log.py verify` prints them. Empty: none (no release yet). Each release's version PR sets it
@@ -89,7 +105,38 @@ pub mod official {
     pub fn checkpoint() -> Option<super::Checkpoint> {
         super::Checkpoint::parse(CHECKPOINT)
     }
+
+    /// This build is the test network's: its root key and log are goose3's (by SHA-256, so a fork that edits
+    /// the settings above, or replaces the text everywhere, is never taken for the test network).
+    pub fn is_test_network() -> bool {
+        super::hex(&super::sha256(ROOT_KEY_HEX.as_bytes())) == super::TEST_NETWORK_ROOT_KEY_SHA256
+            && super::hex(&super::sha256(LOG_URL.as_bytes())) == super::TEST_NETWORK_LOG_URL_SHA256
+    }
+
+    /// The wait the wallet uses: [`AUTO_INSTALL_SECONDS`], and never less than a day off the test network.
+    pub fn auto_install_seconds() -> u64 {
+        if is_test_network() {
+            AUTO_INSTALL_SECONDS
+        } else {
+            AUTO_INSTALL_SECONDS.max(super::MAINNET_MIN_AUTO_INSTALL_SECONDS)
+        }
+    }
+
+    /// How often the wallet looks at the log: [`CHECK_SECONDS`], and never longer than an hour off the test
+    /// network.
+    pub fn check_seconds() -> u64 {
+        if is_test_network() {
+            CHECK_SECONDS
+        } else {
+            CHECK_SECONDS.min(super::MAINNET_MAX_CHECK_SECONDS)
+        }
+    }
 }
+
+/// The test network's settings by SHA-256 (of `official::ROOT_KEY_HEX` and `official::LOG_URL` as goose3 has
+/// them). Do not change these in a fork: any other key or log is a mainnet one and waits a day.
+const TEST_NETWORK_ROOT_KEY_SHA256: &str = "734738646ee22cde90f571da56b08ce4e49780cf00ac9c7a9b57c07ec0e72901";
+const TEST_NETWORK_LOG_URL_SHA256: &str = "e9e131f7fe03d2125647910a029ff7e63a2d81dbea04935cc1cbd053542a3fa6";
 
 /// The log as a build knew it ([`official::CHECKPOINT`]): its first `len` lines, the last hashing to `head`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -675,8 +722,32 @@ pub enum Decision {
     },
 }
 
-/// The update rule. `seen` must already have [`Seen::record`]ed `log`.
+/// A wait in plain words for the wallet's screen: "20 minutes", "an hour", "a day", "2 days".
+pub fn wait_words(seconds: u64) -> String {
+    let plural = |n: u64, one: &str, unit: &str| {
+        if n == 1 {
+            one.to_string()
+        } else {
+            format!("{n} {unit}s")
+        }
+    };
+    if seconds >= 86_400 && seconds.is_multiple_of(86_400) {
+        plural(seconds / 86_400, "a day", "day")
+    } else if seconds >= 3_600 && seconds.is_multiple_of(3_600) {
+        plural(seconds / 3_600, "an hour", "hour")
+    } else {
+        plural(seconds.div_ceil(60).max(1), "a minute", "minute")
+    }
+}
+
+/// The update rule with this network's wait, [`official::auto_install_seconds`]. `seen` must already have [`Seen::record`]ed `log`.
 pub fn decide(log: &Log, seen: &Seen, current: Version, now: u64, by_hand: bool) -> Decision {
+    decide_after(log, seen, current, now, by_hand, official::auto_install_seconds())
+}
+
+/// The update rule with a given wait (`delay` seconds) before an automatic install. `seen` must already have
+/// [`Seen::record`]ed `log`.
+pub fn decide_after(log: &Log, seen: &Seen, current: Version, now: u64, by_hand: bool, delay: u64) -> Decision {
     let Some(e) = log.newest_above(current) else {
         return Decision::UpToDate;
     };
@@ -698,7 +769,7 @@ pub fn decide(log: &Log, seen: &Seen, current: Version, now: u64, by_hand: bool)
         key: e.key.clone(),
         first_seen,
     };
-    let mut ready_at = first_seen.saturating_add(DELAY_SECONDS);
+    let mut ready_at = first_seen.saturating_add(delay);
     // a release signed by a moved key also waits out the week after this wallet first saw the move that put
     // that key in force (the last move before it; none: the root key)
     let moved = log.entries[..e.n as usize]
