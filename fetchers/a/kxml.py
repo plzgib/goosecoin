@@ -192,7 +192,7 @@ def parse_update_time(data):
     Raises Unusable."""
     tops = parse_children(data)
     ups = [t for t in tops if t.name == "update_time"]
-    # SPEC-Q: 08 section 9 does not say how update_time is read; exactly one, digits only, no sign.
+    # 08 section 9 Fetch: exactly one, digits only, no sign; an element or a PI inside leaves no text.
     if len(ups) != 1:
         raise Unusable("no single update_time")
     t = ups[0].text

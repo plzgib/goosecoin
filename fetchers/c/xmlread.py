@@ -200,10 +200,16 @@ def read_update_time(data):
         if st["depth"] == 2 and st["cur"] is not None:
             st["cur"].append(s)
 
+    def pi(target, s):
+        # a processing instruction inside update_time leaves it with no text, as in A and B (08 section 9)
+        if st["depth"] == 2 and st["cur"] is not None:
+            st["cur"].append(None)
+
     def doctype(*a):
         raise XmlRefused("document type declaration")
 
     p.StartElementHandler, p.EndElementHandler, p.CharacterDataHandler = start, end, chars
+    p.ProcessingInstructionHandler = pi
     p.StartDoctypeDeclHandler = doctype
     try:
         p.Parse(data, True)

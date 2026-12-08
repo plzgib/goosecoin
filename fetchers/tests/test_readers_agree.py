@@ -1,5 +1,5 @@
 """The three readers of Kessler's files give the same answer for every hand-made file of xmldiff.py,
-for a run of changed files, and for the text of update_time (RESULTS.md F1 and F2)."""
+for a run of changed files, and for the text of update_time (RESULTS.md F1 and F2, 08 section 9 Fetch)."""
 import random
 
 import pytest
@@ -51,3 +51,11 @@ def test_update_time_text(text):
     assert len(got) == 1, (text, got)
     if text.strip() != text:
         assert got == {None}
+
+
+@pytest.mark.parametrize("inner", ["1765000000<?x y?>", "17<?x?>65", "<?x?>1765000000", "1765<a/>"])
+def test_update_time_with_markup_inside_is_unusable(inner):
+    data = ("<tables><update_time>%s</update_time></tables>" % inner).encode()
+    got = {_update_time(A.parse_update_time, data), _update_time(B.read_update_time, data),
+           _update_time(C.read_update_time, data)}
+    assert got == {None}, (inner, got)

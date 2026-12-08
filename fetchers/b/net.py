@@ -26,13 +26,15 @@ class Clock:
         return vseconds / self.scale
 
 
-def request(method, url, body=None, headers=None, timeout=8, limit=wire.MAX_ORACLE_BODY):
-    """(status, headers dict with lowercase keys, bytes) or None when nothing came back, or when the
-    answer is longer than limit bytes."""
+def request(method, url, body=None, headers=None, timeout=8, limit=wire.MAX_ORACLE_BODY, deadline=None):
+    """(status, headers dict with lowercase keys, bytes) or None when nothing came back, when the
+    answer is longer than limit bytes, or when the whole answer took more than deadline seconds.
+    Redirects are not followed: a 30x answer comes back as its status."""
     req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
+    end = None if deadline is None else time.monotonic() + deadline
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.status, {k.lower(): v for k, v in r.headers.items()}, wire.read_capped(r, limit)
+        with wire.NO_REDIRECT.open(req, timeout=timeout) as r:
+            return r.status, {k.lower(): v for k, v in r.headers.items()}, wire.read_capped(r, limit, end)
     except urllib.error.HTTPError as e:
         try:
             data = wire.read_capped(e, 64 * 1024)

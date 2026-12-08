@@ -51,6 +51,23 @@ def test_gunzip_matches_gzip_and_has_a_cap():
         wire.gunzip(b"not gzip at all")
 
 
+def test_gunzip_is_linear_and_caps_members():
+    one = gzip.compress(b"<users/>")
+    # one real member then 40,000 empty ones: refused at once, not read in quadratic time
+    t = time.monotonic()
+    with pytest.raises(ValueError):
+        wire.gunzip(one + gzip.compress(b"") * 40000)
+    assert time.monotonic() - t < 0.5
+    # up to the cap, many members read as gzip.decompress reads them
+    many = b"".join(gzip.compress(b"part %d;" % i) + b"\x00" * i for i in range(wire.MAX_GZ_MEMBERS))
+    assert wire.gunzip(many) == gzip.decompress(many)
+    with pytest.raises(ValueError):
+        wire.gunzip(many + one)
+    # a member much longer than one read step, and zero bytes after it
+    big = bytes(range(256)) * 4000
+    assert wire.gunzip(gzip.compress(big, 0) + bytes(100000)) == big
+
+
 def test_content_length():
     assert wire.content_length(None, 10) == 0 and wire.content_length("10", 10) == 10
     for bad in ("-1", "11", "x"):
@@ -371,3 +388,81 @@ def test_hung_up_client_is_quiet(capsys):
     except ValueError:
         server.handle_error(None, ("127.0.0.1", 1))
     assert "ValueError" in capsys.readouterr().err
+
+
+# ------------------------------------------------------------------------------- downloads of A and B
+
+def _kessler(handler_body):
+    """A tiny local server; handler_body(handler) answers every GET."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            handler_body(self)
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, "http://127.0.0.1:%d" % srv.server_address[1]
+
+
+def _redirect(h):
+    if h.path == "/elsewhere":
+        h.send_response(200)
+        h.send_header("Content-Length", "2")
+        h.end_headers()
+        h.wfile.write(b"ok")
+        return
+    h.send_response(302)
+    h.send_header("Location", "/elsewhere")
+    h.send_header("Content-Length", "0")
+    h.end_headers()
+
+
+def _drip_body(h):
+    h.send_response(200)
+    h.send_header("Content-Length", "40")
+    h.end_headers()
+    try:
+        for _ in range(40):
+            h.wfile.write(b"x")
+            h.wfile.flush()
+            time.sleep(0.3)
+    except OSError:
+        pass
+
+
+def test_a_and_b_do_not_follow_redirects():
+    from fetchers.a import fetcher as AF
+    from fetchers.b import net as BN
+    srv, url = _kessler(_redirect)
+    try:
+        assert AF._get(url + "/elsewhere")[0] == b"ok"
+        with pytest.raises(Exception):
+            AF._get(url + "/stats/tables.xml")
+        assert BN.request("GET", url + "/elsewhere", deadline=5)[0] == 200
+        st, hd, _ = BN.request("GET", url + "/stats/tables.xml", deadline=5)
+        assert st == 302 and hd["location"] == "/elsewhere"
+    finally:
+        srv.shutdown()
+
+
+def test_a_and_b_have_a_whole_download_deadline():
+    from fetchers.a import fetcher as AF
+    from fetchers.b import net as BN
+    srv, url = _kessler(_drip_body)
+    try:
+        t = time.monotonic()
+        with pytest.raises(TimeoutError):
+            AF._get(url + "/stats/user.gz", timeout=5, deadline=1)
+        assert time.monotonic() - t < 3
+        t = time.monotonic()
+        assert BN.request("GET", url + "/stats/user.gz", timeout=5, deadline=1) is None
+        assert time.monotonic() - t < 3
+        # the deadlines A and B use are C's
+        assert wire.TABLES_DEADLINE == 10 and wire.USER_GZ_DEADLINE == 60
+    finally:
+        srv.shutdown()

@@ -99,9 +99,14 @@ class Prop:
     pass
 
 
-def _get(url, timeout=10, limit=wire.MAX_TABLES_FILE):
-    with urllib.request.urlopen(url, timeout=timeout) as r:
-        return wire.read_capped(r, limit), r.headers
+def _get(url, timeout=10, limit=wire.MAX_TABLES_FILE, deadline=wire.TABLES_DEADLINE):
+    """A GET of one of Kessler's files: status 200 only (a redirect is an error), at most limit bytes,
+    and the whole download within deadline seconds."""
+    end = time.monotonic() + deadline
+    with wire.NO_REDIRECT.open(url, timeout=timeout) as r:
+        if r.status != 200:
+            raise IOError("%s answered %d" % (url, r.status))
+        return wire.read_capped(r, limit, end), r.headers
 
 
 def _lm(headers):
@@ -208,7 +213,8 @@ class Fetcher:
         if ut > now + k["future_limit"]:
             return
         try:
-            ub, uh = _get(base + "/stats/user.gz", timeout=30, limit=wire.MAX_USER_GZ)
+            ub, uh = _get(base + "/stats/user.gz", timeout=30, limit=wire.MAX_USER_GZ,
+                          deadline=wire.USER_GZ_DEADLINE)
             ulm = _lm(uh)
             if ulm < tlm:
                 return                    # the files are still being written

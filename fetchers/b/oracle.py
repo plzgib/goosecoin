@@ -149,7 +149,8 @@ class Oracle:
     # ------------------------------------------------------------ fetch (08 §9 Fetch)
     def fetch_once(self):
         now = self.clock.now()
-        r = request("GET", self.kessler + "/stats/tables.xml", limit=wire.MAX_TABLES_FILE)
+        r = request("GET", self.kessler + "/stats/tables.xml", limit=wire.MAX_TABLES_FILE,
+                    deadline=wire.TABLES_DEADLINE)
         if r is None or r[0] != 200:
             return
         ut = files.read_update_time(r[2])
@@ -162,7 +163,8 @@ class Oracle:
         if ut > now + self.knobs["future_limit"]:
             self.log("files_rejected", export_time=ut, why="update_time too far ahead")
             return
-        r = request("GET", self.kessler + "/stats/user.gz", timeout=30, limit=wire.MAX_USER_GZ)
+        r = request("GET", self.kessler + "/stats/user.gz", timeout=30, limit=wire.MAX_USER_GZ,
+                    deadline=wire.USER_GZ_DEADLINE)
         if r is None or r[0] != 200:
             return
         lm_u = files.http_time(r[1].get("last-modified"))

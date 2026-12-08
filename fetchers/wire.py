@@ -18,9 +18,11 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import time
+import urllib.request
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -38,6 +40,9 @@ BODY_DEADLINE = 20                       # seconds for a whole body
 # hosting platform's proxy every connection comes from the proxy's address, so a cap there would let
 # one slow client shut everyone out: see per_address_cap(). Loopback is never counted (tests, a local proxy).
 MAX_PER_ADDRESS = 32                     # more than one fetcher's worker count, so peers on one host are not shut out
+MAX_GZ_MEMBERS = 16                      # Kessler's user.gz has one gzip member
+TABLES_DEADLINE = 10                     # seconds for a whole tables.xml download; checked between reads, so a stalled read can add up to a socket timeout
+USER_GZ_DEADLINE = 60                    # the same for user.gz (fetcher C cuts off exactly; A and B can overshoot by one socket timeout)
 
 ORACLE_ROUTES = ("/oracle/proposal", "/oracle/answer", "/oracle/signature", "/oracle/snapshot",
                  "/oracle/records")
@@ -125,30 +130,68 @@ def content_length(text, limit):
     return n
 
 
-def read_capped(f, limit):
-    """Reads a whole response from a file-like object, refusing more than limit bytes."""
-    data = f.read(limit + 1)
+def read_capped(f, limit, end=None):
+    """Reads a whole response from a file-like object, refusing more than limit bytes. With end (a
+    time.monotonic() value), the read stops with TimeoutError once that time has passed: a server that
+    sends a byte now and then cannot hold the download for longer. Each read keeps its socket timeout."""
+    if end is None:
+        data = f.read(limit + 1)
+    else:
+        buf = bytearray()
+        while True:
+            if time.monotonic() > end:
+                raise TimeoutError("download took too long")
+            chunk = f.read1(65536)       # returns what one socket read gives, never waits for more
+            if not chunk:
+                break
+            buf += chunk
+            if len(buf) > limit:
+                break
+        data = bytes(buf)
     if len(data) > limit:
         raise TooLarge("response over %d bytes" % limit)
     return data
 
 
-def gunzip(data, limit=MAX_USER_FILE):
-    """gzip.decompress with a cap on what comes out. Every member is read, as gzip.decompress does,
-    and zero bytes between or after members are skipped. Any fault is a ValueError."""
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A 30x answer is not followed: urllib then raises HTTPError with that status."""
+
+    def redirect_request(self, *a, **kw):
+        return None
+
+
+# urlopen without redirects, as fetcher C: a redirect could move a download to another host or off TLS
+NO_REDIRECT = urllib.request.build_opener(_NoRedirect)
+
+_ZEROS = re.compile(b"\x00*")
+_GZ_STEP = 65536
+
+
+def gunzip(data, limit=MAX_USER_FILE, max_members=MAX_GZ_MEMBERS):
+    """gzip.decompress with a cap on what comes out and on the number of gzip members. Every member is
+    read, as gzip.decompress does, and zero bytes between or after members are skipped. The input is
+    read through an offset in steps of 64 kB, never copied whole, so the time is linear in its length.
+    Any fault is a ValueError."""
+    view = memoryview(data)
     out = bytearray()
-    buf = data
-    while buf:
+    pos, members = 0, 0
+    while pos < len(view):
+        members += 1
+        if members > max_members:
+            raise ValueError("more than %d gzip members" % max_members)
         d = zlib.decompressobj(16 + zlib.MAX_WBITS)
-        try:
-            out += d.decompress(buf, limit + 1 - len(out))
-        except zlib.error as e:
-            raise ValueError("not gzip: %s" % e)
-        if len(out) > limit or d.unconsumed_tail:
-            raise TooLarge("unpacked file over %d bytes" % limit)
-        if not d.eof:
-            raise ValueError("gzip data ends early")
-        buf = d.unused_data.lstrip(b"\x00")
+        while not d.eof:
+            if pos >= len(view):
+                raise ValueError("gzip data ends early")
+            step = view[pos:pos + _GZ_STEP]
+            try:
+                out += d.decompress(step, limit + 1 - len(out))
+            except zlib.error as e:
+                raise ValueError("not gzip: %s" % e)
+            if len(out) > limit or d.unconsumed_tail:
+                raise TooLarge("unpacked file over %d bytes" % limit)
+            pos += len(step) - len(d.unused_data)
+        pos = _ZEROS.match(data, pos).end()
     return bytes(out)
 
 

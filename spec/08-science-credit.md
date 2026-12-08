@@ -476,10 +476,12 @@ Every oracle MUST behave the same way, or two of them will not sign the same byt
 - **Fetch.** An oracle reads `stats/tables.xml` from Kessler over HTTPS, at least every 2 minutes.
   When its `update_time` is new, the oracle downloads `stats/user.gz` and uses it only if the
   `Last-Modified` time of `user.gz` is at or after that of `tables.xml`; otherwise the files are
-  still being written and it tries again later. `export_time` is that `update_time`. The `update_time` is the text of the one `update_time` child of
-  the top element, and it counts only if that text is ASCII digits and nothing else (no sign, space or
-  decimal point); with no such child, two of them, or other text, the file is not used and the oracle
-  tries again later. An oracle
+  still being written and it tries again later. `export_time` is that `update_time`. The `update_time` is the whole text of the one `update_time`
+  child of the top element, read as the text of a `user` child is read below (character data, CDATA
+  included, comments left out). It counts only if that text is ASCII digits and nothing else (no sign,
+  space or decimal point) and the element has no child element and no processing instruction inside
+  it; with no such child, two of them, or anything else, the file is not used and the oracle tries
+  again later. An oracle
   does not use an `update_time` that is more than 600 seconds ahead of its own clock: one wrong
   time from Kessler, once in the chain, would keep every later snapshot out until real time caught
   up with it. `file_hash` is the SHA3-256 of the content of `user.gz` after decompression, because
