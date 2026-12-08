@@ -226,7 +226,7 @@ wallet has no network listener for any of this.
 | `mining` | what `mining.status` gives, every few seconds while mining |
 | `landed` | `{id, height}` when a send of this wallet is in a block (the screen pings) |
 | `science_move` | `{user}` once when the chain shows someone asking to move this wallet's Kessler account to another wallet: the wallet cancels it by itself every 5 minutes; the screen tells the person to change their Kessler password |
-| `refused` | `{id, code}` when a send on its way is now refused by the chain (it will not land; its GOOSE stays) |
+| `refused` | `{id, code}` when a send on its way is now refused by the chain (its GOOSE stays in the wallet, but unless the code is `nonce_used_elsewhere` or a check that never changes (`E_TX_AMOUNT`, `E_TX_FEE`, `E_TX_ADDR`, `E_TX_KEY`, `E_TX_SIG`) the signed send could still land until the wallet's next send uses its number: the screens say so) |
 | `update` | what `update.check` gives, when it changes |
 | `locked` | `{why: "idle"}` when the idle lock locked the wallet: the screens go back to the unlock screen and show a toast, "Locked after 15 minutes without use." (the time is `idle_lock_minutes`) |
 | `tray` | `{first: true}` once, the first time the window is closed to the tray (never again, also after a restart: `tray_hint_seen` in settings.json): the screens show a toast saying the wallet is still running and how to quit it. The window stays on screen for 5 seconds so that it can be read, then goes to the tray |
