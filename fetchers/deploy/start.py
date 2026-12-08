@@ -1,14 +1,18 @@
 """Starts one fetcher (fetchers/a, b or c) with the bridge of rustnode.py in front of its node. Settings
 come from the service's variables:
 
-  NET_ID         goosecoin-3 | goosecoin-3-rehearsal | goosecoin-3-test   (required)
+  NET_ID         goosecoin-3 | goosecoin-3-rehearsal | goosecoin-3-test | goosecoin-main |
+                 goosecoin-main-rehearsal   (required)
   FETCHER        a | b | c                         (which of the three programs)
   POSITION       0 | 1 | 2                         (its place in the oracle list, ascending key order)
-  FETCHER_SECRET_HEX  goosecoin-3 only: this fetcher's oracle secret, 64 hex digits. Its public key must
-                 be ORACLE_KEYS[POSITION] of spec/launch-keys.json, or the fetcher does not start. It is
-                 never printed or written anywhere but the fetcher's own config file.
-  GENESIS_TIME   the first block time: required on goosecoin-3-test; goosecoin-3 and the rehearsal have it
-                 built in (chain3/goose3/params.py), and on goosecoin-3 a value set must be the same
+  FETCHER_SECRET_HEX  goosecoin-3 and goosecoin-main only: this fetcher's oracle secret, 64 hex digits. Its
+                 public key must be ORACLE_KEYS[POSITION] of spec/launch-keys.json (goosecoin-main:
+                 spec/launch-keys-mainnet.json), or the fetcher does not start. It is never printed or
+                 written anywhere but the fetcher's own config file.
+  GENESIS_TIME   the first block time: required on goosecoin-3-test and optional on
+                 goosecoin-main-rehearsal (without it the built-in one is used, the same as the seeds'
+                 start script); goosecoin-3, goosecoin-3-rehearsal and goosecoin-main have it built in
+                 (chain3/goose3/params.py), and where it is built in a value set must be the same
   NODE_URL       the goosenode the blocks come from (https://...)
   SNAPSHOT_URLS  space-separated goosenodes a finished snapshot goes to (default: NODE_URL)
   PEERS          space-separated "position=https://host" of the other two fetchers
@@ -16,9 +20,10 @@ come from the service's variables:
   PORT           where wallets and the other fetchers reach it (Railway sets it)
   CLIENT_IP_HEADER  the header Railway's proxy puts the caller's address in (default X-Real-IP)
 
-On goosecoin-3-test and goosecoin-3-rehearsal the oracle keys are the PUBLIC test keys
-(goose3.params.ORACLE_SECRETS): anyone can sign a test snapshot with them, which is fine for a test
-network. goosecoin-3 refuses them: its secret comes only from FETCHER_SECRET_HEX."""
+On goosecoin-3-test, goosecoin-3-rehearsal and goosecoin-main-rehearsal the oracle keys are the PUBLIC test
+keys (goose3.params.ORACLE_SECRETS): anyone can sign a test snapshot with them, which is fine for a test
+network. goosecoin-3 and goosecoin-main refuse them: the secret comes only from FETCHER_SECRET_HEX.
+goosecoin-main also refuses to start until the build has its first time (the launch pin)."""
 
 import json
 import os
@@ -35,10 +40,12 @@ which = env.get("FETCHER", "a")
 pos = int(env["POSITION"])
 if not 0 <= pos <= 2:
     sys.exit("POSITION must be 0, 1 or 2")
-if net == "goosecoin-3":
+if net in ("goosecoin-3", "goosecoin-main"):
     # the launch oracle set is built in; this fetcher's secret must make the key at its position
-    if P.LAUNCH_GENESIS_TIME is None:
-        sys.exit("this build has no goosecoin-3 first time yet (the launch pin): refusing to start")
+    built_in = P.LAUNCH_GENESIS_TIME if net == "goosecoin-3" else P.MAIN_GENESIS_TIME
+    keys_file = "spec/launch-keys.json" if net == "goosecoin-3" else "spec/launch-keys-mainnet.json"
+    if built_in is None:
+        sys.exit("this build has no %s first time yet (the launch pin): refusing to start" % net)
     raw = env.pop("FETCHER_SECRET_HEX", "").strip().lower()       # not passed on to the child programs
     try:
         secret = bytes.fromhex(raw)
@@ -46,21 +53,27 @@ if net == "goosecoin-3":
         secret = b""
     if len(secret) != 32:
         sys.exit("FETCHER_SECRET_HEX must be 64 hex digits (the value is not shown)")
-    want = P.launch_keys()[2][pos]
+    want = (P.launch_keys() if net == "goosecoin-3" else P.main_launch_keys())[2][pos]
     if crypto.wallet_keys(secret)[0] != want:
-        sys.exit("FETCHER_SECRET_HEX does not make ORACLE_KEYS[%d] of spec/launch-keys.json (the value is not shown)" % pos)
+        sys.exit("FETCHER_SECRET_HEX does not make ORACLE_KEYS[%d] of %s (the value is not shown)" % (pos, keys_file))
     if secret in P.ORACLE_SECRETS:
-        sys.exit("goosecoin-3 refuses the public test oracle secrets")
-    genesis_time = P.LAUNCH_GENESIS_TIME
+        sys.exit("%s refuses the public test oracle secrets" % net)
+    genesis_time = built_in
     if env.get("GENESIS_TIME") and int(env["GENESIS_TIME"]) != genesis_time:
-        sys.exit("GENESIS_TIME %s is not goosecoin-3's built-in first time %d" % (env["GENESIS_TIME"], genesis_time))
-elif net in ("goosecoin-3-test", "goosecoin-3-rehearsal"):
+        sys.exit("GENESIS_TIME %s is not %s's built-in first time %d" % (env["GENESIS_TIME"], net, genesis_time))
+elif net in ("goosecoin-3-test", "goosecoin-3-rehearsal", "goosecoin-main-rehearsal"):
     order = sorted((crypto.wallet_keys(s)[0], s) for s in P.ORACLE_SECRETS)
     secret = order[pos][1]
-    # the rehearsal's first time is built in (06 §1); the test network takes the one it is given
-    genesis_time = P.get_params(net).GENESIS_TIME if net == "goosecoin-3-rehearsal" else int(env["GENESIS_TIME"])
+    # the rehearsals' first times are built in (06 §1); the main rehearsal may take its own (as its seeds do),
+    # and the test network must be given one
+    if net == "goosecoin-3-test":
+        genesis_time = int(env["GENESIS_TIME"])
+    elif net == "goosecoin-main-rehearsal" and env.get("GENESIS_TIME"):
+        genesis_time = int(env["GENESIS_TIME"])
+    else:
+        genesis_time = P.get_params(net).GENESIS_TIME
 else:
-    sys.exit("set NET_ID to goosecoin-3, goosecoin-3-rehearsal or goosecoin-3-test")
+    sys.exit("set NET_ID to goosecoin-3, goosecoin-3-rehearsal, goosecoin-3-test, goosecoin-main or goosecoin-main-rehearsal")
 node = env["NODE_URL"].rstrip("/")
 bridge_port = int(env.get("BRIDGE_PORT", "7200"))
 peers = {}
