@@ -22,7 +22,9 @@ env:
 # runners as before. Job and check names are the same either way.
 # The Windows jobs work the same way with WINDOWS_RUNNER (JSON), for example ["self-hosted","windows","spaceship-win"];
 # unset or deleted, they run on GitHub's windows-latest. WINDOWS_BUILD_RUNNER, when set, overrides it for the
-# Windows build part only (the wallet window tests), so that part can stay on GitHub while test and vectors move. The reproducible build follows LINUX_RUNNER.
+# Windows build part only (the wallet window tests), so that part can stay on GitHub while test and vectors move.
+# Each variable is JSON: to keep that part on GitHub set it to "windows-latest" with the quote marks. Unset all of them
+# (or guard them with github.event.repository.private) when the repository goes public, so fork PRs never reach the self-hosted machines. The reproducible build follows LINUX_RUNNER.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
