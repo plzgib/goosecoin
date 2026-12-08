@@ -112,6 +112,16 @@ def test_PW4_while_the_core_is_not_ready_the_pool_hands_out_no_work(tmp_path):
     e.close()
 
 
+def test_PW4b_no_work_before_the_clock_reaches_the_tips_time_at_height_0_the_genesis_time(env):
+    s = env.session(1)["session"]
+    g = env.core.tip.time                                      # height 0: the genesis time (07 §3, node policy)
+    assert env.core.not_yet(g - 1) and not env.core.not_yet(g)
+    r = env.pool.work(s, g - 1)
+    assert r["ok"] is False and r["error"] == "not_ready" and "not yet" in r["detail"]
+    assert env.pool.work(s, g)["ok"]
+    assert env.pool.work(s, NOW)["ok"]
+
+
 def test_PW_work_of_no_session_is_no_session(env):
     for bad in ("x", "", None, 5, b"abc", "0" * 32):
         assert env.pool.work(bad, NOW)["error"] == "no_session"

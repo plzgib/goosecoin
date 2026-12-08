@@ -25,7 +25,8 @@ class SoloMining:
         the core gave to
         the blocks found since the last call."""
         core = self.core
-        if not self._ready(now):                           # 07 §2 and §5: no blocks while catching up or on an alarm,
+        if not self._ready(now) or core.not_yet(now):      # 07 §2 and §5: no blocks while catching up or on an alarm,
+                                                           # 07 §3: nor before the clock reaches the tip's time;
             dropped = [f for f in self.miner.poll() if f[3]]   # also none found on work handed out before (as the pool)
             if dropped:
                 log.warning("%d block(s) found while the node is not ready: not offered", len(dropped))

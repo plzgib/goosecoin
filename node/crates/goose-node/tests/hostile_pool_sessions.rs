@@ -195,6 +195,17 @@ fn lim() -> PoolLimits {
 // ---------------------------------------------------------------- shares
 
 #[test]
+fn no_work_while_the_clock_is_before_the_tips_time_and_work_after() {
+    // 07 §3: at height 0 the tip is the genesis block, so no work before the genesis time
+    let mut e = env("not-yet", lim(), &[]);
+    let s = e.hello(1, "p1", T0).unwrap();
+    assert_eq!(e.work(&s, GENESIS - 1).err(), Some("not_ready"));
+    assert_eq!(e.work(&s, 0).err(), Some("not_ready"));
+    assert!(e.work(&s, GENESIS).is_ok());
+    assert!(e.work(&s, T0).is_ok());
+}
+
+#[test]
 fn a_share_is_counted_once_and_a_low_one_not_at_all() {
     let mut e = env("shares", lim(), &[]);
     let s = e.hello(1, "p1", T0).unwrap();

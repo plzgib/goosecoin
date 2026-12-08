@@ -363,6 +363,13 @@ class Core:
         work of the tip is below `min_work`, brief B-7) and while the version alarm blocks (B-9, `version_state`)."""
         return not self.catching_up and self.version_state() != "blocking"
 
+    def not_yet(self, now):
+        """07 §3 (node policy, not a chain rule): at height 0 the tip is the genesis block and the clock has not reached
+        the genesis time, so a block built now would carry a time later than the clock. A block producer hands out no
+        work while this is true; `template` itself is not changed. Above height 0 a tip a little ahead of the clock is
+        valid (FUTURE_LIMIT) and work goes on, so no one can make honest miners wait by stamping a block ahead."""
+        return self.tip.height == 0 and now < self.tip.time
+
     def version_state(self):
         """07 §5 "Versions" (fix round of 2026-12-01): None while no chain of headers that fail only 02 §2.5 has more
         work than the tip; "listed" (the alarm stands, the node still builds) while one has more work, but not more

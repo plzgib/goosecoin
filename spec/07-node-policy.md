@@ -127,6 +127,11 @@ A block producer (a solo node or the pool) MUST build blocks that every node acc
   no block template to anyone, its own miner and a pool's members included.
 - `time = max(own clock, parent.time + 1)`. A parent with time `2^64 - 1` cannot be built on;
   a node never follows such a block (04 §3).
+- A block producer hands out no work (its own miner, the pool's `/pool/work`) at height 0 while its
+  clock is earlier than the genesis time. The answer is a plain "not yet" (`not_ready`) and the
+  caller tries again. Above height 0 work goes on even when the tip is a little ahead of the clock
+  (`FUTURE_LIMIT`), so that no one can make honest miners wait by stamping a block ahead. This is
+  policy, not a chain rule: the template itself is still built as above, and `FUTURE_LIMIT` does not change.
 - `target = next_target(parent)`.
 - It runs every check of 02 on its own block template before handing out work.
 - At most `MAX_NEW_MEMBERS` of the block's members may be addresses that are not yet in the

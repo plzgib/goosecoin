@@ -45,7 +45,9 @@ impl SoloMining {
     /// Call often (every second or so). Returns the core's results for the blocks found since the
     /// last call.
     pub fn tick(&mut self, core: &mut Core, now: u64, ready: bool) -> Result<Vec<Res>, Fault> {
-        if !ready {
+        // 07 §3: before the clock reaches the tip's time (at height 0: the genesis time) there is no work
+        // to hand to the threads; the tick tries again every second
+        if !ready || core.not_yet(now) {
             // 07 §2 and §5: no blocks while catching up, on an alarm or without peers; also none
             // found on work handed out before (as the pool)
             let dropped = self.miner.poll().into_iter().filter(|f| f.3).count();

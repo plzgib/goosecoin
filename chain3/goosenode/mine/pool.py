@@ -333,6 +333,8 @@ class Pool:
             self._tpls = []
         if not self._ready(now):                                   # PW-4: nothing new while the node is not in step
             return
+        if core.not_yet(now):                                      # 07 §3: no new work before the clock reaches the tip's time
+            return
         if self._tpls and now - self._tpls[-1].built < L.TEMPLATE_SECONDS and now >= self._tpls[-1].built:
             return
         split = self._split(tip.state)
@@ -365,6 +367,8 @@ class Pool:
             return _err("no_session", "sign in again")
         s.last = now
         self._refresh(now)
+        if self._ready(now) and self.core.not_yet(now):        # 07 §3: plain "not yet", the same word (a member retries on it)
+            return _err("not_ready", "not yet: the clock has not reached the time of the last block")
         if not self._ready(now) or not self._tpls:             # PW-4
             return _err("not_ready", "the node is not in step with the chain")
         t = self._tpls[-1]
