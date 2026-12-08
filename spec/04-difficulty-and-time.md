@@ -70,7 +70,9 @@ else:
 - `POW_LIMIT` is the easiest target allowed.
 
 **ASERT** (goosecoin-main and its rehearsal, `ASERT_HALF_LIFE` 3,600; issue 29, g 2026-12-08). The first `A`
-blocks (about two hours) take the average rule above, so a launch-day rush is met at its speed. After the
+blocks (about two hours) take the average rule above, so the anchor's target already reflects the hash power at launch.
+A launch-day rush beyond about 650 times `START_TARGET`'s hash power is still not fully met by block 242;
+ASERT then closes the rest at one doubling per 120 blocks ahead of the schedule. After the
 anchor block `a`, the target is the anchor's target times `2^((time from a to the parent - BLOCK_TIME *
 blocks from a to the parent) / ASERT_HALF_LIFE)`: every hour the chain runs behind the schedule halves the
 difficulty, every hour ahead doubles it. It reads only the anchor and the parent, so a burst miner's block

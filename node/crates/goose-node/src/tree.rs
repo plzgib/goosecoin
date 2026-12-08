@@ -220,6 +220,7 @@ impl Tree {
     /// branch to the best chain, then reads the best chain at that height.
     pub fn ancestor_at(&self, st: &Store, rec: &Arc<Hdr>, height: u64) -> Result<Option<Arc<Hdr>>, Fault> {
         // every chain through `height` passes one header held at that height: when only one is held, it is that one
+        // (sound because the store never holds a header without its ancestors: forget and checkpoints drop descendants too)
         if rec.height >= height {
             if let [only] = st.ids_at_height(height)?[..] {
                 return self.get(st, &only);
