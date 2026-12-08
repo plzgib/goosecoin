@@ -13,9 +13,9 @@ from goose3.hashing import address_of
 T = 1_797_177_600            # 2026-12-13 16:00:00 UTC, a first time for tests
 # a LAUNCH_SEED for tests, in the form of a Bitcoin block hash (issue 28); the real one is set with the launch pin
 S = bytes.fromhex("000000000000000000010538edbfd2d5b809a33dd83f284aeea41c6d0d96968a")
-MAIN_AT_T = ("e0c35a7c72af3eaa4b521a625827870e7ec0c92b581644058b29ca2a65644b91",
+MAIN_AT_T = ("573df7d9544cffc5f708a12e5d985c07c9c9e5ab3973ccbe77760f4f330bb7a9",
              "0a9cee557b125556a80f16bcc849a3454866e6068fe1006a7ed8c6736255d583",
-             "86a8bc7df8d9f5b52ae86cfb022461877846a8c3c33bf13832203103825acb22")
+             "c1c62d9821ae34912391fa6ef7855935d78b1555a44fad06d3e5b10601d0a7a1")
 SPEC = pathlib.Path(__file__).resolve().parents[2] / "spec"
 
 
@@ -104,11 +104,26 @@ def test_goosecoin_main_rehearsal_has_the_main_values_and_the_test_keys():
     r = P.get_params("goosecoin-main-rehearsal")
     m = main()
     for name in P.HASHED_U64:
-        assert getattr(r, name) == getattr(m, name), name
+        want = P.MAIN_REHEARSAL_SHORT.get(name, getattr(m, name))
+        assert getattr(r, name) == want, name
     pk, _, _ = P.public_test_keys()
     assert r.ADMIN_PK == pk and r.DEV_ADDR == P.public_dev_address()
     assert r.ORACLE_KEYS == tuple(k for k, _ in P.public_oracle_keys())
     assert (r.GENESIS_TIME, r.GENESIS_HEIGHT, r.HEADER_FORMAT) == (P.MAIN_REHEARSAL_GENESIS_TIME, 0, 1)
+
+
+def test_only_the_rehearsal_has_the_short_payout_day_and_goosecoin_main_is_unchanged():
+    # g, 2026-12-08: a short rehearsal (2-hour payout day, 1-hour hold, 2 hours of drip); goosecoin-main keeps
+    # its one-day payout day and vault, and its PARAMS_HASH, first root and CHAIN_ID at T are the same as before
+    assert P.MAIN_REHEARSAL_SHORT == dict(DAY_BLOCKS=240, HOLD_BLOCKS=120, VAULT_DRIP_BLOCKS=240)
+    r, m = P.get_params("goosecoin-main-rehearsal"), main()
+    assert (r.DAY_BLOCKS, r.HOLD_BLOCKS, r.VAULT_DRIP_BLOCKS, r.WINDOW_BLOCKS) == (240, 120, 240, 1_680)
+    assert (m.DAY_BLOCKS, m.HOLD_BLOCKS, m.VAULT_DRIP_BLOCKS, m.WINDOW_BLOCKS) == (2_880, 1_440, 2_880, 20_160)
+    assert (m.PARAMS_HASH.hex(), m.genesis_state_root.hex(), m.CHAIN_ID.hex()) == MAIN_AT_T
+    assert r.PARAMS_HASH != m.PARAMS_HASH
+    for net in ("goosecoin-3", "goosecoin-3-rehearsal", "goosecoin-3-xmrig"):
+        p = P.get_params(net, genesis_time=T) if net == "goosecoin-3" else P.get_params(net)
+        assert (p.DAY_BLOCKS, p.HOLD_BLOCKS, p.VAULT_DRIP_BLOCKS) == (120, 1_440, 2_880), net
 
 
 def test_no_two_networks_share_an_id_or_a_signing_context():

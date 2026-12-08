@@ -40,8 +40,9 @@ def main_params(h0):
     from goose3.params import params_for_test, get_params
     kw = dict(N.SHORT)
     kw.update(MAIN)
-    # the values above are goosecoin-main's (its rehearsal network has the same column and a first time of its own)
-    ref = get_params("goosecoin-main-rehearsal")
+    # the values above are goosecoin-main's (its rehearsal network has a shorter payout day and vault, so the
+    # reference is goosecoin-main itself at a sample first time and seed)
+    ref = get_params("goosecoin-main", genesis_time=1_797_177_600, launch_seed=b"\x01" * 32)
     assert all(getattr(ref, k) == v for k, v in MAIN.items()), "cases_main.MAIN no longer matches goosecoin-main"
     o = N.oracle_set("public3")
     p = params_for_test(GENESIS_HEIGHT=h0, VERSION_SCHEDULE=((h0, 1),), **kw)

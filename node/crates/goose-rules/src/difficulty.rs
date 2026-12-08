@@ -19,6 +19,16 @@ pub fn next_target_at(
     if r <= 2 {
         return Some(start.to_be32().unwrap());
     }
+    // 04 §2 (issue 29): after the anchor block, ASERT
+    if let Some(a) = p.asert_anchor_height().filter(|&a| h > a) {
+        let time_delta = time_at(h - 1)? as i128 - time_at(a)? as i128;
+        let height_delta = (h - 1 - a) as i128;
+        return Some(
+            asert_target(p, &target_at(a)?, time_delta, height_delta)
+                .to_be32()
+                .unwrap(),
+        );
+    }
     let n = std::cmp::min(r - 2, p.retarget_window as i128) as u64;
     let mut total = U512::ZERO;
     for i in h - n..h {
@@ -35,6 +45,39 @@ pub fn next_target_at(
     let t = if x < limit { x } else { limit };
     let t = if t.is_zero() { U512::from_u64(1) } else { t };
     Some(t.to_be32().unwrap())
+}
+
+/// 04 §2 (issue 29): the ASERT rule (aserti3-2d of Bitcoin Cash): the anchor's target times
+/// 2^((time_delta - BLOCK_TIME * height_delta) / ASERT_HALF_LIFE), with 2^x for x in [0, 1) by a cubic in 16-bit
+/// fixed point. Both deltas run from the anchor block to the parent; floors throughout. Mirrors `asert_target` in
+/// `chain3/goose3/difficulty.py`.
+pub fn asert_target(p: &Params, anchor_target: &U512, time_delta: i128, height_delta: i128) -> U512 {
+    let limit = U512::from_be32(&p.pow_limit);
+    // times differ by less than 2^64 and heights by less than 2^64: the product fits in i128
+    let exponent = ((time_delta - p.block_time as i128 * height_delta) * 65536).div_euclid(p.asert_half_life as i128);
+    let shifts = exponent >> 16; // floor
+    let frac = (exponent - (shifts << 16)) as u128; // 0 ..= 65535
+    let factor = 65536u128
+        + ((195_766_423_245_049u128 * frac
+            + 971_821_376u128 * frac * frac
+            + 5_127u128 * frac * frac * frac
+            + (1u128 << 47))
+            >> 48); // 65536 ..= 131071
+    if shifts >= 256 {
+        return limit; // at least 2^256: past any POW_LIMIT
+    }
+    let t = mul_i128(anchor_target, factor); // below 2^273
+    let t = if shifts >= 16 {
+        t.shl((shifts - 16) as u32)
+    } else {
+        t.shr((16 - shifts).min(512) as u32)
+    };
+    let t = if t < limit { t } else { limit };
+    if t.is_zero() {
+        U512::from_u64(1)
+    } else {
+        t
+    }
 }
 
 fn mul_i128(a: &U512, m: u128) -> U512 {
@@ -70,6 +113,9 @@ pub struct HeaderChain {
     pub targets: Vec<[u8; 32]>,
     /// Chain work counts heights GENESIS_HEIGHT + 1 .. tip (04 §4).
     pub work: U512,
+    /// A view that holds only the last headers (a node's) keeps the ASERT anchor block here, as
+    /// (height, time, target), when it lies below `g0`: 04 §2 reads it for every block after it.
+    pub anchor: Option<(u64, u64, [u8; 32])>,
 }
 
 impl HeaderChain {
@@ -80,6 +126,7 @@ impl HeaderChain {
             times: vec![p.genesis_time],
             targets: vec![p.start_target],
             work: U512::ZERO,
+            anchor: None,
         }
     }
 
@@ -93,11 +140,17 @@ impl HeaderChain {
         *self.times.last().unwrap()
     }
     pub fn target_at(&self, h: u64) -> Option<U512> {
+        if let Some((_, _, at)) = self.anchor.filter(|a| a.0 == h && h < self.g0) {
+            return Some(U512::from_be32(&at));
+        }
         h.checked_sub(self.g0)
             .and_then(|i| self.targets.get(i as usize))
             .map(U512::from_be32)
     }
     pub fn time_at(&self, h: u64) -> Option<u64> {
+        if let Some((_, at, _)) = self.anchor.filter(|a| a.0 == h && h < self.g0) {
+            return Some(at);
+        }
         h.checked_sub(self.g0).and_then(|i| self.times.get(i as usize)).copied()
     }
     pub fn id_at(&self, h: u64) -> Option<Hash> {
@@ -131,6 +184,7 @@ impl HeaderChain {
             times: self.times[..n].to_vec(),
             targets,
             work,
+            anchor: self.anchor,
         }
     }
 }

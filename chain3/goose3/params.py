@@ -68,9 +68,13 @@ NETWORKS = ("goosecoin-3", "goosecoin-3-test", "goosecoin-3-rehearsal", "gooseco
 MAIN_NET = "goosecoin-main"
 MAIN_REHEARSAL_NET = "goosecoin-main-rehearsal"
 MAIN_NETWORKS = (MAIN_NET, MAIN_REHEARSAL_NET)
-MAIN_VALUES = dict(DAY_BLOCKS=2_880, WINDOW_DAYS=7, MIN_ACCOUNTS=3, DEV_SHARE=0)
+MAIN_VALUES = dict(DAY_BLOCKS=2_880, WINDOW_DAYS=7, MIN_ACCOUNTS=3, DEV_SHARE=0, ASERT_HALF_LIFE=3_600)
 # goosecoin-main-rehearsal's built-in GENESIS_TIME; a rehearsal may start with its own (--genesis-time)
 MAIN_REHEARSAL_GENESIS_TIME = 1_800_000_000
+# 06 §1 (g, 2026-12-08: "short rehearsal, launch tonight"): goosecoin-main-rehearsal only has a short payout day and
+# vault, goosecoin-main's ratios at 1/12 the length: a 2-hour payout day, a 1-hour hold and 2 hours of drip. So one
+# rehearsal sees a payout day and a vault tranche hold and drip in about 3 hours. goosecoin-main keeps its values.
+MAIN_REHEARSAL_SHORT = dict(DAY_BLOCKS=240, HOLD_BLOCKS=120, VAULT_DRIP_BLOCKS=240)
 
 
 @functools.lru_cache(maxsize=None)
@@ -158,6 +162,10 @@ class Params:
     # rehearsal network. goosecoin-main needs one. Hashed into PARAMS_HASH only when it is not all zero (06 §3), so
     # no other network's hash changes; through PARAMS_HASH it is in the first block, so in CHAIN_ID and every block.
     LAUNCH_SEED: bytes = bytes(32)
+    # 04 §2, 06 §1 (issue 29, g 2026-12-08): 0, the 60-block average rule for every block (every goosecoin-3
+    # network); otherwise the half-life in seconds of the ASERT rule that takes over after block ASERT_ANCHOR
+    # (goosecoin-main and its rehearsal: 3,600). Hashed only when it is not 0 (06 §3), so no other network's hash changes.
+    ASERT_HALF_LIFE: int = 0
     # 01 §9: the one-time change to the state that a version may define, as pairs (version, f) with
     # f a function from a State to a State. It is carried here, is not hashed (like VERSION_SCHEDULE,
     # 06 §3) and is empty on every goosecoin-3 network. Tests give a second version one.
@@ -253,7 +261,20 @@ class Params:
             data += bytes([self.DEV_SHARE])
         if self.LAUNCH_SEED != bytes(32):
             data += self.LAUNCH_SEED
+        if self.ASERT_HALF_LIFE != 0:
+            data += b"asert" + struct.pack("<Q", self.ASERT_HALF_LIFE)
         return H(self.NET_ID, "params", data)
+
+    @property
+    def asert_anchor_height(self):
+        """04 §2: the height of the ASERT anchor block, or None on a network with the average rule only."""
+        return self.GENESIS_HEIGHT + self.ASERT_ANCHOR if self.ASERT_HALF_LIFE else None
+
+    @property
+    def ASERT_ANCHOR(self):
+        """04 §2: the block, counted from the first block, after which ASERT sets the target: 2 + 4 * RETARGET_WINDOW
+        (242: about two hours of the average rule first, so a launch-day rush is met at the average rule's speed)."""
+        return 2 + 4 * self.RETARGET_WINDOW
 
     # ---- 06 §2 ----
     def genesis_state(self):
@@ -374,6 +395,15 @@ def check_constraints(p):
     need(isinstance(p.LAUNCH_SEED, bytes) and len(p.LAUNCH_SEED) == 32, "LAUNCH_SEED must be 32 bytes")
     if p.NET_ID in ("goosecoin-3", "goosecoin-3-rehearsal", "goosecoin-3-xmrig", MAIN_REHEARSAL_NET):
         need(p.LAUNCH_SEED == bytes(32), f"{p.NET_ID} has no LAUNCH_SEED")
+    # 04 §2, 06 §1 (issue 29): ASERT_HALF_LIFE is 0 (the average rule) or a whole number of seconds from BLOCK_TIME
+    # to 2^32; 0 on every goosecoin-3 network, 3,600 on the main networks
+    need(isinstance(p.ASERT_HALF_LIFE, int) and not isinstance(p.ASERT_HALF_LIFE, bool)
+         and (p.ASERT_HALF_LIFE == 0 or p.BLOCK_TIME <= p.ASERT_HALF_LIFE <= 2**32),
+         "ASERT_HALF_LIFE must be 0 or from BLOCK_TIME to 2^32")
+    if p.NET_ID in ("goosecoin-3", "goosecoin-3-rehearsal", "goosecoin-3-xmrig"):
+        need(p.ASERT_HALF_LIFE == 0, f"{p.NET_ID} has ASERT_HALF_LIFE 0")
+    if p.NET_ID in MAIN_NETWORKS:
+        need(p.ASERT_HALF_LIFE == MAIN_VALUES["ASERT_HALF_LIFE"], f"{p.NET_ID} has ASERT_HALF_LIFE 3,600")
     if p.NET_ID == "goosecoin-3":
         # 06 §1 (the networks): a node refuses the public test keys on goosecoin-3, no option to override:
         # none of the five public keys or their addresses may appear in any role.
@@ -484,7 +514,7 @@ def get_params(net_id, *, admin_pk=None, genesis_time=None, start_target=None,
     goosecoin-main is the main chain: goosecoin-3's values with DAY_BLOCKS 2,880, WINDOW_DAYS 7,
     MIN_ACCOUNTS 3 and no dev share (DEV_SHARE 0), its own launch keys (spec/launch-keys-mainnet.json), GENESIS_TIME set at launch, and the
     same refusals as goosecoin-3 plus goosecoin-3's own launch keys, and a LAUNCH_SEED set at launch. goosecoin-main-rehearsal has
-    goosecoin-main's values with the public test keys."""
+    goosecoin-main's values with the public test keys and a short payout day and vault (MAIN_REHEARSAL_SHORT)."""
     # SPEC-Q2: 06 §1 gives no value for ADMIN_PK, GENESIS_TIME and ORACLE_KEYS of goosecoin-3
     # ("set at launch"). Reading: goosecoin-3 must be given all three. The rehearsal
     # network has a GENESIS_TIME and a GENESIS_HEIGHT "chosen for each rehearsal"; it takes the test
@@ -495,6 +525,8 @@ def get_params(net_id, *, admin_pk=None, genesis_time=None, start_target=None,
     v["NET_ID"] = net_id
     if net_id in MAIN_NETWORKS:
         v.update(MAIN_VALUES)
+    if net_id == MAIN_REHEARSAL_NET:
+        v.update(MAIN_REHEARSAL_SHORT)
     if net_id == "goosecoin-3-test":
         v["POW_ALGO"] = POW_TEST
         v["START_TARGET"] = MAX >> 11            # half the difficulty of 60-second blocks: same hash rate, 30 s

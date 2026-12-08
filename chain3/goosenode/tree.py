@@ -53,7 +53,8 @@ class View:
         ents = dict(self.ents)
         h = self.tip_height + 1
         ents[h] = (bid, time, target_int)
-        ents.pop(h - window_keep(self.params), None)
+        if h - window_keep(self.params) != self.params.asert_anchor_height:   # 04 §2: ASERT keeps reading the anchor
+            ents.pop(h - window_keep(self.params), None)
         return View(self.params, ents, h)
 
 
@@ -116,7 +117,32 @@ class Tree:
             if cur.height <= self.g0:
                 break
             cur = self.get(cur.parent)
+        # 04 §2 (issue 29): ASERT reads the anchor block for every block after it, far below the window
+        a = self.params.asert_anchor_height
+        if a is not None and a <= rec.height and a not in ents:
+            r = self.ancestor_at(rec, a)
+            if r is None:
+                raise RuntimeError("the ASERT anchor header is missing")
+            ents[a] = (r.id, r.time, r.target)
         return View(self.params, ents, rec.height)
+
+    def ancestor_at(self, rec, height):
+        """The block at `height` on the chain that ends in `rec`: down the side branch to the best chain, then the
+        best chain at that height."""
+        if rec.height >= height:
+            ids = self.store.ids_at_height(height)
+            if len(ids) == 1:                   # every chain through `height` passes one header held there
+                return self.get(ids[0])
+        cur = rec
+        while cur is not None:
+            if cur.height == height:
+                return cur
+            if cur.height < height:
+                return None
+            if self.on_best(cur):
+                return self.best_rec(height)
+            cur = self.get(cur.parent)
+        return None
 
     def fork_of(self, rec):
         """(fork, path): `fork` is the last block of the best chain that `rec` descends from (or is), `path` the

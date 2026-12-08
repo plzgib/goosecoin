@@ -11,6 +11,9 @@ def next_target_at(params, h, target_at, time_at):
     r = h - params.GENESIS_HEIGHT                    # the number of the block counted from the first block
     if r <= 2:
         return params.START_TARGET
+    if params.ASERT_HALF_LIFE and r > params.ASERT_ANCHOR:
+        a = params.GENESIS_HEIGHT + params.ASERT_ANCHOR  # the anchor block
+        return asert_target(params, target_at(a), time_at(h - 1) - time_at(a), (h - 1) - a)
     n = min(r - 2, params.RETARGET_WINDOW)
     total = 0
     for i in range(h - n, h):                      # T_(h-n) + ... + T_(h-1)
@@ -21,6 +24,22 @@ def next_target_at(params, h, target_at, time_at):
     span = max(span, want // 2)
     span = min(span, want * 2)
     return max(1, min(params.POW_LIMIT, avg * span // want))
+
+
+def asert_target(params, anchor_target, time_delta, height_delta):
+    """04 §2 (issue 29): the ASERT rule (aserti3-2d of Bitcoin Cash): the anchor's target times
+    2^((time_delta - BLOCK_TIME * height_delta) / ASERT_HALF_LIFE), with 2^x for x in [0, 1) by a cubic in 16-bit
+    fixed point. time_delta and height_delta run from the anchor block to the parent; floors throughout."""
+    exponent = ((time_delta - params.BLOCK_TIME * height_delta) * 65536) // params.ASERT_HALF_LIFE
+    shifts = exponent >> 16
+    frac = exponent - (shifts << 16)                                    # 0 .. 65535
+    factor = 65536 + ((195766423245049 * frac + 971821376 * frac * frac + 5127 * frac * frac * frac
+                       + (1 << 47)) >> 48)                              # 65536 .. 131071
+    if shifts >= 256:                                                   # at least 2^256: past any POW_LIMIT
+        return params.POW_LIMIT
+    t = anchor_target * factor                                          # below 2^273
+    t = t << (shifts - 16) if shifts >= 16 else t >> (16 - shifts)     # = (t * 2^shifts) // 2^16
+    return max(1, min(params.POW_LIMIT, t))
 
 
 class HeaderChain:

@@ -42,8 +42,11 @@ A smaller target means more work. `MAX = 2^256 - 1`.
 chain.
 
 ```
+A = 2 + 4 * RETARGET_WINDOW          # the anchor block, counted from the first block (242)
 if r <= 2:
     next_target = START_TARGET
+else if ASERT_HALF_LIFE != 0 and r > A:
+    next_target = asert(T_a, t_(h-1) - t_a, (h-1) - a)    where a = GENESIS_HEIGHT + A
 else:
     n    = min(r - 2, RETARGET_WINDOW)
     avg  = (T_(h-n) + ... + T_(h-1)) // n
@@ -66,6 +69,39 @@ else:
   of the window.
 - `POW_LIMIT` is the easiest target allowed.
 
+**ASERT** (goosecoin-main and its rehearsal, `ASERT_HALF_LIFE` 3,600; issue 29, g 2026-12-08). The first `A`
+blocks (about two hours) take the average rule above, so the anchor's target already reflects the hash power at launch.
+A launch-day rush beyond about 650 times `START_TARGET`'s hash power is still not fully met by block 242;
+ASERT then closes the rest at one doubling per 120 blocks ahead of the schedule. After the
+anchor block `a`, the target is the anchor's target times `2^((time from a to the parent - BLOCK_TIME *
+blocks from a to the parent) / ASERT_HALF_LIFE)`: every hour the chain runs behind the schedule halves the
+difficulty, every hour ahead doubles it. It reads only the anchor and the parent, so a burst miner's block
+times do no damage once an honestly timed block follows. This is aserti3-2d of Bitcoin Cash (2020), in
+whole numbers:
+
+```
+asert(T_a, dt, dh):
+    exponent = ((dt - BLOCK_TIME * dh) * 65536) // ASERT_HALF_LIFE      # floor, also when negative
+    shifts   = exponent >> 16                                           # floor
+    frac     = exponent - shifts * 65536                                # 0 .. 65535
+    factor   = 65536 + ((195766423245049 * frac + 971821376 * frac^2
+                         + 5127 * frac^3 + 2^47) >> 48)                 # 2^(frac/65536) * 65536
+    if shifts >= 256: return POW_LIMIT
+    t = T_a * factor
+    t = t << (shifts - 16)  if shifts >= 16  else  t >> (16 - shifts)
+    return max(1, min(POW_LIMIT, t))
+```
+
+- `T_a * factor` needs up to 273 bits, and `t << (shifts - 16)` up to 512.
+- Every goosecoin-3 network has `ASERT_HALF_LIFE` 0 and keeps the average rule for every block.
+- One difference from Bitcoin Cash: the exponent's division here is a floor, where Bitcoin Cash's C code
+  truncates toward zero. They differ by one unit of 1/65,536 only when the chain is ahead of the schedule
+  by an amount that does not divide evenly; Rust and Python both floor.
+- A node keeps the anchor block's time and target beside the last `RETARGET_WINDOW` headers it holds,
+  for every chain view: the rule reads it for every block after it (07).
+- The target eases only when a block is found (it reads the parent's time). After a fall to 1/10,000 of
+  the hash power, the next block takes days; no difficulty rule that reads only finished blocks avoids that.
+
 ## 3. Time
 
 The only chain rule on time is 02 §2.6: **a block's time MUST be greater than its parent's
@@ -80,7 +116,8 @@ time.**
   hash power, about 19% at 75% or more. A majority miner that builds on everyone's blocks, and
   any minority miner, gains nothing measurable from choosing times. (These figures were measured
   with 60-second blocks and a 30-block window. With the 30-second blocks and 60-block window of
-  2026-12-02 they have not been measured yet.)
+  2026-12-02 they have not been measured yet.) They are for the average rule; on goosecoin-main after block 242 ASERT applies, and §5 says what
+  choosing times gains there.
 - "Not too far in the future" is not a chain rule, because clocks differ. It is node policy, and
   every node MUST apply it (07 §1).
 - A block with the largest possible time, `2^64 - 1`, passes the rule and can never have a
@@ -117,10 +154,18 @@ without the owner's signature.
   pay, and 24 of every 26 hours cost them 24% to 34% (REVIEW-LOG E3-15). It cannot send
   anyone's pay to another address, and it cannot push a move through that the current wallet
   has cancelled, because the oracles then sign the keep and not the move (08 §9);
-- mine about 20% more blocks per day than the schedule by choosing times (§3).
+- mine about 20% more blocks per day than the schedule by choosing times (§3), under the average rule of
+  the goosecoin-3 networks. Under ASERT (goosecoin-main after block 242) the target follows the time from
+  the anchor, so stamping times gains once at most the 120 seconds a node accepts ahead (07 §1), and
+  whoever mines the first 242 blocks alone can stamp them early, which leaves later blocks easier by
+  2^(seconds early / 3,600) until the chain catches up (it needs more work than the honest miners to win).
 
-**Anyone with a burst of hash power can stall the chain for hours.** The difficulty rule is a
-plain 60-block (30-minute) average that moves by at most a factor of two per block. The recovery
+**Anyone with a burst of hash power can slow the chain for hours.** On goosecoin-main (ASERT, §2),
+simulated with 30-second blocks (issue 29, a model, not a measured chain): after a hundredfold burst of
+one hour the chain is back to normal speed in about 6 hours (median of 60 random runs; longest gap between
+two blocks about 40 minutes median, 2 hours at worst), whether the burst stamps its blocks honestly or one
+second apart. The rest of this paragraph is the average rule, which every goosecoin-3 network keeps.
+The difficulty rule is a plain 60-block (30-minute) average that moves by at most a factor of two per block. The recovery
 times below were measured with 60-second blocks and a 30-block window, also 30 minutes; with
 30-second blocks they have not been measured yet.
 
@@ -132,8 +177,9 @@ times below were measured with 60-second blocks and a 30-block window, also 30 m
   recover); a hundredfold burst of one hour leaves it 257 times too high (about 33 hours).
 - A natural hundredfold drop in miners takes about 20 hours to recover from.
 
-This is a property of the difficulty rule g chose; changing it is an economic decision for before
-mainnet (ISSUES T2).
+This is a property of the average rule. For goosecoin-main g chose ASERT with a one-hour half-life (ISSUES T2,
+issue 29, 2026-12-08); simulated, the same hundredfold burst costs about 18 hours (honest times) or 27 hours
+(one second apart) under the average rule at 30-second blocks.
 
 **A block finder can** add a bounded amount of state per block (ISSUES R1) and choose the split.
 It can no longer write anyone's science credit: the numbers come only from snapshots signed by

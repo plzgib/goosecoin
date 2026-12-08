@@ -227,6 +227,13 @@ impl Store {
         )
     }
 
+    /// The ids of every header held at `height` (04 §2: finds the ASERT anchor without a walk when it is the only one).
+    pub fn ids_at_height(&self, height: u64) -> Result<Vec<Id>, Fault> {
+        let mut st = self.db.prepare_cached("SELECT id FROM headers WHERE height=?1").map_err(f)?;
+        let it = st.query_map([height as i64], |r| r.get::<_, Vec<u8>>(0)).map_err(f)?;
+        Ok(it.collect::<Result<Vec<_>, _>>().map_err(f)?.into_iter().map(id32).collect())
+    }
+
     pub fn child_ids(&self, bid: &Id) -> Result<Vec<Id>, Fault> {
         let mut st = self
             .db

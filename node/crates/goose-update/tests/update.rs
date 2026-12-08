@@ -353,7 +353,8 @@ fn the_manifest_and_the_download_must_be_the_signed_ones() {
     };
     let man = file("manifest.json");
     let sig = file("manifest.json.sig");
-    let url = official::RELEASES_URL;
+    // the signed fixture names the test network's release page, whatever this build's own is
+    let url = "https://github.com/4gary/goose3/releases/download/";
     let p = check_manifest(&man, &sig, &release, PKG, url).unwrap();
     assert_eq!(p.url, format!("{url}goosecoin-wallet-1.0.2/{PKG}"));
     let prog = file(PKG);

@@ -118,6 +118,11 @@ pub fn params_from_net(o: &Value) -> Result<Params, String> {
         None => vec![0; 32],
         Some(_) => bytes(q, "LAUNCH_SEED")?,
     };
+    // 04 §2, 06 §1 (issue 29): a net without ASERT_HALF_LIFE has the average rule (0), like every goosecoin-3 network
+    v.asert_half_life = match q.get("ASERT_HALF_LIFE") {
+        None => 0,
+        Some(_) => num(q, "ASERT_HALF_LIFE")?,
+    };
     v.net_id = s(o, "net_id")?.to_string();
     v.start_target = big_hex(s(q, "START_TARGET")?)?;
     v.pow_limit = big_hex(s(q, "POW_LIMIT")?)?;

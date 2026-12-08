@@ -108,9 +108,9 @@ pub const PINNED: [(&str, Pinned); 6] = [
     (
         "goosecoin-main-rehearsal",
         Pinned::Yes(Pin {
-            params_hash: "32975e7dd2dff0bda690f123817245ca96a77efef54737963bfad5eb3ff6bd46",
+            params_hash: "449587f277dde39a2b6fc38d20321c7e340eccc345cd6e0f00faf49bda5e9c33",
             first_state_root: "2038cbdfacfa9f315b459ddac7e4f3a68e35018668bde344023f8458543f72fe",
-            chain_id: "a43d1cf9fba5cc6a2261e27940a876724cfa06a25a81db41529f13f6565e260b",
+            chain_id: "ffa5e089fd9ed2f3818943fc48015f22c2d789f9b7c879b13584417104e3dc2e",
         }),
     ),
 ];

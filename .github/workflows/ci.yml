@@ -19,7 +19,12 @@ env:
 
 # Where the Linux jobs run: the repository variable LINUX_RUNNER, as JSON. Set to ["self-hosted","spaceship"]
 # they run on the maintainer's own runner (no GitHub minutes); unset or deleted, they run on GitHub's
-# runners as before. Job and check names are the same either way. Windows jobs always run on GitHub.
+# runners as before. Job and check names are the same either way.
+# The Windows jobs work the same way with WINDOWS_RUNNER (JSON), for example ["self-hosted","windows","spaceship-win"];
+# unset or deleted, they run on GitHub's windows-latest. WINDOWS_BUILD_RUNNER, when set, overrides it for the
+# Windows build part only (the wallet window tests), so that part can stay on GitHub while test and vectors move.
+# Each variable is JSON: to keep that part on GitHub set it to "windows-latest" with the quote marks. Unset all of them
+# (or guard them with github.event.repository.private) when the repository goes public, so fork PRs never reach the self-hosted machines. The reproducible build follows LINUX_RUNNER.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -81,7 +86,7 @@ jobs:
     name: Rust part (${{ matrix.os }}, ${{ matrix.part }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') || matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') || fromJSON((matrix.part == 'build' && vars.WINDOWS_BUILD_RUNNER) || vars.WINDOWS_RUNNER || '"windows-latest"') }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -403,8 +408,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     name: Reproducible build
-    # stays on GitHub's ubuntu-22.04 on purpose: the release workflow builds Linux there
-    runs-on: ubuntu-22.04
+    # Builds twice here and compares, so it follows LINUX_RUNNER like the other Linux jobs. The release workflow
+    # still builds Linux on GitHub's ubuntu-22.04. With LINUX_RUNNER unset it runs on ubuntu-22.04 as before.
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-22.04"') }}
     timeout-minutes: 60
     steps:
       # actions/checkout v4.2.2, pinned to its commit

@@ -523,6 +523,47 @@ def targets(o, rng, nets):
         nt("slides", tm2, tg2, "04 §2: the window slides over the last RETARGET_WINDOW blocks", h=g + 1 + len(tm2))
 
 
+    # 04 §2 (issue 29): ASERT after the anchor block, on goosecoin-main-rehearsal (ASERT_HALF_LIFE 3,600). The rule
+    # reads only the anchor block and the parent, so a vector gives just those two (the average rule gives its window).
+    P = nets["main-rehearsal"].p
+    g, W, BT, HL, A = P.GENESIS_HEIGHT, P.RETARGET_WINDOW, P.BLOCK_TIME, P.ASERT_HALF_LIFE, P.ASERT_ANCHOR
+    lim, start = P.POW_LIMIT, P.START_TARGET
+    a, t0 = g + A, P.GENESIS_TIME + 10 * BT
+
+    def asert(vid, anchor_target, dt, dh, note, anchor_time=t0):
+        h = a + dh + 1
+        blocks = [[n(a), n(anchor_time), target_hex(anchor_target)]]
+        if dh > 0:
+            blocks.append([n(a + dh), n(anchor_time + dt), target_hex(start)])
+        o.vec(path, f"next_target/main-rehearsal/asert-{vid}", "next_target",
+              {"net": "main-rehearsal", "height": n(h), "blocks": blocks}, "04 §2 (ASERT): " + note)
+    # the last block of the average rule, and the first of ASERT
+    k = A - 1
+    blocks = [[n(g + 1 + i), n(t0 + BT * (i + 1)), target_hex(start // 2)] for i in range(k)]
+    o.vec(path, "next_target/main-rehearsal/average-rule-up-to-the-anchor", "next_target",
+          {"net": "main-rehearsal", "height": n(g + A), "blocks": blocks[-(W + 1):]},
+          "04 §2: the anchor block itself (r = 2 + 4 * RETARGET_WINDOW = 242) still takes the average rule")
+    asert("first-after-anchor", start // 2, 0, 0, "the block after the anchor carries the anchor's target")
+    mid = start // 2
+    for vid, dt, dh in (("on-time", BT * 500, 500), ("one-half-life-slow", BT * 500 + HL, 500),
+                        ("one-half-life-fast", BT * 500 - HL, 500), ("two-half-lives-slow", BT * 10 + 2 * HL, 10),
+                        ("one-second-apart", 400, 400), ("quarter-half-life-slow", BT * 7 + HL // 4, 7),
+                        ("three-quarters-half-life-fast", BT * 900 - 3 * HL // 4, 900),
+                        ("one-second-slow", BT * 3 + 1, 3), ("one-second-fast", BT * 3 - 1, 3),
+                        ("fraction-rounds-down", BT * 5 + 7777, 5), ("negative-fraction", BT * 1000 - 12345, 1000),
+                        ("sixteen-half-lives-slow", BT + 16 * HL, 1), ("seventeen-half-lives-fast", BT * 3000 - 17 * HL, 3000)):
+        asert(vid, mid, dt, dh, f"time from the anchor to the parent {dt} s over {dh} blocks")
+    asert("cap-at-pow-limit", lim // 3, BT + 3 * HL, 1, "the result never exceeds POW_LIMIT")
+    asert("shift-past-256-bits", start, 10 ** 9, 1, "a parent far behind the schedule: 2^x past 2^256, capped at POW_LIMIT")
+    asert("floor-at-1", 5, 300_000, 300_000, "a parent far ahead of the schedule: at least 1")
+    asert("anchor-target-1-slow", 1, BT + HL, 1, "an anchor target of 1, one half-life slow: 2")
+    asert("anchor-at-pow-limit-fast", lim, BT * 100 - HL, 100, "an anchor target at POW_LIMIT, one half-life fast: half of it")
+    asert("shift-left-uncapped", 5, BT + 100 * HL, 1, "100 half-lives slow from an anchor target of 5: 5 * 2^100, shifted left")
+    asert("shift-255", 1, BT + 255 * HL, 1, "exactly 255 half-lives slow from target 1: 2^255, capped at POW_LIMIT")
+    asert("shift-256", 1, BT + 256 * HL, 1, "exactly 256 half-lives slow: past 2^256, POW_LIMIT without the product")
+    asert("shift-minus-16", lim, BT * 20000 - 16 * HL, 20000, "16 half-lives fast: the product shifted right by 32")
+    asert("product-over-256-bits", lim, BT * 2 + HL // 2, 2, "anchor target times the factor needs more than 256 bits")
+
 # ---------------------------------------------------------------- 04 §1
 
 def pow_vectors(o, rng, nets):
@@ -782,6 +823,28 @@ def nets_vectors(o, nets):
     on_net("main-rehearsal", "main-rehearsal-dev-share-absent-twin", "0",
            "06 §1: goosecoin-main-rehearsal has DEV_SHARE 0 (written out, accepted)", True)
     on_net("main-rehearsal", "main-rehearsal-dev-share-1-twin", "0", "06 §1: goosecoin-main-rehearsal has DEV_SHARE 0 (accepted)", True)
+    # 04 §2, 06 §1 (issue 29): ASERT_HALF_LIFE is 0 or from BLOCK_TIME to 2^32; 0 on goosecoin-3-rehearsal, 3,600 on
+    # goosecoin-main-rehearsal; written only when it is not 0
+    pair("asert-half-life-below-block-time", setp("ASERT_HALF_LIFE", "29"), setp("ASERT_HALF_LIFE", "30"),
+         "06 §1: ASERT_HALF_LIFE is 0 or at least BLOCK_TIME (29 here)", "06 §1: ASERT_HALF_LIFE = BLOCK_TIME on a variant of goosecoin-3-test")
+    pair("asert-half-life-over-2-32", setp("ASERT_HALF_LIFE", n((1 << 32) + 1)), setp("ASERT_HALF_LIFE", n(1 << 32)),
+         "06 §1: ASERT_HALF_LIFE is at most 2^32 (2^32 + 1 here)", "06 §1: ASERT_HALF_LIFE = 2^32")
+
+    def on_net_asert(name, vid, value, note, want):
+        obj = copy.deepcopy(nets[name].obj)
+        del obj["out"]
+        if value is None:
+            obj["params"].pop("ASERT_HALF_LIFE", None)
+        else:
+            obj["params"]["ASERT_HALF_LIFE"] = value
+        assert o.vec("prim/net-bad.jsonl", "net_bad/" + vid, "net_bad", {"net": obj}, note)["ok"] is want, vid
+    on_net_asert("rehearsal", "rehearsal-asert-3600", "3600", "06 §1: goosecoin-3-rehearsal has ASERT_HALF_LIFE 0 (3,600 here)", False)
+    on_net_asert("main-rehearsal", "main-rehearsal-asert-absent", None,
+                 "06 §1: goosecoin-main-rehearsal has ASERT_HALF_LIFE 3,600 (left out, so 0)", False)
+    on_net_asert("main-rehearsal", "main-rehearsal-asert-3601", "3601", "06 §1: goosecoin-main-rehearsal has ASERT_HALF_LIFE 3,600 (3,601 here)", False)
+    on_net_asert("rehearsal", "rehearsal-asert-3600-twin", None, "06 §1: goosecoin-3-rehearsal has ASERT_HALF_LIFE 0 (left out, accepted)", True)
+    on_net_asert("main-rehearsal", "main-rehearsal-asert-absent-twin", "3600", "06 §1: goosecoin-main-rehearsal has ASERT_HALF_LIFE 3,600 (accepted)", True)
+    on_net_asert("main-rehearsal", "main-rehearsal-asert-3601-twin", "3600", "06 §1: goosecoin-main-rehearsal has ASERT_HALF_LIFE 3,600 (accepted)", True)
 
 
 # ---------------------------------------------------------------- 05 §6

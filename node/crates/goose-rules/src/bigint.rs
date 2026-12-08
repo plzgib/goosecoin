@@ -1,6 +1,6 @@
 //! A small unsigned integer of 512 bits for the target and chain work rules (04 §2, §4), which need
 //! more than 256 bits (`widths.py`: avg * span needs about 300 bits, chain work about 320).
-//! Only what those rules use: compare, add, multiply and divide by a u64, divide by another value,
+//! Only what those rules use: compare, add, multiply and divide by a u64, divide by another value, shifts,
 //! and the conversions. Limbs are little-endian u64.
 
 use std::cmp::Ordering;
@@ -141,6 +141,38 @@ impl U512 {
             rem = cur % d as u128;
         }
         (U512(out), rem as u64)
+    }
+
+    /// self * 2^n, for a value that stays below 2^512 (bits shifted past 2^512 are dropped).
+    pub fn shl(&self, n: u32) -> U512 {
+        if n >= 512 {
+            return U512::ZERO;
+        }
+        let (w, b) = ((n / 64) as usize, n % 64);
+        let mut out = [0u64; 8];
+        for i in (w..8).rev() {
+            out[i] = self.0[i - w] << b;
+            if b > 0 && i > w {
+                out[i] |= self.0[i - w - 1] >> (64 - b);
+            }
+        }
+        U512(out)
+    }
+
+    /// self // 2^n.
+    pub fn shr(&self, n: u32) -> U512 {
+        if n >= 512 {
+            return U512::ZERO;
+        }
+        let (w, b) = ((n / 64) as usize, n % 64);
+        let mut out = [0u64; 8];
+        for i in 0..8 - w {
+            out[i] = self.0[i + w] >> b;
+            if b > 0 && i + w + 1 < 8 {
+                out[i] |= self.0[i + w + 1] << (64 - b);
+            }
+        }
+        U512(out)
     }
 
     fn shl1(&self) -> U512 {
