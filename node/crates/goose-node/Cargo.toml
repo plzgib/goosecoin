@@ -1,6 +1,6 @@
 [package]
 name = "goose-node"
-version = "1.8.0"
+version = "1.0.0"
 edition = "2021"
 publish = false
 description = "The goosecoin-3 node (spec/07, chain3/goosenode/INTERFACE.md), ported from the Python reference chain3/goosenode"

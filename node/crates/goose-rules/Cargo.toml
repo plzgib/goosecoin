@@ -1,6 +1,6 @@
 [package]
 name = "goose-rules"
-version = "1.8.0"
+version = "1.0.0"
 edition = "2021"
 publish = false
 description = "The goosecoin-3 chain rules (spec/ 01 to 08), ported from the Python reference chain3/goose3"

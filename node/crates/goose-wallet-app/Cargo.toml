@@ -1,6 +1,6 @@
 [package]
 name = "goose-wallet-app"
-version = "1.8.0"
+version = "1.0.0"
 edition = "2021"
 publish = false
 description = "The goosecoin-3 wallet app: one window (the system webview), light mode or its own node, the screens in ui/ behind UI-CONTRACT.md."

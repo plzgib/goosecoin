@@ -1,6 +1,6 @@
 [package]
 name = "goose-update"
-version = "1.8.0"
+version = "1.0.0"
 edition = "2021"
 publish = false
 description = "The wallet's update check: the public release log (signed, append-only), the 1-day wait before an automatic install, and the checks on what is downloaded. No network and no screens: the app brings both."

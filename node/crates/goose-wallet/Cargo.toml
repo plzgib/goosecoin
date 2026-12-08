@@ -1,6 +1,6 @@
 [package]
 name = "goose-wallet"
-version = "1.8.0"
+version = "1.0.0"
 edition = "2021"
 publish = false
 description = "The goosecoin-3 wallet core: keys, goose1 addresses, recovery words, the key file, sends, pool sign-ins and the node's wallet calls. No screens: a UI layer sits on top."
