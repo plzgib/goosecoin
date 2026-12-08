@@ -69,8 +69,8 @@ file and no other `GENESIS_HEIGHT`.
 | `HEADER_FORMAT` | 1 | 1 (a variant may use 2) | 1 | the header layout and work check of the whole chain: 1 is the 194-byte header, 2 the 190-byte layout that stock XMRig mines with the Monero-style work check (01 §5, 04 §1; g, 2026-12-07). Only goosecoin-3-xmrig (below) and test variants use 2; goosecoin-main launches with 1 (g, 2026-12-07) |
 | `ADMIN_PK` | set at launch: `admin_pk` of [launch-keys.json](launch-keys.json) | fixed test key | `admin_pk` of [launch-keys-mainnet.json](launch-keys-mainnet.json): one offline key (g, 2026-12-05; ISSUES A1) | admin public key, 1,312 bytes; its only power is the oracle set (01 §7.4), a temporary stopgap (g, 2026-12-02, 08 §3.3) |
 | `DEV_ADDR` | set at launch: `dev_addr_hex` of [launch-keys.json](launch-keys.json) | fixed test address | `dev_addr_hex` of [launch-keys-mainnet.json](launch-keys-mainnet.json) | the dev wallet, 32 bytes: 1% of every block reward and 30% of every fee (03 §3.1, §4.1; g, 2026-12-02) |
-| `ORACLE_K` | 2 | same | 2 | how many oracle keys must sign a snapshot; fixed in the rules at 2 (01 §7.4) |
-| `ORACLE_KEYS` | set at launch: the 3 `oracle_keys` of [launch-keys.json](launch-keys.json) | 3 fixed test keys | the 3 `oracle_keys` of [launch-keys-mainnet.json](launch-keys-mainnet.json) | the launch oracle set, exactly 3 keys in ascending byte order (08 §2) |
+| `ORACLE_K` | 2 | same | 2 under the current rules; open (ISSUES O1) | how many oracle keys must sign a snapshot; fixed in the rules at 2 (01 §7.4) |
+| `ORACLE_KEYS` | set at launch: the 3 `oracle_keys` of [launch-keys.json](launch-keys.json) | 3 fixed test keys | the 3 `oracle_keys` of [launch-keys-mainnet.json](launch-keys-mainnet.json) under the current rules; open (ISSUES O1) | the launch oracle set, exactly 3 keys in ascending byte order (08 §2) |
 | `GENESIS_TIME` | set at launch | 1,800,000,000 | set at launch | time of the first block |
 
 `MAX = 2^256 - 1`. `START_TARGET` for goosecoin-3 assumes 2,000 hashes per second at launch (60,000 hashes for one block in 30 seconds).
@@ -327,7 +327,7 @@ goosecoin-main's constants are published here when g sets its first time. Until 
 refuses to start goosecoin-main.
 <!-- end main launch pin -->
 
-<!-- launch pin: node/tools/pin_launch.py writes goosecoin-3's constants here -->
+<!-- launch pin: node/tools/pin_launch.py --net goosecoin-3 writes goosecoin-3's constants here -->
 The constants of goosecoin-3, for its launch values: those of §1 with the launch keys of
 [launch-keys.json](launch-keys.json), `GENESIS_TIME` 1,796,376,600 (2026-12-04 09:30:00 UTC), `GENESIS_HEIGHT` 0 and
 the empty first state:

@@ -3,7 +3,8 @@
     python3 -I node/tools/pin_launch.py --net goosecoin-main --genesis-time SECONDS            # print what it would write
     python3 -I node/tools/pin_launch.py --net goosecoin-main --genesis-time SECONDS --write    # write it
 
-`--net` is goosecoin-main (the main chain) or goosecoin-3 (the test chain, the default, pinned 2026-12-04).
+`--net` is required: goosecoin-main (the main chain) or goosecoin-3 (the test chain, pinned 2026-12-04). A
+network that is pinned already is never written again unless `--repin` is given too (a new pin is a new chain).
 The launch keys are built in already (spec/launch-keys-mainnet.json, spec/launch-keys.json). This sets the one
 value left, in the three places that hold it, and publishes the constants the Python reference computes for it:
 
@@ -49,9 +50,10 @@ def sub1(pattern, repl, text, what):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--net", choices=sorted(NETS), default="goosecoin-3")
+    ap.add_argument("--net", choices=sorted(NETS), required=True)
     ap.add_argument("--genesis-time", type=int, required=True, help="seconds since 1970 (UTC)")
     ap.add_argument("--write", action="store_true")
+    ap.add_argument("--repin", action="store_true", help="write over a network that is pinned already")
     a = ap.parse_args()
     t, net = a.genesis_time, a.net
     const, start, end, keyfile = NETS[net]
@@ -62,6 +64,9 @@ def main():
     when = datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
     rs = open(PINNED, encoding="utf-8").read()
+    pinned_now = re.search(rf'\("{re.escape(net)}",\s*Pinned::Yes\(', rs) is not None
+    if a.write and pinned_now and not a.repin:
+        raise SystemExit(f"{net} is pinned already: writing it again makes a new chain (add --repin only if that is meant)")
     rs = sub1(rf"pub const {const}: u64 = [0-9_]+;", f"pub const {const}: u64 = {t};", rs, f"{const} in pinned.rs")
     row = (f'("{net}",\n        Pinned::Yes(Pin {{\n            params_hash: "{ph}",\n'
            f'            first_state_root: "{root}",\n            chain_id: "{cid}",\n        }}),\n    )')

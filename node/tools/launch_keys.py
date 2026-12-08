@@ -51,7 +51,7 @@ def render(net, src):
     out = [
         f"//! {net}'s launch keys (06 §1 \"set at launch\"), public keys only.",
         "//!",
-        f"//! Written by `node/tools/launch_keys.py --write` from `spec/{name}`; CI checks the two agree.",
+        f"//! Written by `node/tools/launch_keys.py --write` from `spec/{name}`; a test (run in CI) checks the two agree.",
         "//! Do not edit by hand. `GENESIS_TIME` is not here: it is set with the launch pin (pinned.rs).",
         "",
         "/// ADMIN_PK: the admin key, ML-DSA-44, 1,312 bytes as hex.",

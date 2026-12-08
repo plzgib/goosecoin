@@ -4,12 +4,15 @@ goosecoin-3-test with those three values (06 §1 "Variants for tests"): the NET_
 differ from goosecoin-main, the rules that read the three values are the same.
 
 Each network starts ten blocks before the eighth payout day (height 23,040), past one whole window, so the chain
-crosses a payout day, its tidy-up (05 §2) and the window's edge (08 §6) with the real numbers:
+crosses a payout day, its tidy-up (05 §2) and the window's edge (08 §6) with the real numbers (one user has bookings
+just below, at, and one and two above the edge, so both the gains and the tidy-up are pinned to the exact height):
 
 - main-values: four users with gains (one only through the window's edge, one at FLOOR_MILLI exactly, one above
   CAP_MILLI) and one 1 below the floor; the first payout's pile is taken and 1/24 of it is paid (08 §6.1).
 - main-values-three: exactly MIN_ACCOUNTS (3) gains: the payout happens.
 - main-values-two: two gains, one below MIN_ACCOUNTS: no gains that day, the pile waits.
+- main-values-off-day: as main-values, but across height 22,920, a multiple of 120 (goosecoin-3's payout day) and
+  not of 2,880: nothing is paid and nothing is tidied there.
 
 Locked payouts drip with D = 2,880 (03 §4.3): presence counts of 0, 1, 3 and all 2,880 blocks, and entries just
 inside and just outside the day."""
@@ -20,7 +23,7 @@ from goose3.params import POOL, VAULT
 D = 2_880
 WINDOW_DAYS = 7
 PAYOUT = 8 * D                      # 23,040: the eighth payout day
-H0 = PAYOUT - 10                    # the first block of the vector network
+OFF_DAY = PAYOUT - 120              # 22,920: a payout day at 120 blocks a day, not at 2,880
 MAIN = dict(DAY_BLOCKS=D, WINDOW_DAYS=WINDOW_DAYS, MIN_ACCOUNTS=3,
             # the rest of goosecoin-main's column (06 §1), where SHORT has shortened values
             HOLD_BLOCKS=1_440, VAULT_DRIP_BLOCKS=2_880, REBIND_BLOCKS=20_160, SNAP_AGE_BLOCKS=240,
@@ -31,20 +34,25 @@ def ceil_div(a, b):
     return -(-a // b)
 
 
-def main_params():
-    from goose3.params import params_for_test
+def main_params(h0):
+    from goose3.params import params_for_test, get_params
     kw = dict(N.SHORT)
     kw.update(MAIN)
+    # the values above are goosecoin-main's (its rehearsal network has the same column and a first time of its own)
+    ref = get_params("goosecoin-main-rehearsal")
+    assert all(getattr(ref, k) == v for k, v in MAIN.items()), "cases_main.MAIN no longer matches goosecoin-main"
     o = N.oracle_set("public3")
-    p = params_for_test(GENESIS_HEIGHT=H0, VERSION_SCHEDULE=((H0, 1),), **kw)
+    p = params_for_test(GENESIS_HEIGHT=h0, VERSION_SCHEDULE=((h0, 1),), **kw)
     return p.replace(ORACLE_K=o[0], ORACLE_KEYS=tuple(pk for pk, _ in o[1])), o
 
 
-def main_net(name, gains, note):
-    """`gains` 4 (main-values), 3 or 2: how many users have a gain on the payout day."""
-    p, o = main_params()
+def main_net(name, gains, note, day=PAYOUT):
+    """`gains` 4 (main-values), 3 or 2: how many users have a gain on the payout day. `day`: the height the chain
+    crosses (the network starts ten blocks before it)."""
+    H0 = day - 10
+    p, o = main_params(H0)
     assert p.WINDOW_BLOCKS == 20_160 and p.CAP_MILLI == 24_192_000_000
-    boundary = (PAYOUT - 1) - p.WINDOW_BLOCKS            # 2,879 (08 §6: tip - WINDOW_BLOCKS)
+    boundary = (day - 1) - p.WINDOW_BLOCKS              # 2,879 at the payout day (08 §6: tip - WINDOW_BLOCKS)
     floor, cap = p.FLOOR_MILLI, p.CAP_MILLI
     team = p.SCI_TEAM
     W = [N.wallet(i) for i in range(8)]
@@ -72,10 +80,13 @@ def main_net(name, gains, note):
 
     recent = H0 - 10
     users = [
-        # a gain of 5,000,000 from the booking at the window's edge (height <= boundary)
-        user(1, W[4], [(boundary, 10_000_000), (recent, 15_000_000)]),
-        # no booking at or below the edge but an older one: then = elig at height 100 (gain 15,000,000), not the one at
-        # boundary + 1 (gain 6,000,000)
+        # a gain of 5,000,000 from the booking at the window's edge (height <= boundary), not the one below it (gain
+        # 6,000,000) nor the one above it (4,000,000); the tidy-up of the payout day (c = boundary + 1) keeps the
+        # bookings from boundary + 1 on, not those from boundary nor only those from boundary + 2
+        user(1, W[4], [(boundary - 1, 9_000_000), (boundary, 10_000_000), (boundary + 1, 11_000_000),
+                       (boundary + 2, 12_000_000), (recent, 15_000_000)]),
+        # the latest booking at or below the edge is an old one: then = elig at height 100 (gain 15,000,000), not the
+        # one at boundary + 1 (gain 6,000,000)
         user(2, W[5], [(100, 1_000_000), (boundary + 1, 10_000_000), (recent, 16_000_000)]),
     ]
     if gains >= 3:
@@ -99,30 +110,34 @@ NETS = (
     ("main-values-three", 3, "as main-values with exactly 3 gains (MIN_ACCOUNTS): the payout happens"),
     ("main-values-two", 2, "as main-values with 2 gains, one below MIN_ACCOUNTS: no gains on the payout day, the pile waits"),
 )
+# a network that crosses a multiple of 120 that is not a payout day at 2,880 blocks
+OFF = ("main-values-off-day", 4, f"as main-values, the first block 10 below height {OFF_DAY}: a multiple of 120 and not of "
+                                 "2,880, so no payout and no tidy-up there; the pile stays (255, 0, 0)")
 
 
 def gen(w, ctx, nets):
     import json
     A = "main"
-    for name, gains, note in NETS:
-        net = main_net(name, gains, note)
+    for name, gains, note, day in [n + (PAYOUT,) for n in NETS] + [OFF + (OFF_DAY,)]:
+        net = main_net(name, gains, note, day)
         w.text(f"nets/{name}.json", json.dumps(net.obj, sort_keys=True, indent=1) + "\n")
         nets[name] = net
         S = Scn(w, net, f"{name}-walk")
-        S.note = (f"empty blocks and a split of W0 to W3 across the payout day at {PAYOUT} (08 §6, 08 §6.1, 03 §4.3, 05 §2), "
+        what = "the payout day" if day == PAYOUT else "the height (not a payout day)"
+        S.note = (f"empty blocks and a split of W0 to W3 across {what} at {day} (08 §6, 08 §6.1, 03 §4.3, 05 §2), "
                   f"{gains} users with gains")
         split = [(S.W[i].addr, i + 1) for i in range(4)]
-        while S.height < PAYOUT + 3:
+        while S.height < day + 3:
             h = S.height + 1
-            if h >= PAYOUT - 1:
+            if h >= day - 1:
                 d = S.state.sci.pile[0]
                 S.case(A, f"{name}/h{h}-empty", S.build(), f"08 §6.1, 03 §4.3: the block at height {h}; pile.days is {d} "
-                       f"before it; {gains} users with gains on the payout day", expect="accept")
+                       f"before it; {gains} users with gains on {what}", expect="accept")
                 S.case(A, f"{name}/h{h}-split", S.build(split=split), "03 §4.1, §4.5: the same height with W0 to W3 in the "
                        "split", expect="accept")
             S.extend(split=split if h % 2 else ())
         days = S.state.sci.pile[0]
-        want = 255 if gains < 3 else 23
+        want = 255 if gains < 3 or day != PAYOUT else 23
         assert days == want, f"{name}: pile.days {days}, wanted {want}"
         S.covers = {"pile_days_after": str(days), "gains": str(gains)}
         S.finish()

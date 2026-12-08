@@ -52,7 +52,7 @@ pub enum Pinned {
 }
 
 /// goosecoin-3's GENESIS_TIME (06 §1, set at launch), seconds since 1970; 0 until the launch pin.
-/// `node/tools/pin_launch.py` sets it together with goosecoin-3's row of [`PINNED`].
+/// `node/tools/pin_launch.py --net goosecoin-3` set it together with goosecoin-3's row of [`PINNED`].
 pub const LAUNCH_GENESIS_TIME: u64 = 1796376600;
 
 /// goosecoin-main's GENESIS_TIME (06 §1, set at launch), seconds since 1970; 0 until the launch pin,
@@ -189,7 +189,8 @@ pub fn check_built_in(p: &Params, deliberate: Deliberate) -> Result<(), ParamErr
 
 /// The comparison of [`check_built_in`], with the built-in values and their pinned constants given.
 ///
-/// 1. goosecoin-3 and goosecoin-3-xmrig take no change made on purpose.
+/// 1. goosecoin-3, goosecoin-3-xmrig and goosecoin-main take no change made on purpose;
+///    goosecoin-main-rehearsal takes only a first time of its own.
 /// 2. `built_in` is rebuilt into a first block and all three constants must equal `pin`, whatever was
 ///    changed on purpose.
 /// 3. The first block of `p`, the parameters this start really runs with, is rebuilt and each constant

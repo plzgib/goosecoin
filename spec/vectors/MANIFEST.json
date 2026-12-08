@@ -25,8 +25,8 @@
    "vectors": "26"
   },
   "cases/main.jsonl": {
-   "sha256": "e1c30be3b083bcb4a6f8f66b45ca3b940b9a57097cd4bc3651df529b2458c500",
-   "vectors": "30"
+   "sha256": "9964a86acd3f7edb8dd02c5f819bd880a491c33a89dfca6e656228b3c9b21907",
+   "vectors": "40"
   },
   "cases/members.jsonl": {
    "sha256": "a15554765eaf65bd18370566aec1e62e2ce55675d1f15072b6879a61a51e619c",
@@ -184,16 +184,20 @@
    "sha256": "aa3f6f782afe1fdbb83959bb77055f405c98097c803121e2fe67d3ce1ef13b71",
    "vectors": "1"
   },
+  "chains/main-values-off-day-walk.jsonl": {
+   "sha256": "d789826eea417f4ee3b2608f9d3e112273cfe3133db5088da8b2a42bb711f441",
+   "vectors": "1"
+  },
   "chains/main-values-three-walk.jsonl": {
-   "sha256": "eeb13879936e6e42af4576ebf74b4b604e2193f57786ae6c05640ad605de9be9",
+   "sha256": "a1e7aac0881d2dafe43f07a17c7a41dbeb7db7656a381d3d34fd0a4d12ed341c",
    "vectors": "1"
   },
   "chains/main-values-two-walk.jsonl": {
-   "sha256": "fbca424c5be192764e3dd3ba599759709d4db969f5d9874fde331632feff369c",
+   "sha256": "b1798127f73e9c9240d4589680038772d6809cfad0f99ba81ebb6032c155802c",
    "vectors": "1"
   },
   "chains/main-values-walk.jsonl": {
-   "sha256": "0723402ef47a14fb6ca6181ae1d69b160365a5ec724b5dd66633d96ddfc206b7",
+   "sha256": "175e8d34994891af56e7e841bb0e3901412b94d89c6170040181e03d9261e427",
    "vectors": "1"
   },
   "chains/members-more.jsonl": {
@@ -416,16 +420,20 @@
    "sha256": "64472c65bfb20dbc9378e0dcd0bcc26ff8f9520edad757c4398c74628685e7c1",
    "vectors": "0"
   },
+  "nets/main-values-off-day.json": {
+   "sha256": "0ba5646eb78029aadd30ac374d74f5e4590dabece51a908a76c39766e972bfbb",
+   "vectors": "0"
+  },
   "nets/main-values-three.json": {
-   "sha256": "483a34f95ec0d70d359f3e4eb2b6a8878cce8cec42ca45e61271bb2f42106f86",
+   "sha256": "cb7e62678c99f21f2c6f5df20f0d1b10d03c448869fd93a78757cb07177784fb",
    "vectors": "0"
   },
   "nets/main-values-two.json": {
-   "sha256": "f21116ae9a66e7fb3cd866c93978271584933f12f401999a52ef6f572a9f30a7",
+   "sha256": "859b490c656b8d9594ce8f09a22f5eb076763b6d4a6264b35cd0b3538308b341",
    "vectors": "0"
   },
   "nets/main-values.json": {
-   "sha256": "869bcd483361060dd569a1092c7bbc01923ce4d2af400349a866748528196699",
+   "sha256": "6b748e20fc01ef4377e33bd5d4e7878ecc728813c0eac285543fbf6aeefd02d8",
    "vectors": "0"
   },
   "nets/money.json": {
@@ -577,5 +585,5 @@
   "14",
   "15"
  ],
- "total": "3362"
+ "total": "3373"
 }

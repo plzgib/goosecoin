@@ -274,7 +274,7 @@ fn goosecoin_main_starts_only_once_pinned_and_its_rehearsal_takes_a_first_time()
         }
         _ => {
             assert_eq!(code, 1);
-            assert!(err.contains("goosecoin-main"), "{err}");
+            assert!(err.contains("goosecoin-main values pinned"), "{err}");
             assert!(start_params("goosecoin-main", &[], None, None)
                 .err()
                 .expect("refused")

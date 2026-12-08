@@ -23,13 +23,12 @@ use super::limits::NetLimits;
 use super::wire;
 
 const DAY: f64 = 24.0 * 3600.0;
-/// The port nodes listen on by default: always allowed for a learned address.
-/// The port a node of a goosecoin-3 network listens on, and expects its peers on (06 §1 policy
-/// constants: node policy, not a chain rule).
+/// The port a node of a goosecoin-3 network listens on, and expects its peers on: always allowed for a
+/// learned address (06 §1 policy constants: node policy, not a chain rule).
 pub const TEST_PORT: u16 = 8470;
 /// The port of goosecoin-main and its rehearsal network (g, 2026-12-07: the main chain gets a port of its
-/// own, so that a server or script set up for the test chain never talks to it by mistake). 8475 is
-/// unassigned at IANA (8475 to 8499).
+/// own, so that a server or script set up for the test chain never talks to it by mistake). 8475 to 8499
+/// are unassigned in the IANA port registry (checked 2026-12-08).
 pub const MAIN_PORT: u16 = 8475;
 
 /// The default port of a network (06 §1 policy constants): [`MAIN_PORT`] for goosecoin-main and its
@@ -377,6 +376,12 @@ impl Peers {
     pub fn with_default_port(mut self, port: u16) -> Peers {
         self.default_port = port;
         self
+    }
+
+    /// The port of this network: always allowed for a learned address, every other port counts against
+    /// `ports_per_host` in strict mode.
+    pub fn default_port(&self) -> u16 {
+        self.default_port
     }
 
     pub fn mono(&self) -> f64 {

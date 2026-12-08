@@ -18,7 +18,8 @@ use goose_rules::params::{
 };
 use goose_rules::pinned::{check_against, check_built_in, pin_of, Deliberate, Pin, Pinned, MAIN_GENESIS_TIME};
 
-/// A first time for tests of goosecoin-main's values: 2026-12-13 16:00:00 UTC (the fallback of the plan).
+/// A first time for tests of goosecoin-main's values: 2026-12-13 16:00:00 UTC, a sample
+/// time only (the real first time is the maintainer's choice, set with the launch pin).
 const T: u64 = 1_797_177_600;
 
 /// The constants of goosecoin-main at `T`, written by the Python reference (`node/tools/pin_launch.py --net

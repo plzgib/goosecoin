@@ -266,3 +266,24 @@ fn the_launch_dev_wallet_is_the_address_written_beside_it() {
     assert_eq!(goose_wallet::addr::encode(&a), goose_rules::launch::DEV_ADDRESS);
     assert_eq!(goose_wallet::addr::decode(goose_rules::launch::DEV_ADDRESS), Some(a));
 }
+
+#[test]
+fn the_mainnet_dev_wallet_is_the_address_written_beside_it() {
+    // spec/launch-keys-mainnet.json gives goosecoin-main's dev wallet both as hex and as an address: one wallet
+    let a = goose_rules::params::main_dev_addr();
+    assert_eq!(goose_wallet::addr::encode(&a), goose_rules::launch_main::DEV_ADDRESS);
+    assert_eq!(goose_wallet::addr::decode(goose_rules::launch_main::DEV_ADDRESS), Some(a));
+}
+
+#[test]
+fn the_wallet_refuses_mainnet_until_it_is_pinned() {
+    // goosecoin-main's constants are not pinned in this build: the wallet signs for no chain it cannot check
+    if goose_rules::pinned::pin_of("goosecoin-main") == Some(goose_rules::pinned::Pinned::NotYet) {
+        let e = goose_wallet::params("goosecoin-main").err().expect("refused");
+        assert!(e.contains("goosecoin-main values pinned"), "{e}");
+        assert!(goose_wallet::params_for("goosecoin-main", &[], Some(1_800_000_000)).is_err());
+    }
+    // its rehearsal network opens, with or without a first time of its own
+    assert!(goose_wallet::params("goosecoin-main-rehearsal").is_ok());
+    assert!(goose_wallet::params_for("goosecoin-main-rehearsal", &[], Some(1_800_000_000)).is_ok());
+}
