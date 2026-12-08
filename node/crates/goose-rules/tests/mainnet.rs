@@ -16,29 +16,35 @@ use goose_rules::params::{
     Values, HASHED_U64, MAIN_DAY_BLOCKS, MAIN_DEV_SHARE, MAIN_MIN_ACCOUNTS, MAIN_NET, MAIN_REHEARSAL_GENESIS_TIME, MAIN_REHEARSAL_NET,
     MAIN_WINDOW_DAYS,
 };
-use goose_rules::pinned::{check_against, check_built_in, pin_of, Deliberate, Pin, Pinned, MAIN_GENESIS_TIME};
+use goose_rules::pinned::{check_against, check_built_in, pin_of, Deliberate, Pin, Pinned, MAIN_GENESIS_TIME, MAIN_LAUNCH_SEED};
 
 /// A first time for tests of goosecoin-main's values: 2026-12-13 16:00:00 UTC, a sample
 /// time only (the real first time is the maintainer's choice, set with the launch pin).
 const T: u64 = 1_797_177_600;
 
+/// A LAUNCH_SEED for tests, in the form of a Bitcoin block hash (issue 28); the real one is set with the launch pin.
+const S: &str = "000000000000000000010538edbfd2d5b809a33dd83f284aeea41c6d0d96968a";
+
 /// The constants of goosecoin-main at `T`, written by the Python reference (`node/tools/pin_launch.py --net
 /// goosecoin-main --genesis-time 1797177600`). The Rust rules must rebuild the same from the same values.
 const MAIN_AT_T: (&str, &str, &str) = (
-    "64adc7382085e144ac73204cfaa3382bdb5e081bd8a6856618f8c2d1ffabced9",
+    "e0c35a7c72af3eaa4b521a625827870e7ec0c92b581644058b29ca2a65644b91",
     "0a9cee557b125556a80f16bcc849a3454866e6068fe1006a7ed8c6736255d583",
-    "482618295d37834271ffed9adaccac64ebc3111b306d423c0b39eb82331d2b8e",
+    "86a8bc7df8d9f5b52ae86cfb022461877846a8c3c33bf13832203103825acb22",
 );
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
 }
 
-/// goosecoin-main's built-in values with a first time (its own is 0 until the launch pin).
+/// goosecoin-main's built-in values with a first time and a launch seed (its own are 0 until the launch pin).
 fn main_values() -> Values {
     let mut v = Values::network(MAIN_NET).unwrap();
     if v.genesis_time == 0 {
         v.genesis_time = T;
+    }
+    if v.launch_seed.iter().all(|&b| b == 0) {
+        v.launch_seed = from_hex(S).unwrap();
     }
     v
 }
@@ -110,6 +116,7 @@ fn goosecoin_main_keeps_every_other_value_of_goosecoin_3() {
 fn goosecoin_main_equals_the_python_reference_at_a_given_time() {
     let p = Params::new(Values {
         genesis_time: T,
+        launch_seed: from_hex(S).unwrap(),
         ..Values::network(MAIN_NET).unwrap()
     })
     .unwrap();
@@ -123,6 +130,7 @@ fn goosecoin_main_is_refused_until_pinned_and_then_matches_its_pin() {
     match pin_of(MAIN_NET) {
         Some(Pinned::Yes(pin)) => {
             assert_ne!(MAIN_GENESIS_TIME, 0, "a pinned goosecoin-main has its first time built in");
+            assert_ne!(from_hex(MAIN_LAUNCH_SEED).unwrap(), vec![0; 32], "a pinned goosecoin-main has its launch seed built in");
             let p = Params::new(Values::network(MAIN_NET).unwrap()).unwrap();
             check_built_in(&p, Deliberate::default()).unwrap();
             assert_eq!(to_hex(&p.chain_id()), pin.chain_id);
@@ -132,6 +140,9 @@ fn goosecoin_main_is_refused_until_pinned_and_then_matches_its_pin() {
             // the built-in first time is 0 until the pin, and 0 is refused
             assert_eq!(MAIN_GENESIS_TIME, 0);
             refused(Values::network(MAIN_NET).unwrap(), "GENESIS_TIME");
+            // and so is the all-zero launch seed (issue 28)
+            assert_eq!(from_hex(MAIN_LAUNCH_SEED).unwrap(), vec![0; 32]);
+            refused(Values { genesis_time: T, ..Values::network(MAIN_NET).unwrap() }, "LAUNCH_SEED");
             // with a first time the values pass every constraint, but no program starts it unpinned
             let p = Params::new(main_values()).unwrap();
             let e = check_built_in(&p, Deliberate::default()).unwrap_err();
@@ -265,6 +276,9 @@ fn the_main_chain_shares_no_id_or_signing_context_with_the_test_chain() {
     for net in ["goosecoin-3", "goosecoin-3-rehearsal", MAIN_NET, MAIN_REHEARSAL_NET] {
         let mut v = Values::network(net).unwrap();
         v.genesis_time = T;
+        if net == MAIN_NET {
+            v.launch_seed = from_hex(S).unwrap();
+        }
         let p = Params::new(v).unwrap();
         ids.push((net, p.chain_id(), p.params_hash, p.ctx_tx.clone(), p.ctx_snap.clone()));
     }
@@ -398,4 +412,27 @@ fn without_the_dev_share_the_reward_and_fees_split_with_no_dev_part() {
             assert_eq!(pool + dev + burn, fee, "{fee} {share}");
         }
     }
+}
+
+#[test]
+fn the_launch_seed_is_in_the_first_block_and_only_goosecoin_main_has_one() {
+    // issue 28: the seed is hashed into PARAMS_HASH, which the first block carries, so CHAIN_ID changes with it
+    let a = Params::new(main_values()).unwrap();
+    let mut v = main_values();
+    v.launch_seed[31] ^= 1;
+    let b = Params::new(v).unwrap();
+    assert_ne!(a.params_hash, b.params_hash);
+    assert_ne!(a.chain_id(), b.chain_id());
+    refused(Values { launch_seed: vec![0; 32], ..main_values() }, "goosecoin-main needs LAUNCH_SEED");
+    refused(Values { launch_seed: from_hex(S).unwrap()[..31].to_vec(), ..main_values() }, "LAUNCH_SEED must be 32 bytes");
+    for net in ["goosecoin-3", "goosecoin-3-rehearsal", "goosecoin-3-xmrig", MAIN_REHEARSAL_NET] {
+        let v = Values::network(net).unwrap();
+        assert_eq!(v.launch_seed, vec![0; 32], "{net}");
+        refused(Values { launch_seed: from_hex(S).unwrap(), ..v }, "no LAUNCH_SEED");
+    }
+    // all zero is none and is not hashed, so no other network's PARAMS_HASH changed; a test variant may have one
+    let t = Values::network("goosecoin-3-test").unwrap();
+    let plain = Params::new(t.clone()).unwrap().params_hash;
+    let seeded = Params::new(Values { launch_seed: from_hex(S).unwrap(), ..t }).unwrap().params_hash;
+    assert_ne!(plain, seeded);
 }

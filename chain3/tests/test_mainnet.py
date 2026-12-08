@@ -11,14 +11,17 @@ from goose3.errors import ParamError
 from goose3.hashing import address_of
 
 T = 1_797_177_600            # 2026-12-13 16:00:00 UTC, a first time for tests
-MAIN_AT_T = ("64adc7382085e144ac73204cfaa3382bdb5e081bd8a6856618f8c2d1ffabced9",
+# a LAUNCH_SEED for tests, in the form of a Bitcoin block hash (issue 28); the real one is set with the launch pin
+S = bytes.fromhex("000000000000000000010538edbfd2d5b809a33dd83f284aeea41c6d0d96968a")
+MAIN_AT_T = ("e0c35a7c72af3eaa4b521a625827870e7ec0c92b581644058b29ca2a65644b91",
              "0a9cee557b125556a80f16bcc849a3454866e6068fe1006a7ed8c6736255d583",
-             "482618295d37834271ffed9adaccac64ebc3111b306d423c0b39eb82331d2b8e")
+             "86a8bc7df8d9f5b52ae86cfb022461877846a8c3c33bf13832203103825acb22")
 SPEC = pathlib.Path(__file__).resolve().parents[2] / "spec"
 
 
 def main(**kw):
     kw.setdefault("genesis_time", T)
+    kw.setdefault("launch_seed", S)
     return P.get_params("goosecoin-main", **kw)
 
 
@@ -109,9 +112,36 @@ def test_goosecoin_main_rehearsal_has_the_main_values_and_the_test_keys():
 
 
 def test_no_two_networks_share_an_id_or_a_signing_context():
-    nets = [P.get_params(n, genesis_time=T) for n in ("goosecoin-3", "goosecoin-3-rehearsal", "goosecoin-main",
-                                                      "goosecoin-main-rehearsal")]
+    nets = [P.get_params(n, genesis_time=T) for n in ("goosecoin-3", "goosecoin-3-rehearsal", "goosecoin-main-rehearsal")]
+    nets.append(main())
     for i, a in enumerate(nets):
         for b in nets[i + 1:]:
             assert a.CHAIN_ID != b.CHAIN_ID and a.PARAMS_HASH != b.PARAMS_HASH
             assert a.CTX_TX != b.CTX_TX and a.CTX_SNAP != b.CTX_SNAP
+
+
+def test_goosecoin_main_needs_its_launch_seed():
+    """Issue 28: a value nobody knew before launch day is in the first block, so no block can be mined early."""
+    if P.MAIN_LAUNCH_SEED is None:
+        with pytest.raises(ParamError, match="LAUNCH_SEED"):
+            P.get_params("goosecoin-main", genesis_time=T)
+    with pytest.raises(ParamError, match="LAUNCH_SEED"):
+        main(launch_seed=bytes(32))
+    with pytest.raises(ParamError, match="32 bytes"):
+        main(launch_seed=S[:31])
+
+
+def test_the_launch_seed_is_in_the_first_block():
+    a, b = main(), main(launch_seed=S[:31] + bytes([S[31] ^ 1]))
+    assert a.PARAMS_HASH != b.PARAMS_HASH and a.CHAIN_ID != b.CHAIN_ID
+    assert a.PARAMS_HASH in a.genesis_header
+    # all zero is none: not hashed, so no other network's hash changes
+    t = P.params_for_test()
+    assert t.replace(LAUNCH_SEED=bytes(32)).PARAMS_HASH == t.PARAMS_HASH != t.replace(LAUNCH_SEED=S).PARAMS_HASH
+
+
+def test_networks_without_a_launch_seed_refuse_one():
+    for net in ("goosecoin-3", "goosecoin-3-rehearsal", "goosecoin-3-xmrig", "goosecoin-main-rehearsal"):
+        assert P.get_params(net).LAUNCH_SEED == bytes(32)
+        with pytest.raises(ParamError, match="no LAUNCH_SEED"):
+            P.get_params(net, launch_seed=S)
