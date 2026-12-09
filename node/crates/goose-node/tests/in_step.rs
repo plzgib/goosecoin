@@ -395,6 +395,13 @@ fn a_peer_that_keeps_refusing_stops_counting_and_then_rests() {
         assert!(!n.peers.unbacked(PEER));
     }
     assert!(n.peers.asked(PEER));
+    // nor is any other named peer (a built-in seed that is busy at launch)
+    let seed = "http://127.0.0.1:8471";
+    n.peers.add_named(seed).unwrap();
+    for _ in 0..2 * lim.peer_fails {
+        assert!(!n.peers.unbacked(seed));
+    }
+    assert!(n.peers.known_urls().iter().any(|u| u == seed), "a named peer is kept");
     n.stop();
     let _ = std::fs::remove_dir_all(&d);
 }
@@ -445,7 +452,8 @@ fn busy_at_first(port: u16, refuse: u32) -> String {
 fn a_peer_that_is_busy_twice_and_then_shows_its_chain_is_waited_for() {
     let (a, da, at) = serving("busy-serve", 40);
     let db = dir("busy-fresh");
-    let fast = NetLimits { sync_every: 0.05, ..NetLimits::default() };
+    // a wide time budget: this test is about the refusals, not the time, and a loaded CI runner is slow
+    let fast = NetLimits { sync_every: 0.05, claim_seconds: 600.0, ..NetLimits::default() };
     let b = Node::new(open(&db), fast, opts(vec![busy_at_first(a.port(), 2)], false, at), None).unwrap();
     b.start();
     let top = a.tip().height;

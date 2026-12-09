@@ -672,12 +672,14 @@ impl Peers {
 
     /// The peer stated more work than ours, gave nothing new for it and a request failed, for whatever reason
     /// (`busy` too). A peer may be busy now and then, so this adds no points; after `peer_fails` such polls
-    /// it rests like a peer that cannot be reached. Returns true if it left the asked set.
+    /// a learned peer rests like a peer that cannot be reached. A named peer (one set by hand, or a built-in
+    /// seed) is never dropped for it: its word already stops counting after `claim_tries`, and a seed that is
+    /// busy at launch must still be asked. Returns true if it left the asked set.
     pub fn unbacked(&self, url: &str) -> bool {
         let mut g = self.g.lock().unwrap();
         let Some(p) = g.known.get_mut(url) else { return false };
         p.unbacked = p.unbacked.saturating_add(1);
-        if p.unbacked < self.lim.peer_fails {
+        if p.unbacked < self.lim.peer_fails || p.named {
             return false;
         }
         let fails = p.fails;
