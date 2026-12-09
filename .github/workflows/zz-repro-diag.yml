@@ -1,0 +1,99 @@
+# THROWAWAY (issue 60, PR 62, never merged): why do two Windows builds of the wallet differ?
+# 4 linker setups x 2 copies each; the last job prints which bytes and which map lines differ.
+name: zz repro diag
+on:
+  pull_request:
+permissions:
+  contents: read
+env:
+  RUST: "1.100.1"
+jobs:
+  build:
+    name: win ${{ matrix.v }} ${{ matrix.copy }}
+    runs-on: windows-2022
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [link, link-nodebug, lld, lld-nodebug]
+        copy: [a, b]
+    defaults:
+      run:
+        shell: bash
+        working-directory: node
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Build
+        env:
+          GOOSE_UPDATES: "on"
+          V: ${{ matrix.v }}
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --no-self-update && rustup default "$RUST"
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          flags="--remap-path-prefix=${GITHUB_WORKSPACE}=/src --remap-path-prefix=${cargo_home}=/cargo"
+          flags="$flags -C target-feature=+crt-static -C link-arg=/Brepro -C link-arg=/PDBALTPATH:goosecoin_wallet.pdb -C link-arg=/OPT:NOICF"
+          case "$V" in lld*) flags="$flags -C linker=rust-lld";; esac
+          case "$V" in *nodebug) flags="$flags -C link-arg=/DEBUG:NONE";; esac
+          export RUSTFLAGS="$flags"
+          echo "image ${ImageVersion:-?}, $(nproc) cores, flags: $flags"
+          # the final link only gets the map (cargo rustc passes these flags to the last crate only)
+          cargo rustc --release --locked -p goose-wallet-app --bin goosecoin-wallet -- -C link-arg=/MAP:goosecoin.map
+          mkdir -p "$RUNNER_TEMP/diag"
+          cp target/release/goosecoin-wallet.exe "$RUNNER_TEMP/diag/"
+          find target/release -name 'goosecoin.map' -exec cp {} "$RUNNER_TEMP/diag/" \;
+          find target/release -maxdepth 1 -name '*.pdb' -exec cp {} "$RUNNER_TEMP/diag/" \;
+          # every input that went into the link, by hash (rlibs and native libs)
+          (cd target/release && find . -type f \( -name '*.rlib' -o -name '*.lib' -o -name '*.o' -o -name '*.obj' -o -name '*.res' \) -print0 | sort -z | xargs -0 sha256sum) > "$RUNNER_TEMP/diag/inputs.txt"
+          ls -l "$RUNNER_TEMP/diag"; sha256sum "$RUNNER_TEMP/diag/"*
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: diag-${{ matrix.v }}-${{ matrix.copy }}
+          path: ${{ runner.temp }}/diag/*
+  compare:
+    needs: build
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: d
+      - name: What differs
+        shell: python3 -I {0}
+        run: |
+          import struct, hashlib, difflib, os
+          def secs(b):
+              pe = struct.unpack_from('<I', b, 0x3c)[0]
+              n = struct.unpack_from('<H', b, pe + 6)[0]; opt = struct.unpack_from('<H', b, pe + 20)[0]
+              o = pe + 24 + opt; out = []
+              for i in range(n):
+                  name = b[o:o+8].rstrip(b'\0').decode(); vs, va, rs, rp = struct.unpack_from('<IIII', b, o + 8)
+                  out.append((name, va, vs, rp, rs)); o += 40
+              return out
+          def where(off, ss):
+              for s in ss:
+                  if s[3] <= off < s[3] + s[4]: return s[0]
+              return 'hdr'
+          for v in ['link', 'link-nodebug', 'lld', 'lld-nodebug']:
+              A, B = f'd/diag-{v}-a', f'd/diag-{v}-b'
+              print('=' * 30, v)
+              if not (os.path.isdir(A) and os.path.isdir(B)): print('missing'); continue
+              for f in sorted(os.listdir(A)):
+                  if not os.path.exists(f'{B}/{f}'): continue
+                  ha = hashlib.sha256(open(f'{A}/{f}', 'rb').read()).hexdigest()[:16]
+                  hb = hashlib.sha256(open(f'{B}/{f}', 'rb').read()).hexdigest()[:16]
+                  print(f, 'EQUAL' if ha == hb else 'DIFF', ha, hb)
+              a = open(f'{A}/goosecoin-wallet.exe', 'rb').read(); b = open(f'{B}/goosecoin-wallet.exe', 'rb').read()
+              sa = secs(a)
+              d = [i for i in range(min(len(a), len(b))) if a[i] != b[i]]
+              from collections import Counter
+              print('exe sizes', len(a), len(b), 'differing bytes', len(d), Counter(where(i, sa) for i in d))
+              for i in d[:1]:
+                  print('first diff', hex(i), where(i, sa)); print(a[i-16:i+48].hex()); print(b[i-16:i+48].hex())
+              for f in ['inputs.txt', 'goosecoin.map']:
+                  if os.path.exists(f'{A}/{f}') and os.path.exists(f'{B}/{f}'):
+                      la = open(f'{A}/{f}', errors='replace').read().splitlines(); lb = open(f'{B}/{f}', errors='replace').read().splitlines()
+                      diff = list(difflib.unified_diff(la, lb, 'a', 'b', n=1, lineterm=''))
+                      print(f'--- {f}: {len(diff)} diff lines'); print('\n'.join(diff[:60]))
