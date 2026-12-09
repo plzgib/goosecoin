@@ -100,9 +100,11 @@ jobs:
       # Folder names that differ between machines are mapped away. On Windows the C runtime is built in
       # (nothing else to install) and the linker writes no time stamps (/Brepro) and no folder names
       # (/PDBALTPATH), so two builds can be equal. Identical-code folding is off (/OPT:NOICF, issue 58).
-      # The linker is rust-lld, which comes with the pinned compiler (issue 60): the runner image's own
-      # link.exe changes with the image, and two image versions laid out two small functions in a different
-      # order, so the two 1.0.0 programs differed.
+      # Issue 60: link.exe laid the program out differently on every machine (the C libraries built here
+      # carry time stamps, and link.exe follows them), and a debug file (.pdb) changes the program's debug
+      # id from build to build. So the linker is rust-lld, which comes with the pinned compiler, and the
+      # program is linked without a debug file (/DEBUG:NONE). A test with 2 copies of each setup: only
+      # rust-lld + /DEBUG:NONE gave the same bytes.
       - name: Build (GOOSE_UPDATES=${{ env.UPDATES }})
         env:
           GOOSE_UPDATES: ${{ env.UPDATES }}
@@ -110,7 +112,7 @@ jobs:
           cargo_home="${CARGO_HOME:-$HOME/.cargo}"
           flags="--remap-path-prefix=${GITHUB_WORKSPACE}=/src --remap-path-prefix=${cargo_home}=/cargo"
           if [ "$RUNNER_OS" = Windows ]; then
-            flags="$flags -C target-feature=+crt-static -C link-arg=/Brepro -C link-arg=/PDBALTPATH:goosecoin_wallet.pdb -C linker=rust-lld -C link-arg=/OPT:NOICF"
+            flags="$flags -C target-feature=+crt-static -C link-arg=/Brepro -C link-arg=/PDBALTPATH:goosecoin_wallet.pdb -C linker=rust-lld -C link-arg=/OPT:NOICF -C link-arg=/DEBUG:NONE"
           fi
           export RUSTFLAGS="$flags"
           rustc -V | tee "$RUNNER_TEMP/rustc.txt"
