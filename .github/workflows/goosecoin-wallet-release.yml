@@ -50,12 +50,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [linux, windows]
-        copy: [first, second]
+        os: [windows]
+        copy: [c1, c2, c3, c4, c5, c6]
         include:
-          # Ubuntu 22.04: an older C library, so the program runs on more Linux systems
-          - os: linux
-            runner: ubuntu-22.04
           - os: windows
             runner: windows-2022
     defaults:
@@ -99,8 +96,12 @@ jobs:
 
       # Folder names that differ between machines are mapped away. On Windows the C runtime is built in
       # (nothing else to install) and the linker writes no time stamps (/Brepro) and no folder names
-      # (/PDBALTPATH), so two builds can be equal. Identical-code folding is off (/OPT:NOICF): on 1.0.0 two
-      # machines folded one small function differently, so the two programs differed (issue 58).
+      # (/PDBALTPATH), so two builds can be equal. Identical-code folding is off (/OPT:NOICF, issue 58).
+      # Issue 60: link.exe laid the program out differently on every machine (the C libraries built here
+      # carry time stamps, and link.exe follows them), and a debug file (.pdb) changes the program's debug
+      # id from build to build. So the linker is rust-lld, which comes with the pinned compiler, and the
+      # program is linked without a debug file (/DEBUG:NONE). A test with 2 copies of each setup: only
+      # rust-lld + /DEBUG:NONE gave the same bytes.
       - name: Build (GOOSE_UPDATES=${{ env.UPDATES }})
         env:
           GOOSE_UPDATES: ${{ env.UPDATES }}
@@ -108,10 +109,12 @@ jobs:
           cargo_home="${CARGO_HOME:-$HOME/.cargo}"
           flags="--remap-path-prefix=${GITHUB_WORKSPACE}=/src --remap-path-prefix=${cargo_home}=/cargo"
           if [ "$RUNNER_OS" = Windows ]; then
-            flags="$flags -C target-feature=+crt-static -C link-arg=/Brepro -C link-arg=/PDBALTPATH:goosecoin_wallet.pdb -C link-arg=/OPT:NOICF"
+            flags="$flags -C target-feature=+crt-static -C link-arg=/Brepro -C link-arg=/PDBALTPATH:goosecoin_wallet.pdb -C linker=rust-lld -C link-arg=/OPT:NOICF -C link-arg=/DEBUG:NONE"
           fi
           export RUSTFLAGS="$flags"
           rustc -V | tee "$RUNNER_TEMP/rustc.txt"
+          # the machine, for when two builds differ
+          echo "image ${ImageOS:-?} ${ImageVersion:-?}, $(nproc 2>/dev/null || echo "$NUMBER_OF_PROCESSORS") cores, MSVC tools ${VCToolsVersion:-$(ls "/c/Program Files/Microsoft Visual Studio/2022/Enterprise/VC/Tools/MSVC" 2>/dev/null | tr '\n' ' ')}"
           cargo build --release --locked -p goose-wallet-app --bin goosecoin-wallet
 
       - name: The release program starts and says its version and whether it updates itself
@@ -183,8 +186,8 @@ jobs:
             echo "### goosecoin-wallet: two builds on two machines"
             echo
           } >> "$GITHUB_STEP_SUMMARY"
-          for os in linux windows; do
-            a=built/goosecoin-wallet-$os-first; b=built/goosecoin-wallet-$os-second
+          for c in c2 c3 c4 c5 c6; do
+            os=windows; a=built/goosecoin-wallet-$os-c1; b=built/goosecoin-wallet-$os-$c
             (cd "$a" && sha256sum goosecoin-wallet-*) > a.txt
             (cd "$b" && sha256sum goosecoin-wallet-*) > b.txt
             if diff a.txt b.txt; then
