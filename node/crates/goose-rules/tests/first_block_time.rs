@@ -60,17 +60,19 @@ fn no_block_can_be_stamped_at_or_before_the_first_time() {
         SciState::initial(p.oracle_k, p.oracle_keys.clone(), &p.sci_projects),
     );
     let hc = HeaderChain::new(&p);
+    // the real first time once pinned (t0 is only the stand-in before the pin)
+    let t0 = p.genesis_time;
     assert_eq!(hc.tip_time(), p.genesis_time);
     // before, at: refused with E_TIME. (PoW is not checked here: the time check comes first, 02 §2.6.)
-    for t in [0, 1, T0 - 86_400, T0 - 120, T0 - 1, T0] {
+    for t in [0, 1, t0 - 86_400, t0 - 120, t0 - 1, t0] {
         assert_eq!(code(&p, &st, &hc, t), Some(Code::ETime), "time {t}");
     }
     // one second after: not an E_TIME refusal (it goes on to later checks)
-    assert_ne!(code(&p, &st, &hc, T0 + 1), Some(Code::ETime));
+    assert_ne!(code(&p, &st, &hc, t0 + 1), Some(Code::ETime));
     // and the same holds for block 2 against block 1
     let mut hc2 = hc.clone();
-    hc2.append([7; 32], T0 + 50, hc.next_target(&p));
-    for t in [T0 - 1, T0, T0 + 49, T0 + 50] {
+    hc2.append([7; 32], t0 + 50, hc.next_target(&p));
+    for t in [t0 - 1, t0, t0 + 49, t0 + 50] {
         assert_eq!(code(&p, &st, &hc2, t), Some(Code::ETime), "block 2 time {t}");
     }
 }

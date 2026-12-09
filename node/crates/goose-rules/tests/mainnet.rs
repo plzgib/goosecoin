@@ -283,7 +283,8 @@ fn only_the_rehearsal_has_the_short_payout_day_and_goosecoin_main_is_unchanged()
     assert_eq!((r.day_blocks, r.hold_blocks, r.vault_drip_blocks), (240, 120, 240));
     assert_eq!((m.day_blocks, m.hold_blocks, m.vault_drip_blocks), (2_880, 1_440, 2_880));
     assert_eq!(MAIN_DAY_BLOCKS, 2_880);
-    let pm = Params::new(m).unwrap();
+    // compared at the stand-in T and seed (MAIN_AT_T), not at the launch pin
+    let pm = Params::new(Values { genesis_time: T, launch_seed: from_hex(S).unwrap(), ..m }).unwrap();
     assert_eq!(
         (to_hex(&pm.params_hash), to_hex(&pm.genesis_state_root()), to_hex(&pm.chain_id())),
         (MAIN_AT_T.0.to_string(), MAIN_AT_T.1.to_string(), MAIN_AT_T.2.to_string())
