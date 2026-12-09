@@ -444,11 +444,11 @@ XMRIG_GENESIS_TIME = 1_796_601_600
 
 # goosecoin-main's GENESIS_TIME (06 §1, set at launch); None until the launch pin
 # (node/tools/pin_launch.py --net goosecoin-main)
-MAIN_GENESIS_TIME = None
+MAIN_GENESIS_TIME = 1796864400
 
 # goosecoin-main's LAUNCH_SEED (06 §1, set at launch: the hash of a named Bitcoin block, as hex the way block
 # explorers show it); None until the launch pin (node/tools/pin_launch.py --net goosecoin-main --launch-seed)
-MAIN_LAUNCH_SEED = None
+MAIN_LAUNCH_SEED = "0000000000000000000081ac7ea68ccb121deb5c39e1c4e0f96d815859205fa6"
 
 def _spec_path(name):
     import os

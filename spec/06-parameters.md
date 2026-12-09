@@ -338,8 +338,16 @@ root and has its own `CHAIN_ID`, which must be the id of these values with that 
 | `CHAIN_ID` | `ffa5e089fd9ed2f3818943fc48015f22c2d789f9b7c879b13584417104e3dc2e` |
 
 <!-- main launch pin: node/tools/pin_launch.py --net goosecoin-main writes goosecoin-main's constants here -->
-goosecoin-main's constants are published here when g sets its first time and its `LAUNCH_SEED`. Until
-then a program refuses to start goosecoin-main.
+The constants of goosecoin-main, for its launch values: those of §1 with the launch keys of
+[launch-keys-mainnet.json](launch-keys-mainnet.json), `GENESIS_TIME` 1,796,864,400 (2026-12-10 01:00:00 UTC), `LAUNCH_SEED` `0000000000000000000081ac7ea68ccb121deb5c39e1c4e0f96d815859205fa6` (the hash of Bitcoin block 979,472),
+`GENESIS_HEIGHT` 0 and
+the empty first state:
+
+| constant | value |
+|---|---|
+| `PARAMS_HASH` | `7918881afc6d10e28c56131d7796f847eb2866f916744f780f36e8b49447d464` |
+| root of the first state | `0a9cee557b125556a80f16bcc849a3454866e6068fe1006a7ed8c6736255d583` |
+| `CHAIN_ID` | `d573647720d59a061d9f9df3838f85980bce5f563dc4509a3df0f4a0d9afe810` |
 <!-- end main launch pin -->
 
 <!-- launch pin: node/tools/pin_launch.py --net goosecoin-3 writes goosecoin-3's constants here -->

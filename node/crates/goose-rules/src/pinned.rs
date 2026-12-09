@@ -58,12 +58,12 @@ pub const LAUNCH_GENESIS_TIME: u64 = 1796376600;
 /// goosecoin-main's GENESIS_TIME (06 §1, set at launch), seconds since 1970; 0 until the launch pin,
 /// which `Params::new` refuses. `node/tools/pin_launch.py --net goosecoin-main` sets it together with
 /// goosecoin-main's row of [`PINNED`].
-pub const MAIN_GENESIS_TIME: u64 = 0;
+pub const MAIN_GENESIS_TIME: u64 = 1796864400;
 
 /// goosecoin-main's LAUNCH_SEED (06 §1, set at launch, issue 28): the hash of a named Bitcoin block, as hex the way
 /// block explorers show it; all zero until the launch pin, which `Params::new` refuses.
 /// `node/tools/pin_launch.py --net goosecoin-main --launch-seed` sets it with MAIN_GENESIS_TIME.
-pub const MAIN_LAUNCH_SEED: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+pub const MAIN_LAUNCH_SEED: &str = "0000000000000000000081ac7ea68ccb121deb5c39e1c4e0f96d815859205fa6";
 
 /// One row for every name in [`crate::params::NETWORKS`], in the same order (a test keeps them in step).
 pub const PINNED: [(&str, Pinned); 6] = [
@@ -103,7 +103,13 @@ pub const PINNED: [(&str, Pinned); 6] = [
     ),
     // Set at launch: g picks the first time, then 06 §2 publishes the three constants and they go here.
     // Until then the program refuses to start goosecoin-main.
-    ("goosecoin-main", Pinned::NotYet),
+    ("goosecoin-main",
+        Pinned::Yes(Pin {
+            params_hash: "7918881afc6d10e28c56131d7796f847eb2866f916744f780f36e8b49447d464",
+            first_state_root: "0a9cee557b125556a80f16bcc849a3454866e6068fe1006a7ed8c6736255d583",
+            chain_id: "d573647720d59a061d9f9df3838f85980bce5f563dc4509a3df0f4a0d9afe810",
+        }),
+    ),
     // 06 §2: goosecoin-main's values with the public test keys. Written by the Python reference.
     (
         "goosecoin-main-rehearsal",
