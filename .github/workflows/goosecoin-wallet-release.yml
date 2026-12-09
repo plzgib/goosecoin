@@ -99,7 +99,8 @@ jobs:
 
       # Folder names that differ between machines are mapped away. On Windows the C runtime is built in
       # (nothing else to install) and the linker writes no time stamps (/Brepro) and no folder names
-      # (/PDBALTPATH), so two builds can be equal.
+      # (/PDBALTPATH), so two builds can be equal. Identical-code folding is off (/OPT:NOICF): on 1.0.0 two
+      # machines folded one small function differently, so the two programs differed (issue 58).
       - name: Build (GOOSE_UPDATES=${{ env.UPDATES }})
         env:
           GOOSE_UPDATES: ${{ env.UPDATES }}
@@ -107,7 +108,7 @@ jobs:
           cargo_home="${CARGO_HOME:-$HOME/.cargo}"
           flags="--remap-path-prefix=${GITHUB_WORKSPACE}=/src --remap-path-prefix=${cargo_home}=/cargo"
           if [ "$RUNNER_OS" = Windows ]; then
-            flags="$flags -C target-feature=+crt-static -C link-arg=/Brepro -C link-arg=/PDBALTPATH:goosecoin_wallet.pdb"
+            flags="$flags -C target-feature=+crt-static -C link-arg=/Brepro -C link-arg=/PDBALTPATH:goosecoin_wallet.pdb -C link-arg=/OPT:NOICF"
           fi
           export RUSTFLAGS="$flags"
           rustc -V | tee "$RUNNER_TEMP/rustc.txt"
