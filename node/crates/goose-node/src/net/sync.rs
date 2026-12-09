@@ -6,7 +6,7 @@
 //! states. They only decide whom to ask.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -23,7 +23,7 @@ use super::guard::log;
 use super::jobs::{Class, JobErr};
 use super::json::{ListSpec, Parsed};
 use super::limits::NetLimits;
-use super::node::Node;
+use super::node::{Node, BEHIND_BLOCKS};
 use super::wire;
 
 const HEADER_BATCH: u64 = 3000;
@@ -72,6 +72,30 @@ struct Alarms {
     versions: IndexMap<String, ()>,
 }
 
+/// How long the stated work of peers has held the node back since a peer last backed it.
+#[derive(Default)]
+struct Held {
+    seconds: f64,
+    /// when it was last counted (`mono`)
+    at: f64,
+}
+
+/// Counts an offer of headers as being checked until it is dropped, also when the task panics.
+struct Checking<'a>(&'a AtomicUsize);
+
+impl<'a> Checking<'a> {
+    fn new(n: &'a AtomicUsize) -> Checking<'a> {
+        n.fetch_add(1, Ordering::SeqCst);
+        Checking(n)
+    }
+}
+
+impl Drop for Checking<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// The most urls each of the per-peer maps holds.
 const MAP_MAX: usize = 64;
 /// The most buckets the pace map holds.
@@ -88,6 +112,9 @@ pub struct Sync {
     pushed: Mutex<HashMap<String, IndexMap<Id, ()>>>,
     pace: Mutex<HashMap<(String, bool), (f64, Instant)>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
+    held: Mutex<Held>,
+    /// offers of headers being checked now
+    checking: AtomicUsize,
 }
 
 fn points_of(kind: &str) -> u32 {
@@ -112,7 +139,30 @@ impl Sync {
             pushed: Mutex::new(HashMap::new()),
             pace: Mutex::new(HashMap::new()),
             threads: Mutex::new(Vec::new()),
+            held: Mutex::new(Held::default()),
+            checking: AtomicUsize::new(0),
         }
+    }
+
+    /// The stated work of peers has held the node back for `claim_seconds` and none of them has backed it:
+    /// it counts again once one does. This is for all peers together, so that a row of peers, or one under
+    /// many names, gets no more time than one.
+    pub fn claims_spent(&self) -> bool {
+        self.held.lock().unwrap().seconds > self.lim.claim_seconds
+    }
+
+    /// Counts the time since the last call if a peer states a chain well ahead (`ahead`), but not while
+    /// headers are checked: that is this node's own time. At most a second a call (a computer that slept).
+    /// Returns true when the time has just run out.
+    fn count_held(&self, mono: f64, ahead: bool) -> bool {
+        let mut h = self.held.lock().unwrap();
+        let dt = (mono - h.at).clamp(0.0, 1.0);
+        h.at = mono;
+        if !ahead || self.checking.load(Ordering::SeqCst) > 0 || h.seconds > self.lim.claim_seconds {
+            return false;
+        }
+        h.seconds += dt;
+        h.seconds > self.lim.claim_seconds
     }
 
     pub fn start(&self, node: &Arc<Node>) {
@@ -236,6 +286,9 @@ fn coordinator(n: &Arc<Node>) {
         }
         if s.stopping() {
             return;
+        }
+        if s.count_held(n.clock.mono(), n.stated_ahead()) {
+            log::warn("peers state a longer chain and have not shown it: the node no longer waits for it");
         }
         for u in n.peers.take_due(n.peers.mono()) {
             s.put(Task::Poll, u);
@@ -500,10 +553,19 @@ fn poll(n: &Arc<Node>, url: &str) -> S<()> {
     // 07 §2: the node leaves its chain only for one with more work; on equal work it keeps its own.
     // So a peer whose other tip has the same work is neither followed nor pushed to.
     let tip = n.tip();
+    n.peers.with(url, |p| p.gave = (0, 0));
     if work > tip.work {
-        catch_up(n, url)?;
+        let r = catch_up(n, url);
+        let nothing = n.peers.with(url, |p| p.gave == (0, 0)).unwrap_or(false);
+        if nothing && matches!(r, Err(Stop::Peer(_))) && n.peers.unbacked(url) {
+            gone(n, url);
+        }
+        r?;
     } else {
-        n.peers.with(url, |p| p.empty = 0);
+        n.peers.with(url, |p| {
+            p.empty = 0;
+            p.unbacked = 0;
+        });
         if work < tip.work {
             push_behind(n, url)?;
         }
@@ -515,6 +577,23 @@ fn poll(n: &Arc<Node>, url: &str) -> S<()> {
     }
     n.peers.schedule(url);
     Ok(())
+}
+
+/// The peer gave new headers or new blocks. BEHIND_BLOCKS of either in one poll back what it states: a peer
+/// that only passes on the block just found elsewhere must not be able to hold the node back with it.
+fn gave(n: &Arc<Node>, url: &str, headers: u64, blocks: u64) {
+    let backed = n.peers.with(url, |p| {
+        p.gave.0 += headers;
+        p.gave.1 += blocks;
+        let backed = p.gave.0.max(p.gave.1) >= BEHIND_BLOCKS;
+        if backed {
+            p.unbacked = 0;
+        }
+        backed
+    });
+    if let (Some(true), Some(s)) = (backed, &n.sync) {
+        s.held.lock().unwrap().seconds = 0.0;
+    }
 }
 
 fn learn(n: &Arc<Node>, url: &str) -> S<()> {
@@ -602,7 +681,10 @@ fn catch_up(n: &Arc<Node>, url: &str) -> S<()> {
         }
         let now = n.clock.now();
         let peer = Some(url.to_string());
-        let res = match n.offer_headers(&peer, hbs.clone(), now, 30.0, None, &|| s.stopping()) {
+        let checking = Checking::new(&s.checking);
+        let r = n.offer_headers(&peer, hbs.clone(), now, 30.0, None, &|| s.stopping());
+        drop(checking);
+        let res = match r {
             Ok(r) => r,
             Err(_) => return Err(Stop::Skip),
         };
@@ -611,6 +693,7 @@ fn catch_up(n: &Arc<Node>, url: &str) -> S<()> {
         // headers back it. Headers the node already holds back it only while bodies are still to come.
         if res.status == "accepted" {
             n.peers.with(url, |p| p.empty = 0);
+            gave(n, url, (hbs.len() as u64).saturating_sub(leading_known(&res)), 0);
         } else if res.status == "known" {
             // bodies are still to come for headers THIS peer gave: the work it states is real, not a claim
             let (params, batch, who) = (n.params.clone(), hbs.clone(), peer.clone());
@@ -838,6 +921,9 @@ fn offer_block(n: &Arc<Node>, url: &str, b: &[u8], relay: bool) -> S<Res> {
     let peer = Some(url.to_string());
     let b2 = b.to_vec();
     let res = job(n, Class::Blocks, move |c| c.offer_block(&peer, &b2, now))?;
+    if res.status == "accepted" {
+        gave(n, url, 0, 1);
+    }
     after_peer(n, url, &res, "block", b, relay);
     Ok(res)
 }

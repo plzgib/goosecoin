@@ -273,3 +273,219 @@ fn a_peer_that_serves_only_known_headers_cannot_hold_the_node_back() {
     n.stop();
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// How [`stalling_peer`] answers every request other than `info`.
+#[derive(Clone, Copy, Debug)]
+enum Refusal {
+    Status(u16),
+    Hangup,
+}
+
+/// A peer that states a huge chain at `info` and refuses every other request. With `flip` it states the huge
+/// chain only at every third `info`, and an empty one at the others.
+fn stalling_peer(p: &Params, how: Refusal, flip: bool) -> String {
+    let chain = goose_node::hex(&p.chain_id());
+    let versions = goose_node::hex(&goose_node::net::node::versions_hash(p));
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let mut infos = 0u32;
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let mut buf = [0u8; 8192];
+            let k = s.read(&mut buf).unwrap_or(0);
+            let (code, body) = if buf[..k].starts_with(b"GET /p2p/info") {
+                infos += 1;
+                let (h, w) = if flip && infos % 3 != 1 { ("0", "0") } else { ("99999", "999999999999999999") };
+                let zero = "00".repeat(32);
+                (200, format!("{{\"ok\":true,\"proto\":1,\"chain_id\":\"{chain}\",\"versions\":\"{versions}\",\"height\":\"{h}\",\"tip\":\"{zero}\",\"work\":\"{w}\",\"time\":\"{GENESIS}\"}}"))
+            } else {
+                match how {
+                    Refusal::Status(c) => (c, "{\"ok\":false}".to_string()),
+                    Refusal::Hangup => continue,
+                }
+            };
+            let _ = s.write_all(
+                format!("HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                    .as_bytes(),
+            );
+        }
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+/// A peer that states a huge chain and then is "busy", broken or gone whenever it is asked for a header of it
+/// must not stop block building for good.
+#[test]
+fn a_peer_that_refuses_every_header_request_cannot_hold_the_node_back() {
+    for (name, how) in [
+        ("429", Refusal::Status(429)),
+        ("503", Refusal::Status(503)),
+        ("500", Refusal::Status(500)),
+        ("hangup", Refusal::Hangup),
+    ] {
+        let d = dir(&format!("refuses-{name}"));
+        let c = open(&d);
+        let url = stalling_peer(&c.params.clone(), how, false);
+        let fast = NetLimits { sync_every: 0.05, ..NetLimits::default() };
+        let n = Node::new(c, fast, opts(vec![url], false, GENESIS + 10), None).unwrap();
+        n.start();
+        let end = Instant::now() + Duration::from_secs(10);
+        while !n.in_step() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(n.in_step(), "{how:?}: a peer that shows no header of its chain held the node back");
+        // and it stays so while the peer keeps on stating its chain
+        let end = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < end {
+            assert!(n.in_step(), "{how:?}: held back again by the same words");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        n.stop();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+/// A peer that takes its words back before it has refused often enough, and then says them again (as a row of
+/// new peers would), gets `claim_seconds` in all, not each time.
+#[test]
+fn stated_work_that_comes_and_goes_holds_the_node_back_only_for_so_long() {
+    let d = dir("flip");
+    let c = open(&d);
+    let url = stalling_peer(&c.params.clone(), Refusal::Status(429), true);
+    let fast = NetLimits { sync_every: 0.05, claim_seconds: 0.3, ..NetLimits::default() };
+    let n = Node::new(c, fast, opts(vec![url], false, GENESIS + 10), None).unwrap();
+    n.start();
+    let end = Instant::now() + Duration::from_secs(20);
+    while !n.sync.as_ref().unwrap().claims_spent() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(n.sync.as_ref().unwrap().claims_spent(), "the time was never counted");
+    let end = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < end {
+        assert!(n.in_step(), "held back after the time was up");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    n.stop();
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// After a few refusals the word of a peer no longer counts, and after `peer_fails` a learned peer rests.
+#[test]
+fn a_peer_that_keeps_refusing_stops_counting_and_then_rests() {
+    let (n, d) = bare("rests");
+    let learned = "http://127.0.0.1:8470";
+    assert!(n.peers.learn(learned, PEER));
+    let mono = n.peers.mono();
+    n.peers.with(learned, |p| {
+        p.last_ok = Some(mono);
+        p.claim = Some((9_100, U512::from_u64(u64::MAX)));
+    });
+    n.heard();
+    let lim = NetLimits::default();
+    assert!(n.peers.asked(learned));
+    for k in 1..=lim.peer_fails {
+        assert_eq!(n.in_step(), k > lim.claim_tries, "before refusal {k}");
+        assert_eq!(n.peers.unbacked(learned), k == lim.peer_fails, "refusal {k}");
+    }
+    assert!(!n.peers.asked(learned), "it rests");
+    assert!(n.peers.known_urls().iter().any(|u| u == learned), "and is not forgotten");
+    // the last named peer is never dropped for it
+    for _ in 0..2 * lim.peer_fails {
+        assert!(!n.peers.unbacked(PEER));
+    }
+    assert!(n.peers.asked(PEER));
+    n.stop();
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A node with `len` blocks that answers others, and the clock it runs at.
+fn serving(name: &str, len: u64) -> (Arc<Node>, PathBuf, u64) {
+    let d = dir(name);
+    let mut c = open(&d);
+    for k in 1..=len {
+        mine(&mut c, GENESIS + 30 * k);
+    }
+    let at = GENESIS + 30 * len + 5;
+    let a = Node::new(c, NetLimits::default(), opts(vec![], true, at), None).unwrap();
+    a.start();
+    (a, d, at)
+}
+
+/// Passes every request on to the node at `port`, but answers the first `refuse` requests to `locate` with 429.
+fn busy_at_first(port: u16, refuse: u32) -> String {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mine = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let mut left = refuse;
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let mut buf = [0u8; 8192];
+            let k = s.read(&mut buf).unwrap_or(0);
+            if left > 0 && buf[..k].starts_with(b"POST /p2p/locate") {
+                left -= 1;
+                let _ = s.write_all(b"HTTP/1.1 429 X\r\nContent-Type: application/json\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{\"ok\":false}");
+                continue;
+            }
+            std::thread::spawn(move || {
+                let Ok(mut up) = std::net::TcpStream::connect(("127.0.0.1", port)) else { return };
+                let _ = up.write_all(&buf[..k]);
+                let (mut s2, mut up2) = (s.try_clone().unwrap(), up.try_clone().unwrap());
+                std::thread::spawn(move || std::io::copy(&mut s2, &mut up2));
+                let _ = std::io::copy(&mut up, &mut s);
+                let _ = s.shutdown(std::net::Shutdown::Both);
+            });
+        }
+    });
+    format!("http://127.0.0.1:{mine}")
+}
+
+/// An honest peer may be busy for a moment: the node still waits for its chain and does not build on a stale tip.
+#[test]
+fn a_peer_that_is_busy_twice_and_then_shows_its_chain_is_waited_for() {
+    let (a, da, at) = serving("busy-serve", 40);
+    let db = dir("busy-fresh");
+    let fast = NetLimits { sync_every: 0.05, ..NetLimits::default() };
+    let b = Node::new(open(&db), fast, opts(vec![busy_at_first(a.port(), 2)], false, at), None).unwrap();
+    b.start();
+    let top = a.tip().height;
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        // the height is read after the verdict: blocks only arrive
+        let in_step = b.in_step();
+        let h = b.tip().height;
+        assert!(!in_step || h + BEHIND_BLOCKS > top, "in step at height {h} of {top}");
+        if in_step && h == top {
+            break;
+        }
+        assert!(Instant::now() < end, "at height {h} of {top}, in step: {in_step}");
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    b.stop();
+    a.stop();
+    let _ = std::fs::remove_dir_all(&da);
+    let _ = std::fs::remove_dir_all(&db);
+}
+
+/// With a refusing peer beside an honest one, the node catches up from the honest one and is then in step.
+#[test]
+fn a_node_catches_up_and_comes_in_step_beside_a_refusing_peer() {
+    let (a, da, at) = serving("beside-serve", 40);
+    let db = dir("beside-fresh");
+    let liar = stalling_peer(&a.params, Refusal::Status(429), false);
+    let fast = NetLimits { sync_every: 0.05, ..NetLimits::default() };
+    let honest = format!("http://127.0.0.1:{}", a.port());
+    let b = Node::new(open(&db), fast, opts(vec![liar, honest], false, at), None).unwrap();
+    b.start();
+    let top = a.tip().height;
+    let end = Instant::now() + Duration::from_secs(30);
+    while !(b.tip().height == top && b.in_step()) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(b.tip().height, top, "caught up from the honest peer");
+    assert!(b.in_step(), "the refusing peer held the node back");
+    b.stop();
+    a.stop();
+    let _ = std::fs::remove_dir_all(&da);
+    let _ = std::fs::remove_dir_all(&db);
+}

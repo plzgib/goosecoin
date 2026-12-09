@@ -80,6 +80,11 @@ pub struct Peer {
     pub first_seen: f64,
     /// polls in a row that claimed more work and gave no headers for it
     pub empty: u32,
+    /// polls that stated more work, gave nothing new and ended in an error while catching up, since the peer
+    /// last backed what it states
+    pub unbacked: u32,
+    /// new headers and new blocks it gave in this poll
+    pub gave: (u64, u64),
     /// the peer that told us this address (learned peers only)
     pub source: Option<String>,
     /// resting after failures: not asked again before this time (0: not resting)
@@ -114,6 +119,8 @@ impl Peer {
             connected: false,
             first_seen: now,
             empty: 0,
+            unbacked: 0,
+            gave: (0, 0),
             source: None,
             retry_at: 0.0,
             picked_unproven: false,
@@ -566,14 +573,15 @@ impl Peers {
 
     /// The most work any asked peer stated lately, with its height: only from peers that answered within
     /// `fresh` seconds, were not told gone since, and are not resting on an unbacked claim (one that stated more work
-    /// and gave no headers for it must not hold the node back). None when no peer qualifies.
+    /// and gave no headers for it, or refused them `claim_tries` times, must not hold the node back). None when
+    /// no peer qualifies.
     pub fn best_claim(&self, fresh: f64) -> Option<(u64, U512)> {
         let mono = self.mono();
         let g = self.g.lock().unwrap();
         g.active
             .iter()
             .filter_map(|u| g.known.get(u))
-            .filter(|p| !p.other_chain && p.empty == 0)
+            .filter(|p| !p.other_chain && p.empty == 0 && p.unbacked < self.lim.claim_tries)
             .filter(|p| p.last_ok.is_some_and(|t| mono - t <= fresh))
             .filter_map(|p| p.claim)
             .max_by(|a, b| a.1.cmp(&b.1))
@@ -660,6 +668,28 @@ impl Peers {
         p.fails += 1;
         p.points += points;
         g.maybe_drop(url, &self.lim)
+    }
+
+    /// The peer stated more work than ours, gave nothing new for it and a request failed, for whatever reason
+    /// (`busy` too). A peer may be busy now and then, so this adds no points; after `peer_fails` such polls
+    /// it rests like a peer that cannot be reached. Returns true if it left the asked set.
+    pub fn unbacked(&self, url: &str) -> bool {
+        let mut g = self.g.lock().unwrap();
+        let Some(p) = g.known.get_mut(url) else { return false };
+        p.unbacked = p.unbacked.saturating_add(1);
+        if p.unbacked < self.lim.peer_fails {
+            return false;
+        }
+        let fails = p.fails;
+        p.fails = fails.max(self.lim.peer_fails);
+        let left = g.maybe_drop(url, &self.lim);
+        if !left {
+            // the last named peer stays, and is asked as often as before
+            if let Some(p) = g.known.get_mut(url) {
+                p.fails = fails;
+            }
+        }
+        left
     }
 
     pub fn penalise(&self, url: &str, points: u32) -> bool {

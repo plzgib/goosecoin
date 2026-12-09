@@ -541,9 +541,15 @@ impl Node {
 
     /// 07 §2 "catching up", as a node that was not given a minimum work or checkpoints sees it: an asked
     /// peer that answered lately states a chain with more work than ours and at least BEHIND_BLOCKS
-    /// blocks more height. A peer that stated more work and gave no headers for it does not count. Not
-    /// for --alone.
+    /// blocks more height. A peer that stated more work and gave no headers for it does not count, and
+    /// what peers state counts for `claim_seconds` in all until one of them backs it (`Sync::claims_spent`):
+    /// words alone must not stop block building. Not for --alone.
     pub fn behind_peers(&self) -> bool {
+        self.stated_ahead() && !self.sync.as_ref().is_some_and(|s| s.claims_spent())
+    }
+
+    /// A peer whose word counts states a chain well ahead of ours, backed or not.
+    pub(super) fn stated_ahead(&self) -> bool {
         if self.alone {
             return false;
         }
