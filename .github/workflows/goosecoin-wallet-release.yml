@@ -50,12 +50,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [linux, windows]
-        copy: [first, second]
+        os: [windows]
+        copy: [c1, c2, c3, c4, c5, c6]
         include:
-          # Ubuntu 22.04: an older C library, so the program runs on more Linux systems
-          - os: linux
-            runner: ubuntu-22.04
           - os: windows
             runner: windows-2022
     defaults:
@@ -187,8 +184,8 @@ jobs:
             echo "### goosecoin-wallet: two builds on two machines"
             echo
           } >> "$GITHUB_STEP_SUMMARY"
-          for os in linux windows; do
-            a=built/goosecoin-wallet-$os-first; b=built/goosecoin-wallet-$os-second
+          for c in c2 c3 c4 c5 c6; do
+            os=windows; a=built/goosecoin-wallet-$os-c1; b=built/goosecoin-wallet-$os-$c
             (cd "$a" && sha256sum goosecoin-wallet-*) > a.txt
             (cd "$b" && sha256sum goosecoin-wallet-*) > b.txt
             if diff a.txt b.txt; then
