@@ -36,7 +36,7 @@ fn live_auto_link_round_trip() {
         kessler::set_name(&web, &key, bare).unwrap();
         println!("took the code out: {:?}", kessler::account_info(&web, &key).unwrap().name);
     }
-    let id = account::auto_link(&web, &key, &code).unwrap();
+    let id = account::auto_link(&web, &key, &code, 0, &std::sync::atomic::AtomicBool::new(false)).unwrap();
     let last = kessler::account_info(&web, &key).unwrap();
     println!("auto_link: user {id}, named {:?}", last.name);
     assert_eq!(id, first.id);

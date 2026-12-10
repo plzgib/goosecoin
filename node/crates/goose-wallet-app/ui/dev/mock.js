@@ -162,8 +162,8 @@
       if (s.moveTo) return ['move waiting', String(s.seen), code, 'Someone who knows your Kessler@Home password asked to move your science pay to another wallet. This wallet cancels it. Change your Kessler password.'];
       return ['linked', String(s.seen), code, `Kessler@Home user ${s.seen} pays this wallet. You can take the code out of your Kessler name now.`];
     }
-    if (!s.want) return ['none', null, code, `Link your Kessler@Home account: ${code ? `put ${code} anywhere in your Kessler user name, then enter your Kessler user ID here` : 'open your wallet to see the code for your Kessler user name'}.`];
-    let n = `Put ${code || 'the code'} anywhere in your Kessler@Home user name. The link can take up to about four and a half hours to show, and a new Kessler account has to finish its first task first.`;
+    if (!s.want) return ['none', null, code, `Link your Kessler@Home account: ${code ? `put ${code} in your Kessler user name, in place of any old [goose:...] code, then enter your Kessler user ID here` : 'open your wallet to see the code for your Kessler user name'}.`];
+    let n = `Put ${code || 'the code'} in your Kessler@Home user name, in place of any old [goose:...] code. The link can take up to about four and a half hours to show, and a new Kessler account has to finish its first task first.`;
     n += " If this Kessler account pays another wallet now and that wallet is still running, it cancels this move unless you first give it this wallet's address (Science, Allow a move), and after a cancel the next try waits 7 days.";
     if (!O.fetchers) n += ' The fetchers that confirm links are not running on this network yet, so the link waits.'; else if (s.heard) n += ` Last answer: ${s.heard}.`;
     return ['waiting for the code', String(s.want), code, n];

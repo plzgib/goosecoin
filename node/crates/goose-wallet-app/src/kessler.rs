@@ -417,6 +417,8 @@ pub enum Naming {
     Has,
     /// The name to set: the old one, a space, the code.
     Add(String),
+    /// The name to set: the old one with this wallet's code in place of the one older code it held.
+    Replace(String),
     /// Why the wallet leaves the name alone (words).
     Leave(String),
 }
@@ -431,19 +433,41 @@ pub fn name_ok(n: &str) -> bool {
         && !n.bytes().all(|c| c.is_ascii_digit())
 }
 
+/// `[goose:` + 16 + `]`: the length of every wallet code, older ones included.
+const OLD_CODE_LEN: usize = 24;
+
+/// Where the one well-formed code (`[goose:` + 16 of `a-z2-7` + `]`, as the fetchers read it) starts in `name`.
+fn old_code_at(name: &str) -> Option<usize> {
+    let i = name.find("[goose:")?;
+    let body = name.get(i + 7..i + 23)?;
+    let ok = body.bytes().all(|c| c.is_ascii_lowercase() || (b'2'..=b'7').contains(&c));
+    (ok && name.get(i + 23..i + 24) == Some("]")).then_some(i)
+}
+
+/// Called only for a wallet that is not linked yet (`auto_link_step`): one older code in the name, such as a
+/// Goose3 test wallet's, is replaced by this wallet's code. Two codes, or one the fetchers would not read, are
+/// left alone with words.
 pub fn naming(name: &str, code: &str) -> Naming {
     let codes = name.to_ascii_lowercase().matches("[goose:").count();
     if name.contains(code) && codes == 1 {
         return Naming::Has;
     }
-    if codes > 0 {
-        return Naming::Leave(format!(
-            "your Kessler@Home name holds another wallet's code: to link this wallet instead, put {code} in its place"
-        ));
-    }
-    let new = format!("{} {code}", name.trim_end());
+    let (new, replace) = match (codes, old_code_at(name)) {
+        (0, _) => (format!("{} {code}", name.trim_end()), false),
+        (1, Some(i)) => (format!("{}{code}{}", &name[..i], &name[i + OLD_CODE_LEN..]), true),
+        _ => {
+            return Naming::Leave(format!(
+                "your Kessler@Home name holds more than one wallet code, or one the wallet cannot read: put {code} \
+                 in place of them on the web site"
+            ))
+        }
+    };
     if name_ok(&new) {
-        Naming::Add(new)
+        if replace {
+            Naming::Replace(new)
+        } else {
+            Naming::Add(new)
+        }
     } else {
         Naming::Leave(format!(
             "the wallet cannot add its code to your Kessler@Home name (too long, or characters the site no longer \
@@ -863,12 +887,21 @@ mod name_tests {
         assert_eq!(naming("goosey", CODE), Naming::Add(format!("goosey {CODE}")));
         assert_eq!(naming(&format!("goosey {CODE}"), CODE), Naming::Has);
         assert_eq!(naming(&format!("{CODE} goosey"), CODE), Naming::Has);
-        // another wallet's code: left alone, in words that name this wallet's code
-        match naming("goosey [goose:zzzzzzzzzzzzzzzz]", CODE) {
-            Naming::Leave(w) => assert!(w.contains(CODE) && w.contains("another wallet")),
+        // one older code (a Goose3 test wallet's): this wallet's code takes its place, the rest stays
+        assert_eq!(
+            naming("goosey [goose:zzzzzzzzzzzzzzzz] flies", CODE),
+            Naming::Replace(format!("goosey {CODE} flies"))
+        );
+        assert_eq!(naming("[goose:2345672345672345]", CODE), Naming::Replace(CODE.to_string()));
+        // two codes, or one the fetchers would not read: left alone, in words that name this wallet's code
+        match naming("goosey [goose:zzzzzzzzzzzzzzzz] [goose:yyyyyyyyyyyyyyyy]", CODE) {
+            Naming::Leave(w) => assert!(w.contains(CODE) && w.contains("more than one")),
             n => panic!("{n:?}"),
         }
         assert!(matches!(naming("x [GOOSE:zzzzzzzzzzzzzzzz]", CODE), Naming::Leave(_)));
+        assert!(matches!(naming("x [goose:zzzz]", CODE), Naming::Leave(_)));
+        assert!(matches!(naming("x [goose:zzzzzzzzzzzzzzz1]", CODE), Naming::Leave(_)));
+        assert!(matches!(naming("x [goose:zzzzzzzzzzzzzzzzz", CODE), Naming::Leave(_)));
         // too long, or characters the site now refuses
         assert!(matches!(
             naming(&"a".repeat(NAME_MAX - CODE.len()), CODE),
