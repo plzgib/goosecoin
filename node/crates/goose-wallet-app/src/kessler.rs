@@ -417,6 +417,8 @@ pub enum Naming {
     Has,
     /// The name to set: the old one, a space, the code.
     Add(String),
+    /// The name to set: the old one with this wallet's code in place of the one older code it held.
+    Replace(String),
     /// Why the wallet leaves the name alone (words).
     Leave(String),
 }
@@ -430,6 +432,9 @@ pub fn name_ok(n: &str) -> bool {
         && !n.chars().any(|c| (c as u32) < 32 || "\"'<>&".contains(c))
         && !n.bytes().all(|c| c.is_ascii_digit())
 }
+
+/// `[goose:` + 16 + `]`: the length of every wallet code, older ones included.
+const OLD_CODE_LEN: usize = 24;
 
 /// Where the one well-formed code (`[goose:` + 16 of `a-z2-7` + `]`, as the fetchers read it) starts in `name`.
 fn old_code_at(name: &str) -> Option<usize> {
@@ -447,9 +452,9 @@ pub fn naming(name: &str, code: &str) -> Naming {
     if name.contains(code) && codes == 1 {
         return Naming::Has;
     }
-    let new = match (codes, old_code_at(name)) {
-        (0, _) => format!("{} {code}", name.trim_end()),
-        (1, Some(i)) => format!("{}{code}{}", &name[..i], &name[i + code.len()..]),
+    let (new, replace) = match (codes, old_code_at(name)) {
+        (0, _) => (format!("{} {code}", name.trim_end()), false),
+        (1, Some(i)) => (format!("{}{code}{}", &name[..i], &name[i + OLD_CODE_LEN..]), true),
         _ => {
             return Naming::Leave(format!(
                 "your Kessler@Home name holds more than one wallet code, or one the wallet cannot read: put {code} \
@@ -458,7 +463,11 @@ pub fn naming(name: &str, code: &str) -> Naming {
         }
     };
     if name_ok(&new) {
-        Naming::Add(new)
+        if replace {
+            Naming::Replace(new)
+        } else {
+            Naming::Add(new)
+        }
     } else {
         Naming::Leave(format!(
             "the wallet cannot add its code to your Kessler@Home name (too long, or characters the site no longer \
@@ -881,9 +890,9 @@ mod name_tests {
         // one older code (a Goose3 test wallet's): this wallet's code takes its place, the rest stays
         assert_eq!(
             naming("goosey [goose:zzzzzzzzzzzzzzzz] flies", CODE),
-            Naming::Add(format!("goosey {CODE} flies"))
+            Naming::Replace(format!("goosey {CODE} flies"))
         );
-        assert_eq!(naming("[goose:2345672345672345]", CODE), Naming::Add(CODE.to_string()));
+        assert_eq!(naming("[goose:2345672345672345]", CODE), Naming::Replace(CODE.to_string()));
         // two codes, or one the fetchers would not read: left alone, in words that name this wallet's code
         match naming("goosey [goose:zzzzzzzzzzzzzzzz] [goose:yyyyyyyyyyyyyyyy]", CODE) {
             Naming::Leave(w) => assert!(w.contains(CODE) && w.contains("more than one")),

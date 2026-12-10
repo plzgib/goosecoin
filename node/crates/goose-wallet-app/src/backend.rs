@@ -2695,7 +2695,7 @@ impl Backend {
             }
             l.auto_at = t;
         }
-        self.account.begin_link(self.science.clone(), goose_wallet::link::code(&keys));
+        self.account.begin_link(self.science.clone(), goose_wallet::link::code(&keys), want);
     }
 
     /// The other wallet the person allowed a move to, as goose1..., or null.

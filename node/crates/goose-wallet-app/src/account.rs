@@ -63,13 +63,30 @@ pub fn key_from_account_file(path: &std::path::Path, missing: &str) -> Result<Ze
 }
 
 /// Puts this wallet's code (`[goose:...]`, brackets included) in the account's Kessler name, or finds it
-/// there. Ok: the user ID to link.
-pub fn auto_link(web: &dyn Web, key: &str, code: &str) -> Result<u32, String> {
+/// there. Ok: the user ID to link. `want`: the user ID the wallet asks for (0: none); a signed-in account
+/// that is another user is left alone. `replaced`: set once an older code was replaced this run; a second
+/// replacement is refused, so two wallets on one account never take turns rewriting its name.
+pub fn auto_link(web: &dyn Web, key: &str, code: &str, want: u32, replaced: &AtomicBool) -> Result<u32, String> {
     let info = kessler::account_info(web, key)?;
+    if want != 0 && info.id != want {
+        return Err(format!(
+            "this PC is signed in to Kessler@Home user {}, not user {want} that this wallet asks for",
+            info.id
+        ));
+    }
     match kessler::naming(&info.name, code) {
         kessler::Naming::Has => {}
         kessler::Naming::Leave(words) => return Err(words),
         kessler::Naming::Add(new) => kessler::set_name(web, key, &new)?,
+        kessler::Naming::Replace(new) => {
+            if replaced.swap(true, Ordering::SeqCst) {
+                return Err(format!(
+                    "another wallet keeps putting its code in your Kessler@Home name: close the wallet you do not \
+                     want paid, then put {code} in place of the other code"
+                ));
+            }
+            kessler::set_name(web, key, &new)?
+        }
     }
     Ok(info.id)
 }
@@ -100,6 +117,8 @@ pub struct Account {
     found: Mutex<Option<u32>>,
     /// The user ID whose name holds this wallet's code, as linking by itself last saw it (this run).
     linked_as: Mutex<Option<u32>>,
+    /// Linking by itself replaced an older code in the name this run ([`auto_link`]).
+    replaced: AtomicBool,
 }
 
 impl Account {
@@ -111,6 +130,7 @@ impl Account {
             linking: AtomicBool::new(false),
             found: Mutex::new(None),
             linked_as: Mutex::new(None),
+            replaced: AtomicBool::new(false),
         })
     }
 
@@ -145,7 +165,7 @@ impl Account {
     /// Links by itself with the account already signed in on this client (`code`: this wallet's), unless a job
     /// is running. It reads the account key from the client's own account file, talks only to Kessler@Home,
     /// and never starts or holds the science client.
-    pub fn begin_link(self: &Arc<Self>, watch: Arc<Mutex<Watch>>, code: String) -> bool {
+    pub fn begin_link(self: &Arc<Self>, watch: Arc<Mutex<Watch>>, code: String, want: u32) -> bool {
         {
             let s = lock(&self.state);
             if s.phase == "working" || self.linking.swap(true, Ordering::SeqCst) {
@@ -157,7 +177,7 @@ impl Account {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
                 let key = me.key_of_this_client(&watch)?;
                 let web = lock(&me.web).clone();
-                me.found_user(auto_link(&*web, &key, &code)?);
+                me.found_user(auto_link(&*web, &key, &code, want, &me.replaced)?);
                 Ok(())
             }));
             lock(&me.state).link_note = match r {
@@ -286,7 +306,7 @@ impl Account {
         self.join(web, key, &rpc);
         if let Some(code) = link {
             self.say("Linking your Kessler@Home account to this wallet...");
-            let r = auto_link(web, key, &code);
+            let r = auto_link(web, key, &code, 0, &self.replaced);
             let mut s = lock(&self.state);
             match r {
                 Ok(id) => {
@@ -427,31 +447,41 @@ mod link_tests {
     #[test]
     fn the_code_goes_in_once_and_stays() {
         let k = site("goosey", true);
-        assert_eq!(auto_link(&k, KEY, CODE).unwrap(), 570);
+        assert_eq!(auto_link(&k, KEY, CODE, 0, &AtomicBool::new(false)).unwrap(), 570);
         assert_eq!(*lock(&k.name), format!("goosey {CODE}"));
         // again (a second start, or a crash after the change): nothing is changed
-        assert_eq!(auto_link(&k, KEY, CODE).unwrap(), 570);
+        assert_eq!(auto_link(&k, KEY, CODE, 0, &AtomicBool::new(false)).unwrap(), 570);
         assert_eq!((*lock(&k.posts), lock(&k.name).clone()), (1, format!("goosey {CODE}")));
     }
 
     #[test]
     fn an_older_code_is_replaced_once() {
         let k = site("goosey [goose:zzzzzzzzzzzzzzzz]", true);
-        assert_eq!(auto_link(&k, KEY, CODE).unwrap(), 570);
+        let once = AtomicBool::new(false);
+        assert_eq!(auto_link(&k, KEY, CODE, 0, &once).unwrap(), 570);
         assert_eq!(*lock(&k.name), format!("goosey {CODE}"));
-        assert_eq!(auto_link(&k, KEY, CODE).unwrap(), 570);
+        assert_eq!(auto_link(&k, KEY, CODE, 0, &once).unwrap(), 570);
         assert_eq!(*lock(&k.posts), 1);
+        // another wallet put its code back: not replaced a second time this run (no tug of war)
+        *lock(&k.name) = "goosey [goose:yyyyyyyyyyyyyyyy]".into();
+        assert!(auto_link(&k, KEY, CODE, 0, &once).unwrap_err().contains("keeps putting"));
+        assert_eq!(*lock(&k.posts), 1);
+        // a typed user ID that is not the signed-in account: the name is left alone
+        let k = site("goosey [goose:zzzzzzzzzzzzzzzz]", true);
+        assert!(auto_link(&k, KEY, CODE, 571, &AtomicBool::new(false)).unwrap_err().contains("not user 571"));
+        assert_eq!(*lock(&k.posts), 0);
+        assert_eq!(auto_link(&k, KEY, CODE, 570, &AtomicBool::new(false)).unwrap(), 570);
     }
 
     #[test]
     fn a_name_the_site_refused_or_another_wallets_code_links_nothing() {
         let k = site("goosey", false);
-        assert!(auto_link(&k, KEY, CODE).is_err());
+        assert!(auto_link(&k, KEY, CODE, 0, &AtomicBool::new(false)).is_err());
         let k = site("goosey [goose:zzzzzzzzzzzzzzzz] [goose:yyyyyyyyyyyyyyyy]", true);
-        assert!(auto_link(&k, KEY, CODE).unwrap_err().contains("more than one"));
+        assert!(auto_link(&k, KEY, CODE, 0, &AtomicBool::new(false)).unwrap_err().contains("more than one"));
         // this wallet's code next to another one: two codes confirm nothing (08 §9)
         let k = site(&format!("goosey {CODE} [goose:zzzzzzzzzzzzzzzz]"), true);
-        assert!(auto_link(&k, KEY, CODE).is_err());
+        assert!(auto_link(&k, KEY, CODE, 0, &AtomicBool::new(false)).is_err());
         assert_eq!(*lock(&k.posts), 0);
     }
 }
