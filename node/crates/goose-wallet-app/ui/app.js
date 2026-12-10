@@ -1189,7 +1189,7 @@
       + `<span class="mut">Kessler user ID <b>${esc(user)}</b> &nbsp;<button type="button" class="link" data-act="lk-stop">Stop linking</button></span><span class="mut bad" id="lk-err" role="alert"></span>`)
       + `<div class="kl-c wide lk-note"><span class="mut">${esc(s.link_note)}</span></div>`;
     if (!s.code) return lkTop('wide', '', title, `<span class="mut">${LK_OPEN}</span>`);
-    return lkTop('wide', '', title, '<span class="mut">Put this code anywhere in your Kessler@Home user name, then enter your Kessler user ID.</span>')
+    return lkTop('wide', '', title, '<span class="mut">Put this code in your Kessler@Home user name, in place of any old [goose:...] code, then enter your Kessler user ID.</span>')
       + `<div class="kl-c lk-mid"><p class="eyebrow">Your code</p>${lkCode(s.code)}</div>`
       + `<form class="kl-c lk-form" data-form="sci-link"><label class="eyebrow" for="lk-id">Kessler user ID</label>
         ${lkIdRow(' go')}</form>`

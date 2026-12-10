@@ -2579,7 +2579,8 @@ impl Backend {
         }
         if want == 0 {
             let how = match &code {
-                Some(c) => format!("put {c} anywhere in your Kessler user name, then enter your Kessler user ID here"),
+                Some(c) => format!("put {c} in your Kessler user name, in place of any old [goose:...] code, then enter your \
+                                        Kessler user ID here"),
                 None => "open your wallet to see the code for your Kessler user name".into(),
             };
             let mut n = format!("Link your Kessler@Home account: {how}.");
@@ -2592,7 +2593,7 @@ impl Backend {
         let mut n = if auto_note.is_empty() && self.account.signed_in_as() == Some(want) {
             format!("The wallet put {c} in your Kessler@Home user name and is linking it by itself.")
         } else {
-            format!("Put {c} anywhere in your Kessler@Home user name.")
+            format!("Put {c} in your Kessler@Home user name, in place of any old [goose:...] code.")
         };
         n.push_str(
             " The link can take up to about four and a half hours to show, and a new Kessler account has to finish \
@@ -2671,7 +2672,9 @@ impl Backend {
 
     /// Linking by itself (crate::account), from the tick: a user ID found becomes the link request, only for
     /// a wallet that is not linked and asks for no user (never a switch); a signed-in wallet with no link tries
-    /// it once a run, and again every 30 minutes while it does not work. Nothing here starts the science client.
+    /// it once a run, and again every 30 minutes while it does not work. A wallet that asks for a user the chain
+    /// does not show yet also tries, so that its code takes the place of an older one in the name (a typed user
+    /// ID with a Goose3 test code left in the name). Nothing here starts the science client.
     fn auto_link_step(&self, paid_by: Option<u32>) {
         let want = lock(&self.inner).settings.sci_user;
         if let Some(id) = self.account.take_found() {
@@ -2681,7 +2684,7 @@ impl Backend {
             return;
         }
         let Ok(keys) = self.keys() else { return };
-        if want != 0 || paid_by.is_some() || self.account.busy() || !self.signed_in() {
+        if paid_by.is_some() || self.account.busy() || !self.signed_in() {
             return;
         }
         {

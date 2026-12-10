@@ -435,11 +435,20 @@ mod link_tests {
     }
 
     #[test]
+    fn an_older_code_is_replaced_once() {
+        let k = site("goosey [goose:zzzzzzzzzzzzzzzz]", true);
+        assert_eq!(auto_link(&k, KEY, CODE).unwrap(), 570);
+        assert_eq!(*lock(&k.name), format!("goosey {CODE}"));
+        assert_eq!(auto_link(&k, KEY, CODE).unwrap(), 570);
+        assert_eq!(*lock(&k.posts), 1);
+    }
+
+    #[test]
     fn a_name_the_site_refused_or_another_wallets_code_links_nothing() {
         let k = site("goosey", false);
         assert!(auto_link(&k, KEY, CODE).is_err());
-        let k = site("goosey [goose:zzzzzzzzzzzzzzzz]", true);
-        assert!(auto_link(&k, KEY, CODE).unwrap_err().contains("another wallet"));
+        let k = site("goosey [goose:zzzzzzzzzzzzzzzz] [goose:yyyyyyyyyyyyyyyy]", true);
+        assert!(auto_link(&k, KEY, CODE).unwrap_err().contains("more than one"));
         // this wallet's code next to another one: two codes confirm nothing (08 §9)
         let k = site(&format!("goosey {CODE} [goose:zzzzzzzzzzzzzzzz]"), true);
         assert!(auto_link(&k, KEY, CODE).is_err());
