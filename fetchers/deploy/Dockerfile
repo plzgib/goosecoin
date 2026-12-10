@@ -10,6 +10,8 @@ COPY node/crates/goose-ffi/c node/crates/goose-ffi/c
 COPY chain3 chain3
 # goosecoin-3's public launch keys: chain3/goose3/params.py reads them at start
 COPY spec/launch-keys.json spec/launch-keys.json
+# goosecoin-main's public launch keys (start.py checks FETCHER_SECRET_HEX against its oracle keys)
+COPY spec/launch-keys-mainnet.json spec/launch-keys-mainnet.json
 # ML-DSA-44 from the pinned mldsa-native source (chain3/native/build.sh checks the pin)
 RUN PIN="$(awk '$1 == "mldsa-native" { print $2 }' node/vendor/PINS)" \
     && git clone -q https://github.com/pq-code-package/mldsa-native node/vendor/mldsa-native \
