@@ -128,12 +128,12 @@ def split_snapshot(raw):
 
 
 def users_for_replay():
-    """The recorded Kessler user file with the test accounts added (names that show the wallet code)."""
+    """The recorded Kessler user file (the anonymised real one plus six test accounts, see make_inputs.py)."""
     xml = open(inputs_path("kessler-users.xml"), encoding="utf-8").read()
     return xml
 
 
-def run(impl, timeout=240):
+def run(impl, timeout=90):
     """Run fetcher `impl` three times over the fixed export; return the raw snapshots handed to the node."""
     assert impl in IMPLS
     work = tempfile.mkdtemp(prefix="golden-%s-" % impl)

@@ -74,7 +74,7 @@ def refused(run, words):
 # ------------------------------------------------------------------------------------- network and position
 
 @pytest.mark.parametrize("net", ["", "goosecoin-nope", "GOOSECOIN-MAIN", "goosecoin-3-xmrig", "goosecoin-main "])
-def test_unknown_or_missing_network_is_refused(tmp_path, net):
+def test_today_unknown_missing_or_untrimmed_network_is_refused(tmp_path, net):
     r = start(tmp_path, POSITION=0, NET_ID=net)
     refused(r, "set NET_ID to")
     for n in ALL_NETS:
@@ -97,7 +97,7 @@ def test_today_a_missing_or_non_numeric_position_crashes(tmp_path, pos):
     assert ("KeyError" if pos is None else "ValueError") in r.err
 
 
-def test_position_is_checked_before_the_network(tmp_path):
+def test_today_position_is_checked_before_the_network(tmp_path):
     refused(start(tmp_path, NET_ID="goosecoin-nope", POSITION="7"), "POSITION must be 0, 1 or 2")
 
 
@@ -222,7 +222,7 @@ def test_live_net_takes_a_first_time_only_when_it_is_the_built_in_one(tmp_path, 
                GENESIS_TIME=LIVE_TIME[net])
     assert ok.started and ok.conf["genesis_time"] == LIVE_TIME[net]
     blank = start(tmp_path / "b", keys="throwaway", NET_ID=net, POSITION=0, FETCHER_SECRET_HEX=THROW_BY_POS[0].hex(), GENESIS_TIME="")
-    assert blank.started
+    assert blank.started and blank.conf["genesis_time"] == LIVE_TIME[net]
     other = start(tmp_path / "c", keys="throwaway", NET_ID=net, POSITION=0, FETCHER_SECRET_HEX=THROW_BY_POS[0].hex(),
                   GENESIS_TIME=LIVE_TIME[net] + 1)
     refused(other, "GENESIS_TIME %d is not %s's built-in first time %d" % (LIVE_TIME[net] + 1, net, LIVE_TIME[net]))
@@ -233,8 +233,8 @@ def test_today_a_non_numeric_first_time_on_a_live_net_crashes(tmp_path):
     assert r.rc != 0 and not r.started and "ValueError" in r.err
 
 
-def test_the_check_order_on_a_live_net(tmp_path):
-    """pin, then secret form, then key, then test secrets, then first time."""
+def test_today_the_check_order_on_a_live_net(tmp_path):
+    """Pinned as it is today, not as a rule: pin, then secret form, then key, then test secrets, then first time."""
     r = start(tmp_path / "a", keys="throwaway", nopin=True, NET_ID="goosecoin-main", POSITION=0, FETCHER_SECRET_HEX="")
     refused(r, "launch pin")
     r = start(tmp_path / "b", keys="throwaway", NET_ID="goosecoin-main", POSITION=0, FETCHER_SECRET_HEX="", GENESIS_TIME="5")
@@ -245,7 +245,8 @@ def test_the_check_order_on_a_live_net(tmp_path):
 
 def test_the_secret_is_not_passed_on_to_the_programs_it_starts(tmp_path):
     r = start(tmp_path, keys="throwaway", NET_ID="goosecoin-main", POSITION=0, FETCHER_SECRET_HEX=THROW_BY_POS[0].hex())
-    assert r.started
+    assert r.started and len(r.calls) == 2
+    assert all(c["env"] for c in r.calls)          # the bridge (no env=) is read from the inherited environment
     for c in r.calls:
         assert "FETCHER_SECRET_HEX" not in c["env"]
         assert THROW_BY_POS[0].hex() not in " ".join(c["args"])
@@ -313,3 +314,9 @@ def test_one_goes_both_go(tmp_path):
     r = start(tmp_path, NET_ID="goosecoin-3-rehearsal", POSITION=0)
     assert r.started and r.rc == 1
     assert "fetcher a on goosecoin-3-rehearsal at position 0, node http://node.test, peers {}" in r.out
+
+
+def test_today_an_unchecked_fetcher_name(tmp_path):
+    """FETCHER is not checked at all (it names a folder and a module)."""
+    r = start(tmp_path / "a", NET_ID="goosecoin-3-rehearsal", POSITION=0, FETCHER="zz")
+    assert r.started and r.calls[1]["args"][1:3] == ["-m", "fetchers.zz"] and r.conf_path.parent.name == "zz"

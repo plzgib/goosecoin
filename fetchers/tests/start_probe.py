@@ -27,7 +27,8 @@ calls = []
 
 class FakeProc:
     def __init__(self, args, **kw):
-        calls.append({"args": [str(a) for a in args], "env": sorted((kw.get("env") or {}).keys()),
+        env = kw.get("env") if kw.get("env") is not None else os.environ      # no env= means the child inherits
+        calls.append({"args": [str(a) for a in args], "env": sorted(env.keys()),
                       "pythonpath": (kw.get("env") or {}).get("PYTHONPATH"), "cwd": kw.get("cwd")})
 
     def poll(self):
