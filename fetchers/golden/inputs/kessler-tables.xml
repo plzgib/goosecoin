@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="utf-8"?>
+<tables>
+    <update_time>1800002100</update_time>
+    <nusers_total>548</nusers_total>
+    <nteams_total>79</nteams_total>
+    <nhosts_total>3534</nhosts_total>
+    <nusers_deleted_total>3</nusers_deleted_total>
+    <nhosts_deleted_total>1</nhosts_deleted_total>
+    <total_credit>8121456163.504157</total_credit>
+    <applications>
+        <application>
+            <name>LEO Debris Environment Monte Carlo Sim</name>
+        </application>
+    </applications>
+    <badges>
+       <badge>
+           <id>1</id>
+           <name>user_pct_0</name>
+           <title>Top 1% in average credit</title>
+           <image_url>img/pct_1.png</image_url>
+       </badge>
+       <badge>
+           <id>2</id>
+           <name>user_pct_1</name>
+           <title>Top 5% in average credit</title>
+           <image_url>img/pct_5.png</image_url>
+       </badge>
+       <badge>
+           <id>3</id>
+           <name>user_pct_2</name>
+           <title>Top 25% in average credit</title>
+           <image_url>img/pct_25.png</image_url>
+       </badge>
+       <badge>
+           <id>4</id>
+           <name>team_pct_0</name>
+           <title>Top 1% in average credit</title>
+           <image_url>img/pct_1.png</image_url>
+       </badge>
+       <badge>
+           <id>5</id>
+           <name>team_pct_1</name>
+           <title>Top 5% in average credit</title>
+           <image_url>img/pct_5.png</image_url>
+       </badge>
+       <badge>
+           <id>6</id>
+           <name>team_pct_2</name>
+           <title>Top 25% in average credit</title>
+           <image_url>img/pct_25.png</image_url>
+       </badge>
+       <badge>
+           <id>7</id>
+           <name>kh_beta_2026</name>
+           <title>Beta test, November 2026</title>
+           <image_url>img/badges/kh_beta_2026_shield.png</image_url>
+       </badge>
+       <badge>
+           <id>8</id>
+           <name>kh_credit_1M</name>
+           <title>1 million credits</title>
+           <image_url>img/badges/kh_credit_1M.png</image_url>
+       </badge>
+       <badge>
+           <id>9</id>
+           <name>kh_credit_5M</name>
+           <title>5 million credits</title>
+           <image_url>img/badges/kh_credit_5M.png</image_url>
+       </badge>
+       <badge>
+           <id>10</id>
+           <name>kh_credit_10M</name>
+           <title>10 million credits</title>
+           <image_url>img/badges/kh_credit_10M.png</image_url>
+       </badge>
+       <badge>
+           <id>11</id>
+           <name>kh_credit_25M</name>
+           <title>25 million credits</title>
+           <image_url>img/badges/kh_credit_25M.png</image_url>
+       </badge>
+       <badge>
+           <id>12</id>
+           <name>kh_credit_50M</name>
+           <title>50 million credits</title>
+           <image_url>img/badges/kh_credit_50M.png</image_url>
+       </badge>
+       <badge>
+           <id>13</id>
+           <name>kh_credit_100M</name>
+           <title>100 million credits</title>
+           <image_url>img/badges/kh_credit_100M.png</image_url>
+       </badge>
+       <badge>
+           <id>14</id>
+           <name>kh_credit_500M</name>
+           <title>500 million credits</title>
+           <image_url>img/badges/kh_credit_500M.png</image_url>
+       </badge>
+       <badge>
+           <id>15</id>
+           <name>kh_credit_1B</name>
+           <title>1 billion credits</title>
+           <image_url>img/badges/kh_credit_1B.png</image_url>
+       </badge>
+       <badge>
+           <id>16</id>
+           <name>kh_scenarios_1K</name>
+           <title>1,000 scenarios' worth of work (400,000 valid tasks)</title>
+           <image_url>img/badges/kh_scenarios_1K.png</image_url>
+       </badge>
+       <badge>
+           <id>17</id>
+           <name>kh_scenarios_5K</name>
+           <title>5,000 scenarios' worth of work (2 million valid tasks)</title>
+           <image_url>img/badges/kh_scenarios_5K.png</image_url>
+       </badge>
+       <badge>
+           <id>18</id>
+           <name>kh_scenarios_10K</name>
+           <title>10,000 scenarios' worth of work (4 million valid tasks)</title>
+           <image_url>img/badges/kh_scenarios_10K.png</image_url>
+       </badge>
+       <badge>
+           <id>19</id>
+           <name>kh_scenarios_25K</name>
+           <title>25,000 scenarios' worth of work (10 million valid tasks)</title>
+           <image_url>img/badges/kh_scenarios_25K.png</image_url>
+       </badge>
+       <badge>
+           <id>20</id>
+           <name>kh_scenarios_50K</name>
+           <title>50,000 scenarios' worth of work (20 million valid tasks)</title>
+           <image_url>img/badges/kh_scenarios_50K.png</image_url>
+       </badge>
+       <badge>
+           <id>21</id>
+           <name>kh_scenarios_100K</name>
+           <title>100,000 scenarios' worth of work (40 million valid tasks)</title>
+           <image_url>img/badges/kh_scenarios_100K.png</image_url>
+       </badge>
+       <badge>
+           <id>22</id>
+           <name>kh_credit_5B</name>
+           <title>5 billion credits</title>
+           <image_url>img/badges/kh_credit_5B.png</image_url>
+       </badge>
+       <badge>
+           <id>23</id>
+           <name>kh_credit_10B</name>
+           <title>10 billion credits</title>
+           <image_url>img/badges/kh_credit_10B.png</image_url>
+       </badge>
+       <badge>
+           <id>24</id>
+           <name>kh_credit_25B</name>
+           <title>25 billion credits</title>
+           <image_url>img/badges/kh_credit_25B.png</image_url>
+       </badge>
+    </badges>
+</tables>

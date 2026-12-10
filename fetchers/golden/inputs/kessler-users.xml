@@ -1,0 +1,5627 @@
+<?xml version="1.0" encoding="utf-8"?>
+<users>
+<user>
+ <id>1</id>
+ <name>user 1</name>
+ <create_time>1792602186</create_time>
+ <total_credit>694303906.945929</total_credit>
+ <expavg_credit>30206449.629386</expavg_credit>
+ <expavg_time>1796046302.091211</expavg_time>
+ <cpid>84f656fdffa9e86ac22aeafeaaf2dd08</cpid>
+ <country>None</country>
+ <teamid>1</teamid>
+</user>
+<user>
+ <id>3</id>
+ <name>user 2</name>
+ <create_time>1793490564</create_time>
+ <total_credit>154803355.553345</total_credit>
+ <expavg_credit>2779849.464729</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>deaed863aebe33d8909ea6b25cf89dae</cpid>
+ <teamid>5</teamid>
+</user>
+<user>
+ <id>4</id>
+ <name>user 3</name>
+ <create_time>1793550103</create_time>
+ <total_credit>22880081.256311</total_credit>
+ <expavg_credit>971429.096773</expavg_credit>
+ <expavg_time>1796005504.856494</expavg_time>
+ <cpid>bee64444df9935c644c1be5db580852f</cpid>
+</user>
+<user>
+ <id>5</id>
+ <name>user 4</name>
+ <create_time>1793550265</create_time>
+ <total_credit>315003883.918671</total_credit>
+ <expavg_credit>11981702.285686</expavg_credit>
+ <expavg_time>1796046302.182556</expavg_time>
+ <cpid>fd9937a956affd43ce95c8e9da4e467a</cpid>
+ <teamid>1</teamid>
+</user>
+<user>
+ <id>6</id>
+ <name>user 5</name>
+ <create_time>1793551627</create_time>
+ <total_credit>2419177.055716</total_credit>
+ <expavg_credit>94596.525527</expavg_credit>
+ <expavg_time>1796042796.043703</expavg_time>
+ <cpid>ab81f4884e631ca4db1b6b4c1f3bfbb0</cpid>
+ <country>None</country>
+ <teamid>1</teamid>
+</user>
+<user>
+ <id>7</id>
+ <name>user 6</name>
+ <create_time>1793554760</create_time>
+ <total_credit>180764470.283728</total_credit>
+ <expavg_credit>7961487.951060</expavg_credit>
+ <expavg_time>1796046301.953307</expavg_time>
+ <cpid>f3547b0dd32c5a915335a93319105ef2</cpid>
+ <country>None</country>
+ <teamid>1</teamid>
+</user>
+<user>
+ <id>8</id>
+ <name>user 7</name>
+ <create_time>1793567420</create_time>
+ <total_credit>44545435.369252</total_credit>
+ <expavg_credit>1890859.386690</expavg_credit>
+ <expavg_time>1796046302.081045</expavg_time>
+ <cpid>ba9242db01fac67d1c1a4e446a0e770a</cpid>
+ <country>None</country>
+ <url>https://user-1.example</url>
+ <teamid>1</teamid>
+</user>
+<user>
+ <id>9</id>
+ <name>user 8</name>
+ <create_time>1793567841</create_time>
+ <total_credit>4277215.589293</total_credit>
+ <expavg_credit>94612.836358</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>08056f860167c9bb56cea3ed8fdacdd0</cpid>
+ <teamid>1</teamid>
+</user>
+<user>
+ <id>10</id>
+ <name>user 9</name>
+ <create_time>1793570516</create_time>
+ <total_credit>7051936.282764</total_credit>
+ <expavg_credit>287971.764561</expavg_credit>
+ <expavg_time>1796045792.402413</expavg_time>
+ <cpid>56c22dcfb90ea2d8cedc2369dda39868</cpid>
+ <country>None</country>
+ <teamid>1</teamid>
+</user>
+<user>
+ <id>11</id>
+ <name>user 10</name>
+ <create_time>1793576526</create_time>
+ <total_credit>197120823.075887</total_credit>
+ <expavg_credit>9614108.455242</expavg_credit>
+ <expavg_time>1796046302.197304</expavg_time>
+ <cpid>3b2ecd9668787d9366eb098ab0db31b8</cpid>
+ <country>None</country>
+ <teamid>1</teamid>
+</user>
+<user>
+ <id>12</id>
+ <name>user 11</name>
+ <create_time>1793632274</create_time>
+ <total_credit>27829975.013651</total_credit>
+ <expavg_credit>1132459.263702</expavg_credit>
+ <expavg_time>1796046286.160485</expavg_time>
+ <cpid>94ad0ffa7e476b0ccf31d0a797a1e755</cpid>
+ <country>None</country>
+ <teamid>1</teamid>
+</user>
+<user>
+ <id>13</id>
+ <name>user 12</name>
+ <create_time>1793759279</create_time>
+ <total_credit>3408635.240180</total_credit>
+ <expavg_credit>96568.653197</expavg_credit>
+ <expavg_time>1796045792.264599</expavg_time>
+ <cpid>6be53857ead54e66fef1f9ba7cc7bb34</cpid>
+ <country>None</country>
+ <teamid>19</teamid>
+</user>
+<user>
+ <id>14</id>
+ <name>user 13</name>
+ <create_time>1793759346</create_time>
+ <total_credit>75747.016674</total_credit>
+ <expavg_credit>774.028638</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>15de620690194e49cdfbb5280f61f940</cpid>
+ <country>None</country>
+ <teamid>10</teamid>
+</user>
+<user>
+ <id>15</id>
+ <name>user 14</name>
+ <create_time>1793760766</create_time>
+ <total_credit>101015047.270330</total_credit>
+ <expavg_credit>4739016.055569</expavg_credit>
+ <expavg_time>1796044062.537697</expavg_time>
+ <cpid>462d09679b33c83191b16a7a3330fd28</cpid>
+ <country>None</country>
+ <teamid>19</teamid>
+</user>
+<user>
+ <id>16</id>
+ <name>user 15</name>
+ <create_time>1793760895</create_time>
+ <total_credit>120550089.319045</total_credit>
+ <expavg_credit>5558009.596843</expavg_credit>
+ <expavg_time>1796046281.046339</expavg_time>
+ <cpid>4265ab156d6b6f0ac4599ffe4790152d</cpid>
+ <teamid>30</teamid>
+</user>
+<user>
+ <id>17</id>
+ <name>user 16</name>
+ <create_time>1793761493</create_time>
+ <total_credit>9744669.797569</total_credit>
+ <expavg_credit>414527.937510</expavg_credit>
+ <expavg_time>1796045776.451627</expavg_time>
+ <cpid>9e476f2e254bd3af3b73a96000fa00c7</cpid>
+ <country>None</country>
+ <teamid>5</teamid>
+</user>
+<user>
+ <id>18</id>
+ <name>user 17</name>
+ <create_time>1793762658</create_time>
+ <total_credit>106320441.361852</total_credit>
+ <expavg_credit>4089877.093979</expavg_credit>
+ <expavg_time>1796045691.703385</expavg_time>
+ <cpid>4d6cbf59eda5814a5e85ca6955d56ac4</cpid>
+ <country>None</country>
+ <teamid>12</teamid>
+</user>
+<user>
+ <id>19</id>
+ <name>user 18</name>
+ <create_time>1793765500</create_time>
+ <total_credit>130936727.395710</total_credit>
+ <expavg_credit>5504219.812606</expavg_credit>
+ <expavg_time>1796046301.992054</expavg_time>
+ <cpid>ff0ca4d693cac93e2f707b9053263579</cpid>
+ <teamid>7</teamid>
+</user>
+<user>
+ <id>20</id>
+ <name>user 19</name>
+ <create_time>1793765590</create_time>
+ <total_credit>47035.265221</total_credit>
+ <expavg_credit>1650.184527</expavg_credit>
+ <expavg_time>1795991716.336466</expavg_time>
+ <cpid>b96bf46ada3476bdfeceec40462e8e5b</cpid>
+ <country>None</country>
+ <url>https://user-2.example</url>
+ <teamid>45</teamid>
+</user>
+<user>
+ <id>21</id>
+ <name>user 20</name>
+ <create_time>1793765701</create_time>
+ <total_credit>984742.190102</total_credit>
+ <expavg_credit>35355.787677</expavg_credit>
+ <expavg_time>1796035149.547661</expavg_time>
+ <cpid>c1f33642742f3c5a2b77d1b4e843ba2b</cpid>
+ <country>None</country>
+ <teamid>17</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>22</id>
+ <name>user 21</name>
+ <create_time>1793768715</create_time>
+ <total_credit>138323.216082</total_credit>
+ <expavg_credit>2615.577052</expavg_credit>
+ <expavg_time>1795960038.671312</expavg_time>
+ <cpid>9ddb3da563ae64faf7ed5a99902d84a8</cpid>
+ <teamid>1</teamid>
+</user>
+<user>
+ <id>23</id>
+ <name>user 22</name>
+ <create_time>1793769091</create_time>
+ <total_credit>8211194.091049</total_credit>
+ <expavg_credit>151684.670308</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>08fb8932c44cb6531a5122116414597c</cpid>
+ <teamid>2</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>25</id>
+ <name>user 23</name>
+ <create_time>1793770766</create_time>
+ <total_credit>1329932.274375</total_credit>
+ <expavg_credit>34372.260460</expavg_credit>
+ <expavg_time>1796044695.740087</expavg_time>
+ <cpid>171eeaecb7805c539b00cf560976c0dd</cpid>
+ <country>None</country>
+ <teamid>15</teamid>
+</user>
+<user>
+ <id>26</id>
+ <name>user 24</name>
+ <create_time>1793772206</create_time>
+ <total_credit>2650851.828321</total_credit>
+ <expavg_credit>87285.220750</expavg_credit>
+ <expavg_time>1796046281.073222</expavg_time>
+ <cpid>4de8be5c5ea396f4f8d5e9158ff41450</cpid>
+ <teamid>2</teamid>
+</user>
+<user>
+ <id>27</id>
+ <name>user 25</name>
+ <create_time>1793772489</create_time>
+ <total_credit>564045.493803</total_credit>
+ <expavg_credit>25648.027029</expavg_credit>
+ <expavg_time>1796046281.063507</expavg_time>
+ <cpid>e1e4cc27c2890b65224e876b90bef924</cpid>
+ <teamid>15</teamid>
+</user>
+<user>
+ <id>28</id>
+ <name>user 26</name>
+ <create_time>1793772759</create_time>
+ <total_credit>44834158.745388</total_credit>
+ <expavg_credit>1408019.530040</expavg_credit>
+ <expavg_time>1796046227.965434</expavg_time>
+ <cpid>b769fab67766d2a9ba6d8021738da941</cpid>
+ <teamid>5</teamid>
+</user>
+<user>
+ <id>29</id>
+ <name>user 27</name>
+ <create_time>1793773499</create_time>
+ <total_credit>142874.902867</total_credit>
+ <expavg_credit>1676.037511</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>628273d38fa2c3e74527f2ece077ceb4</cpid>
+</user>
+<user>
+ <id>30</id>
+ <name>user 28</name>
+ <create_time>1793775523</create_time>
+ <total_credit>100781.556273</total_credit>
+ <expavg_credit>4097.277900</expavg_credit>
+ <expavg_time>1796027901.996710</expavg_time>
+ <cpid>0039affa70684cafcd9d771983c63913</cpid>
+ <teamid>15</teamid>
+</user>
+<user>
+ <id>31</id>
+ <name>user 29</name>
+ <create_time>1793775694</create_time>
+ <total_credit>1220279.862144</total_credit>
+ <expavg_credit>46824.828791</expavg_credit>
+ <expavg_time>1796046158.256111</expavg_time>
+ <cpid>0e193891f3dfaf8d7c84d6d9759e8c4b</cpid>
+ <teamid>2</teamid>
+</user>
+<user>
+ <id>32</id>
+ <name>user 30</name>
+ <create_time>1793776127</create_time>
+ <total_credit>2733738.890869</total_credit>
+ <expavg_credit>132464.260651</expavg_credit>
+ <expavg_time>1796028261.971208</expavg_time>
+ <cpid>495249d8c9716b3f3a9619f674805ec1</cpid>
+ <teamid>2</teamid>
+</user>
+<user>
+ <id>33</id>
+ <name>user 31</name>
+ <create_time>1793776304</create_time>
+ <total_credit>1576475.540293</total_credit>
+ <expavg_credit>62179.685130</expavg_credit>
+ <expavg_time>1796046094.718761</expavg_time>
+ <cpid>09025dfe3cbd8381626cc064d4363fbc</cpid>
+ <country>None</country>
+ <teamid>12</teamid>
+</user>
+<user>
+ <id>34</id>
+ <name>user 32</name>
+ <create_time>1793776957</create_time>
+ <total_credit>16039759.708286</total_credit>
+ <expavg_credit>659217.974074</expavg_credit>
+ <expavg_time>1796046296.811775</expavg_time>
+ <cpid>21d0a911525270c18b6ad5a5cbb0258a</cpid>
+ <country>None</country>
+ <teamid>22</teamid>
+</user>
+<user>
+ <id>35</id>
+ <name>user 33</name>
+ <create_time>1793778129</create_time>
+ <total_credit>6254325.225474</total_credit>
+ <expavg_credit>112245.693817</expavg_credit>
+ <expavg_time>1796021479.132916</expavg_time>
+ <cpid>f12ef0cb7b05f6f82f6492306e141f21</cpid>
+ <country>None</country>
+ <teamid>9</teamid>
+</user>
+<user>
+ <id>36</id>
+ <name>user 34</name>
+ <create_time>1793778371</create_time>
+ <total_credit>148456.439037</total_credit>
+ <expavg_credit>2930.514498</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>5bc4f0e1dc80a2f8a8f3981b716e718b</cpid>
+ <teamid>2</teamid>
+</user>
+<user>
+ <id>37</id>
+ <name>user 35</name>
+ <create_time>1793778378</create_time>
+ <total_credit>4219372.856408</total_credit>
+ <expavg_credit>90366.364826</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>e8419f1bfe40c0b44d2ffb66457950c8</cpid>
+ <teamid>6</teamid>
+</user>
+<user>
+ <id>38</id>
+ <name>user 36</name>
+ <create_time>1793778489</create_time>
+ <total_credit>5217040.389819</total_credit>
+ <expavg_credit>59501.928943</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>aadcb94f4b72e380df492bfa5a8555f7</cpid>
+ <teamid>3</teamid>
+</user>
+<user>
+ <id>39</id>
+ <name>user 37</name>
+ <create_time>1793778927</create_time>
+ <total_credit>53893629.540434</total_credit>
+ <expavg_credit>2140146.661322</expavg_credit>
+ <expavg_time>1796046301.929793</expavg_time>
+ <cpid>b3c323dc4d338ac1864d61cadf669ad2</cpid>
+ <teamid>2</teamid>
+</user>
+<user>
+ <id>40</id>
+ <name>user 38</name>
+ <create_time>1793780515</create_time>
+ <total_credit>510172.608846</total_credit>
+ <expavg_credit>7278.232290</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>e5ffaa256286f8870f70f2f2b5da871a</cpid>
+ <country>None</country>
+ <teamid>4</teamid>
+</user>
+<user>
+ <id>41</id>
+ <name>user 39</name>
+ <create_time>1793781496</create_time>
+ <total_credit>215440.186470</total_credit>
+ <expavg_credit>5416.537203</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>4ef8d282a18e69d8e5c10c022e429fee</cpid>
+</user>
+<user>
+ <id>42</id>
+ <name>user 40</name>
+ <create_time>1793782398</create_time>
+ <total_credit>173472.667011</total_credit>
+ <expavg_credit>2793.974257</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>3f9737ed7e1fdf9960f053f91080f0fc</cpid>
+</user>
+<user>
+ <id>43</id>
+ <name>user 41</name>
+ <create_time>1793788843</create_time>
+ <total_credit>65324844.292181</total_credit>
+ <expavg_credit>2823686.784323</expavg_credit>
+ <expavg_time>1796046296.728277</expavg_time>
+ <cpid>b4f353e60effd16981dac2fc636ee2e5</cpid>
+ <country>None</country>
+ <teamid>2</teamid>
+</user>
+<user>
+ <id>44</id>
+ <name>user 42</name>
+ <create_time>1793791193</create_time>
+ <total_credit>3477876.990624</total_credit>
+ <expavg_credit>64052.568415</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>b0c53d450ac2b28eda08506917f378f2</cpid>
+ <country>None</country>
+ <teamid>15</teamid>
+</user>
+<user>
+ <id>45</id>
+ <name>user 43</name>
+ <create_time>1793791818</create_time>
+ <total_credit>2697498.901638</total_credit>
+ <expavg_credit>124989.280106</expavg_credit>
+ <expavg_time>1796000417.933969</expavg_time>
+ <cpid>03ef83613a2c1eb6025eec5aa83ff704</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>46</id>
+ <name>user 44</name>
+ <create_time>1793792774</create_time>
+ <total_credit>10903056.719669</total_credit>
+ <expavg_credit>288688.778235</expavg_credit>
+ <expavg_time>1796045989.261415</expavg_time>
+ <cpid>c56e9e35d5e4c5962897ecec232748cc</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>47</id>
+ <name>user 45</name>
+ <create_time>1793793208</create_time>
+ <total_credit>2413536.234995</total_credit>
+ <expavg_credit>113796.292184</expavg_credit>
+ <expavg_time>1796029552.659876</expavg_time>
+ <cpid>95341c18e7ea58c938ba9ceafb67be62</cpid>
+ <country>None</country>
+ <teamid>42</teamid>
+</user>
+<user>
+ <id>48</id>
+ <name>user 46</name>
+ <create_time>1793793714</create_time>
+ <total_credit>2704418.617884</total_credit>
+ <expavg_credit>52568.261114</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>9a86b9c61b74fcd41c263be2581a3888</cpid>
+ <country>None</country>
+ <teamid>39</teamid>
+</user>
+<user>
+ <id>49</id>
+ <name>user 47</name>
+ <create_time>1793794692</create_time>
+ <total_credit>256777.431846</total_credit>
+ <expavg_credit>10659.344119</expavg_credit>
+ <expavg_time>1796044067.909516</expavg_time>
+ <cpid>5653e286deff2d8233760f1c68143f53</cpid>
+ <teamid>6</teamid>
+</user>
+<user>
+ <id>50</id>
+ <name>user 48</name>
+ <create_time>1793799812</create_time>
+ <total_credit>285177599.053240</total_credit>
+ <expavg_credit>12618804.758038</expavg_credit>
+ <expavg_time>1796046302.004357</expavg_time>
+ <cpid>0c162133f769ec816dcfa43a1d001c03</cpid>
+ <country>None</country>
+ <url>https://user-3.example</url>
+ <teamid>7</teamid>
+</user>
+<user>
+ <id>51</id>
+ <name>user 49</name>
+ <create_time>1793800445</create_time>
+ <total_credit>65013225.818088</total_credit>
+ <expavg_credit>2836957.257116</expavg_credit>
+ <expavg_time>1796046302.039955</expavg_time>
+ <cpid>daf10581add92e0444582f8acb9c5c34</cpid>
+ <country>None</country>
+ <teamid>2</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>52</id>
+ <name>user 50</name>
+ <create_time>1793809002</create_time>
+ <total_credit>343736.935550</total_credit>
+ <expavg_credit>7585.200536</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>26e59fb8ff05456e537d1bb8659b3c9b</cpid>
+ <country>None</country>
+ <teamid>18</teamid>
+</user>
+<user>
+ <id>53</id>
+ <name>user 51</name>
+ <create_time>1793809433</create_time>
+ <total_credit>2387213.841743</total_credit>
+ <expavg_credit>28158.624709</expavg_credit>
+ <expavg_time>1796042585.912203</expavg_time>
+ <cpid>abbb35369052db938c3dd21bdf446e57</cpid>
+ <country>None</country>
+ <teamid>15</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>54</id>
+ <name>user 52</name>
+ <create_time>1793810069</create_time>
+ <total_credit>93772623.869297</total_credit>
+ <expavg_credit>2794254.440312</expavg_credit>
+ <expavg_time>1796044823.746772</expavg_time>
+ <cpid>ff0349c138bed16d70e9201e669683c8</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>55</id>
+ <name>user 53</name>
+ <create_time>1793810299</create_time>
+ <total_credit>8673366.392321</total_credit>
+ <expavg_credit>204818.065994</expavg_credit>
+ <expavg_time>1796046105.540237</expavg_time>
+ <cpid>d9d6e58a5d885efb4b86f1338b0dbeae</cpid>
+ <country>None</country>
+ <teamid>8</teamid>
+</user>
+<user>
+ <id>56</id>
+ <name>user 54</name>
+ <create_time>1793810901</create_time>
+ <total_credit>32840087.039056</total_credit>
+ <expavg_credit>1576975.902064</expavg_credit>
+ <expavg_time>1796046302.073807</expavg_time>
+ <cpid>01a8addce7a7979d76940d0854e979c8</cpid>
+ <country>None</country>
+ <url>https://user-4.example</url>
+ <teamid>11</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>57</id>
+ <name>user 55</name>
+ <create_time>1793811589</create_time>
+ <total_credit>981588077.551977</total_credit>
+ <expavg_credit>34037249.447247</expavg_credit>
+ <expavg_time>1796046302.158744</expavg_time>
+ <cpid>d021a278cc9406026072df75034d7e05</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>58</id>
+ <name>user 56</name>
+ <create_time>1793812917</create_time>
+ <total_credit>38292.171595</total_credit>
+ <expavg_credit>372.598583</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>5eb5ddc1b62b6897dfeaad78d75fc5e1</cpid>
+</user>
+<user>
+ <id>59</id>
+ <name>user 57</name>
+ <create_time>1793816588</create_time>
+ <total_credit>6689059.002360</total_credit>
+ <expavg_credit>216801.288849</expavg_credit>
+ <expavg_time>1796045111.760745</expavg_time>
+ <cpid>afb15a50548ceca2b0b33770b42d7665</cpid>
+ <country>None</country>
+ <teamid>23</teamid>
+</user>
+<user>
+ <id>60</id>
+ <name>user 58</name>
+ <create_time>1793817258</create_time>
+ <total_credit>4133390.298518</total_credit>
+ <expavg_credit>111671.493223</expavg_credit>
+ <expavg_time>1796012785.631808</expavg_time>
+ <cpid>c7090c0528e039f9e6ff7d2344b44f14</cpid>
+ <country>None</country>
+ <url>https://user-5.example</url>
+ <teamid>13</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>61</id>
+ <name>user 59</name>
+ <create_time>1793817543</create_time>
+ <total_credit>26754898.161860</total_credit>
+ <expavg_credit>499493.317763</expavg_credit>
+ <expavg_time>1795917623.040177</expavg_time>
+ <cpid>bfae69d5f26787057cba06045fa8e29f</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>62</id>
+ <name>user 60</name>
+ <create_time>1793817588</create_time>
+ <total_credit>32573657.769554</total_credit>
+ <expavg_credit>1055035.648392</expavg_credit>
+ <expavg_time>1796046280.566773</expavg_time>
+ <cpid>e6fe7af8423269546b080df36bf456b8</cpid>
+ <country>None</country>
+ <teamid>7</teamid>
+</user>
+<user>
+ <id>63</id>
+ <name>user 61</name>
+ <create_time>1793819336</create_time>
+ <total_credit>20205163.908324</total_credit>
+ <expavg_credit>842523.124024</expavg_credit>
+ <expavg_time>1796046302.166044</expavg_time>
+ <cpid>b120b9976d54c4e98b058d2910672bec</cpid>
+ <teamid>15</teamid>
+</user>
+<user>
+ <id>64</id>
+ <name>user 62</name>
+ <create_time>1793819405</create_time>
+ <total_credit>1055117.056944</total_credit>
+ <expavg_credit>39636.049349</expavg_credit>
+ <expavg_time>1795974373.427013</expavg_time>
+ <cpid>4f40d8347a924a580ba6154fcd861226</cpid>
+ <country>None</country>
+ <teamid>14</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>65</id>
+ <name>user 63</name>
+ <create_time>1793820678</create_time>
+ <total_credit>101154687.478302</total_credit>
+ <expavg_credit>4225473.684821</expavg_credit>
+ <expavg_time>1796046280.756723</expavg_time>
+ <cpid>db967f56406b393306e65f1d0ba4c5b3</cpid>
+ <country>None</country>
+ <teamid>2</teamid>
+</user>
+<user>
+ <id>66</id>
+ <name>user 64</name>
+ <create_time>1793820884</create_time>
+ <total_credit>316575.028521</total_credit>
+ <expavg_credit>9747.396381</expavg_credit>
+ <expavg_time>1796019909.206079</expavg_time>
+ <cpid>9019cfdd9de19c2de447b2decd3926c3</cpid>
+ <country>None</country>
+ <teamid>14</teamid>
+</user>
+<user>
+ <id>67</id>
+ <name>user 65</name>
+ <create_time>1793821131</create_time>
+ <total_credit>50572209.431798</total_credit>
+ <expavg_credit>2074242.102673</expavg_credit>
+ <expavg_time>1796046275.122333</expavg_time>
+ <cpid>df5fc0b3d35e53fcab739f426f7e839f</cpid>
+ <teamid>14</teamid>
+</user>
+<user>
+ <id>68</id>
+ <name>user 66</name>
+ <create_time>1793821795</create_time>
+ <total_credit>574874.541952</total_credit>
+ <expavg_credit>30702.984218</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>d67b117942a290ff25c83e7311c4f804</cpid>
+ <country>None</country>
+ <teamid>14</teamid>
+</user>
+<user>
+ <id>69</id>
+ <name>user 67</name>
+ <create_time>1793822526</create_time>
+ <total_credit>376639.438840</total_credit>
+ <expavg_credit>12994.563167</expavg_credit>
+ <expavg_time>1796045957.317039</expavg_time>
+ <cpid>c4589af09349f8d8def455409d08b943</cpid>
+ <country>None</country>
+ <teamid>12</teamid>
+</user>
+<user>
+ <id>70</id>
+ <name>user 68</name>
+ <create_time>1793822544</create_time>
+ <total_credit>1577672.731736</total_credit>
+ <expavg_credit>66201.766764</expavg_credit>
+ <expavg_time>1796040155.561497</expavg_time>
+ <cpid>916393206ccac27554357eaa4ebbd582</cpid>
+</user>
+<user>
+ <id>71</id>
+ <name>user 69</name>
+ <create_time>1793822728</create_time>
+ <total_credit>331332.101322</total_credit>
+ <expavg_credit>19328.164664</expavg_credit>
+ <expavg_time>1795975665.122880</expavg_time>
+ <cpid>800b9645b2dbad811c17368a686398bf</cpid>
+</user>
+<user>
+ <id>72</id>
+ <name>user 70</name>
+ <create_time>1793822793</create_time>
+ <total_credit>19282550.446478</total_credit>
+ <expavg_credit>1305667.720845</expavg_credit>
+ <expavg_time>1796046275.145130</expavg_time>
+ <cpid>5a8efab3f1a75fc72203158c8330093f</cpid>
+ <country>None</country>
+ <teamid>18</teamid>
+</user>
+<user>
+ <id>73</id>
+ <name>user 71</name>
+ <create_time>1793822973</create_time>
+ <total_credit>1369596.489727</total_credit>
+ <expavg_credit>76688.408093</expavg_credit>
+ <expavg_time>1796045413.603939</expavg_time>
+ <cpid>2dc690116a18b2e5acd2c57f403c9a03</cpid>
+ <country>None</country>
+ <teamid>14</teamid>
+</user>
+<user>
+ <id>74</id>
+ <name>user 72</name>
+ <create_time>1793823313</create_time>
+ <total_credit>109148430.297865</total_credit>
+ <expavg_credit>4437707.714626</expavg_credit>
+ <expavg_time>1796046302.169745</expavg_time>
+ <cpid>a29b83bd0df1e9f95cc8b970c3cce85c</cpid>
+ <country>None</country>
+ <teamid>5</teamid>
+</user>
+<user>
+ <id>75</id>
+ <name>user 73</name>
+ <create_time>1793823373</create_time>
+ <total_credit>4825893.203601</total_credit>
+ <expavg_credit>108504.814458</expavg_credit>
+ <expavg_time>1796045553.342902</expavg_time>
+ <cpid>95459c7dce2eae54a218ba469d395b62</cpid>
+ <teamid>2</teamid>
+</user>
+<user>
+ <id>76</id>
+ <name>user 74</name>
+ <create_time>1793823435</create_time>
+ <total_credit>1060981.049055</total_credit>
+ <expavg_credit>19958.871276</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>373cc30b957b949bbf2e2277690a6651</cpid>
+ <teamid>2</teamid>
+</user>
+<user>
+ <id>77</id>
+ <name>user 75</name>
+ <create_time>1793823704</create_time>
+ <total_credit>224004.375766</total_credit>
+ <expavg_credit>3858.126189</expavg_credit>
+ <expavg_time>1795986408.040301</expavg_time>
+ <cpid>df4f51a4b370337f0f30c3758672b683</cpid>
+ <country>None</country>
+ <teamid>14</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>78</id>
+ <name>user 76</name>
+ <create_time>1793825420</create_time>
+ <total_credit>226641.607251</total_credit>
+ <expavg_credit>14595.746419</expavg_credit>
+ <expavg_time>1796042585.720584</expavg_time>
+ <cpid>711f4311cebce0b2389c6cfb77f03566</cpid>
+ <country>None</country>
+ <url>https://user-6.example</url>
+ <teamid>14</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>79</id>
+ <name>user 77</name>
+ <create_time>1793825508</create_time>
+ <total_credit>4432145.981227</total_credit>
+ <expavg_credit>207297.337540</expavg_credit>
+ <expavg_time>1796046201.101046</expavg_time>
+ <cpid>4a0b03e56021ccc98cb8ef92ff7a70ba</cpid>
+ <country>None</country>
+ <teamid>31</teamid>
+</user>
+<user>
+ <id>80</id>
+ <name>user 78</name>
+ <create_time>1793825873</create_time>
+ <total_credit>5432095.866018</total_credit>
+ <expavg_credit>222090.726525</expavg_credit>
+ <expavg_time>1796046291.469649</expavg_time>
+ <cpid>8c2fefe5cb8709174e7e2e8fe7db84ec</cpid>
+ <country>None</country>
+ <teamid>27</teamid>
+</user>
+<user>
+ <id>81</id>
+ <name>user 79</name>
+ <create_time>1793825959</create_time>
+ <total_credit>303891.383041</total_credit>
+ <expavg_credit>3798.255347</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>2f240dfeedb56e8bd9e18869fb6fac32</cpid>
+</user>
+<user>
+ <id>82</id>
+ <name>user 80</name>
+ <create_time>1793828841</create_time>
+ <total_credit>15567171.937021</total_credit>
+ <expavg_credit>771908.354985</expavg_credit>
+ <expavg_time>1796045304.883138</expavg_time>
+ <cpid>110a08e39f1b4ec01a4544edde9334fa</cpid>
+</user>
+<user>
+ <id>83</id>
+ <name>user 81</name>
+ <create_time>1793828907</create_time>
+ <total_credit>2849636.160680</total_credit>
+ <expavg_credit>71085.101898</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>365996fab447fc150962368add5d1909</cpid>
+ <teamid>14</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>84</id>
+ <name>user 82</name>
+ <create_time>1793829370</create_time>
+ <total_credit>10176578.660410</total_credit>
+ <expavg_credit>252656.155709</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>ce3a8bd4f50888a142c3a91cc68578bd</cpid>
+ <country>None</country>
+ <teamid>8</teamid>
+</user>
+<user>
+ <id>85</id>
+ <name>user 83</name>
+ <create_time>1793829585</create_time>
+ <total_credit>1277186.704852</total_credit>
+ <expavg_credit>63922.839409</expavg_credit>
+ <expavg_time>1796046047.411914</expavg_time>
+ <cpid>4c9c861eb074add6489bc21184a6274e</cpid>
+ <teamid>5</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>86</id>
+ <name>user 84</name>
+ <create_time>1793829939</create_time>
+ <total_credit>4004022.477069</total_credit>
+ <expavg_credit>197183.964047</expavg_credit>
+ <expavg_time>1796046281.023697</expavg_time>
+ <cpid>4eb9e598c4f13ec1940666efc57dad3d</cpid>
+</user>
+<user>
+ <id>87</id>
+ <name>user 85</name>
+ <create_time>1793830314</create_time>
+ <total_credit>5737721.283785</total_credit>
+ <expavg_credit>169502.562914</expavg_credit>
+ <expavg_time>1795888391.446630</expavg_time>
+ <cpid>d05a9bd56ccc5b36be24d8744e2335f9</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>88</id>
+ <name>user 86</name>
+ <create_time>1793832307</create_time>
+ <total_credit>364791.591780</total_credit>
+ <expavg_credit>12041.606839</expavg_credit>
+ <expavg_time>1796018956.565640</expavg_time>
+ <cpid>ecbfb1dc933ac0cb667a576f46c51527</cpid>
+</user>
+<user>
+ <id>89</id>
+ <name>user 87</name>
+ <create_time>1793833744</create_time>
+ <total_credit>1008908.481112</total_credit>
+ <expavg_credit>16256.458724</expavg_credit>
+ <expavg_time>1795979811.557148</expavg_time>
+ <cpid>95fd1511291c94ae1c1696567605e016</cpid>
+ <country>None</country>
+ <url>https://user-7.example</url>
+ <teamid>20</teamid>
+</user>
+<user>
+ <id>90</id>
+ <name>user 88</name>
+ <create_time>1793836916</create_time>
+ <total_credit>2349739.149844</total_credit>
+ <expavg_credit>106368.654648</expavg_credit>
+ <expavg_time>1796046286.142462</expavg_time>
+ <cpid>53578d5195cfa20313a9bc29e758b426</cpid>
+ <country>None</country>
+ <teamid>26</teamid>
+</user>
+<user>
+ <id>91</id>
+ <name>user 89</name>
+ <create_time>1793841007</create_time>
+ <total_credit>524038.655205</total_credit>
+ <expavg_credit>12201.453525</expavg_credit>
+ <expavg_time>1796041543.681422</expavg_time>
+ <cpid>af7ac36940c6a6d731a5ca3d96799a58</cpid>
+ <country>None</country>
+ <teamid>16</teamid>
+</user>
+<user>
+ <id>92</id>
+ <name>user 90</name>
+ <create_time>1793850401</create_time>
+ <total_credit>2017267.453863</total_credit>
+ <expavg_credit>73759.648441</expavg_credit>
+ <expavg_time>1796043522.980333</expavg_time>
+ <cpid>0bf53ae78973bff1c1caed3689a67a3a</cpid>
+ <teamid>14</teamid>
+</user>
+<user>
+ <id>93</id>
+ <name>user 91</name>
+ <create_time>1793858452</create_time>
+ <total_credit>542705.759940</total_credit>
+ <expavg_credit>48864.140848</expavg_credit>
+ <expavg_time>1796046078.783725</expavg_time>
+ <cpid>f26d2860b82f41f5b4b51f4daf5a2e90</cpid>
+ <country>None</country>
+ <teamid>14</teamid>
+</user>
+<user>
+ <id>94</id>
+ <name>user 92</name>
+ <create_time>1793866259</create_time>
+ <total_credit>2599201.543424</total_credit>
+ <expavg_credit>99015.435389</expavg_credit>
+ <expavg_time>1796044502.538014</expavg_time>
+ <cpid>0faaf86bbd9c14f190a566495c339c47</cpid>
+ <country>None</country>
+ <url>https://user-8.example</url>
+ <teamid>15</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>95</id>
+ <name>user 93</name>
+ <create_time>1793866972</create_time>
+ <total_credit>84702049.724564</total_credit>
+ <expavg_credit>4165282.248757</expavg_credit>
+ <expavg_time>1796046281.056693</expavg_time>
+ <cpid>d111cc0212a98b3654c9b72a10464413</cpid>
+ <country>None</country>
+ <teamid>24</teamid>
+</user>
+<user>
+ <id>96</id>
+ <name>user 94</name>
+ <create_time>1793868064</create_time>
+ <total_credit>11692.845374</total_credit>
+ <expavg_credit>178.425532</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>103a47233d49e3f2df7f8cebbf18e21f</cpid>
+ <country>None</country>
+ <teamid>15</teamid>
+</user>
+<user>
+ <id>97</id>
+ <name>user 95</name>
+ <create_time>1793870899</create_time>
+ <total_credit>1900.050856</total_credit>
+ <expavg_credit>21.979948</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>29d1b87e561dd8c9bada0fc540c511d4</cpid>
+ <country>None</country>
+ <teamid>33</teamid>
+</user>
+<user>
+ <id>98</id>
+ <name>user 96</name>
+ <create_time>1793875528</create_time>
+ <total_credit>2263855.081209</total_credit>
+ <expavg_credit>60175.969874</expavg_credit>
+ <expavg_time>1796036561.921492</expavg_time>
+ <cpid>d4c0bf956f36b558c421016d48fe35a1</cpid>
+</user>
+<user>
+ <id>99</id>
+ <name>user 97</name>
+ <create_time>1793885404</create_time>
+ <total_credit>5287603.525916</total_credit>
+ <expavg_credit>281470.674617</expavg_credit>
+ <expavg_time>1796045707.634247</expavg_time>
+ <cpid>676e7f8a8c734661e7367484bb7f90fe</cpid>
+</user>
+<user>
+ <id>100</id>
+ <name>user 98</name>
+ <create_time>1793885786</create_time>
+ <total_credit>38230419.105777</total_credit>
+ <expavg_credit>1629331.554754</expavg_credit>
+ <expavg_time>1796046296.823302</expavg_time>
+ <cpid>f5ef6d46b5278407655614637fdb0514</cpid>
+ <country>None</country>
+ <teamid>5</teamid>
+</user>
+<user>
+ <id>102</id>
+ <name>user 99</name>
+ <create_time>1793887263</create_time>
+ <total_credit>47935.296528</total_credit>
+ <expavg_credit>3602.536827</expavg_credit>
+ <expavg_time>1795889927.815396</expavg_time>
+ <cpid>8036c85a0e25363b3d372b6825095c25</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>103</id>
+ <name>user 100</name>
+ <create_time>1793888211</create_time>
+ <total_credit>6612794.772050</total_credit>
+ <expavg_credit>164641.235979</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>d28956b166d8a009b82927c2879117d6</cpid>
+ <country>None</country>
+ <teamid>21</teamid>
+</user>
+<user>
+ <id>104</id>
+ <name>user 101</name>
+ <create_time>1793894435</create_time>
+ <total_credit>1016615.014771</total_credit>
+ <expavg_credit>35818.259358</expavg_credit>
+ <expavg_time>1796044454.909713</expavg_time>
+ <cpid>7ba0c95c6bd3ada53cb495b1078fb452</cpid>
+ <country>None</country>
+ <teamid>14</teamid>
+</user>
+<user>
+ <id>105</id>
+ <name>user 102</name>
+ <create_time>1793896098</create_time>
+ <total_credit>335845.727899</total_credit>
+ <expavg_credit>4115.557660</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>a874dc5d9d0a96f3c1c497085d75b9c3</cpid>
+</user>
+<user>
+ <id>106</id>
+ <name>user 103</name>
+ <create_time>1793896172</create_time>
+ <total_credit>1168362.750602</total_credit>
+ <expavg_credit>43334.838896</expavg_credit>
+ <expavg_time>1796039969.245089</expavg_time>
+ <cpid>814b770419f7a444f8c0c7d0ae05f171</cpid>
+</user>
+<user>
+ <id>107</id>
+ <name>user 104</name>
+ <create_time>1793897137</create_time>
+ <total_credit>11132822.706408</total_credit>
+ <expavg_credit>392084.922022</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>db59b3fdb2052da3bfc1efc22e202891</cpid>
+ <country>None</country>
+ <url>https://user-9.example</url>
+ <teamid>14</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>108</id>
+ <name>user 105</name>
+ <create_time>1793899952</create_time>
+ <total_credit>10519784.394837</total_credit>
+ <expavg_credit>241401.664782</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>2495451f9bfe9e7c1c3d0801c9862a66</cpid>
+ <teamid>16</teamid>
+</user>
+<user>
+ <id>109</id>
+ <name>user 106</name>
+ <create_time>1793902623</create_time>
+ <total_credit>11162222.166201</total_credit>
+ <expavg_credit>545628.072107</expavg_credit>
+ <expavg_time>1796046238.319460</expavg_time>
+ <cpid>e7c57657630ef2222eb9e671f0b2a196</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>110</id>
+ <name>user 107</name>
+ <create_time>1793905161</create_time>
+ <total_credit>7745818.163210</total_credit>
+ <expavg_credit>328385.254622</expavg_credit>
+ <expavg_time>1796046291.626274</expavg_time>
+ <cpid>48df17aba7e416a1c8fa0b79f9b3753a</cpid>
+ <country>None</country>
+ <teamid>35</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>111</id>
+ <name>user 108</name>
+ <create_time>1793907907</create_time>
+ <total_credit>13081837.486569</total_credit>
+ <expavg_credit>676839.096059</expavg_credit>
+ <expavg_time>1796046280.531111</expavg_time>
+ <cpid>b24cfb0c87b43851b07193f8d75d5dca</cpid>
+ <teamid>10</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>112</id>
+ <name>user 109</name>
+ <create_time>1793913335</create_time>
+ <total_credit>6940027.707296</total_credit>
+ <expavg_credit>254601.044288</expavg_credit>
+ <expavg_time>1796044823.757914</expavg_time>
+ <cpid>f766516ac13047ad914c80881c7b0401</cpid>
+ <country>None</country>
+ <teamid>28</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>113</id>
+ <name>user 110</name>
+ <create_time>1793915302</create_time>
+ <total_credit>1002889.641236</total_credit>
+ <expavg_credit>55116.943538</expavg_credit>
+ <expavg_time>1796045697.219963</expavg_time>
+ <cpid>e7bb08590021d53a784cf2e63ebcdfb1</cpid>
+ <country>None</country>
+ <teamid>36</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>114</id>
+ <name>user 111</name>
+ <create_time>1793917864</create_time>
+ <total_credit>1565099.557607</total_credit>
+ <expavg_credit>71814.773797</expavg_credit>
+ <expavg_time>1796045358.332844</expavg_time>
+ <cpid>4ffb6c74ae7576e970a1c19dc9600367</cpid>
+ <country>None</country>
+ <teamid>13</teamid>
+</user>
+<user>
+ <id>115</id>
+ <name>user 112</name>
+ <create_time>1793923548</create_time>
+ <total_credit>3180563.949164</total_credit>
+ <expavg_credit>127224.632434</expavg_credit>
+ <expavg_time>1796043101.451951</expavg_time>
+ <cpid>eead0c328f5257cbbdbe32ea20d2cb0d</cpid>
+</user>
+<user>
+ <id>116</id>
+ <name>user 113</name>
+ <create_time>1793929434</create_time>
+ <total_credit>1492881.229674</total_credit>
+ <expavg_credit>58920.695567</expavg_credit>
+ <expavg_time>1796044470.559631</expavg_time>
+ <cpid>1daff5c610d8174ef680340f1be62822</cpid>
+</user>
+<user>
+ <id>117</id>
+ <name>user 114</name>
+ <create_time>1793935798</create_time>
+ <total_credit>1776073.945297</total_credit>
+ <expavg_credit>66571.132320</expavg_credit>
+ <expavg_time>1796044158.484297</expavg_time>
+ <cpid>dacd9d679bf183f353e5937dfae20ff5</cpid>
+ <country>None</country>
+ <teamid>33</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>118</id>
+ <name>user 115</name>
+ <create_time>1793950632</create_time>
+ <total_credit>43994399.641434</total_credit>
+ <expavg_credit>969660.154426</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>de5fc9d59b893908ed9c95e023bf8f47</cpid>
+ <country>None</country>
+ <url>https://user-10.example</url>
+ <teamid>25</teamid>
+</user>
+<user>
+ <id>120</id>
+ <name>user 116</name>
+ <create_time>1793963875</create_time>
+ <total_credit>349844.747740</total_credit>
+ <expavg_credit>5401.089693</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>02987bf5d1d72f80388893e4f39ff2aa</cpid>
+ <teamid>15</teamid>
+</user>
+<user>
+ <id>121</id>
+ <name>user 117</name>
+ <create_time>1793964766</create_time>
+ <total_credit>6680166.210146</total_credit>
+ <expavg_credit>273821.736007</expavg_credit>
+ <expavg_time>1796046296.742000</expavg_time>
+ <cpid>3c71aafb254c623ebb5a556dfa64d90f</cpid>
+ <country>None</country>
+ <teamid>20</teamid>
+</user>
+<user>
+ <id>122</id>
+ <name>user 118</name>
+ <create_time>1793970328</create_time>
+ <total_credit>1433824.672809</total_credit>
+ <expavg_credit>29886.984831</expavg_credit>
+ <expavg_time>1795998446.411623</expavg_time>
+ <cpid>17c6e68fd8f70f74624eddffbb4bb1fa</cpid>
+ <country>None</country>
+ <teamid>20</teamid>
+</user>
+<user>
+ <id>123</id>
+ <name>user 119</name>
+ <create_time>1793974853</create_time>
+ <total_credit>325386.704520</total_credit>
+ <expavg_credit>12782.640330</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>716129cf76b4ba1b52160eee174b3344</cpid>
+ <teamid>35</teamid>
+</user>
+<user>
+ <id>125</id>
+ <name>user 120</name>
+ <create_time>1793980175</create_time>
+ <total_credit>1792162.385108</total_credit>
+ <expavg_credit>47465.537576</expavg_credit>
+ <expavg_time>1796042354.253637</expavg_time>
+ <cpid>58e8aea574d3ecfa7edb491a5d705117</cpid>
+ <country>None</country>
+ <url>https://user-11.example</url>
+ <teamid>10</teamid>
+</user>
+<user>
+ <id>126</id>
+ <name>user 121</name>
+ <create_time>1793982716</create_time>
+ <total_credit>1248009.726338</total_credit>
+ <expavg_credit>56266.134440</expavg_credit>
+ <expavg_time>1796041013.795300</expavg_time>
+ <cpid>15cb19c8daf96aedae01308f7a4d21fc</cpid>
+</user>
+<user>
+ <id>128</id>
+ <name>user 122</name>
+ <create_time>1793991243</create_time>
+ <total_credit>8275808.384890</total_credit>
+ <expavg_credit>342401.253139</expavg_credit>
+ <expavg_time>1796046206.399869</expavg_time>
+ <cpid>51c597ad1395a3b2c860bef43e165fc6</cpid>
+ <country>None</country>
+ <teamid>43</teamid>
+</user>
+<user>
+ <id>129</id>
+ <name>user 123</name>
+ <create_time>1793992773</create_time>
+ <total_credit>15051128.383074</total_credit>
+ <expavg_credit>339521.083237</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>9373c468dadd10f080dcce3e10bbb2bf</cpid>
+ <country>None</country>
+ <teamid>34</teamid>
+</user>
+<user>
+ <id>130</id>
+ <name>user 124</name>
+ <create_time>1793992980</create_time>
+ <total_credit>13976.956919</total_credit>
+ <expavg_credit>167.593089</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>580124b8f7a0a23aef675445dd30697f</cpid>
+ <teamid>14</teamid>
+</user>
+<user>
+ <id>131</id>
+ <name>user 125</name>
+ <create_time>1793995553</create_time>
+ <total_credit>11114585.766848</total_credit>
+ <expavg_credit>502098.065180</expavg_credit>
+ <expavg_time>1796046131.925689</expavg_time>
+ <cpid>2fa141f49e695ee99e545e8ee95df229</cpid>
+ <has_profile/>
+</user>
+<user>
+ <id>132</id>
+ <name>user 126</name>
+ <create_time>1794008654</create_time>
+ <total_credit>6219819.437784</total_credit>
+ <expavg_credit>276854.540375</expavg_credit>
+ <expavg_time>1796046004.975333</expavg_time>
+ <cpid>78f4e6a7fec18141e76d13d285fcdd18</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>133</id>
+ <name>user 127</name>
+ <create_time>1794010162</create_time>
+ <total_credit>2374251.941561</total_credit>
+ <expavg_credit>123122.948351</expavg_credit>
+ <expavg_time>1796012258.246441</expavg_time>
+ <cpid>d553817ef29cba4dd057625c2674a4f2</cpid>
+ <country>None</country>
+ <teamid>29</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>134</id>
+ <name>user 128</name>
+ <create_time>1794013039</create_time>
+ <total_credit>1930484.949399</total_credit>
+ <expavg_credit>57486.989993</expavg_credit>
+ <expavg_time>1796045962.683005</expavg_time>
+ <cpid>6e6343399ee5c4dc1a6a5c0784139f4a</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>135</id>
+ <name>user 129</name>
+ <create_time>1794013138</create_time>
+ <total_credit>1005569.535378</total_credit>
+ <expavg_credit>14164.008043</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>70f4393fe6c342f65bed00bf8b64e714</cpid>
+ <teamid>35</teamid>
+</user>
+<user>
+ <id>136</id>
+ <name>user 130</name>
+ <create_time>1794013706</create_time>
+ <total_credit>973219.508699</total_credit>
+ <expavg_credit>15176.382402</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>fc93aa4f01e8d98577bde48817e6e1a0</cpid>
+ <country>None</country>
+ <url>https://user-12.example</url>
+</user>
+<user>
+ <id>137</id>
+ <name>user 131</name>
+ <create_time>1794022080</create_time>
+ <total_credit>4328900.609216</total_credit>
+ <expavg_credit>173000.377823</expavg_credit>
+ <expavg_time>1796046185.037847</expavg_time>
+ <cpid>56f77dc424ca5fa1ebee321781ddac62</cpid>
+ <country>None</country>
+ <teamid>29</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>138</id>
+ <name>user 132</name>
+ <create_time>1794029710</create_time>
+ <total_credit>26056675.593263</total_credit>
+ <expavg_credit>1142468.555183</expavg_credit>
+ <expavg_time>1796044791.947514</expavg_time>
+ <cpid>ddb171086d8725ffda8cabe64e4a97ca</cpid>
+ <country>None</country>
+ <url>https://user-13.example</url>
+ <teamid>30</teamid>
+</user>
+<user>
+ <id>139</id>
+ <name>user 133</name>
+ <create_time>1794035815</create_time>
+ <total_credit>17724349.356069</total_credit>
+ <expavg_credit>604973.736935</expavg_credit>
+ <expavg_time>1796041996.483173</expavg_time>
+ <cpid>d1b39f0f227db41659eaed230efca79b</cpid>
+ <country>None</country>
+ <teamid>30</teamid>
+</user>
+<user>
+ <id>140</id>
+ <name>user 134</name>
+ <create_time>1794037557</create_time>
+ <total_credit>399641.989312</total_credit>
+ <expavg_credit>7951.025760</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>d9ee6c16975704ad906ddb40f2fd7658</cpid>
+ <country>None</country>
+ <url>https://user-14.example</url>
+ <teamid>10</teamid>
+</user>
+<user>
+ <id>141</id>
+ <name>user 135</name>
+ <create_time>1794038009</create_time>
+ <total_credit>25289963.406581</total_credit>
+ <expavg_credit>539233.372871</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>a01981b2a0b6417fc6605077c0ffde6a</cpid>
+ <country>None</country>
+ <teamid>20</teamid>
+</user>
+<user>
+ <id>142</id>
+ <name>user 136</name>
+ <create_time>1794038241</create_time>
+ <total_credit>406420.761409</total_credit>
+ <expavg_credit>8735.645666</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>3512f68ef5168c3d4ae3260fb2a96a22</cpid>
+ <country>None</country>
+ <teamid>2</teamid>
+</user>
+<user>
+ <id>143</id>
+ <name>user 137</name>
+ <create_time>1794040281</create_time>
+ <total_credit>452039.124148</total_credit>
+ <expavg_credit>7193.658793</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>ead61f85c433f5c9cab006ab932d6d30</cpid>
+</user>
+<user>
+ <id>144</id>
+ <name>user 138</name>
+ <create_time>1794045400</create_time>
+ <total_credit>6425896.418641</total_credit>
+ <expavg_credit>166613.020334</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>c23c889e4ee798851265166d469fa84d</cpid>
+ <country>None</country>
+ <url>https://user-15.example</url>
+ <teamid>8</teamid>
+</user>
+<user>
+ <id>145</id>
+ <name>user 139</name>
+ <create_time>1794045914</create_time>
+ <total_credit>1180442.340075</total_credit>
+ <expavg_credit>24723.273754</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>984dbd6c5dd36f487d1be036ed7b4b70</cpid>
+ <teamid>32</teamid>
+</user>
+<user>
+ <id>146</id>
+ <name>user 140</name>
+ <create_time>1794048768</create_time>
+ <total_credit>4604855.180106</total_credit>
+ <expavg_credit>115192.867794</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>2f5a924c29cf16e9ec190aab01ae84a6</cpid>
+ <country>None</country>
+ <teamid>30</teamid>
+</user>
+<user>
+ <id>147</id>
+ <name>user 141</name>
+ <create_time>1794050357</create_time>
+ <total_credit>1916698.451330</total_credit>
+ <expavg_credit>90169.280695</expavg_credit>
+ <expavg_time>1796030054.649851</expavg_time>
+ <cpid>bb1deb917ce1810c570a9a298fa84d9c</cpid>
+ <teamid>41</teamid>
+</user>
+<user>
+ <id>148</id>
+ <name>user 142</name>
+ <create_time>1794050620</create_time>
+ <total_credit>1005856.128973</total_credit>
+ <expavg_credit>33138.525486</expavg_credit>
+ <expavg_time>1796045808.172950</expavg_time>
+ <cpid>7eff9d9bbc351aa2053bbd2341afbd1b</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>149</id>
+ <name>user 143</name>
+ <create_time>1794052128</create_time>
+ <total_credit>5171692.651517</total_credit>
+ <expavg_credit>163353.532482</expavg_credit>
+ <expavg_time>1796040881.837379</expavg_time>
+ <cpid>78b4432af772ba59adc8b0c83078f5b4</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>150</id>
+ <name>user 144</name>
+ <create_time>1794054204</create_time>
+ <total_credit>9755778.755025</total_credit>
+ <expavg_credit>453663.998621</expavg_credit>
+ <expavg_time>1796045877.063814</expavg_time>
+ <cpid>d37bc5c618c9d54572dce1604339e8cb</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>151</id>
+ <name>user 145</name>
+ <create_time>1794054969</create_time>
+ <total_credit>8882143.908091</total_credit>
+ <expavg_credit>371171.102455</expavg_credit>
+ <expavg_time>1796034584.027509</expavg_time>
+ <cpid>ba5ee50dd97d3927f8d4d5bd98913eea</cpid>
+ <country>None</country>
+ <teamid>33</teamid>
+</user>
+<user>
+ <id>152</id>
+ <name>user 146</name>
+ <create_time>1794054970</create_time>
+ <total_credit>2292076.366627</total_credit>
+ <expavg_credit>90159.884643</expavg_credit>
+ <expavg_time>1796030448.758287</expavg_time>
+ <cpid>e8434951efd8fb341cedb26f0cefc340</cpid>
+</user>
+<user>
+ <id>153</id>
+ <name>user 147</name>
+ <create_time>1794055612</create_time>
+ <total_credit>1264504.469893</total_credit>
+ <expavg_credit>60554.992743</expavg_credit>
+ <expavg_time>1796046147.768375</expavg_time>
+ <cpid>58ba4acca7918967bdf41c55085caa68</cpid>
+</user>
+<user>
+ <id>154</id>
+ <name>user 148</name>
+ <create_time>1794064135</create_time>
+ <total_credit>130311.069143</total_credit>
+ <expavg_credit>4112.762491</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>beba50ee33244b139b0b7a300bb29ca1</cpid>
+ <country>None</country>
+ <teamid>14</teamid>
+</user>
+<user>
+ <id>155</id>
+ <name>user 149</name>
+ <create_time>1794065104</create_time>
+ <total_credit>2237443.371066</total_credit>
+ <expavg_credit>75230.873220</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>5f8d7f692fafe844bc83d3237a37556c</cpid>
+</user>
+<user>
+ <id>156</id>
+ <name>user 150</name>
+ <create_time>1794065278</create_time>
+ <total_credit>25324876.627466</total_credit>
+ <expavg_credit>1346044.511062</expavg_credit>
+ <expavg_time>1796046281.016125</expavg_time>
+ <cpid>ddfeeff9a8e68001bf4c4f39a8881d79</cpid>
+ <teamid>33</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>157</id>
+ <name>user 151</name>
+ <create_time>1794065301</create_time>
+ <total_credit>2370300.729026</total_credit>
+ <expavg_credit>67998.127477</expavg_credit>
+ <expavg_time>1796011986.354554</expavg_time>
+ <cpid>3278375bba109481cc79dd23385d30d1</cpid>
+ <teamid>14</teamid>
+</user>
+<user>
+ <id>158</id>
+ <name>user 152</name>
+ <create_time>1794066299</create_time>
+ <total_credit>3103372.661970</total_credit>
+ <expavg_credit>62200.604600</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>833be1a180773b06933920f53055e3d0</cpid>
+ <country>None</country>
+ <teamid>35</teamid>
+</user>
+<user>
+ <id>159</id>
+ <name>user 153</name>
+ <create_time>1794066425</create_time>
+ <total_credit>161785.183699</total_credit>
+ <expavg_credit>2571.269642</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>17e84943caa9cdb56d1ba90b05da6f7d</cpid>
+ <country>None</country>
+ <teamid>15</teamid>
+</user>
+<user>
+ <id>160</id>
+ <name>user 154</name>
+ <create_time>1794068769</create_time>
+ <total_credit>25352596.078668</total_credit>
+ <expavg_credit>537973.629235</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>143936f2d4c2b64920ccfd50f742bbf7</cpid>
+ <teamid>20</teamid>
+</user>
+<user>
+ <id>161</id>
+ <name>user 155</name>
+ <create_time>1794073905</create_time>
+ <total_credit>11159601.353782</total_credit>
+ <expavg_credit>245590.395674</expavg_credit>
+ <expavg_time>1796043443.370167</expavg_time>
+ <cpid>ab9c534f27791dece456fdcf198bf8d0</cpid>
+ <country>None</country>
+ <teamid>20</teamid>
+</user>
+<user>
+ <id>162</id>
+ <name>user 156</name>
+ <create_time>1794074308</create_time>
+ <total_credit>1495936.208803</total_credit>
+ <expavg_credit>78244.336468</expavg_credit>
+ <expavg_time>1796046280.549506</expavg_time>
+ <cpid>5c0335ddf50ca455f5dd959af5c35094</cpid>
+ <country>None</country>
+ <teamid>20</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>163</id>
+ <name>user 157</name>
+ <create_time>1794074406</create_time>
+ <total_credit>57182657.437355</total_credit>
+ <expavg_credit>2597377.813436</expavg_credit>
+ <expavg_time>1796046302.084269</expavg_time>
+ <cpid>096ec4e430156a643602d845260c0efd</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>164</id>
+ <name>user 158</name>
+ <create_time>1794081565</create_time>
+ <total_credit>40995948.302440</total_credit>
+ <expavg_credit>1739090.346304</expavg_credit>
+ <expavg_time>1796046296.845506</expavg_time>
+ <cpid>28d8a0d1e3216fc528e272a20316adc8</cpid>
+ <teamid>20</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>165</id>
+ <name>user 159</name>
+ <create_time>1794090276</create_time>
+ <total_credit>455810.876836</total_credit>
+ <expavg_credit>6682.790300</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>41f39319ea4e1c3aaba54e73895a2c33</cpid>
+ <teamid>20</teamid>
+</user>
+<user>
+ <id>166</id>
+ <name>user 160</name>
+ <create_time>1794092199</create_time>
+ <total_credit>8925.356537</total_credit>
+ <expavg_credit>437.669856</expavg_credit>
+ <expavg_time>1795970552.475126</expavg_time>
+ <cpid>178bd70e2c50cd533c0a8ebaf1a924a7</cpid>
+</user>
+<user>
+ <id>167</id>
+ <name>user 161</name>
+ <create_time>1794093213</create_time>
+ <total_credit>972045.570532</total_credit>
+ <expavg_credit>33915.727561</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>237e73afef7208a8bcfbb85946d64f88</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>168</id>
+ <name>user 162</name>
+ <create_time>1794098341</create_time>
+ <total_credit>1663325.598990</total_credit>
+ <expavg_credit>59380.539452</expavg_credit>
+ <expavg_time>1796045435.479398</expavg_time>
+ <cpid>efab2c2a8dbbffdffff761d567fa27cf</cpid>
+ <teamid>20</teamid>
+</user>
+<user>
+ <id>169</id>
+ <name>user 163</name>
+ <create_time>1794101034</create_time>
+ <total_credit>29723420.182041</total_credit>
+ <expavg_credit>1311708.360163</expavg_credit>
+ <expavg_time>1796046291.553920</expavg_time>
+ <cpid>34bd740759fe4991cea98b858e054a0c</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>170</id>
+ <name>user 164</name>
+ <create_time>1794119651</create_time>
+ <total_credit>1168953.767806</total_credit>
+ <expavg_credit>78510.098712</expavg_credit>
+ <expavg_time>1796042327.044034</expavg_time>
+ <cpid>7a559fd23cb5c0bbd9b4ddaca94736aa</cpid>
+ <teamid>14</teamid>
+</user>
+<user>
+ <id>171</id>
+ <name>user 165</name>
+ <create_time>1794120989</create_time>
+ <total_credit>26246.411586</total_credit>
+ <expavg_credit>1009.426333</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>0ac3d3e5e8324a5d144b6882af4361ac</cpid>
+ <teamid>10</teamid>
+</user>
+<user>
+ <id>172</id>
+ <name>user 166</name>
+ <create_time>1794128962</create_time>
+ <total_credit>29553464.440020</total_credit>
+ <expavg_credit>1391397.752567</expavg_credit>
+ <expavg_time>1796046280.526641</expavg_time>
+ <cpid>f5521a2210eb61444dd65a1a0d191fc7</cpid>
+ <teamid>20</teamid>
+</user>
+<user>
+ <id>173</id>
+ <name>user 167</name>
+ <create_time>1794131332</create_time>
+ <total_credit>34906880.723500</total_credit>
+ <expavg_credit>2267871.245727</expavg_credit>
+ <expavg_time>1796046296.808036</expavg_time>
+ <cpid>cda25ebac5a8ddf1a349b944cd492b96</cpid>
+ <country>None</country>
+ <teamid>20</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>174</id>
+ <name>user 168</name>
+ <create_time>1794136255</create_time>
+ <total_credit>730658.758724</total_credit>
+ <expavg_credit>17417.102670</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>a34d035810dbcd0a768abe07991ca238</cpid>
+ <teamid>57</teamid>
+</user>
+<user>
+ <id>175</id>
+ <name>user 169</name>
+ <create_time>1794144459</create_time>
+ <total_credit>593903.183175</total_credit>
+ <expavg_credit>15201.447006</expavg_credit>
+ <expavg_time>1796015273.487967</expavg_time>
+ <cpid>14eb89b019d4a44bd4e05e3bd56ec627</cpid>
+ <country>None</country>
+ <teamid>15</teamid>
+</user>
+<user>
+ <id>176</id>
+ <name>user 170</name>
+ <create_time>1794145755</create_time>
+ <total_credit>9274831.875469</total_credit>
+ <expavg_credit>399562.986330</expavg_credit>
+ <expavg_time>1796013778.722144</expavg_time>
+ <cpid>fc0ec8d00c732e7458b25e4b6d98e09c</cpid>
+ <country>None</country>
+ <teamid>15</teamid>
+</user>
+<user>
+ <id>177</id>
+ <name>user 171</name>
+ <create_time>1794148996</create_time>
+ <total_credit>744219.947963</total_credit>
+ <expavg_credit>17722.021252</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>e02517a315114f8881e84ed522aa7b06</cpid>
+ <country>None</country>
+ <teamid>14</teamid>
+</user>
+<user>
+ <id>178</id>
+ <name>user 172</name>
+ <create_time>1794153662</create_time>
+ <total_credit>13047466.847897</total_credit>
+ <expavg_credit>652312.895075</expavg_credit>
+ <expavg_time>1796046238.390702</expavg_time>
+ <cpid>106567679a3dad0b37c85d7718da1e54</cpid>
+ <country>None</country>
+ <teamid>20</teamid>
+</user>
+<user>
+ <id>179</id>
+ <name>user 173</name>
+ <create_time>1794157278</create_time>
+ <total_credit>27139361.482105</total_credit>
+ <expavg_credit>853864.481109</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>c597fa63f7460a0de1ff9e2477b1b9e4</cpid>
+ <teamid>5</teamid>
+</user>
+<user>
+ <id>180</id>
+ <name>user 174</name>
+ <create_time>1794158634</create_time>
+ <total_credit>75092220.648871</total_credit>
+ <expavg_credit>3818696.730664</expavg_credit>
+ <expavg_time>1796046302.048323</expavg_time>
+ <cpid>d9871407aa7fe7f6fb2b56e91daa5b2d</cpid>
+ <country>None</country>
+ <teamid>20</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>181</id>
+ <name>user 175</name>
+ <create_time>1794167119</create_time>
+ <total_credit>2650071.344913</total_credit>
+ <expavg_credit>96742.675161</expavg_credit>
+ <expavg_time>1796046163.499509</expavg_time>
+ <cpid>1eb07354ca1c29789c849204b04906c9</cpid>
+</user>
+<user>
+ <id>182</id>
+ <name>user 176</name>
+ <create_time>1794169713</create_time>
+ <total_credit>54537.665550</total_credit>
+ <expavg_credit>2578.499310</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>a678e1ed72affb570e5e9de6372ab663</cpid>
+ <country>None</country>
+ <teamid>37</teamid>
+</user>
+<user>
+ <id>183</id>
+ <name>user 177</name>
+ <create_time>1794172421</create_time>
+ <total_credit>70558.749356</total_credit>
+ <expavg_credit>1139.506868</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>a01297a487804f888920ac08eda065b8</cpid>
+</user>
+<user>
+ <id>184</id>
+ <name>user 178</name>
+ <create_time>1794172843</create_time>
+ <total_credit>435475.880538</total_credit>
+ <expavg_credit>11956.862088</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>c380613f1f221bea8979eed1c74f5d56</cpid>
+</user>
+<user>
+ <id>185</id>
+ <name>user 179</name>
+ <create_time>1794176391</create_time>
+ <total_credit>732542.816633</total_credit>
+ <expavg_credit>40696.261714</expavg_credit>
+ <expavg_time>1796045930.739445</expavg_time>
+ <cpid>960dd491cf3c597148df7b92c706a3e3</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>186</id>
+ <name>user 180</name>
+ <create_time>1794176549</create_time>
+ <total_credit>7890735.797346</total_credit>
+ <expavg_credit>397708.694057</expavg_credit>
+ <expavg_time>1796046280.646145</expavg_time>
+ <cpid>9b736410162acba5847c70390552c347</cpid>
+ <teamid>30</teamid>
+</user>
+<user>
+ <id>187</id>
+ <name>user 181</name>
+ <create_time>1794179851</create_time>
+ <total_credit>72391967.336165</total_credit>
+ <expavg_credit>3490671.407816</expavg_credit>
+ <expavg_time>1796046301.968418</expavg_time>
+ <cpid>8ae7ace3c729b91e96c57694f80e6328</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>188</id>
+ <name>user 182</name>
+ <create_time>1794187170</create_time>
+ <total_credit>50139.118771</total_credit>
+ <expavg_credit>2397.582012</expavg_credit>
+ <expavg_time>1796040547.327017</expavg_time>
+ <cpid>56da31e9dc194eaae2f074575f8ff9c3</cpid>
+ <country>None</country>
+ <teamid>67</teamid>
+</user>
+<user>
+ <id>189</id>
+ <name>user 183</name>
+ <create_time>1794216823</create_time>
+ <total_credit>1073172.489589</total_credit>
+ <expavg_credit>34203.090073</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>2da83caca23512b4816b8396ffcb9d47</cpid>
+ <teamid>20</teamid>
+</user>
+<user>
+ <id>190</id>
+ <name>user 184</name>
+ <create_time>1794224425</create_time>
+ <total_credit>37207625.090613</total_credit>
+ <expavg_credit>2033815.406324</expavg_credit>
+ <expavg_time>1796046286.333100</expavg_time>
+ <cpid>583274b371ebdedbc8a9af49fdadbd4a</cpid>
+ <country>None</country>
+ <teamid>30</teamid>
+</user>
+<user>
+ <id>191</id>
+ <name>user 185</name>
+ <create_time>1794237544</create_time>
+ <total_credit>984912.166596</total_credit>
+ <expavg_credit>19109.784502</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>1c52d81c76dc73e79897ce177917e68c</cpid>
+ <country>None</country>
+ <teamid>38</teamid>
+</user>
+<user>
+ <id>192</id>
+ <name>user 186</name>
+ <create_time>1794252705</create_time>
+ <total_credit>14500212.166299</total_credit>
+ <expavg_credit>940060.143335</expavg_credit>
+ <expavg_time>1796045887.626999</expavg_time>
+ <cpid>f07ffc407b7917b4a2534bbe5d0d94b9</cpid>
+ <country>None</country>
+ <teamid>7</teamid>
+</user>
+<user>
+ <id>193</id>
+ <name>user 187</name>
+ <create_time>1794255589</create_time>
+ <total_credit>21829804.344876</total_credit>
+ <expavg_credit>1155421.494764</expavg_credit>
+ <expavg_time>1796046259.548688</expavg_time>
+ <cpid>c63cc277e5ac180549adb2b4b8c8a9cb</cpid>
+ <country>None</country>
+ <teamid>12</teamid>
+</user>
+<user>
+ <id>194</id>
+ <name>user 188</name>
+ <create_time>1794257514</create_time>
+ <total_credit>127442307.147251</total_credit>
+ <expavg_credit>4988867.224894</expavg_credit>
+ <expavg_time>1796046281.121090</expavg_time>
+ <cpid>68cd82043f9138124065d913f044909b</cpid>
+ <country>None</country>
+ <teamid>39</teamid>
+</user>
+<user>
+ <id>195</id>
+ <name>user 189</name>
+ <create_time>1794285376</create_time>
+ <total_credit>166473.048382</total_credit>
+ <expavg_credit>10421.786732</expavg_credit>
+ <expavg_time>1796020712.866523</expavg_time>
+ <cpid>4230e35a268f6263d6fd556413c8ae2b</cpid>
+ <country>None</country>
+ <teamid>40</teamid>
+</user>
+<user>
+ <id>196</id>
+ <name>user 190</name>
+ <create_time>1794300928</create_time>
+ <total_credit>23187447.738347</total_credit>
+ <expavg_credit>1218909.736556</expavg_credit>
+ <expavg_time>1796046302.060340</expavg_time>
+ <cpid>5e9f0785b4c2490ffa7299311e923fb1</cpid>
+</user>
+<user>
+ <id>197</id>
+ <name>user 191</name>
+ <create_time>1794303154</create_time>
+ <total_credit>4158.032871</total_credit>
+ <expavg_credit>98.825749</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>25b90cbe03862c34410b38a1af8e4e60</cpid>
+ <country>None</country>
+ <teamid>44</teamid>
+</user>
+<user>
+ <id>198</id>
+ <name>user 192</name>
+ <create_time>1794304583</create_time>
+ <total_credit>4182161.141744</total_credit>
+ <expavg_credit>199453.080200</expavg_credit>
+ <expavg_time>1796046222.722099</expavg_time>
+ <cpid>5ab9864005ddde0897f14260297d414d</cpid>
+ <country>None</country>
+ <teamid>22</teamid>
+</user>
+<user>
+ <id>199</id>
+ <name>user 193</name>
+ <create_time>1794307317</create_time>
+ <total_credit>2407357.567994</total_credit>
+ <expavg_credit>53063.779499</expavg_credit>
+ <expavg_time>1796032321.548103</expavg_time>
+ <cpid>d8f0fd614f40910cc40d1624aca714da</cpid>
+ <country>None</country>
+ <url>https://user-16.example</url>
+ <teamid>42</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>200</id>
+ <name>user 194</name>
+ <create_time>1794314451</create_time>
+ <total_credit>98998.299286</total_credit>
+ <expavg_credit>5218.474780</expavg_credit>
+ <expavg_time>1796044946.065105</expavg_time>
+ <cpid>5964e6d425f6d98a68a598467bf603b9</cpid>
+ <country>None</country>
+ <teamid>42</teamid>
+</user>
+<user>
+ <id>201</id>
+ <name>user 195</name>
+ <create_time>1794319464</create_time>
+ <total_credit>218106.815423</total_credit>
+ <expavg_credit>10646.681420</expavg_credit>
+ <expavg_time>1796045829.352009</expavg_time>
+ <cpid>3ce3ed66fdfaa2a7807bd85345c92511</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>202</id>
+ <name>user 196</name>
+ <create_time>1794324998</create_time>
+ <total_credit>105220.612706</total_credit>
+ <expavg_credit>4121.040957</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>a29cd9a82e887d7e4fd7b5832ab0d9f4</cpid>
+ <teamid>42</teamid>
+</user>
+<user>
+ <id>203</id>
+ <name>user 197</name>
+ <create_time>1794325344</create_time>
+ <total_credit>5845735.624229</total_credit>
+ <expavg_credit>176901.134560</expavg_credit>
+ <expavg_time>1796046264.727706</expavg_time>
+ <cpid>c8b9fa8c2cc16e308ce4e6ae3e7cec93</cpid>
+ <country>None</country>
+ <teamid>15</teamid>
+</user>
+<user>
+ <id>204</id>
+ <name>user 198</name>
+ <create_time>1794326469</create_time>
+ <total_credit>36349.383367</total_credit>
+ <expavg_credit>1816.471245</expavg_credit>
+ <expavg_time>1795992479.944217</expavg_time>
+ <cpid>52e6f4c00681306e4e015edbbb52e584</cpid>
+ <teamid>16</teamid>
+</user>
+<user>
+ <id>205</id>
+ <name>user 199</name>
+ <create_time>1794327541</create_time>
+ <total_credit>4984608.628775</total_credit>
+ <expavg_credit>181854.237182</expavg_credit>
+ <expavg_time>1796045675.948973</expavg_time>
+ <cpid>fef33485360980de8d68a48c6ee24752</cpid>
+ <country>None</country>
+ <teamid>31</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>206</id>
+ <name>user 200</name>
+ <create_time>1794339855</create_time>
+ <total_credit>16599.261062</total_credit>
+ <expavg_credit>283.485308</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>472ee720e589fad610cc37128132511e</cpid>
+</user>
+<user>
+ <id>207</id>
+ <name>user 201</name>
+ <create_time>1794352205</create_time>
+ <total_credit>16007426.199397</total_credit>
+ <expavg_credit>925755.100474</expavg_credit>
+ <expavg_time>1796045186.783039</expavg_time>
+ <cpid>67b9d1cd022545da0b9d6c172e487632</cpid>
+ <country>None</country>
+ <teamid>54</teamid>
+</user>
+<user>
+ <id>208</id>
+ <name>user 202</name>
+ <create_time>1794366661</create_time>
+ <total_credit>139268.270417</total_credit>
+ <expavg_credit>12311.863873</expavg_credit>
+ <expavg_time>1795985723.765447</expavg_time>
+ <cpid>d51a1929666ea12d58f344e58115810e</cpid>
+</user>
+<user>
+ <id>209</id>
+ <name>user 203</name>
+ <create_time>1794368843</create_time>
+ <total_credit>140419579.076730</total_credit>
+ <expavg_credit>5269058.700551</expavg_credit>
+ <expavg_time>1796046243.569960</expavg_time>
+ <cpid>05ad165678a7e87fdabc8607da0fb5ea</cpid>
+ <country>None</country>
+ <teamid>19</teamid>
+</user>
+<user>
+ <id>210</id>
+ <name>user 204</name>
+ <create_time>1794378925</create_time>
+ <total_credit>4790.859282</total_credit>
+ <expavg_credit>86.708149</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>b47cefbb2ea0c4a59b9b1db2b8544169</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>211</id>
+ <name>user 205</name>
+ <create_time>1794394488</create_time>
+ <total_credit>1053501.379498</total_credit>
+ <expavg_credit>65791.961853</expavg_credit>
+ <expavg_time>1796046254.263873</expavg_time>
+ <cpid>71f7d3a191e4a8eaf03c272892301100</cpid>
+ <country>None</country>
+ <url>https://user-17.example</url>
+ <has_profile/>
+</user>
+<user>
+ <id>212</id>
+ <name>user 206</name>
+ <create_time>1794405679</create_time>
+ <total_credit>6846.027942</total_credit>
+ <expavg_credit>125.193665</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>1b5c8bc9d6a5a58e5c9a3df4d009b099</cpid>
+ <country>None</country>
+ <teamid>45</teamid>
+</user>
+<user>
+ <id>213</id>
+ <name>user 207</name>
+ <create_time>1794412563</create_time>
+ <total_credit>10835508.492485</total_credit>
+ <expavg_credit>531278.616586</expavg_credit>
+ <expavg_time>1796046243.606439</expavg_time>
+ <cpid>e77c16d6fc9c22e83730e4966c784d78</cpid>
+ <country>None</country>
+ <teamid>38</teamid>
+</user>
+<user>
+ <id>214</id>
+ <name>user 208</name>
+ <create_time>1794413676</create_time>
+ <total_credit>4550841.152527</total_credit>
+ <expavg_credit>107624.715735</expavg_credit>
+ <expavg_time>1795984609.140180</expavg_time>
+ <cpid>81642b98be14b6555f2ca1cc5ba0493d</cpid>
+</user>
+<user>
+ <id>215</id>
+ <name>user 209</name>
+ <create_time>1794418622</create_time>
+ <total_credit>2983692.817703</total_credit>
+ <expavg_credit>134106.411258</expavg_credit>
+ <expavg_time>1796046041.867582</expavg_time>
+ <cpid>8525256eaf4eb9efaec13bcce99c5a95</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>216</id>
+ <name>user 210</name>
+ <create_time>1794432002</create_time>
+ <total_credit>94892.933475</total_credit>
+ <expavg_credit>2409.142891</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>798c8203d19b408c75be052e004d301d</cpid>
+</user>
+<user>
+ <id>217</id>
+ <name>user 211</name>
+ <create_time>1794432846</create_time>
+ <total_credit>10120608.535822</total_credit>
+ <expavg_credit>548469.771728</expavg_credit>
+ <expavg_time>1796046301.916043</expavg_time>
+ <cpid>ba3ab7ba2c12168ed675a4dd4915d06e</cpid>
+ <country>None</country>
+ <teamid>30</teamid>
+</user>
+<user>
+ <id>218</id>
+ <name>user 212</name>
+ <create_time>1794436549</create_time>
+ <total_credit>173305.291846</total_credit>
+ <expavg_credit>3474.152535</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>0f3f7f175881e45878f44a38db516d09</cpid>
+ <teamid>46</teamid>
+</user>
+<user>
+ <id>219</id>
+ <name>user 213</name>
+ <create_time>1794450016</create_time>
+ <total_credit>6284449.574293</total_credit>
+ <expavg_credit>275430.497901</expavg_credit>
+ <expavg_time>1796046291.393454</expavg_time>
+ <cpid>478680b1c76e6ef50b9116fccce6c7e7</cpid>
+</user>
+<user>
+ <id>220</id>
+ <name>user 214</name>
+ <create_time>1794450519</create_time>
+ <total_credit>945220.235545</total_credit>
+ <expavg_credit>60996.402152</expavg_credit>
+ <expavg_time>1796032300.251969</expavg_time>
+ <cpid>cc525228124afa9ee825bee7e02b4df7</cpid>
+</user>
+<user>
+ <id>221</id>
+ <name>user 215</name>
+ <create_time>1794487082</create_time>
+ <total_credit>55292727.133809</total_credit>
+ <expavg_credit>3591706.977200</expavg_credit>
+ <expavg_time>1796046296.835554</expavg_time>
+ <cpid>98cb7717463a8007906490e4ab3119cf</cpid>
+ <country>None</country>
+ <teamid>20</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>222</id>
+ <name>user 216</name>
+ <create_time>1794493521</create_time>
+ <total_credit>147731.913687</total_credit>
+ <expavg_credit>5736.292607</expavg_credit>
+ <expavg_time>1796042649.983462</expavg_time>
+ <cpid>86ec6098e5abf0f71f097f93d44f2f36</cpid>
+ <country>None</country>
+ <teamid>29</teamid>
+</user>
+<user>
+ <id>223</id>
+ <name>user 217</name>
+ <create_time>1794494801</create_time>
+ <total_credit>28922959.060899</total_credit>
+ <expavg_credit>655163.030667</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>7bfd311c91e930f23b21d4e4e028188c</cpid>
+ <teamid>47</teamid>
+</user>
+<user>
+ <id>224</id>
+ <name>user 218</name>
+ <create_time>1794519218</create_time>
+ <total_credit>776790.283176</total_credit>
+ <expavg_credit>43589.284571</expavg_credit>
+ <expavg_time>1796045203.207689</expavg_time>
+ <cpid>cf3fe98e8d6a20957d98a2e8ffb368e0</cpid>
+</user>
+<user>
+ <id>225</id>
+ <name>user 219</name>
+ <create_time>1794535463</create_time>
+ <total_credit>138972.186406</total_credit>
+ <expavg_credit>5138.414023</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>15824e0c20a2d9d91ed29c7b5b8d1073</cpid>
+</user>
+<user>
+ <id>226</id>
+ <name>user 220</name>
+ <create_time>1794553129</create_time>
+ <total_credit>52965120.957884</total_credit>
+ <expavg_credit>2579428.304584</expavg_credit>
+ <expavg_time>1796046084.129817</expavg_time>
+ <cpid>610ac9ae32a813dfbd9af20a80c2924d</cpid>
+ <country>None</country>
+ <teamid>42</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>227</id>
+ <name>user 221</name>
+ <create_time>1794560671</create_time>
+ <total_credit>244853.328809</total_credit>
+ <expavg_credit>11611.493372</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>2de25abc5b64e87c51ec70972a37e5c0</cpid>
+ <teamid>13</teamid>
+</user>
+<user>
+ <id>228</id>
+ <name>user 222</name>
+ <create_time>1794586529</create_time>
+ <total_credit>8519760.965865</total_credit>
+ <expavg_credit>390999.012130</expavg_credit>
+ <expavg_time>1796045733.833075</expavg_time>
+ <cpid>44961a4f69187fc7227f7fff5843bc0e</cpid>
+ <country>None</country>
+ <teamid>42</teamid>
+</user>
+<user>
+ <id>229</id>
+ <name>user 223</name>
+ <create_time>1794601262</create_time>
+ <total_credit>2363979.401289</total_credit>
+ <expavg_credit>108883.343972</expavg_credit>
+ <expavg_time>1796038801.958769</expavg_time>
+ <cpid>f02ebc133c31f88f47a2bdbfb2d38198</cpid>
+</user>
+<user>
+ <id>230</id>
+ <name>user 224</name>
+ <create_time>1794616120</create_time>
+ <total_credit>88241.739079</total_credit>
+ <expavg_credit>5501.603498</expavg_credit>
+ <expavg_time>1795984342.712166</expavg_time>
+ <cpid>fb628f35b679f1433227bf07fbd0742d</cpid>
+ <teamid>14</teamid>
+</user>
+<user>
+ <id>231</id>
+ <name>user 225</name>
+ <create_time>1794626451</create_time>
+ <total_credit>1341949.319321</total_credit>
+ <expavg_credit>84603.585884</expavg_credit>
+ <expavg_time>1795999809.615293</expavg_time>
+ <cpid>7a916c4dc723576856dcba6fba4e9ade</cpid>
+ <teamid>14</teamid>
+</user>
+<user>
+ <id>232</id>
+ <name>user 226</name>
+ <create_time>1794641378</create_time>
+ <total_credit>352601.007365</total_credit>
+ <expavg_credit>8698.297433</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>659e8a14a845c7d701326982cab360ab</cpid>
+ <country>None</country>
+ <teamid>39</teamid>
+</user>
+<user>
+ <id>233</id>
+ <name>user 227</name>
+ <create_time>1794664296</create_time>
+ <total_credit>4714485.005920</total_credit>
+ <expavg_credit>300189.937223</expavg_credit>
+ <expavg_time>1796046264.759769</expavg_time>
+ <cpid>d0c070f0fbad80e861559b7364cadfa6</cpid>
+ <country>None</country>
+ <teamid>45</teamid>
+</user>
+<user>
+ <id>234</id>
+ <name>user 228</name>
+ <create_time>1794669463</create_time>
+ <total_credit>189425.966873</total_credit>
+ <expavg_credit>8825.561314</expavg_credit>
+ <expavg_time>1796030464.512671</expavg_time>
+ <cpid>f489ab7ea393aa4e18c7a64f1ea26ba9</cpid>
+ <teamid>14</teamid>
+</user>
+<user>
+ <id>235</id>
+ <name>user 229</name>
+ <create_time>1794683750</create_time>
+ <total_credit>70233.365121</total_credit>
+ <expavg_credit>5090.160299</expavg_credit>
+ <expavg_time>1796016680.651790</expavg_time>
+ <cpid>c1cae2b52178b80b04657ffa330a11bb</cpid>
+</user>
+<user>
+ <id>236</id>
+ <name>user 230</name>
+ <create_time>1794699479</create_time>
+ <total_credit>17490.864487</total_credit>
+ <expavg_credit>702.634310</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>7aba0b8188bd836f59bdd08458606709</cpid>
+ <teamid>42</teamid>
+</user>
+<user>
+ <id>237</id>
+ <name>user 231</name>
+ <create_time>1794703092</create_time>
+ <total_credit>549999.864849</total_credit>
+ <expavg_credit>39783.044930</expavg_credit>
+ <expavg_time>1796046296.849845</expavg_time>
+ <cpid>3c11fdd7c4c072f02d2acf4a7d8559b2</cpid>
+</user>
+<user>
+ <id>238</id>
+ <name>user 232</name>
+ <create_time>1794704526</create_time>
+ <total_credit>796080.200310</total_credit>
+ <expavg_credit>30250.772887</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>99ed0f072ba5458287975681a441a429</cpid>
+ <country>None</country>
+ <url>https://user-18.example</url>
+ <teamid>48</teamid>
+</user>
+<user>
+ <id>239</id>
+ <name>user 233</name>
+ <create_time>1794731688</create_time>
+ <total_credit>5107780.573278</total_credit>
+ <expavg_credit>338499.590516</expavg_credit>
+ <expavg_time>1796046275.262336</expavg_time>
+ <cpid>ff457f554963df90edd5e6a8ca47193c</cpid>
+ <country>None</country>
+ <teamid>57</teamid>
+</user>
+<user>
+ <id>240</id>
+ <name>user 234</name>
+ <create_time>1794735335</create_time>
+ <total_credit>476393628.543586</total_credit>
+ <expavg_credit>25539025.201520</expavg_credit>
+ <expavg_time>1796046302.051577</expavg_time>
+ <cpid>e1b0c7a58980799293f6bbcfcff2e736</cpid>
+</user>
+<user>
+ <id>241</id>
+ <name>user 235</name>
+ <create_time>1794746058</create_time>
+ <total_credit>1031390.242850</total_credit>
+ <expavg_credit>32052.607928</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>41741cc6d83264ffa8946acf48661dd8</cpid>
+ <country>None</country>
+ <teamid>14</teamid>
+</user>
+<user>
+ <id>242</id>
+ <name>user 236</name>
+ <create_time>1794746941</create_time>
+ <total_credit>19220742.619879</total_credit>
+ <expavg_credit>876919.030542</expavg_credit>
+ <expavg_time>1796046302.140709</expavg_time>
+ <cpid>559472d00dbeb9e5a5fa294886b03f0b</cpid>
+ <country>None</country>
+ <url>https://user-19.example</url>
+</user>
+<user>
+ <id>243</id>
+ <name>user 237</name>
+ <create_time>1794748254</create_time>
+ <total_credit>1580296.165953</total_credit>
+ <expavg_credit>43924.716623</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>b2c56e382325280f70073211f44ae975</cpid>
+ <country>None</country>
+ <teamid>51</teamid>
+</user>
+<user>
+ <id>244</id>
+ <name>user 238</name>
+ <create_time>1794748858</create_time>
+ <total_credit>10613959.487687</total_credit>
+ <expavg_credit>642291.288170</expavg_credit>
+ <expavg_time>1796046286.300148</expavg_time>
+ <cpid>1df8fa1e40564ffef829d6c1f1c048fd</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>245</id>
+ <name>user 239</name>
+ <create_time>1794752164</create_time>
+ <total_credit>35701362.538197</total_credit>
+ <expavg_credit>1603446.618884</expavg_credit>
+ <expavg_time>1796046243.654682</expavg_time>
+ <cpid>ce017a7e467e59838b284f57c5f4cc32</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>246</id>
+ <name>user 240</name>
+ <create_time>1794756397</create_time>
+ <total_credit>14928215.556074</total_credit>
+ <expavg_credit>971336.923691</expavg_credit>
+ <expavg_time>1796046291.618571</expavg_time>
+ <cpid>176d7b4929a1278cef299516be97f757</cpid>
+ <country>None</country>
+ <teamid>57</teamid>
+</user>
+<user>
+ <id>247</id>
+ <name>user 241</name>
+ <create_time>1794757451</create_time>
+ <total_credit>1192289.243293</total_credit>
+ <expavg_credit>36322.900361</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>05bbdd2bad55880dd29287f98064cac4</cpid>
+ <country>None</country>
+ <teamid>42</teamid>
+</user>
+<user>
+ <id>248</id>
+ <name>user 242</name>
+ <create_time>1794758664</create_time>
+ <total_credit>2690349.294785</total_credit>
+ <expavg_credit>119025.367636</expavg_credit>
+ <expavg_time>1796039203.055746</expavg_time>
+ <cpid>cab0181caee972166cc52046bc5f141c</cpid>
+ <country>None</country>
+ <teamid>67</teamid>
+</user>
+<user>
+ <id>249</id>
+ <name>user 243</name>
+ <create_time>1794761148</create_time>
+ <total_credit>264688.416746</total_credit>
+ <expavg_credit>12426.605719</expavg_credit>
+ <expavg_time>1796022157.440459</expavg_time>
+ <cpid>8c6d4bc578dedab21c05cb888a40c3aa</cpid>
+</user>
+<user>
+ <id>250</id>
+ <name>user 244</name>
+ <create_time>1794762362</create_time>
+ <total_credit>54211.747773</total_credit>
+ <expavg_credit>1856.770920</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>fb5ec77cdbc05107c01883bd4524a4e3</cpid>
+</user>
+<user>
+ <id>251</id>
+ <name>user 245</name>
+ <create_time>1794762651</create_time>
+ <total_credit>826268.176076</total_credit>
+ <expavg_credit>36418.422644</expavg_credit>
+ <expavg_time>1796027323.684607</expavg_time>
+ <cpid>9f4602c4abab55253f4950a518c93960</cpid>
+ <country>None</country>
+ <teamid>14</teamid>
+</user>
+<user>
+ <id>252</id>
+ <name>user 246</name>
+ <create_time>1794765268</create_time>
+ <total_credit>4473629.321037</total_credit>
+ <expavg_credit>252858.077326</expavg_credit>
+ <expavg_time>1796029816.242464</expavg_time>
+ <cpid>ec102c41a5aab7a2662006c14dd11ad1</cpid>
+ <teamid>39</teamid>
+</user>
+<user>
+ <id>253</id>
+ <name>user 247</name>
+ <create_time>1794765592</create_time>
+ <total_credit>1407385.462971</total_credit>
+ <expavg_credit>75530.833271</expavg_credit>
+ <expavg_time>1795980610.184945</expavg_time>
+ <cpid>1a0a1b733e69c3b7f2af790884d52184</cpid>
+ <teamid>49</teamid>
+</user>
+<user>
+ <id>254</id>
+ <name>user 248</name>
+ <create_time>1794766547</create_time>
+ <total_credit>10134.658725</total_credit>
+ <expavg_credit>281.178187</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>0a537e045ab8849f779dd4eaf567f8a0</cpid>
+</user>
+<user>
+ <id>255</id>
+ <name>user 249</name>
+ <create_time>1794767794</create_time>
+ <total_credit>1775.190777</total_credit>
+ <expavg_credit>161.790425</expavg_credit>
+ <expavg_time>1795910441.900807</expavg_time>
+ <cpid>783d6bdd8eca1851c7cf546430c2661d</cpid>
+</user>
+<user>
+ <id>256</id>
+ <name>user 250</name>
+ <create_time>1794768188</create_time>
+ <total_credit>717142.638564</total_credit>
+ <expavg_credit>36585.432033</expavg_credit>
+ <expavg_time>1795957183.098393</expavg_time>
+ <cpid>553d6b4f17d1b037eb060fb378a1d4d8</cpid>
+</user>
+<user>
+ <id>257</id>
+ <name>user 251</name>
+ <create_time>1794768578</create_time>
+ <total_credit>6110637.170956</total_credit>
+ <expavg_credit>334246.211824</expavg_credit>
+ <expavg_time>1796046275.279893</expavg_time>
+ <cpid>adc834d30023e8e8eb0e08f4308d7d72</cpid>
+ <country>None</country>
+ <teamid>20</teamid>
+</user>
+<user>
+ <id>258</id>
+ <name>user 252</name>
+ <create_time>1794771743</create_time>
+ <total_credit>97422.075390</total_credit>
+ <expavg_credit>2860.943453</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>b305a9dd489c879157f9eeb92e0777ac</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>260</id>
+ <name>user 253</name>
+ <create_time>1794776760</create_time>
+ <total_credit>80003.526889</total_credit>
+ <expavg_credit>4179.929264</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>4901ee4a7478426b8dd7e8ad91e5d361</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>261</id>
+ <name>user 254</name>
+ <create_time>1794779588</create_time>
+ <total_credit>216219.479618</total_credit>
+ <expavg_credit>14116.132694</expavg_credit>
+ <expavg_time>1796038780.174082</expavg_time>
+ <cpid>3fcee562a1c90cb8dda72c96f57c468e</cpid>
+ <country>None</country>
+ <teamid>63</teamid>
+</user>
+<user>
+ <id>262</id>
+ <name>user 255</name>
+ <create_time>1794779718</create_time>
+ <total_credit>112507.969432</total_credit>
+ <expavg_credit>3937.880824</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>7424dc31bdea1b553ade604949b14ff6</cpid>
+ <teamid>50</teamid>
+</user>
+<user>
+ <id>263</id>
+ <name>user 256</name>
+ <create_time>1794780470</create_time>
+ <total_credit>6483901.785677</total_credit>
+ <expavg_credit>403064.246748</expavg_credit>
+ <expavg_time>1796040505.413035</expavg_time>
+ <cpid>64d20dce836b77acc4b34673deb80356</cpid>
+</user>
+<user>
+ <id>264</id>
+ <name>user 257</name>
+ <create_time>1794781931</create_time>
+ <total_credit>1740076.463862</total_credit>
+ <expavg_credit>112348.828904</expavg_credit>
+ <expavg_time>1796021188.187359</expavg_time>
+ <cpid>b3393f8395d3417254612928136cef14</cpid>
+</user>
+<user>
+ <id>265</id>
+ <name>user 258</name>
+ <create_time>1794786730</create_time>
+ <total_credit>17246772.218883</total_credit>
+ <expavg_credit>976443.452943</expavg_credit>
+ <expavg_time>1796045574.279687</expavg_time>
+ <cpid>04481ff5ee96011c0a9ed7a52eac7175</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>266</id>
+ <name>user 259</name>
+ <create_time>1794791913</create_time>
+ <total_credit>38627.505317</total_credit>
+ <expavg_credit>2378.885170</expavg_credit>
+ <expavg_time>1795899007.301869</expavg_time>
+ <cpid>31a79863be78f9e9d8f3dc77b2d532f4</cpid>
+</user>
+<user>
+ <id>267</id>
+ <name>user 260</name>
+ <create_time>1794799002</create_time>
+ <total_credit>50932714.681840</total_credit>
+ <expavg_credit>2955898.861456</expavg_credit>
+ <expavg_time>1796046280.545532</expavg_time>
+ <cpid>9bf8e91d2ac829ff34e0ff65880ac04b</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>268</id>
+ <name>user 261</name>
+ <create_time>1794799643</create_time>
+ <total_credit>29946.890211</total_credit>
+ <expavg_credit>1671.714860</expavg_credit>
+ <expavg_time>1796012359.217700</expavg_time>
+ <cpid>c0a833d18b8dff26451076f497b58b68</cpid>
+</user>
+<user>
+ <id>269</id>
+ <name>user 262</name>
+ <create_time>1794804178</create_time>
+ <total_credit>3032774.408685</total_credit>
+ <expavg_credit>131530.078668</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>919c3f32b1e3e09282747c12d904566b</cpid>
+</user>
+<user>
+ <id>270</id>
+ <name>user 263</name>
+ <create_time>1794817200</create_time>
+ <total_credit>1594301.609418</total_credit>
+ <expavg_credit>57935.056745</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>a9f395cabed32b24df8174fc975eb135</cpid>
+</user>
+<user>
+ <id>271</id>
+ <name>user 264</name>
+ <create_time>1794817410</create_time>
+ <total_credit>183931.001625</total_credit>
+ <expavg_credit>11210.999760</expavg_credit>
+ <expavg_time>1796046281.066859</expavg_time>
+ <cpid>47b2d70380539eab24d4160c38a1c098</cpid>
+</user>
+<user>
+ <id>272</id>
+ <name>user 265</name>
+ <create_time>1794818688</create_time>
+ <total_credit>760295.675418</total_credit>
+ <expavg_credit>67843.249760</expavg_credit>
+ <expavg_time>1796046269.977895</expavg_time>
+ <cpid>7be7e41a9453530e3d237490c2b0170a</cpid>
+ <teamid>68</teamid>
+</user>
+<user>
+ <id>273</id>
+ <name>user 266</name>
+ <create_time>1794818908</create_time>
+ <total_credit>51474.418560</total_credit>
+ <expavg_credit>3005.077977</expavg_credit>
+ <expavg_time>1796045919.691542</expavg_time>
+ <cpid>4c30ffab38d73720fcbbe67fccca6a7b</cpid>
+ <country>None</country>
+ <url>https://user-20.example</url>
+</user>
+<user>
+ <id>274</id>
+ <name>user 267</name>
+ <create_time>1794823522</create_time>
+ <total_credit>77405.707486</total_credit>
+ <expavg_credit>4026.969662</expavg_credit>
+ <expavg_time>1796027662.609419</expavg_time>
+ <cpid>61e15709b601bdee46f8d5a10b0ca563</cpid>
+</user>
+<user>
+ <id>276</id>
+ <name>user 268</name>
+ <create_time>1794830101</create_time>
+ <total_credit>30889.589394</total_credit>
+ <expavg_credit>1190.629758</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>fdc86ac3b97bfdf506cdf2ed24f84a6e</cpid>
+</user>
+<user>
+ <id>277</id>
+ <name>user 269</name>
+ <create_time>1794833470</create_time>
+ <total_credit>297863.685188</total_credit>
+ <expavg_credit>10362.654435</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>66b37687e703de1bf780475d1e5a68e8</cpid>
+</user>
+<user>
+ <id>278</id>
+ <name>user 270</name>
+ <create_time>1794833520</create_time>
+ <total_credit>4679177.721854</total_credit>
+ <expavg_credit>227798.074907</expavg_credit>
+ <expavg_time>1796040489.713997</expavg_time>
+ <cpid>8682491fa3f21495b20f7506f78482b3</cpid>
+ <teamid>14</teamid>
+</user>
+<user>
+ <id>279</id>
+ <name>user 271</name>
+ <create_time>1794835812</create_time>
+ <total_credit>1265536.131778</total_credit>
+ <expavg_credit>64841.348112</expavg_credit>
+ <expavg_time>1796045968.100899</expavg_time>
+ <cpid>e282ef23eb2a1042ebf071a2002149fe</cpid>
+</user>
+<user>
+ <id>280</id>
+ <name>user 272</name>
+ <create_time>1794837721</create_time>
+ <total_credit>502502.302082</total_credit>
+ <expavg_credit>34695.482670</expavg_credit>
+ <expavg_time>1796045676.184123</expavg_time>
+ <cpid>8f3433b29f9903dc330281bf179a9a85</cpid>
+</user>
+<user>
+ <id>281</id>
+ <name>user 273</name>
+ <create_time>1794839419</create_time>
+ <total_credit>4359402.153963</total_credit>
+ <expavg_credit>252736.721757</expavg_credit>
+ <expavg_time>1796046249.080196</expavg_time>
+ <cpid>a8aeebf9fd01442af6cd0988571b1b22</cpid>
+ <teamid>2</teamid>
+</user>
+<user>
+ <id>284</id>
+ <name>user 274</name>
+ <create_time>1794845276</create_time>
+ <total_credit>100515.671923</total_credit>
+ <expavg_credit>5295.800457</expavg_credit>
+ <expavg_time>1796029256.120406</expavg_time>
+ <cpid>53f28b98c045402f90b7b39fcfac3044</cpid>
+ <country>None</country>
+ <url>https://user-21.example</url>
+ <teamid>31</teamid>
+</user>
+<user>
+ <id>285</id>
+ <name>user 275</name>
+ <create_time>1794845864</create_time>
+ <total_credit>18390.172639</total_credit>
+ <expavg_credit>562.078936</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>288e1a41f86ace7256f7413a6e208e62</cpid>
+</user>
+<user>
+ <id>286</id>
+ <name>user 276</name>
+ <create_time>1794846113</create_time>
+ <total_credit>876587.384909</total_credit>
+ <expavg_credit>45848.282069</expavg_credit>
+ <expavg_time>1796040128.973801</expavg_time>
+ <cpid>7008dc51f3500838f69ad6633d770cab</cpid>
+ <country>None</country>
+ <teamid>31</teamid>
+</user>
+<user>
+ <id>287</id>
+ <name>user 277</name>
+ <create_time>1794847087</create_time>
+ <total_credit>122.934401</total_credit>
+ <expavg_credit>4.346112</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>3c02b699b912469d46536f46460b2146</cpid>
+ <teamid>31</teamid>
+</user>
+<user>
+ <id>289</id>
+ <name>user 278</name>
+ <create_time>1794849017</create_time>
+ <total_credit>423591.505089</total_credit>
+ <expavg_credit>17967.224296</expavg_credit>
+ <expavg_time>1796037665.855493</expavg_time>
+ <cpid>adc34c8d4166c06588758083185214e4</cpid>
+ <teamid>31</teamid>
+</user>
+<user>
+ <id>290</id>
+ <name>user 279</name>
+ <create_time>1794850010</create_time>
+ <total_credit>58386.433689</total_credit>
+ <expavg_credit>3428.601193</expavg_credit>
+ <expavg_time>1796033831.633483</expavg_time>
+ <cpid>89fff25f4034bfa085ad81a0f5213e20</cpid>
+</user>
+<user>
+ <id>291</id>
+ <name>user 280</name>
+ <create_time>1794854919</create_time>
+ <total_credit>473031.217063</total_credit>
+ <expavg_credit>21024.902091</expavg_credit>
+ <expavg_time>1795966032.142752</expavg_time>
+ <cpid>19e3c3ae4519f84a36dfd58acf0abb54</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>292</id>
+ <name>user 281</name>
+ <create_time>1794855437</create_time>
+ <total_credit>6004811.684436</total_credit>
+ <expavg_credit>272887.011382</expavg_credit>
+ <expavg_time>1795927708.655393</expavg_time>
+ <cpid>1fa55f894b19e353137709aa5d81dbe2</cpid>
+ <teamid>69</teamid>
+</user>
+<user>
+ <id>294</id>
+ <name>user 282</name>
+ <create_time>1794862595</create_time>
+ <total_credit>12560427.311556</total_credit>
+ <expavg_credit>816067.949523</expavg_credit>
+ <expavg_time>1796046296.819942</expavg_time>
+ <cpid>2719d177d73dd3e006826ed725a224ab</cpid>
+ <country>None</country>
+ <teamid>45</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>295</id>
+ <name>user 283</name>
+ <create_time>1794863313</create_time>
+ <total_credit>4578566.648342</total_credit>
+ <expavg_credit>266722.331548</expavg_credit>
+ <expavg_time>1796045994.505450</expavg_time>
+ <cpid>9e8acd1de49f0b9a860965acc63982e4</cpid>
+ <country>None</country>
+ <teamid>57</teamid>
+</user>
+<user>
+ <id>296</id>
+ <name>user 284</name>
+ <create_time>1794863464</create_time>
+ <total_credit>534476.059358</total_credit>
+ <expavg_credit>31166.638045</expavg_credit>
+ <expavg_time>1796045733.865305</expavg_time>
+ <cpid>4e21401c893bca25faeb82ae697d297a</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>297</id>
+ <name>user 285</name>
+ <create_time>1794864471</create_time>
+ <total_credit>47629.398210</total_credit>
+ <expavg_credit>2410.236178</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>72c126a34488e0dbbcec1bc95455517c</cpid>
+</user>
+<user>
+ <id>298</id>
+ <name>user 286</name>
+ <create_time>1794865483</create_time>
+ <total_credit>872281.495982</total_credit>
+ <expavg_credit>34758.233839</expavg_credit>
+ <expavg_time>1795984284.130934</expavg_time>
+ <cpid>51dee8e8815a936470b4234668475bc2</cpid>
+ <country>None</country>
+ <teamid>60</teamid>
+</user>
+<user>
+ <id>299</id>
+ <name>user 287</name>
+ <create_time>1794866008</create_time>
+ <total_credit>7194736.227208</total_credit>
+ <expavg_credit>397209.635753</expavg_credit>
+ <expavg_time>1796046249.096024</expavg_time>
+ <cpid>7a6b6e4e430be9a291dd6a472e5003d1</cpid>
+ <country>None</country>
+ <teamid>59</teamid>
+</user>
+<user>
+ <id>300</id>
+ <name>user 288</name>
+ <create_time>1794866993</create_time>
+ <total_credit>3083164.607961</total_credit>
+ <expavg_credit>172992.905470</expavg_credit>
+ <expavg_time>1796044386.424085</expavg_time>
+ <cpid>28384fa250945f5bce5da78134eb8246</cpid>
+</user>
+<user>
+ <id>301</id>
+ <name>user 289</name>
+ <create_time>1794867654</create_time>
+ <total_credit>2740604.182721</total_credit>
+ <expavg_credit>119562.962022</expavg_credit>
+ <expavg_time>1796045850.725492</expavg_time>
+ <cpid>1f9b6d57589dbe1611d78e3ef88523c5</cpid>
+</user>
+<user>
+ <id>302</id>
+ <name>user 290</name>
+ <create_time>1794868829</create_time>
+ <total_credit>1139959.933154</total_credit>
+ <expavg_credit>41050.943548</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>3fde5bf7e5524f0f86d2027805bb73af</cpid>
+ <teamid>52</teamid>
+</user>
+<user>
+ <id>303</id>
+ <name>user 291</name>
+ <create_time>1794869872</create_time>
+ <total_credit>64468.858477</total_credit>
+ <expavg_credit>5386.874306</expavg_credit>
+ <expavg_time>1795936476.594696</expavg_time>
+ <cpid>255e05e89247ec63058b06caa890079c</cpid>
+</user>
+<user>
+ <id>305</id>
+ <name>user 292</name>
+ <create_time>1794872566</create_time>
+ <total_credit>278578.815409</total_credit>
+ <expavg_credit>12155.907663</expavg_credit>
+ <expavg_time>1795958791.630921</expavg_time>
+ <cpid>9cf4d5c6b5fe87f1fc335c5618627b62</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>306</id>
+ <name>user 293</name>
+ <create_time>1794873889</create_time>
+ <total_credit>123674.635628</total_credit>
+ <expavg_credit>7207.491421</expavg_credit>
+ <expavg_time>1796003893.059535</expavg_time>
+ <cpid>fada189bc5a534d2aee7f25c22ac422b</cpid>
+ <country>None</country>
+ <teamid>72</teamid>
+</user>
+<user>
+ <id>307</id>
+ <name>user 294</name>
+ <create_time>1794874770</create_time>
+ <total_credit>4305.981165</total_credit>
+ <expavg_credit>134.687821</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>6aeb1f34da0bcfb1c32a29533ae4a132</cpid>
+</user>
+<user>
+ <id>308</id>
+ <name>user 295</name>
+ <create_time>1794877835</create_time>
+ <total_credit>499217.744408</total_credit>
+ <expavg_credit>19941.724980</expavg_credit>
+ <expavg_time>1796024527.773597</expavg_time>
+ <cpid>13b2cf7703bce33967304de91bace36d</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>309</id>
+ <name>user 296</name>
+ <create_time>1794877873</create_time>
+ <total_credit>108089.221684</total_credit>
+ <expavg_credit>5940.282896</expavg_credit>
+ <expavg_time>1796003303.897420</expavg_time>
+ <cpid>04567e876c1e5865542b7c9b09946c69</cpid>
+ <teamid>53</teamid>
+</user>
+<user>
+ <id>310</id>
+ <name>user 297</name>
+ <create_time>1794878884</create_time>
+ <total_credit>2705.038103</total_credit>
+ <expavg_credit>88.959284</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>682342f93aabba6c1ec681cdfd81e8ef</cpid>
+</user>
+<user>
+ <id>313</id>
+ <name>user 298</name>
+ <create_time>1794884873</create_time>
+ <total_credit>1603537.444403</total_credit>
+ <expavg_credit>76642.595014</expavg_credit>
+ <expavg_time>1796041257.598410</expavg_time>
+ <cpid>0ccc2e7b5217fac14da0d1cad51b963a</cpid>
+</user>
+<user>
+ <id>314</id>
+ <name>user 299</name>
+ <create_time>1794888592</create_time>
+ <total_credit>1310269.633883</total_credit>
+ <expavg_credit>73271.711941</expavg_credit>
+ <expavg_time>1795968227.806540</expavg_time>
+ <cpid>51d2f4323e5b2a5d6fcbf59480fcd603</cpid>
+ <country>None</country>
+ <teamid>20</teamid>
+</user>
+<user>
+ <id>315</id>
+ <name>user 300</name>
+ <create_time>1794890830</create_time>
+ <total_credit>97703.188579</total_credit>
+ <expavg_credit>3505.796215</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>61ad4e5b93fb58a3a3e239e0721e6c7c</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>316</id>
+ <name>user 301</name>
+ <create_time>1794896198</create_time>
+ <total_credit>13624439.270268</total_credit>
+ <expavg_credit>832474.528020</expavg_credit>
+ <expavg_time>1796046280.785656</expavg_time>
+ <cpid>b2f36b3d30dacf52c5abafecb9a883b1</cpid>
+ <country>None</country>
+ <teamid>31</teamid>
+</user>
+<user>
+ <id>317</id>
+ <name>user 302</name>
+ <create_time>1794902994</create_time>
+ <total_credit>4863463.142372</total_credit>
+ <expavg_credit>259274.690593</expavg_credit>
+ <expavg_time>1796044631.405129</expavg_time>
+ <cpid>437e2cdafc2045129b4ee28c62a57bb2</cpid>
+</user>
+<user>
+ <id>318</id>
+ <name>user 303</name>
+ <create_time>1794904921</create_time>
+ <total_credit>69228.016012</total_credit>
+ <expavg_credit>3858.025830</expavg_credit>
+ <expavg_time>1796035458.318725</expavg_time>
+ <cpid>097b67bd27916ae56ebf69b4fe2c560b</cpid>
+</user>
+<user>
+ <id>319</id>
+ <name>user 304</name>
+ <create_time>1794905333</create_time>
+ <total_credit>347840.419586</total_credit>
+ <expavg_credit>18311.924097</expavg_credit>
+ <expavg_time>1795964021.113987</expavg_time>
+ <cpid>88940af7bf81174d9e2421e07b804c02</cpid>
+ <teamid>30</teamid>
+</user>
+<user>
+ <id>320</id>
+ <name>user 305</name>
+ <create_time>1794906439</create_time>
+ <total_credit>515591.527858</total_credit>
+ <expavg_credit>20343.903015</expavg_credit>
+ <expavg_time>1795935764.864294</expavg_time>
+ <cpid>ab28cf78de6f095b29143d9acfda41d9</cpid>
+ <teamid>31</teamid>
+</user>
+<user>
+ <id>321</id>
+ <name>user 306</name>
+ <create_time>1794906481</create_time>
+ <total_credit>310172.931052</total_credit>
+ <expavg_credit>13409.010907</expavg_credit>
+ <expavg_time>1796042860.339398</expavg_time>
+ <cpid>3f79a5a277bddb91da84322c13aaeb47</cpid>
+ <teamid>30</teamid>
+</user>
+<user>
+ <id>323</id>
+ <name>user 307</name>
+ <create_time>1794911691</create_time>
+ <total_credit>5989610.597899</total_credit>
+ <expavg_credit>379329.388878</expavg_credit>
+ <expavg_time>1796046206.388792</expavg_time>
+ <cpid>7d763f6509a3e9ea7928dae537d1c1da</cpid>
+ <country>None</country>
+ <teamid>31</teamid>
+</user>
+<user>
+ <id>324</id>
+ <name>user 308</name>
+ <create_time>1794914991</create_time>
+ <total_credit>452184.354795</total_credit>
+ <expavg_credit>24162.093846</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>b1e060de4b4060106ee669dd20741098</cpid>
+ <teamid>12</teamid>
+</user>
+<user>
+ <id>325</id>
+ <name>user 309</name>
+ <create_time>1794916216</create_time>
+ <total_credit>211014.220131</total_credit>
+ <expavg_credit>10673.309920</expavg_credit>
+ <expavg_time>1796041730.748768</expavg_time>
+ <cpid>c72a075439ddeb875fd8f49b216b99a0</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>326</id>
+ <name>user 310</name>
+ <create_time>1794917757</create_time>
+ <total_credit>1503896.888440</total_credit>
+ <expavg_credit>97870.354443</expavg_credit>
+ <expavg_time>1796046238.343888</expavg_time>
+ <cpid>46535cafc44598909c3a64ea54c53ab4</cpid>
+ <country>None</country>
+ <teamid>35</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>327</id>
+ <name>user 311</name>
+ <create_time>1794921149</create_time>
+ <total_credit>204641.236493</total_credit>
+ <expavg_credit>10689.252490</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>7558dcefc9975138bba5a1c9105587d3</cpid>
+ <teamid>30</teamid>
+</user>
+<user>
+ <id>328</id>
+ <name>user 312</name>
+ <create_time>1794926095</create_time>
+ <total_credit>1051765.874000</total_credit>
+ <expavg_credit>72480.389312</expavg_credit>
+ <expavg_time>1796046280.668942</expavg_time>
+ <cpid>7981a6eab917fdd4bfbf74c73300d122</cpid>
+ <country>None</country>
+ <has_profile/>
+</user>
+<user>
+ <id>329</id>
+ <name>user 313</name>
+ <create_time>1794929452</create_time>
+ <total_credit>6501279.574958</total_credit>
+ <expavg_credit>396375.144107</expavg_credit>
+ <expavg_time>1796046280.964889</expavg_time>
+ <cpid>d4587c92d32deb49f415f3a8216f3197</cpid>
+ <teamid>20</teamid>
+</user>
+<user>
+ <id>330</id>
+ <name>user 314</name>
+ <create_time>1794934342</create_time>
+ <total_credit>381086.164580</total_credit>
+ <expavg_credit>24247.073047</expavg_credit>
+ <expavg_time>1796034993.430040</expavg_time>
+ <cpid>106f0d49df65617c8d4892d635c93583</cpid>
+</user>
+<user>
+ <id>331</id>
+ <name>user 315</name>
+ <create_time>1794935153</create_time>
+ <total_credit>606259.873636</total_credit>
+ <expavg_credit>31733.396587</expavg_credit>
+ <expavg_time>1796044967.168103</expavg_time>
+ <cpid>aa35103e6393e536337499673b1b3420</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>332</id>
+ <name>user 316</name>
+ <create_time>1794937533</create_time>
+ <total_credit>286369.642170</total_credit>
+ <expavg_credit>14846.607828</expavg_credit>
+ <expavg_time>1795926021.018641</expavg_time>
+ <cpid>81e45e806131482588021b3df7f9b3f9</cpid>
+ <country>None</country>
+ <url>https://user-22.example</url>
+ <teamid>14</teamid>
+</user>
+<user>
+ <id>334</id>
+ <name>user 317</name>
+ <create_time>1794940760</create_time>
+ <total_credit>4697640.410543</total_credit>
+ <expavg_credit>300708.776002</expavg_credit>
+ <expavg_time>1796046206.542648</expavg_time>
+ <cpid>5f41f4bdc355bad3ba16d7e6be471f27</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>335</id>
+ <name>user 318</name>
+ <create_time>1794942132</create_time>
+ <total_credit>3966909.390992</total_credit>
+ <expavg_credit>221364.466640</expavg_credit>
+ <expavg_time>1796039937.127357</expavg_time>
+ <cpid>75931b3661b395e24500978c8361b90c</cpid>
+</user>
+<user>
+ <id>336</id>
+ <name>user 319</name>
+ <create_time>1794942490</create_time>
+ <total_credit>140825956.864035</total_credit>
+ <expavg_credit>8258502.891842</expavg_credit>
+ <expavg_time>1796046302.128375</expavg_time>
+ <cpid>990338b03e4e4057ca3de9594e3b6cdb</cpid>
+ <country>None</country>
+ <teamid>47</teamid>
+</user>
+<user>
+ <id>337</id>
+ <name>user 320</name>
+ <create_time>1794942689</create_time>
+ <total_credit>1595389.328861</total_credit>
+ <expavg_credit>96517.956609</expavg_credit>
+ <expavg_time>1796045579.501346</expavg_time>
+ <cpid>659c1e39386acf5732d62b3e7f2a21ac</cpid>
+ <country>None</country>
+ <teamid>22</teamid>
+</user>
+<user>
+ <id>338</id>
+ <name>user 321</name>
+ <create_time>1794945541</create_time>
+ <total_credit>58127827.892887</total_credit>
+ <expavg_credit>4432156.010026</expavg_credit>
+ <expavg_time>1796046302.155294</expavg_time>
+ <cpid>b339af8fe760dbeeebb6cf7a391d8431</cpid>
+ <teamid>1</teamid>
+</user>
+<user>
+ <id>339</id>
+ <name>user 322</name>
+ <create_time>1794945731</create_time>
+ <total_credit>334.577816</total_credit>
+ <expavg_credit>14.395380</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>5c61c4f21f9bbacf248be7686d178951</cpid>
+</user>
+<user>
+ <id>340</id>
+ <name>user 323</name>
+ <create_time>1794946922</create_time>
+ <total_credit>10522472.724810</total_credit>
+ <expavg_credit>585350.799215</expavg_credit>
+ <expavg_time>1796046195.481565</expavg_time>
+ <cpid>6c67e4f036a4e47cf4faa86bb33fc94d</cpid>
+ <teamid>55</teamid>
+</user>
+<user>
+ <id>341</id>
+ <name>user 324</name>
+ <create_time>1794952457</create_time>
+ <total_credit>476742.182728</total_credit>
+ <expavg_credit>21191.237155</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>f6e2d4fa668a413addb307bdaf28432d</cpid>
+</user>
+<user>
+ <id>342</id>
+ <name>user 325</name>
+ <create_time>1794953763</create_time>
+ <total_credit>1150839.721680</total_credit>
+ <expavg_credit>54564.497000</expavg_credit>
+ <expavg_time>1796011230.805316</expavg_time>
+ <cpid>f69d3edd6cd95fa3bace8896088c5f12</cpid>
+ <teamid>22</teamid>
+</user>
+<user>
+ <id>343</id>
+ <name>user 326</name>
+ <create_time>1794954650</create_time>
+ <total_credit>173648664.817565</total_credit>
+ <expavg_credit>10841985.721956</expavg_credit>
+ <expavg_time>1796046301.926724</expavg_time>
+ <cpid>7504206d552bac24aef5d791b58f5731</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>344</id>
+ <name>user 327</name>
+ <create_time>1794958790</create_time>
+ <total_credit>25393462.912240</total_credit>
+ <expavg_credit>1463750.044984</expavg_credit>
+ <expavg_time>1796046286.170063</expavg_time>
+ <cpid>76a871c10d42b34fc06f3f8e0ea33ad7</cpid>
+ <teamid>30</teamid>
+</user>
+<user>
+ <id>345</id>
+ <name>user 328</name>
+ <create_time>1794958858</create_time>
+ <total_credit>238790.040420</total_credit>
+ <expavg_credit>12495.557171</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>2599ca10177a9cdcecf2e338aeea94a6</cpid>
+</user>
+<user>
+ <id>346</id>
+ <name>user 329</name>
+ <create_time>1794959271</create_time>
+ <total_credit>9307308.663187</total_credit>
+ <expavg_credit>547099.904392</expavg_credit>
+ <expavg_time>1796046121.500174</expavg_time>
+ <cpid>269956e86aa190cef37b772f00a4d12f</cpid>
+</user>
+<user>
+ <id>347</id>
+ <name>user 330</name>
+ <create_time>1794962409</create_time>
+ <total_credit>62552.226703</total_credit>
+ <expavg_credit>2959.214116</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>0d12b2e703f4da2334b38989b0519f0b</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>348</id>
+ <name>user 331</name>
+ <create_time>1794963418</create_time>
+ <total_credit>1273109.317135</total_credit>
+ <expavg_credit>77334.876075</expavg_credit>
+ <expavg_time>1796045611.880051</expavg_time>
+ <cpid>0b66f1f16b068e7b074769d1f792a69e</cpid>
+ <country>None</country>
+ <has_profile/>
+</user>
+<user>
+ <id>349</id>
+ <name>user 332</name>
+ <create_time>1794967001</create_time>
+ <total_credit>316653.403890</total_credit>
+ <expavg_credit>21165.987141</expavg_credit>
+ <expavg_time>1796046201.004318</expavg_time>
+ <cpid>0d11afff6b7d2643e48f336a66cd6829</cpid>
+ <teamid>31</teamid>
+</user>
+<user>
+ <id>350</id>
+ <name>user 333</name>
+ <create_time>1794974036</create_time>
+ <total_credit>10296326.364921</total_credit>
+ <expavg_credit>602454.901847</expavg_credit>
+ <expavg_time>1796046248.855253</expavg_time>
+ <cpid>5b43bb84b0164072180a5b4dc2da3290</cpid>
+</user>
+<user>
+ <id>351</id>
+ <name>user 334</name>
+ <create_time>1794974811</create_time>
+ <total_credit>5285770.832782</total_credit>
+ <expavg_credit>278183.263042</expavg_credit>
+ <expavg_time>1796042730.927047</expavg_time>
+ <cpid>404dc914547d167b19843d5dcd1e861f</cpid>
+</user>
+<user>
+ <id>352</id>
+ <name>user 335</name>
+ <create_time>1794983185</create_time>
+ <total_credit>678750.421816</total_credit>
+ <expavg_credit>32830.152921</expavg_credit>
+ <expavg_time>1796046121.369416</expavg_time>
+ <cpid>b63783f8fb169b0446ccf7b0b2c917ad</cpid>
+</user>
+<user>
+ <id>353</id>
+ <name>user 336</name>
+ <create_time>1794987093</create_time>
+ <total_credit>175381.736486</total_credit>
+ <expavg_credit>9800.206555</expavg_credit>
+ <expavg_time>1796024629.680103</expavg_time>
+ <cpid>b6690998c5cb5511891bf8533dfd2acd</cpid>
+</user>
+<user>
+ <id>354</id>
+ <name>user 337</name>
+ <create_time>1794993368</create_time>
+ <total_credit>328976.578777</total_credit>
+ <expavg_credit>21510.794126</expavg_credit>
+ <expavg_time>1796045541.717300</expavg_time>
+ <cpid>4717c549285c024b458244c3d4013fd4</cpid>
+ <country>None</country>
+ <teamid>58</teamid>
+</user>
+<user>
+ <id>355</id>
+ <name>user 338</name>
+ <create_time>1794994692</create_time>
+ <total_credit>5526375.882401</total_credit>
+ <expavg_credit>321646.619934</expavg_credit>
+ <expavg_time>1796046286.241206</expavg_time>
+ <cpid>df840c44517f4c1ce4a98f97cc3f5297</cpid>
+ <country>None</country>
+ <teamid>31</teamid>
+</user>
+<user>
+ <id>356</id>
+ <name>user 339</name>
+ <create_time>1794995452</create_time>
+ <total_credit>66085.640836</total_credit>
+ <expavg_credit>2720.859607</expavg_credit>
+ <expavg_time>1796042478.577650</expavg_time>
+ <cpid>92012c8f70b4c0878692cedd382e7e53</cpid>
+</user>
+<user>
+ <id>358</id>
+ <name>user 340</name>
+ <create_time>1795006229</create_time>
+ <total_credit>27895590.472215</total_credit>
+ <expavg_credit>1675165.832969</expavg_credit>
+ <expavg_time>1796046291.615432</expavg_time>
+ <cpid>2be8f374c16402f86c37290ec6abb26e</cpid>
+ <country>None</country>
+ <teamid>33</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>359</id>
+ <name>user 341</name>
+ <create_time>1795010479</create_time>
+ <total_credit>38527.795278</total_credit>
+ <expavg_credit>1847.974061</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>b4d95924656ed16a907b2ce921ebfee1</cpid>
+</user>
+<user>
+ <id>361</id>
+ <name>user 342</name>
+ <create_time>1795010972</create_time>
+ <total_credit>1440.613215</total_credit>
+ <expavg_credit>53.075766</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>9968c1a699b79cba8f9e65bd6a7cee4f</cpid>
+ <teamid>47</teamid>
+</user>
+<user>
+ <id>362</id>
+ <name>user 343</name>
+ <create_time>1795012011</create_time>
+ <total_credit>3838.637447</total_credit>
+ <expavg_credit>141.188883</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>6621bb486a287853071384bbf159caf9</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>363</id>
+ <name>user 344</name>
+ <create_time>1795013364</create_time>
+ <total_credit>361470.905106</total_credit>
+ <expavg_credit>13728.935340</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>3ad5bb75116e66b7a432f318405a9248</cpid>
+</user>
+<user>
+ <id>364</id>
+ <name>user 345</name>
+ <create_time>1795018993</create_time>
+ <total_credit>25957.352420</total_credit>
+ <expavg_credit>1074.268471</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>fd505b7aae9eba7ade54c75acbb9b444</cpid>
+</user>
+<user>
+ <id>365</id>
+ <name>user 346</name>
+ <create_time>1795019099</create_time>
+ <total_credit>8852117.831042</total_credit>
+ <expavg_credit>581818.518392</expavg_credit>
+ <expavg_time>1796046275.174789</expavg_time>
+ <cpid>82de573d0f1e9a530c95a6df16bafd33</cpid>
+ <country>None</country>
+ <teamid>52</teamid>
+</user>
+<user>
+ <id>368</id>
+ <name>user 347</name>
+ <create_time>1795023560</create_time>
+ <total_credit>69438.893087</total_credit>
+ <expavg_credit>4990.795992</expavg_credit>
+ <expavg_time>1795903493.767772</expavg_time>
+ <cpid>e18f94a1f66c6c9e2a9657505ca7da91</cpid>
+ <country>None</country>
+ <teamid>2</teamid>
+</user>
+<user>
+ <id>369</id>
+ <name>user 348</name>
+ <create_time>1795028098</create_time>
+ <total_credit>42660.810395</total_credit>
+ <expavg_credit>1486.984134</expavg_credit>
+ <expavg_time>1796013402.311449</expavg_time>
+ <cpid>8096c2b839b9619a9be4f92b760ab05a</cpid>
+</user>
+<user>
+ <id>370</id>
+ <name>user 349</name>
+ <create_time>1795034053</create_time>
+ <total_credit>128591.715143</total_credit>
+ <expavg_credit>7905.999690</expavg_credit>
+ <expavg_time>1796039433.838337</expavg_time>
+ <cpid>a98a2dd212672b457b3abab169499eee</cpid>
+ <country>None</country>
+ <teamid>20</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>371</id>
+ <name>user 350</name>
+ <create_time>1795034337</create_time>
+ <total_credit>154943293.779290</total_credit>
+ <expavg_credit>9282052.137977</expavg_credit>
+ <expavg_time>1796046302.193672</expavg_time>
+ <cpid>c189c154794e75309380b3fb49bb27fb</cpid>
+ <country>None</country>
+ <teamid>1</teamid>
+</user>
+<user>
+ <id>373</id>
+ <name>user 351</name>
+ <create_time>1795036830</create_time>
+ <total_credit>289.325623</total_credit>
+ <expavg_credit>10.884156</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>9c3904758d948f9d66a9bce284f8e227</cpid>
+ <teamid>31</teamid>
+</user>
+<user>
+ <id>374</id>
+ <name>user 352</name>
+ <create_time>1795037532</create_time>
+ <total_credit>90715.755846</total_credit>
+ <expavg_credit>3897.360533</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>1a108f98b9fe6b254e802d64c4c5b408</cpid>
+</user>
+<user>
+ <id>375</id>
+ <name>user 353</name>
+ <create_time>1795038519</create_time>
+ <total_credit>3593826.163893</total_credit>
+ <expavg_credit>196062.255369</expavg_credit>
+ <expavg_time>1796023767.272050</expavg_time>
+ <cpid>5978d88cd29244bf1ab59f078add1957</cpid>
+</user>
+<user>
+ <id>376</id>
+ <name>user 354</name>
+ <create_time>1795039028</create_time>
+ <total_credit>295966.894302</total_credit>
+ <expavg_credit>19678.576614</expavg_credit>
+ <expavg_time>1795982218.227768</expavg_time>
+ <cpid>992e4c6555bf1a14a4d1f7532a1533db</cpid>
+ <teamid>73</teamid>
+</user>
+<user>
+ <id>377</id>
+ <name>user 355</name>
+ <create_time>1795039050</create_time>
+ <total_credit>459865.059688</total_credit>
+ <expavg_credit>30679.419568</expavg_credit>
+ <expavg_time>1796038435.571495</expavg_time>
+ <cpid>afef3b594397adf1c48e7c440020a719</cpid>
+ <teamid>56</teamid>
+</user>
+<user>
+ <id>378</id>
+ <name>user 356</name>
+ <create_time>1795040546</create_time>
+ <total_credit>654191.685122</total_credit>
+ <expavg_credit>36024.553142</expavg_credit>
+ <expavg_time>1796032539.071995</expavg_time>
+ <cpid>dd9bf76791097fd4d1a0449ba48ff0ab</cpid>
+ <teamid>40</teamid>
+</user>
+<user>
+ <id>379</id>
+ <name>user 357</name>
+ <create_time>1795044713</create_time>
+ <total_credit>3184004.053389</total_credit>
+ <expavg_credit>182553.329656</expavg_credit>
+ <expavg_time>1796044540.501773</expavg_time>
+ <cpid>99f00abacfdf36766c58e9e9547452cf</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>380</id>
+ <name>user 358</name>
+ <create_time>1795045267</create_time>
+ <total_credit>4671.175080</total_credit>
+ <expavg_credit>183.879852</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>dd1674292074e3d2ac7dcc8e39782027</cpid>
+ <teamid>62</teamid>
+</user>
+<user>
+ <id>382</id>
+ <name>user 359</name>
+ <create_time>1795048540</create_time>
+ <total_credit>1168141.724685</total_credit>
+ <expavg_credit>69550.973341</expavg_credit>
+ <expavg_time>1796019205.565728</expavg_time>
+ <cpid>ab732b34b3222934ff6761ec37595e6a</cpid>
+</user>
+<user>
+ <id>384</id>
+ <name>user 360</name>
+ <create_time>1795054020</create_time>
+ <total_credit>455.394812</total_credit>
+ <expavg_credit>19.031365</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>15833b095efa4f509337aa1952381869</cpid>
+</user>
+<user>
+ <id>385</id>
+ <name>user 361</name>
+ <create_time>1795072754</create_time>
+ <total_credit>16484834.705496</total_credit>
+ <expavg_credit>1032832.842277</expavg_credit>
+ <expavg_time>1796046291.574650</expavg_time>
+ <cpid>4a3ff48af056ec5bc104e9eb30517cda</cpid>
+ <country>None</country>
+ <teamid>57</teamid>
+</user>
+<user>
+ <id>386</id>
+ <name>user 362</name>
+ <create_time>1795080632</create_time>
+ <total_credit>2905843.616428</total_credit>
+ <expavg_credit>163365.637520</expavg_credit>
+ <expavg_time>1796042871.040447</expavg_time>
+ <cpid>4429073bbb095dc860540acb8bee8fe1</cpid>
+ <teamid>30</teamid>
+</user>
+<user>
+ <id>387</id>
+ <name>user 363</name>
+ <create_time>1795081621</create_time>
+ <total_credit>1047716.787339</total_credit>
+ <expavg_credit>66911.144267</expavg_credit>
+ <expavg_time>1796006730.558124</expavg_time>
+ <cpid>89dab06feda3d1581597f322c726e437</cpid>
+</user>
+<user>
+ <id>388</id>
+ <name>user 364</name>
+ <create_time>1795083751</create_time>
+ <total_credit>92314.099538</total_credit>
+ <expavg_credit>4532.436954</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>8843db16ac16d231422e9530e7c518fe</cpid>
+</user>
+<user>
+ <id>389</id>
+ <name>user 365</name>
+ <create_time>1795084978</create_time>
+ <total_credit>327217.858429</total_credit>
+ <expavg_credit>19868.361130</expavg_credit>
+ <expavg_time>1796005591.120861</expavg_time>
+ <cpid>17f6309a17eed2fcf5ba7097347d9cf8</cpid>
+</user>
+<user>
+ <id>390</id>
+ <name>user 366</name>
+ <create_time>1795092493</create_time>
+ <total_credit>254351.944983</total_credit>
+ <expavg_credit>12944.313842</expavg_credit>
+ <expavg_time>1796043501.657286</expavg_time>
+ <cpid>0ff52d3752a6633e033a4cea3967e0fb</cpid>
+</user>
+<user>
+ <id>391</id>
+ <name>user 367</name>
+ <create_time>1795095814</create_time>
+ <total_credit>1225338.683618</total_credit>
+ <expavg_credit>86915.144983</expavg_credit>
+ <expavg_time>1796010890.665148</expavg_time>
+ <cpid>0cf7da3592557b583ec45b6e9af0876d</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>392</id>
+ <name>user 368</name>
+ <create_time>1795099253</create_time>
+ <total_credit>2971.190717</total_credit>
+ <expavg_credit>288.578734</expavg_credit>
+ <expavg_time>1795910146.353383</expavg_time>
+ <cpid>f45e2c6a91162de583431b8c960a8b45</cpid>
+</user>
+<user>
+ <id>393</id>
+ <name>user 369</name>
+ <create_time>1795100319</create_time>
+ <total_credit>8483.409938</total_credit>
+ <expavg_credit>320.273060</expavg_credit>
+ <expavg_time>1796026496.372081</expavg_time>
+ <cpid>ebec44e6ca98b23d18d0259de3524b8b</cpid>
+</user>
+<user>
+ <id>395</id>
+ <name>user 370</name>
+ <create_time>1795102850</create_time>
+ <total_credit>919296.563603</total_credit>
+ <expavg_credit>56286.961394</expavg_credit>
+ <expavg_time>1796043004.958574</expavg_time>
+ <cpid>6aac54a14ee910239d4efd14a39460c5</cpid>
+</user>
+<user>
+ <id>396</id>
+ <name>user 371</name>
+ <create_time>1795104882</create_time>
+ <total_credit>125083.680998</total_credit>
+ <expavg_credit>5008.638452</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>86a1ddde2895530ab1f9c51ed7bde877</cpid>
+</user>
+<user>
+ <id>397</id>
+ <name>user 372</name>
+ <create_time>1795105475</create_time>
+ <total_credit>1198039.203259</total_credit>
+ <expavg_credit>90104.707703</expavg_credit>
+ <expavg_time>1796031142.610605</expavg_time>
+ <cpid>0adea17fa7d5e7496170b33a31eafd11</cpid>
+ <teamid>70</teamid>
+</user>
+<user>
+ <id>398</id>
+ <name>user 373</name>
+ <create_time>1795105848</create_time>
+ <total_credit>2613623.866325</total_credit>
+ <expavg_credit>128343.774991</expavg_credit>
+ <expavg_time>1795992658.411980</expavg_time>
+ <cpid>e54f16825eedfd6ae0748a709d7bc5f2</cpid>
+</user>
+<user>
+ <id>399</id>
+ <name>user 374</name>
+ <create_time>1795117467</create_time>
+ <total_credit>8584.602577</total_credit>
+ <expavg_credit>366.060191</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>b4e48b6726bef102ddd9419152e86ce7</cpid>
+</user>
+<user>
+ <id>400</id>
+ <name>user 375</name>
+ <create_time>1795119763</create_time>
+ <total_credit>1002146.046776</total_credit>
+ <expavg_credit>61417.294870</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>4dc8ead47979128045b7420e0f12e549</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>401</id>
+ <name>user 376</name>
+ <create_time>1795120033</create_time>
+ <total_credit>24137.084640</total_credit>
+ <expavg_credit>1014.108584</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>38f16755428fd5642c2a592c22e4df49</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>402</id>
+ <name>user 377</name>
+ <create_time>1795122206</create_time>
+ <total_credit>207608.913075</total_credit>
+ <expavg_credit>13488.904710</expavg_credit>
+ <expavg_time>1795986853.476528</expavg_time>
+ <cpid>2c2c1345c55a17d48e5818932080e43a</cpid>
+</user>
+<user>
+ <id>403</id>
+ <name>user 378</name>
+ <create_time>1795127110</create_time>
+ <total_credit>633222.724415</total_credit>
+ <expavg_credit>30725.262254</expavg_credit>
+ <expavg_time>1796045203.195738</expavg_time>
+ <cpid>df58bfb454f416866dd62402a4e208f0</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>404</id>
+ <name>user 379</name>
+ <create_time>1795131238</create_time>
+ <total_credit>984825.170323</total_credit>
+ <expavg_credit>65171.614792</expavg_credit>
+ <expavg_time>1796045638.498876</expavg_time>
+ <cpid>69770bec35874430e0419bef94525e6a</cpid>
+</user>
+<user>
+ <id>405</id>
+ <name>user 380</name>
+ <create_time>1795134664</create_time>
+ <total_credit>32342217.079803</total_credit>
+ <expavg_credit>1976306.285453</expavg_credit>
+ <expavg_time>1796046302.178901</expavg_time>
+ <cpid>d299bf37037ccedccbd4414767f3fe6c</cpid>
+ <teamid>61</teamid>
+</user>
+<user>
+ <id>406</id>
+ <name>user 381</name>
+ <create_time>1795135829</create_time>
+ <total_credit>2593704.273617</total_credit>
+ <expavg_credit>177755.571027</expavg_credit>
+ <expavg_time>1796046110.888242</expavg_time>
+ <cpid>51f21db14e9f4cca378ba831379ff47f</cpid>
+ <teamid>31</teamid>
+</user>
+<user>
+ <id>407</id>
+ <name>user 382</name>
+ <create_time>1795147920</create_time>
+ <total_credit>17484948.245299</total_credit>
+ <expavg_credit>1134985.870750</expavg_credit>
+ <expavg_time>1796045691.730611</expavg_time>
+ <cpid>802b4f9abfa34fa6c5dd82040bf45df7</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>408</id>
+ <name>user 383</name>
+ <create_time>1795148955</create_time>
+ <total_credit>461725.406345</total_credit>
+ <expavg_credit>22014.197502</expavg_credit>
+ <expavg_time>1796035906.359387</expavg_time>
+ <cpid>0574b52284b1814948bcedd48c70317f</cpid>
+ <teamid>30</teamid>
+</user>
+<user>
+ <id>409</id>
+ <name>user 384</name>
+ <create_time>1795155143</create_time>
+ <total_credit>500550.693987</total_credit>
+ <expavg_credit>28979.502975</expavg_credit>
+ <expavg_time>1796033700.031799</expavg_time>
+ <cpid>015fb7cfb28e6078744021a211672647</cpid>
+</user>
+<user>
+ <id>410</id>
+ <name>user 385</name>
+ <create_time>1795157880</create_time>
+ <total_credit>449834.792172</total_credit>
+ <expavg_credit>24709.907241</expavg_credit>
+ <expavg_time>1796041603.238258</expavg_time>
+ <cpid>6cc20707ff15f00ec7aa081163e41e97</cpid>
+</user>
+<user>
+ <id>411</id>
+ <name>user 386</name>
+ <create_time>1795161682</create_time>
+ <total_credit>1278.759154</total_credit>
+ <expavg_credit>117.985801</expavg_credit>
+ <expavg_time>1796022425.350958</expavg_time>
+ <cpid>176539762f46de0fef72ca4cc7ec2e1c</cpid>
+</user>
+<user>
+ <id>412</id>
+ <name>user 387</name>
+ <create_time>1795165691</create_time>
+ <total_credit>1052757.803836</total_credit>
+ <expavg_credit>61470.161399</expavg_credit>
+ <expavg_time>1796026644.234474</expavg_time>
+ <cpid>7d4a911144aa968b52a18fe64e2b6f25</cpid>
+ <country>None</country>
+ <url>https://user-23.example</url>
+ <teamid>64</teamid>
+</user>
+<user>
+ <id>413</id>
+ <name>user 388</name>
+ <create_time>1795173538</create_time>
+ <total_credit>12415784.752899</total_credit>
+ <expavg_credit>796210.977262</expavg_credit>
+ <expavg_time>1796046281.084189</expavg_time>
+ <cpid>6823d2b6c1c6f810c0d4b5b43daeadbf</cpid>
+ <country>None</country>
+ <teamid>65</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>414</id>
+ <name>user 389</name>
+ <create_time>1795178135</create_time>
+ <total_credit>244310.021657</total_credit>
+ <expavg_credit>15695.949450</expavg_credit>
+ <expavg_time>1796042865.792488</expavg_time>
+ <cpid>7d69e2fb8c48e6e0dc23d5b7805148dc</cpid>
+</user>
+<user>
+ <id>415</id>
+ <name>user 390</name>
+ <create_time>1795188017</create_time>
+ <total_credit>58123.811220</total_credit>
+ <expavg_credit>4396.974401</expavg_credit>
+ <expavg_time>1796041183.570310</expavg_time>
+ <cpid>9e287bde8bc6d9111a3749c5704b8fb2</cpid>
+</user>
+<user>
+ <id>416</id>
+ <name>user 391</name>
+ <create_time>1795188655</create_time>
+ <total_credit>5621.021548</total_credit>
+ <expavg_credit>362.064475</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>c39655f993cbd461c1ff04fb5aa7b85e</cpid>
+</user>
+<user>
+ <id>417</id>
+ <name>user 392</name>
+ <create_time>1795189830</create_time>
+ <total_credit>1389662.547997</total_credit>
+ <expavg_credit>80651.738330</expavg_credit>
+ <expavg_time>1796045914.518022</expavg_time>
+ <cpid>0bad013f609789cca9964883537f0d5d</cpid>
+ <country>None</country>
+ <url>https://user-24.example</url>
+ <teamid>67</teamid>
+</user>
+<user>
+ <id>418</id>
+ <name>user 393</name>
+ <create_time>1795190073</create_time>
+ <total_credit>5549403.187376</total_credit>
+ <expavg_credit>349490.533881</expavg_credit>
+ <expavg_time>1796044540.383704</expavg_time>
+ <cpid>792fa75f41eebbe8764c44afc83b74dc</cpid>
+ <teamid>31</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>419</id>
+ <name>user 394</name>
+ <create_time>1795194570</create_time>
+ <total_credit>1227194.764714</total_credit>
+ <expavg_credit>52900.114375</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>46456500bea247a2467b7f25eb9e2574</cpid>
+ <country>None</country>
+ <url>https://user-25.example</url>
+ <teamid>66</teamid>
+</user>
+<user>
+ <id>420</id>
+ <name>user 395</name>
+ <create_time>1795194793</create_time>
+ <total_credit>4471742.190838</total_credit>
+ <expavg_credit>282484.785704</expavg_credit>
+ <expavg_time>1796044508.003744</expavg_time>
+ <cpid>9922a321211fc5884c3e65642c353b85</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>422</id>
+ <name>user 396</name>
+ <create_time>1795201429</create_time>
+ <total_credit>29174.828319</total_credit>
+ <expavg_credit>1541.692770</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>264864e7071cf4be493f98803b7f7fc3</cpid>
+</user>
+<user>
+ <id>423</id>
+ <name>user 397</name>
+ <create_time>1795202642</create_time>
+ <total_credit>10277487.528709</total_credit>
+ <expavg_credit>613854.533179</expavg_credit>
+ <expavg_time>1796045283.328549</expavg_time>
+ <cpid>992df70b471b4b7ccae6699107a1a48a</cpid>
+ <teamid>18</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>424</id>
+ <name>user 398</name>
+ <create_time>1795202860</create_time>
+ <total_credit>707071.496624</total_credit>
+ <expavg_credit>59234.227094</expavg_credit>
+ <expavg_time>1796027930.059290</expavg_time>
+ <cpid>f217502a0aeb9970d6eb1eb60abb0fd9</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>425</id>
+ <name>user 399</name>
+ <create_time>1795207844</create_time>
+ <total_credit>130278.701730</total_credit>
+ <expavg_credit>6862.100708</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>5c5a34ca21f51dde30b1abdc4676a203</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>426</id>
+ <name>user 400</name>
+ <create_time>1795211215</create_time>
+ <total_credit>18199267.136726</total_credit>
+ <expavg_credit>1174481.578699</expavg_credit>
+ <expavg_time>1796046302.095049</expavg_time>
+ <cpid>5a6c86b0d8248248c859b1cbbdeece9d</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>427</id>
+ <name>user 401</name>
+ <create_time>1795211812</create_time>
+ <total_credit>507125.121015</total_credit>
+ <expavg_credit>30874.733108</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>9d173a31f4730916d790ed2de834c4cf</cpid>
+</user>
+<user>
+ <id>428</id>
+ <name>user 402</name>
+ <create_time>1795211923</create_time>
+ <total_credit>178855.473274</total_credit>
+ <expavg_credit>8521.970544</expavg_credit>
+ <expavg_time>1796034328.546276</expavg_time>
+ <cpid>2a76854807d499c29930efde92140e39</cpid>
+</user>
+<user>
+ <id>429</id>
+ <name>user 403</name>
+ <create_time>1795213200</create_time>
+ <total_credit>5693184.796695</total_credit>
+ <expavg_credit>372250.984628</expavg_credit>
+ <expavg_time>1796044136.405503</expavg_time>
+ <cpid>188711fa68e24ddbbd584a294e64cabf</cpid>
+ <teamid>16</teamid>
+</user>
+<user>
+ <id>430</id>
+ <name>user 404</name>
+ <create_time>1795231286</create_time>
+ <total_credit>2582986.199839</total_credit>
+ <expavg_credit>155945.314234</expavg_credit>
+ <expavg_time>1796044977.833957</expavg_time>
+ <cpid>fbaefc537e544e4f6c1eb024a8db04ea</cpid>
+</user>
+<user>
+ <id>431</id>
+ <name>user 405</name>
+ <create_time>1795245312</create_time>
+ <total_credit>24494.462098</total_credit>
+ <expavg_credit>1205.735292</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>0fd23b5e952bb3db7fa18430f125eff9</cpid>
+</user>
+<user>
+ <id>432</id>
+ <name>user 406</name>
+ <create_time>1795253800</create_time>
+ <total_credit>130932.373990</total_credit>
+ <expavg_credit>5846.521037</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>1a780225edeba49dcd09fce323a6f4a7</cpid>
+</user>
+<user>
+ <id>433</id>
+ <name>user 407</name>
+ <create_time>1795256764</create_time>
+ <total_credit>1982639.497954</total_credit>
+ <expavg_credit>145836.567057</expavg_credit>
+ <expavg_time>1796046206.498074</expavg_time>
+ <cpid>f7f7078ba19b6e1a03a507a9fa5f1145</cpid>
+ <teamid>20</teamid>
+</user>
+<user>
+ <id>434</id>
+ <name>user 408</name>
+ <create_time>1795258398</create_time>
+ <total_credit>2815575.928184</total_credit>
+ <expavg_credit>187913.886302</expavg_credit>
+ <expavg_time>1796046281.043713</expavg_time>
+ <cpid>3ff28e6301724d996a7d509e36242e67</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>435</id>
+ <name>user 409</name>
+ <create_time>1795269088</create_time>
+ <total_credit>10100486.759946</total_credit>
+ <expavg_credit>744842.547888</expavg_credit>
+ <expavg_time>1796046227.875822</expavg_time>
+ <cpid>5136852d70e02155e2fab2c5cae580cf</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>436</id>
+ <name>user 410</name>
+ <create_time>1795269460</create_time>
+ <total_credit>149684.869343</total_credit>
+ <expavg_credit>9244.402792</expavg_credit>
+ <expavg_time>1796012513.396237</expavg_time>
+ <cpid>3154fe7b9502c9d0426f9a8c1a0093e9</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>437</id>
+ <name>user 411</name>
+ <create_time>1795271123</create_time>
+ <total_credit>1709350.009054</total_credit>
+ <expavg_credit>89132.349232</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>f271afadccc52c638790d274b5731436</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>438</id>
+ <name>user 412</name>
+ <create_time>1795272437</create_time>
+ <total_credit>30931251.014461</total_credit>
+ <expavg_credit>2093563.004359</expavg_credit>
+ <expavg_time>1796046296.786915</expavg_time>
+ <cpid>8a87a246a01e0bd20d0d15f665adf810</cpid>
+ <country>None</country>
+ <teamid>16</teamid>
+</user>
+<user>
+ <id>439</id>
+ <name>user 413</name>
+ <create_time>1795278422</create_time>
+ <total_credit>276740056.140335</total_credit>
+ <expavg_credit>18964620.550601</expavg_credit>
+ <expavg_time>1796046302.143878</expavg_time>
+ <cpid>b9a6ede53998e613c8a6db76513d8143</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>440</id>
+ <name>user 414</name>
+ <create_time>1795306578</create_time>
+ <total_credit>1062014.413526</total_credit>
+ <expavg_credit>76375.375920</expavg_credit>
+ <expavg_time>1796045380.616197</expavg_time>
+ <cpid>f63720264a47854a8319de05d207f0b9</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>441</id>
+ <name>user 415</name>
+ <create_time>1795308298</create_time>
+ <total_credit>23170.195534</total_credit>
+ <expavg_credit>1203.319577</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>36c96ecffe43f06ed9da3565254ac0fe</cpid>
+</user>
+<user>
+ <id>442</id>
+ <name>user 416</name>
+ <create_time>1795314330</create_time>
+ <total_credit>3121782.788938</total_credit>
+ <expavg_credit>219244.622901</expavg_credit>
+ <expavg_time>1796046185.092445</expavg_time>
+ <cpid>b09c529f69b65d2a8a629eb8e960b536</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>443</id>
+ <name>user 417</name>
+ <create_time>1795316689</create_time>
+ <total_credit>1380653.889642</total_credit>
+ <expavg_credit>94579.954476</expavg_credit>
+ <expavg_time>1796044529.569712</expavg_time>
+ <cpid>c056e3817d1c703aa3c4411e33482e90</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>444</id>
+ <name>user 418</name>
+ <create_time>1795319454</create_time>
+ <total_credit>536531.356113</total_credit>
+ <expavg_credit>29389.217269</expavg_credit>
+ <expavg_time>1796005148.043087</expavg_time>
+ <cpid>2480d6d4cb1dddca0a277c8d45d6fdf3</cpid>
+ <country>None</country>
+ <has_profile/>
+</user>
+<user>
+ <id>445</id>
+ <name>user 419</name>
+ <create_time>1795328519</create_time>
+ <total_credit>7278906.716946</total_credit>
+ <expavg_credit>492008.008070</expavg_credit>
+ <expavg_time>1796046217.390280</expavg_time>
+ <cpid>9ce313ff66a2c8e028560bebf4616114</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>446</id>
+ <name>user 420</name>
+ <create_time>1795333651</create_time>
+ <total_credit>116713.128143</total_credit>
+ <expavg_credit>10213.562393</expavg_credit>
+ <expavg_time>1796025437.109123</expavg_time>
+ <cpid>b308377f3e3263bce5a62bb7bd8103de</cpid>
+</user>
+<user>
+ <id>447</id>
+ <name>user 421</name>
+ <create_time>1795335993</create_time>
+ <total_credit>180354170.999833</total_credit>
+ <expavg_credit>11414017.793370</expavg_credit>
+ <expavg_time>1796046238.329038</expavg_time>
+ <cpid>7746c000b5c0d3c9631cee79d5195528</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>448</id>
+ <name>user 422</name>
+ <create_time>1795337690</create_time>
+ <total_credit>5651520.199063</total_credit>
+ <expavg_credit>414670.149429</expavg_credit>
+ <expavg_time>1796046275.293442</expavg_time>
+ <cpid>6bba42d54cb08a8ad56dec0a57966c13</cpid>
+ <country>None</country>
+ <has_profile/>
+</user>
+<user>
+ <id>449</id>
+ <name>user 423</name>
+ <create_time>1795338483</create_time>
+ <total_credit>183.740788</total_credit>
+ <expavg_credit>9.784182</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>eaef8a7e52d83eb950ad194f3b58c902</cpid>
+ <teamid>68</teamid>
+</user>
+<user>
+ <id>450</id>
+ <name>user 424</name>
+ <create_time>1795346887</create_time>
+ <total_credit>276218.004854</total_credit>
+ <expavg_credit>16595.774943</expavg_credit>
+ <expavg_time>1796042283.228021</expavg_time>
+ <cpid>c296c6a6697ae9c686e43901f50fc00d</cpid>
+</user>
+<user>
+ <id>451</id>
+ <name>user 425</name>
+ <create_time>1795347709</create_time>
+ <total_credit>6323623.507516</total_credit>
+ <expavg_credit>373483.230630</expavg_credit>
+ <expavg_time>1796045391.981394</expavg_time>
+ <cpid>39dcb63d68ca9ec0f69215c472ae71e6</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>452</id>
+ <name>user 426</name>
+ <create_time>1795357678</create_time>
+ <total_credit>48196.972910</total_credit>
+ <expavg_credit>2642.815588</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>ed2cec0f5f82a32cb9c9a332a0041e92</cpid>
+</user>
+<user>
+ <id>453</id>
+ <name>user 427</name>
+ <create_time>1795360959</create_time>
+ <total_credit>1507527.013528</total_credit>
+ <expavg_credit>102299.498597</expavg_credit>
+ <expavg_time>1796046280.917231</expavg_time>
+ <cpid>0d7520d9058a597b03d92fc050dd8cb9</cpid>
+</user>
+<user>
+ <id>454</id>
+ <name>user 428</name>
+ <create_time>1795367207</create_time>
+ <total_credit>54700.648584</total_credit>
+ <expavg_credit>3443.415554</expavg_credit>
+ <expavg_time>1796003180.783207</expavg_time>
+ <cpid>17bb33e4cecd0fe58b45c85be8780d9e</cpid>
+</user>
+<user>
+ <id>455</id>
+ <name>user 429</name>
+ <create_time>1795373502</create_time>
+ <total_credit>23467.500088</total_credit>
+ <expavg_credit>1274.333873</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>e00d51ed28c588052974f15b188ae83d</cpid>
+ <teamid>31</teamid>
+</user>
+<user>
+ <id>456</id>
+ <name>user 430</name>
+ <create_time>1795377924</create_time>
+ <total_credit>26271767.443283</total_credit>
+ <expavg_credit>1807286.836713</expavg_credit>
+ <expavg_time>1796046280.710439</expavg_time>
+ <cpid>c0f326ed24d5b6dd19f3c60288ab6246</cpid>
+ <country>None</country>
+ <teamid>69</teamid>
+</user>
+<user>
+ <id>458</id>
+ <name>user 431</name>
+ <create_time>1795381552</create_time>
+ <total_credit>2207472.792013</total_credit>
+ <expavg_credit>156724.580337</expavg_credit>
+ <expavg_time>1796046217.272494</expavg_time>
+ <cpid>1ff8798495827b3b64b5b117898ec6fb</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>459</id>
+ <name>user 432</name>
+ <create_time>1795387050</create_time>
+ <total_credit>81049054.546067</total_credit>
+ <expavg_credit>6467779.433051</expavg_credit>
+ <expavg_time>1796046280.947441</expavg_time>
+ <cpid>e690cc2f078601c08fac3d0baf0cf01e</cpid>
+ <country>None</country>
+ <teamid>31</teamid>
+</user>
+<user>
+ <id>460</id>
+ <name>user 433</name>
+ <create_time>1795387186</create_time>
+ <total_credit>8507.130414</total_credit>
+ <expavg_credit>579.290512</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>07fed3f5c8b34e9e215794d413bbe8e3</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>461</id>
+ <name>user 434</name>
+ <create_time>1795390764</create_time>
+ <total_credit>318150.203755</total_credit>
+ <expavg_credit>20117.209433</expavg_credit>
+ <expavg_time>1795963049.790576</expavg_time>
+ <cpid>f35bae4311597508e3ab79dbdc14e155</cpid>
+</user>
+<user>
+ <id>462</id>
+ <name>user 435</name>
+ <create_time>1795395641</create_time>
+ <total_credit>255.286410</total_credit>
+ <expavg_credit>14.507748</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>4f98b02e34904889f7c34a25c123cdeb</cpid>
+</user>
+<user>
+ <id>463</id>
+ <name>user 436</name>
+ <create_time>1795399187</create_time>
+ <total_credit>4987121.559028</total_credit>
+ <expavg_credit>340175.650390</expavg_credit>
+ <expavg_time>1796026517.343924</expavg_time>
+ <cpid>5e6ee014e0332b4f5eda5d0c411c6a70</cpid>
+</user>
+<user>
+ <id>464</id>
+ <name>user 437</name>
+ <create_time>1795399615</create_time>
+ <total_credit>3931491.036330</total_credit>
+ <expavg_credit>271898.625755</expavg_credit>
+ <expavg_time>1796045968.383574</expavg_time>
+ <cpid>90c16213940e95c9ae74e97abacd463f</cpid>
+</user>
+<user>
+ <id>465</id>
+ <name>user 438</name>
+ <create_time>1795405963</create_time>
+ <total_credit>83406.683934</total_credit>
+ <expavg_credit>6287.257870</expavg_credit>
+ <expavg_time>1796044370.666283</expavg_time>
+ <cpid>96d5fdaa32ac625840f747518e19dad5</cpid>
+</user>
+<user>
+ <id>466</id>
+ <name>user 439</name>
+ <create_time>1795408610</create_time>
+ <total_credit>374531.274591</total_credit>
+ <expavg_credit>30708.922940</expavg_credit>
+ <expavg_time>1795966640.096996</expavg_time>
+ <cpid>6de51021734c596dbfbb79fd22dedb82</cpid>
+</user>
+<user>
+ <id>467</id>
+ <name>user 440</name>
+ <create_time>1795409201</create_time>
+ <total_credit>784053.042537</total_credit>
+ <expavg_credit>51944.214310</expavg_credit>
+ <expavg_time>1796046222.620870</expavg_time>
+ <cpid>18c7fc6205fa097edbb32b32db685577</cpid>
+ <teamid>35</teamid>
+</user>
+<user>
+ <id>468</id>
+ <name>user 441</name>
+ <create_time>1795417570</create_time>
+ <total_credit>8981454.272716</total_credit>
+ <expavg_credit>671013.164832</expavg_credit>
+ <expavg_time>1796046270.031821</expavg_time>
+ <cpid>be28ef0fd8e3263277b744579ece50e9</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>469</id>
+ <name>user 442</name>
+ <create_time>1795418516</create_time>
+ <total_credit>348.203355</total_credit>
+ <expavg_credit>20.317114</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>89250544ff910c1cdeceb2757663ebaa</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>470</id>
+ <name>user 443</name>
+ <create_time>1795436253</create_time>
+ <total_credit>5631450.857488</total_credit>
+ <expavg_credit>410143.265967</expavg_credit>
+ <expavg_time>1796046248.943884</expavg_time>
+ <cpid>5f5065ea7bafbe5028075e6cc8f23853</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>471</id>
+ <name>user 444</name>
+ <create_time>1795450484</create_time>
+ <total_credit>19129.181968</total_credit>
+ <expavg_credit>1612.977583</expavg_credit>
+ <expavg_time>1796013918.619354</expavg_time>
+ <cpid>da7ec1b2c8f860546015afc3766b429a</cpid>
+ <teamid>31</teamid>
+</user>
+<user>
+ <id>472</id>
+ <name>user 445</name>
+ <create_time>1795454425</create_time>
+ <total_credit>2289939.653049</total_credit>
+ <expavg_credit>151820.966403</expavg_credit>
+ <expavg_time>1796046206.715868</expavg_time>
+ <cpid>ed614ea3f6ce9e73b9a0adcdcdb9cb2e</cpid>
+ <country>None</country>
+ <teamid>39</teamid>
+</user>
+<user>
+ <id>473</id>
+ <name>user 446</name>
+ <create_time>1795460924</create_time>
+ <total_credit>518146.039614</total_credit>
+ <expavg_credit>36817.483506</expavg_credit>
+ <expavg_time>1796045866.312894</expavg_time>
+ <cpid>b5777bbc6a3379bcc1782345693964ca</cpid>
+</user>
+<user>
+ <id>475</id>
+ <name>user 447</name>
+ <create_time>1795468814</create_time>
+ <total_credit>4184510.073229</total_credit>
+ <expavg_credit>286941.930790</expavg_credit>
+ <expavg_time>1796045691.769245</expavg_time>
+ <cpid>73443d9dac59fd205df0d12140de5e46</cpid>
+ <teamid>15</teamid>
+</user>
+<user>
+ <id>476</id>
+ <name>user 448</name>
+ <create_time>1795470640</create_time>
+ <total_credit>1444810.621415</total_credit>
+ <expavg_credit>85216.710332</expavg_credit>
+ <expavg_time>1795981876.957936</expavg_time>
+ <cpid>df41f6614ef90c132ef62936dc0b0ec1</cpid>
+</user>
+<user>
+ <id>477</id>
+ <name>user 449</name>
+ <create_time>1795471010</create_time>
+ <total_credit>2814602.843903</total_credit>
+ <expavg_credit>205590.004715</expavg_credit>
+ <expavg_time>1796046291.578106</expavg_time>
+ <cpid>8383f5fe6b8d755988af37592fa690d1</cpid>
+ <country>None</country>
+ <teamid>20</teamid>
+</user>
+<user>
+ <id>478</id>
+ <name>user 450</name>
+ <create_time>1795476280</create_time>
+ <total_credit>2941920.330658</total_credit>
+ <expavg_credit>209968.442399</expavg_credit>
+ <expavg_time>1796043342.514477</expavg_time>
+ <cpid>8f48688d256da366bc92aa82056e2ed5</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>479</id>
+ <name>user 451</name>
+ <create_time>1795495879</create_time>
+ <total_credit>844607.073205</total_credit>
+ <expavg_credit>64454.179849</expavg_credit>
+ <expavg_time>1796044222.247286</expavg_time>
+ <cpid>e027c6f2e183c7428002c8dfe1c6e800</cpid>
+ <teamid>71</teamid>
+ <has_profile/>
+</user>
+<user>
+ <id>480</id>
+ <name>user 452</name>
+ <create_time>1795501473</create_time>
+ <total_credit>1681324.884800</total_credit>
+ <expavg_credit>120740.012350</expavg_credit>
+ <expavg_time>1796043811.341940</expavg_time>
+ <cpid>81d16948b4bff6119c650f1644a01cda</cpid>
+</user>
+<user>
+ <id>482</id>
+ <name>user 453</name>
+ <create_time>1795515657</create_time>
+ <total_credit>549087.863887</total_credit>
+ <expavg_credit>42451.043263</expavg_credit>
+ <expavg_time>1796046269.893287</expavg_time>
+ <cpid>fef32d97a6131180926b4756d11f7b7b</cpid>
+ <teamid>35</teamid>
+</user>
+<user>
+ <id>483</id>
+ <name>user 454</name>
+ <create_time>1795524220</create_time>
+ <total_credit>231608.188374</total_credit>
+ <expavg_credit>14142.683324</expavg_credit>
+ <expavg_time>1795962869.655490</expavg_time>
+ <cpid>a0c3a66bd560f5ff807f219f3692f738</cpid>
+ <teamid>14</teamid>
+</user>
+<user>
+ <id>484</id>
+ <name>user 455</name>
+ <create_time>1795528466</create_time>
+ <total_credit>4240.270783</total_credit>
+ <expavg_credit>280.858816</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>61b35727b86acd056ccd2c91c05744bf</cpid>
+</user>
+<user>
+ <id>486</id>
+ <name>user 456</name>
+ <create_time>1795530754</create_time>
+ <total_credit>736760.285393</total_credit>
+ <expavg_credit>54730.499038</expavg_credit>
+ <expavg_time>1796045245.747806</expavg_time>
+ <cpid>ffeab059fb8f460dafa6d528d77d5612</cpid>
+</user>
+<user>
+ <id>487</id>
+ <name>user 457</name>
+ <create_time>1795542000</create_time>
+ <total_credit>169516.835683</total_credit>
+ <expavg_credit>10181.862638</expavg_credit>
+ <expavg_time>1795990078.797311</expavg_time>
+ <cpid>e944cfd33c2c1ad3e765e5535229f06c</cpid>
+ <teamid>14</teamid>
+</user>
+<user>
+ <id>488</id>
+ <name>user 458</name>
+ <create_time>1795544901</create_time>
+ <total_credit>1018657.848317</total_credit>
+ <expavg_credit>64119.078900</expavg_credit>
+ <expavg_time>1795997557.393640</expavg_time>
+ <cpid>1cc235c8d8cee3e445cc122458fbd804</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>489</id>
+ <name>user 459</name>
+ <create_time>1795556332</create_time>
+ <total_credit>477863.947462</total_credit>
+ <expavg_credit>29248.124476</expavg_credit>
+ <expavg_time>1796040834.192762</expavg_time>
+ <cpid>0855266f21f764fb8b668afc125dbfe0</cpid>
+ <country>None</country>
+ <url>https://user-26.example</url>
+ <teamid>39</teamid>
+</user>
+<user>
+ <id>490</id>
+ <name>user 460</name>
+ <create_time>1795588101</create_time>
+ <total_credit>607684.710951</total_credit>
+ <expavg_credit>45527.396506</expavg_credit>
+ <expavg_time>1796040331.978847</expavg_time>
+ <cpid>1bf12cf4e49de353e90635e1a1607cea</cpid>
+</user>
+<user>
+ <id>491</id>
+ <name>user 461</name>
+ <create_time>1795604029</create_time>
+ <total_credit>661811.479737</total_credit>
+ <expavg_credit>51880.307524</expavg_credit>
+ <expavg_time>1796045686.556035</expavg_time>
+ <cpid>8fe00fe27434e77d95baff28b3a4d6d7</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>492</id>
+ <name>user 462</name>
+ <create_time>1795604552</create_time>
+ <total_credit>1742728.187741</total_credit>
+ <expavg_credit>134912.507178</expavg_credit>
+ <expavg_time>1796046200.983481</expavg_time>
+ <cpid>293c2a261312a42084e259a6b0d7bede</cpid>
+ <teamid>16</teamid>
+</user>
+<user>
+ <id>493</id>
+ <name>user 463</name>
+ <create_time>1795616739</create_time>
+ <total_credit>9656195.397674</total_credit>
+ <expavg_credit>777308.162721</expavg_credit>
+ <expavg_time>1796046248.852114</expavg_time>
+ <cpid>efd04e213f3345bb931cccb4edf50438</cpid>
+ <teamid>30</teamid>
+</user>
+<user>
+ <id>494</id>
+ <name>user 464</name>
+ <create_time>1795623357</create_time>
+ <total_credit>212483.776994</total_credit>
+ <expavg_credit>15543.435177</expavg_credit>
+ <expavg_time>1795915188.251805</expavg_time>
+ <cpid>f763d4fa6afc9e32cb7e748bf8cce94e</cpid>
+</user>
+<user>
+ <id>495</id>
+ <name>user 465</name>
+ <create_time>1795624293</create_time>
+ <total_credit>217480.810724</total_credit>
+ <expavg_credit>17630.652563</expavg_credit>
+ <expavg_time>1796045984.071853</expavg_time>
+ <cpid>fbdbb2d91604bdc3fbbdbdba2e553272</cpid>
+ <teamid>14</teamid>
+</user>
+<user>
+ <id>496</id>
+ <name>user 466</name>
+ <create_time>1795624598</create_time>
+ <total_credit>346786.768308</total_credit>
+ <expavg_credit>29946.229563</expavg_credit>
+ <expavg_time>1796042930.053245</expavg_time>
+ <cpid>1f01c62f1cfaea7c6eafd6c2bf4f3470</cpid>
+</user>
+<user>
+ <id>497</id>
+ <name>user 467</name>
+ <create_time>1795629790</create_time>
+ <total_credit>22525.341458</total_credit>
+ <expavg_credit>1742.590131</expavg_credit>
+ <expavg_time>1795993280.963109</expavg_time>
+ <cpid>d730d59c43f3af8ceccd92bdd7519289</cpid>
+ <teamid>29</teamid>
+</user>
+<user>
+ <id>498</id>
+ <name>user 468</name>
+ <create_time>1795630049</create_time>
+ <total_credit>240237.110889</total_credit>
+ <expavg_credit>18747.164916</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>bb7d477b7d1a987e4d18d0a34c5bf0b7</cpid>
+ <teamid>12</teamid>
+</user>
+<user>
+ <id>499</id>
+ <name>user 469</name>
+ <create_time>1795630271</create_time>
+ <total_credit>624499.842894</total_credit>
+ <expavg_credit>48155.375572</expavg_credit>
+ <expavg_time>1796038231.404389</expavg_time>
+ <cpid>2476aa4a91ac3d5a7c17b5a7f7ef185c</cpid>
+ <country>None</country>
+ <teamid>39</teamid>
+</user>
+<user>
+ <id>500</id>
+ <name>user 470</name>
+ <create_time>1795632934</create_time>
+ <total_credit>80266.235764</total_credit>
+ <expavg_credit>7453.827417</expavg_credit>
+ <expavg_time>1796043972.511610</expavg_time>
+ <cpid>e6a2e2abaaf9ef3636496afdd4b01ff9</cpid>
+</user>
+<user>
+ <id>501</id>
+ <name>user 471</name>
+ <create_time>1795636157</create_time>
+ <total_credit>104832.112830</total_credit>
+ <expavg_credit>8255.322291</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>709581882429c3820fe1ac323368be58</cpid>
+</user>
+<user>
+ <id>505</id>
+ <name>user 472</name>
+ <create_time>1795646463</create_time>
+ <total_credit>2459664.889365</total_credit>
+ <expavg_credit>196777.967355</expavg_credit>
+ <expavg_time>1796046163.687471</expavg_time>
+ <cpid>b9710581f2c987fe972977b564778d7d</cpid>
+ <teamid>31</teamid>
+</user>
+<user>
+ <id>506</id>
+ <name>user 473</name>
+ <create_time>1795646659</create_time>
+ <total_credit>10265910.934885</total_credit>
+ <expavg_credit>817677.719237</expavg_credit>
+ <expavg_time>1796046238.352930</expavg_time>
+ <cpid>e54a625e2c1deeef667de3ffc627a871</cpid>
+ <teamid>33</teamid>
+</user>
+<user>
+ <id>507</id>
+ <name>user 474</name>
+ <create_time>1795649653</create_time>
+ <total_credit>35657.827500</total_credit>
+ <expavg_credit>2719.249367</expavg_credit>
+ <expavg_time>1795882202.175555</expavg_time>
+ <cpid>0725da7dbdb14072523392f1d6a40029</cpid>
+</user>
+<user>
+ <id>508</id>
+ <name>user 475</name>
+ <create_time>1795650522</create_time>
+ <total_credit>308351.949441</total_credit>
+ <expavg_credit>28805.574000</expavg_credit>
+ <expavg_time>1795911935.784764</expavg_time>
+ <cpid>b5d2a927e8c4a9f97c602b2ee25879bd</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>509</id>
+ <name>user 476</name>
+ <create_time>1795661498</create_time>
+ <total_credit>37290.248327</total_credit>
+ <expavg_credit>2635.133427</expavg_credit>
+ <expavg_time>1796023208.792447</expavg_time>
+ <cpid>f6c2d0ef3dd9f3295b0d2ab8e01d2698</cpid>
+</user>
+<user>
+ <id>510</id>
+ <name>user 477</name>
+ <create_time>1795668029</create_time>
+ <total_credit>1802416.555448</total_credit>
+ <expavg_credit>144810.186587</expavg_credit>
+ <expavg_time>1796045973.543698</expavg_time>
+ <cpid>b1ae614f3285a7b4cbcc4d92e1b7dd5f</cpid>
+ <teamid>30</teamid>
+</user>
+<user>
+ <id>511</id>
+ <name>user 478</name>
+ <create_time>1795672669</create_time>
+ <total_credit>1326104.577610</total_credit>
+ <expavg_credit>93597.488753</expavg_credit>
+ <expavg_time>1796044216.944977</expavg_time>
+ <cpid>4b9a72b3300ede435857d6d9b1d95def</cpid>
+</user>
+<user>
+ <id>512</id>
+ <name>user 479</name>
+ <create_time>1795680778</create_time>
+ <total_credit>10870.979017</total_credit>
+ <expavg_credit>844.800951</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>9cbce07dfd90c273e9f818d9b8d51362</cpid>
+ <country>None</country>
+ <teamid>68</teamid>
+</user>
+<user>
+ <id>513</id>
+ <name>user 480</name>
+ <create_time>1795682514</create_time>
+ <total_credit>120278.657817</total_credit>
+ <expavg_credit>9561.744627</expavg_credit>
+ <expavg_time>1796043128.600528</expavg_time>
+ <cpid>4c273f21d7080ca548187554a5516b7d</cpid>
+</user>
+<user>
+ <id>514</id>
+ <name>user 481</name>
+ <create_time>1795685378</create_time>
+ <total_credit>1528777.552137</total_credit>
+ <expavg_credit>122210.105385</expavg_credit>
+ <expavg_time>1796046084.382468</expavg_time>
+ <cpid>bf85e0bc9bf2cee29967488053d4e850</cpid>
+ <teamid>13</teamid>
+</user>
+<user>
+ <id>515</id>
+ <name>user 482</name>
+ <create_time>1795690877</create_time>
+ <total_credit>40225.475361</total_credit>
+ <expavg_credit>3246.716399</expavg_credit>
+ <expavg_time>1796045829.226095</expavg_time>
+ <cpid>dfda4f6c140ee16e90d18f50709f4315</cpid>
+</user>
+<user>
+ <id>516</id>
+ <name>user 483</name>
+ <create_time>1795697781</create_time>
+ <total_credit>2036240.401613</total_credit>
+ <expavg_credit>171808.853072</expavg_credit>
+ <expavg_time>1796036850.288473</expavg_time>
+ <cpid>f995535b737f225b5092ee45f4aaa1da</cpid>
+ <teamid>30</teamid>
+</user>
+<user>
+ <id>517</id>
+ <name>user 484</name>
+ <create_time>1795698558</create_time>
+ <total_credit>16497.648415</total_credit>
+ <expavg_credit>1450.569740</expavg_credit>
+ <expavg_time>1795912364.642968</expavg_time>
+ <cpid>a52b4d1e8c47336e183c4f904301cdad</cpid>
+</user>
+<user>
+ <id>519</id>
+ <name>user 485</name>
+ <create_time>1795711137</create_time>
+ <total_credit>868274.482887</total_credit>
+ <expavg_credit>78960.252995</expavg_credit>
+ <expavg_time>1796045839.703673</expavg_time>
+ <cpid>ac4d14eac0141a8811db69dcc3b7a0aa</cpid>
+</user>
+<user>
+ <id>521</id>
+ <name>user 486</name>
+ <create_time>1795714608</create_time>
+ <total_credit>2331568.685183</total_credit>
+ <expavg_credit>184129.798518</expavg_credit>
+ <expavg_time>1796046286.184955</expavg_time>
+ <cpid>edcbe03f244744e3e51c794ebba5340b</cpid>
+ <country>None</country>
+ <teamid>15</teamid>
+</user>
+<user>
+ <id>522</id>
+ <name>user 487</name>
+ <create_time>1795723327</create_time>
+ <total_credit>57727.359962</total_credit>
+ <expavg_credit>5505.694614</expavg_credit>
+ <expavg_time>1795981080.433993</expavg_time>
+ <cpid>b87c1c3c32a5bb6f2410c9727e68b93a</cpid>
+</user>
+<user>
+ <id>523</id>
+ <name>user 488</name>
+ <create_time>1795725575</create_time>
+ <total_credit>1982309.233908</total_credit>
+ <expavg_credit>171206.068264</expavg_credit>
+ <expavg_time>1796045364.320566</expavg_time>
+ <cpid>08ee01cc22bb41721747adfa96e4b413</cpid>
+ <teamid>6</teamid>
+</user>
+<user>
+ <id>524</id>
+ <name>user 489</name>
+ <create_time>1795728172</create_time>
+ <total_credit>139615.629044</total_credit>
+ <expavg_credit>12024.214641</expavg_credit>
+ <expavg_time>1795994665.561278</expavg_time>
+ <cpid>004c1169e33f7256e4fecd92264ac0b4</cpid>
+</user>
+<user>
+ <id>525</id>
+ <name>user 490</name>
+ <create_time>1795738280</create_time>
+ <total_credit>141848.483035</total_credit>
+ <expavg_credit>12475.262114</expavg_credit>
+ <expavg_time>1796046105.411700</expavg_time>
+ <cpid>3602a126d78d7462bc5ca052224bf473</cpid>
+ <teamid>57</teamid>
+</user>
+<user>
+ <id>526</id>
+ <name>user 491</name>
+ <create_time>1795738594</create_time>
+ <total_credit>1178336.994450</total_credit>
+ <expavg_credit>101342.851607</expavg_credit>
+ <expavg_time>1796046206.441888</expavg_time>
+ <cpid>d4bb65e76a8a81786b5f7e96f922cb4a</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>527</id>
+ <name>user 492</name>
+ <create_time>1795741914</create_time>
+ <total_credit>9081.557146</total_credit>
+ <expavg_credit>888.143631</expavg_credit>
+ <expavg_time>1795890529.414074</expavg_time>
+ <cpid>4c8416a9ef53a3ef6aaac2ae9321a03f</cpid>
+</user>
+<user>
+ <id>528</id>
+ <name>user 493</name>
+ <create_time>1795754059</create_time>
+ <total_credit>12572.999199</total_credit>
+ <expavg_credit>1219.668236</expavg_credit>
+ <expavg_time>1795894321.994684</expavg_time>
+ <cpid>6c1f965e62f64f4e56e462dd2d3686f5</cpid>
+</user>
+<user>
+ <id>529</id>
+ <name>user 494</name>
+ <create_time>1795757208</create_time>
+ <total_credit>1596291.392020</total_credit>
+ <expavg_credit>133654.789762</expavg_credit>
+ <expavg_time>1796046286.244823</expavg_time>
+ <cpid>93d04a046430a61ad4574f76c7a6eaac</cpid>
+</user>
+<user>
+ <id>530</id>
+ <name>user 495</name>
+ <create_time>1795761991</create_time>
+ <total_credit>850016.103365</total_credit>
+ <expavg_credit>77990.656998</expavg_credit>
+ <expavg_time>1796045887.999412</expavg_time>
+ <cpid>a69c0ca73919fd9b24634380dc3615b4</cpid>
+ <teamid>14</teamid>
+</user>
+<user>
+ <id>531</id>
+ <name>user 496</name>
+ <create_time>1795779255</create_time>
+ <total_credit>23031.536753</total_credit>
+ <expavg_credit>2040.916053</expavg_credit>
+ <expavg_time>1796039155.319006</expavg_time>
+ <cpid>db0637d0f949c4795966092677895692</cpid>
+ <teamid>31</teamid>
+</user>
+<user>
+ <id>532</id>
+ <name>user 497</name>
+ <create_time>1795793014</create_time>
+ <total_credit>25309695.839627</total_credit>
+ <expavg_credit>2211011.876548</expavg_credit>
+ <expavg_time>1796046286.217235</expavg_time>
+ <cpid>e9883feb3b8886274f42b3a6a7b08a6f</cpid>
+ <country>None</country>
+ <teamid>31</teamid>
+</user>
+<user>
+ <id>533</id>
+ <name>user 498</name>
+ <create_time>1795793589</create_time>
+ <total_credit>1819533.978973</total_credit>
+ <expavg_credit>158972.713796</expavg_credit>
+ <expavg_time>1796036876.888882</expavg_time>
+ <cpid>9e66ba2e8c4d377a50ee32c2d8ec8892</cpid>
+</user>
+<user>
+ <id>535</id>
+ <name>user 499</name>
+ <create_time>1795795517</create_time>
+ <total_credit>144166.197740</total_credit>
+ <expavg_credit>13016.592880</expavg_credit>
+ <expavg_time>1795916655.548013</expavg_time>
+ <cpid>cb5670bbad4a9dc10561b2ad8e9c09d2</cpid>
+</user>
+<user>
+ <id>536</id>
+ <name>user 500</name>
+ <create_time>1795801418</create_time>
+ <total_credit>1344663.624606</total_credit>
+ <expavg_credit>118763.777468</expavg_credit>
+ <expavg_time>1796046249.056969</expavg_time>
+ <cpid>82ad4224b833a5ecbf994125b8c25c6f</cpid>
+</user>
+<user>
+ <id>537</id>
+ <name>user 501</name>
+ <create_time>1795807959</create_time>
+ <total_credit>24922.519010</total_credit>
+ <expavg_credit>2157.384210</expavg_credit>
+ <expavg_time>1796036008.406729</expavg_time>
+ <cpid>51691255ab405e6e0c0e478bf15bbb2a</cpid>
+</user>
+<user>
+ <id>538</id>
+ <name>user 502</name>
+ <create_time>1795809880</create_time>
+ <total_credit>475479.453881</total_credit>
+ <expavg_credit>38087.100635</expavg_credit>
+ <expavg_time>1796013688.624387</expavg_time>
+ <cpid>73872879a312256d16c0a669a80ccd31</cpid>
+</user>
+<user>
+ <id>539</id>
+ <name>user 503</name>
+ <create_time>1795810756</create_time>
+ <total_credit>21095.029559</total_credit>
+ <expavg_credit>1821.812770</expavg_credit>
+ <expavg_time>1796020391.152729</expavg_time>
+ <cpid>d93fafd82d5092c12b970b53caa61937</cpid>
+ <teamid>33</teamid>
+</user>
+<user>
+ <id>540</id>
+ <name>user 504</name>
+ <create_time>1795811928</create_time>
+ <total_credit>150170.919501</total_credit>
+ <expavg_credit>14186.181632</expavg_credit>
+ <expavg_time>1796006301.948953</expavg_time>
+ <cpid>9849a50b47a8541c94b97039d88e3c00</cpid>
+</user>
+<user>
+ <id>543</id>
+ <name>user 505</name>
+ <create_time>1795822921</create_time>
+ <total_credit>99014.132347</total_credit>
+ <expavg_credit>9145.063918</expavg_credit>
+ <expavg_time>1796008360.118438</expavg_time>
+ <cpid>ea3c4110955416a1497c3dca25d99d65</cpid>
+ <teamid>14</teamid>
+</user>
+<user>
+ <id>544</id>
+ <name>user 506</name>
+ <create_time>1795826306</create_time>
+ <total_credit>236452.683866</total_credit>
+ <expavg_credit>22503.768398</expavg_credit>
+ <expavg_time>1796039348.184223</expavg_time>
+ <cpid>880fbe714d7954381c8e8e0babee621b</cpid>
+ <teamid>42</teamid>
+</user>
+<user>
+ <id>545</id>
+ <name>user 507</name>
+ <create_time>1795830835</create_time>
+ <total_credit>9102187.231860</total_credit>
+ <expavg_credit>799340.051906</expavg_credit>
+ <expavg_time>1796046302.107053</expavg_time>
+ <cpid>993789551a7f0d65287cddb226300527</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>546</id>
+ <name>user 508</name>
+ <create_time>1795841432</create_time>
+ <total_credit>681868.837514</total_credit>
+ <expavg_credit>59235.667107</expavg_credit>
+ <expavg_time>1796046163.528055</expavg_time>
+ <cpid>a77af173dd9c132068b5127926eca060</cpid>
+</user>
+<user>
+ <id>547</id>
+ <name>user 509</name>
+ <create_time>1795842972</create_time>
+ <total_credit>133880.143691</total_credit>
+ <expavg_credit>12102.822953</expavg_credit>
+ <expavg_time>1796025004.532704</expavg_time>
+ <cpid>752a187929f0ca74ae98730d13fb85e7</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>549</id>
+ <name>user 510</name>
+ <create_time>1795851288</create_time>
+ <total_credit>80753.933586</total_credit>
+ <expavg_credit>7726.303420</expavg_credit>
+ <expavg_time>1795890535.054447</expavg_time>
+ <cpid>ae9318839fcfc536ff359326a37898d5</cpid>
+</user>
+<user>
+ <id>550</id>
+ <name>user 511</name>
+ <create_time>1795853504</create_time>
+ <total_credit>160538.858036</total_credit>
+ <expavg_credit>13752.614327</expavg_credit>
+ <expavg_time>1796043988.340549</expavg_time>
+ <cpid>553035423c0436d18c31979644cac8a0</cpid>
+</user>
+<user>
+ <id>551</id>
+ <name>user 512</name>
+ <create_time>1795855214</create_time>
+ <total_credit>642132.519761</total_credit>
+ <expavg_credit>61683.808168</expavg_credit>
+ <expavg_time>1796045957.377455</expavg_time>
+ <cpid>15ca94edc63e55299e1bb1d8c9ad079c</cpid>
+</user>
+<user>
+ <id>552</id>
+ <name>user 513</name>
+ <create_time>1795860407</create_time>
+ <total_credit>138780.756140</total_credit>
+ <expavg_credit>12178.774908</expavg_credit>
+ <expavg_time>1796045391.698757</expavg_time>
+ <cpid>439cbaffe8f21a4e9a35504e574bd7c1</cpid>
+ <teamid>14</teamid>
+</user>
+<user>
+ <id>553</id>
+ <name>user 514</name>
+ <create_time>1795860905</create_time>
+ <total_credit>74617.412857</total_credit>
+ <expavg_credit>6679.182806</expavg_credit>
+ <expavg_time>1795969686.836953</expavg_time>
+ <cpid>98e98d2d703f9d7ec7f7e780b557c942</cpid>
+</user>
+<user>
+ <id>554</id>
+ <name>user 515</name>
+ <create_time>1795863760</create_time>
+ <total_credit>4429903.029300</total_credit>
+ <expavg_credit>388842.658985</expavg_credit>
+ <expavg_time>1796045882.315762</expavg_time>
+ <cpid>de7ec2e4d29d08c40632321994b6f55c</cpid>
+ <country>None</country>
+ <teamid>74</teamid>
+</user>
+<user>
+ <id>555</id>
+ <name>user 516</name>
+ <create_time>1795871186</create_time>
+ <total_credit>207012.934222</total_credit>
+ <expavg_credit>18489.529136</expavg_credit>
+ <expavg_time>1796045424.830545</expavg_time>
+ <cpid>a03906c3aae4e1abb584c7ae1fddc248</cpid>
+ <teamid>14</teamid>
+</user>
+<user>
+ <id>556</id>
+ <name>user 517</name>
+ <create_time>1795871607</create_time>
+ <total_credit>2452.897162</total_credit>
+ <expavg_credit>218.080744</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>23e721bc99b57befa5ecc620789bcb7d</cpid>
+</user>
+<user>
+ <id>557</id>
+ <name>user 518</name>
+ <create_time>1795883220</create_time>
+ <total_credit>106596.047428</total_credit>
+ <expavg_credit>10107.898875</expavg_credit>
+ <expavg_time>1795985621.793576</expavg_time>
+ <cpid>c3a149db2ea8f84babc05863da1b72c0</cpid>
+ <country>None</country>
+ <teamid>2</teamid>
+</user>
+<user>
+ <id>558</id>
+ <name>user 519</name>
+ <create_time>1795885267</create_time>
+ <total_credit>20070.649984</total_credit>
+ <expavg_credit>1782.517134</expavg_credit>
+ <expavg_time>1796018732.837721</expavg_time>
+ <cpid>2f79087156209169de0d8bccc2a4a3e0</cpid>
+</user>
+<user>
+ <id>559</id>
+ <name>user 520</name>
+ <create_time>1795888069</create_time>
+ <total_credit>2176284.042212</total_credit>
+ <expavg_credit>199307.595083</expavg_credit>
+ <expavg_time>1796046296.761639</expavg_time>
+ <cpid>5c18765988ac1f7ac595d7278c004b22</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>560</id>
+ <name>user 521</name>
+ <create_time>1795890159</create_time>
+ <total_credit>60894.921124</total_credit>
+ <expavg_credit>5386.571616</expavg_credit>
+ <expavg_time>1796045882.386635</expavg_time>
+ <cpid>e79cfa4a32c211519f8e123706dd5fc9</cpid>
+</user>
+<user>
+ <id>561</id>
+ <name>user 522</name>
+ <create_time>1795896597</create_time>
+ <total_credit>82453.230776</total_credit>
+ <expavg_credit>7504.245105</expavg_credit>
+ <expavg_time>1796042892.265761</expavg_time>
+ <cpid>2d207af018096673b9576bf9feedf4b2</cpid>
+ <country>None</country>
+ <url>https://user-27.example</url>
+</user>
+<user>
+ <id>562</id>
+ <name>user 523</name>
+ <create_time>1795902213</create_time>
+ <total_credit>424507.097405</total_credit>
+ <expavg_credit>38847.011636</expavg_credit>
+ <expavg_time>1796045887.949360</expavg_time>
+ <cpid>e5cea88fbd8ba380fb005adc74e5fda2</cpid>
+</user>
+<user>
+ <id>563</id>
+ <name>user 524</name>
+ <create_time>1795906689</create_time>
+ <total_credit>92397.019018</total_credit>
+ <expavg_credit>8487.528183</expavg_credit>
+ <expavg_time>1796029557.899421</expavg_time>
+ <cpid>82df85c0f30768f6d7cd4c9e58c0cec1</cpid>
+</user>
+<user>
+ <id>564</id>
+ <name>user 525</name>
+ <create_time>1795912459</create_time>
+ <total_credit>481163.338679</total_credit>
+ <expavg_credit>43996.965730</expavg_credit>
+ <expavg_time>1796046068.424892</expavg_time>
+ <cpid>f08ab67023683e209547bc97385d7a04</cpid>
+ <country>None</country>
+ <teamid>20</teamid>
+</user>
+<user>
+ <id>565</id>
+ <name>user 526</name>
+ <create_time>1795913367</create_time>
+ <total_credit>202996.169812</total_credit>
+ <expavg_credit>18376.239659</expavg_credit>
+ <expavg_time>1796045079.381986</expavg_time>
+ <cpid>22cf8713d5618732d6b4b72a625bc1cb</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>566</id>
+ <name>user 527</name>
+ <create_time>1795934148</create_time>
+ <total_credit>555359.839226</total_credit>
+ <expavg_credit>51267.120651</expavg_credit>
+ <expavg_time>1796046174.114457</expavg_time>
+ <cpid>c8cdc3e889daeb9357de94cafc13548e</cpid>
+ <country>None</country>
+ <teamid>75</teamid>
+</user>
+<user>
+ <id>567</id>
+ <name>user 528</name>
+ <create_time>1795942033</create_time>
+ <total_credit>172981.745506</total_credit>
+ <expavg_credit>16229.604952</expavg_credit>
+ <expavg_time>1796046264.687035</expavg_time>
+ <cpid>de35f3f66c7ac1290d52f80c9993d038</cpid>
+ <country>None</country>
+ <teamid>14</teamid>
+</user>
+<user>
+ <id>569</id>
+ <name>user 529</name>
+ <create_time>1795948729</create_time>
+ <total_credit>147494.305086</total_credit>
+ <expavg_credit>13503.208913</expavg_credit>
+ <expavg_time>1796032788.282422</expavg_time>
+ <cpid>e37b3402f63d3267f7fdc5c79f325a7b</cpid>
+ <teamid>76</teamid>
+</user>
+<user>
+ <id>570</id>
+ <name>user 530</name>
+ <create_time>1795959191</create_time>
+ <total_credit>3543.117512</total_credit>
+ <expavg_credit>339.904118</expavg_credit>
+ <expavg_time>1796004223.392011</expavg_time>
+ <cpid>3171fda87018fc700a3aee957bbd736d</cpid>
+ <teamid>77</teamid>
+</user>
+<user>
+ <id>571</id>
+ <name>user 531</name>
+ <create_time>1795962396</create_time>
+ <total_credit>4507.704760</total_credit>
+ <expavg_credit>413.849081</expavg_credit>
+ <expavg_time>1796039332.073399</expavg_time>
+ <cpid>ea0b397ae522cfacd843f1d60ce83309</cpid>
+</user>
+<user>
+ <id>572</id>
+ <name>user 532</name>
+ <create_time>1795970367</create_time>
+ <total_credit>242429.089543</total_credit>
+ <expavg_credit>22772.514792</expavg_credit>
+ <expavg_time>1796041447.728535</expavg_time>
+ <cpid>97dde256de268319de9d67ff138351d3</cpid>
+ <teamid>79</teamid>
+</user>
+<user>
+ <id>574</id>
+ <name>user 533</name>
+ <create_time>1795972607</create_time>
+ <total_credit>75709.392179</total_credit>
+ <expavg_credit>7010.953403</expavg_credit>
+ <expavg_time>1796037989.182697</expavg_time>
+ <cpid>4fb21de676e687238f81eeb7436de482</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>575</id>
+ <name>user 534</name>
+ <create_time>1795972785</create_time>
+ <total_credit>99559.647133</total_credit>
+ <expavg_credit>9528.093401</expavg_credit>
+ <expavg_time>1796046291.495517</expavg_time>
+ <cpid>61b2a418728da4ec89a6a36616e8a626</cpid>
+ <country>None</country>
+ <url>https://user-28.example</url>
+ <teamid>39</teamid>
+</user>
+<user>
+ <id>576</id>
+ <name>user 535</name>
+ <create_time>1795974325</create_time>
+ <total_credit>220134.608095</total_credit>
+ <expavg_credit>20709.042900</expavg_credit>
+ <expavg_time>1796039974.479228</expavg_time>
+ <cpid>1c4b2af15cdf8c630245c486cfd7c3cf</cpid>
+ <country>None</country>
+ <teamid>79</teamid>
+</user>
+<user>
+ <id>578</id>
+ <name>user 536</name>
+ <create_time>1795975538</create_time>
+ <total_credit>238333.804506</total_credit>
+ <expavg_credit>22344.209118</expavg_credit>
+ <expavg_time>1796044475.977282</expavg_time>
+ <cpid>bb329c54dade754a39432b1b5ef83bfe</cpid>
+ <country>None</country>
+ <teamid>79</teamid>
+</user>
+<user>
+ <id>579</id>
+ <name>user 537</name>
+ <create_time>1795978321</create_time>
+ <total_credit>14565.404350</total_credit>
+ <expavg_credit>1432.438900</expavg_credit>
+ <expavg_time>1795991716.543512</expavg_time>
+ <cpid>b874e5e7f88c8a99a14c039481a8cc34</cpid>
+ <country>None</country>
+ <teamid>79</teamid>
+</user>
+<user>
+ <id>580</id>
+ <name>user 538</name>
+ <create_time>1795978612</create_time>
+ <total_credit>276939.012686</total_credit>
+ <expavg_credit>26285.399746</expavg_credit>
+ <expavg_time>1796046227.941600</expavg_time>
+ <cpid>bff28cbedd282def45cffc7c41957911</cpid>
+ <teamid>79</teamid>
+</user>
+<user>
+ <id>581</id>
+ <name>user 539</name>
+ <create_time>1795979651</create_time>
+ <total_credit>11894.296530</total_credit>
+ <expavg_credit>1120.995653</expavg_credit>
+ <expavg_time>1796027951.582419</expavg_time>
+ <cpid>1f858906abd5e28ac44556b6831de0b3</cpid>
+ <teamid>78</teamid>
+</user>
+<user>
+ <id>584</id>
+ <name>user 540</name>
+ <create_time>1795999899</create_time>
+ <total_credit>114805.856602</total_credit>
+ <expavg_credit>11155.840104</expavg_credit>
+ <expavg_time>1796038785.920137</expavg_time>
+ <cpid>d66a11dddc2b14ae2215ae7b09c0600d</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>585</id>
+ <name>user 541</name>
+ <create_time>1796010938</create_time>
+ <total_credit>34157.027258</total_credit>
+ <expavg_credit>3324.946651</expavg_credit>
+ <expavg_time>1796045829.238275</expavg_time>
+ <cpid>335d0cba8f98d75aec4cf62c94cf2f58</cpid>
+ <country>None</country>
+ <teamid>79</teamid>
+</user>
+<user>
+ <id>586</id>
+ <name>user 542</name>
+ <create_time>1796011016</create_time>
+ <total_credit>147600.986391</total_credit>
+ <expavg_credit>14355.256042</expavg_credit>
+ <expavg_time>1796046233.122348</expavg_time>
+ <cpid>fa82306f7c15ec948ab588604d4af24e</cpid>
+ <country>None</country>
+ <teamid>79</teamid>
+</user>
+<user>
+ <id>587</id>
+ <name>user 543</name>
+ <create_time>1796015174</create_time>
+ <total_credit>1050.030684</total_credit>
+ <expavg_credit>103.416200</expavg_credit>
+ <expavg_time>1796022367.692129</expavg_time>
+ <cpid>9d46716ef31d3f2c89bea5c4d945cece</cpid>
+</user>
+<user>
+ <id>588</id>
+ <name>user 544</name>
+ <create_time>1796019405</create_time>
+ <total_credit>231741.549616</total_credit>
+ <expavg_credit>22648.102539</expavg_credit>
+ <expavg_time>1796046291.439990</expavg_time>
+ <cpid>37e192f600427e4311c8981b26ae678e</cpid>
+ <country>None</country>
+ <teamid>79</teamid>
+</user>
+<user>
+ <id>591</id>
+ <name>user 545</name>
+ <create_time>1796024596</create_time>
+ <total_credit>29772.501483</total_credit>
+ <expavg_credit>2900.644531</expavg_credit>
+ <expavg_time>1796044599.275957</expavg_time>
+ <cpid>09360caea796001aa20bc19bdd2fb5c3</cpid>
+ <country>None</country>
+ <teamid>79</teamid>
+</user>
+<user>
+ <id>594</id>
+ <name>user 546</name>
+ <create_time>1796028943</create_time>
+ <total_credit>19791.513906</total_credit>
+ <expavg_credit>1946.086565</expavg_credit>
+ <expavg_time>1796043704.491092</expavg_time>
+ <cpid>598882d698e33aa372ecef233e194a9d</cpid>
+ <country>None</country>
+</user>
+<user>
+ <id>596</id>
+ <name>user 547</name>
+ <create_time>1796029968</create_time>
+ <total_credit>2075.192374</total_credit>
+ <expavg_credit>203.257875</expavg_credit>
+ <expavg_time>1796043241.155155</expavg_time>
+ <cpid>e54912f120e8a35ff6d6e27a3e669476</cpid>
+ <country>None</country>
+ <teamid>79</teamid>
+</user>
+<user>
+ <id>599</id>
+ <name>user 548</name>
+ <create_time>1796034273</create_time>
+ <total_credit>5998.841847</total_credit>
+ <expavg_credit>592.774703</expavg_credit>
+ <expavg_time>1796046116.162616</expavg_time>
+ <cpid>d23323128233aefbe0de07504d92bf06</cpid>
+ <country>None</country>
+ <url>https://user-29.example</url>
+ <teamid>80</teamid>
+</user>
+<user>
+ <id>701</id>
+ <name>name701 [goose:lvtenjjl3yobzu7l]</name>
+ <create_time>1793490564</create_time>
+ <total_credit>11000.0119</total_credit>
+ <expavg_credit>1.000000</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>000000000000000000000000000002bd</cpid>
+ <teamid>79</teamid>
+</user>
+<user>
+ <id>702</id>
+ <name>name702 [goose:p77fzbwerrwpgwy2]</name>
+ <create_time>1793490564</create_time>
+ <total_credit>12000.0129</total_credit>
+ <expavg_credit>1.000000</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>000000000000000000000000000002be</cpid>
+ <teamid>79</teamid>
+</user>
+<user>
+ <id>703</id>
+ <name>name703 [goose:ymddljbsamuwcrjz]</name>
+ <create_time>1793490564</create_time>
+ <total_credit>13000.0139</total_credit>
+ <expavg_credit>1.000000</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>000000000000000000000000000002bf</cpid>
+ <teamid>5</teamid>
+</user>
+<user>
+ <id>704</id>
+ <name>name704 [goose:ykima5vam2vpbuyp]</name>
+ <create_time>1793490564</create_time>
+ <total_credit>14000.0149</total_credit>
+ <expavg_credit>1.000000</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>000000000000000000000000000002c0</cpid>
+ <teamid>0</teamid>
+</user>
+<user>
+ <id>705</id>
+ <name>no code here</name>
+ <create_time>1793490564</create_time>
+ <total_credit>15000.0159</total_credit>
+ <expavg_credit>1.000000</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>000000000000000000000000000002c1</cpid>
+ <teamid>79</teamid>
+</user>
+<user>
+ <id>799</id>
+ <name>bystander</name>
+ <create_time>1793490564</create_time>
+ <total_credit>5.5</total_credit>
+ <expavg_credit>1.000000</expavg_credit>
+ <expavg_time>1795968602.425593</expavg_time>
+ <cpid>0000000000000000000000000000031f</cpid>
+ <teamid>79</teamid>
+</user>
+</users>
