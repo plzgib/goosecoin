@@ -50,8 +50,8 @@ pub struct Settings {
     /// The weekly schedule (issue 81): off by default.
     pub schedule_on: bool,
     pub schedule: Vec<crate::schedule::Change>,
-    /// When the change that last acted began (seconds since 1970), so that it acts once.
-    pub schedule_done: u64,
+    /// When the change that last acted began, in local minutes (`schedule::began`), so that it acts once.
+    pub schedule_done: i64,
 }
 
 /// Whole or not at all, synced: a power cut never leaves an empty settings file (see goose_update::save).
@@ -125,7 +125,7 @@ impl Settings {
                 .to_ascii_lowercase(),
             schedule_on: v.get("schedule_on").and_then(Value::as_bool).unwrap_or(false),
             schedule: crate::schedule::load(v.get("schedule")),
-            schedule_done: v.get("schedule_done").and_then(Value::as_u64).unwrap_or(0),
+            schedule_done: v.get("schedule_done").and_then(Value::as_i64).unwrap_or(0),
         }
     }
 

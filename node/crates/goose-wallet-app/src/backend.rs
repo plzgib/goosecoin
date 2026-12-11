@@ -285,6 +285,10 @@ const AUTO_LINK_SECONDS: u64 = 30 * 60;
 const MINED_WAIT_BLOCKS: u64 = 100;
 
 struct Inner {
+    /// The schedule's change that last acted or was seen in this run (local minutes, `schedule::began`).
+    schedule_run: i64,
+    /// Rest stopped mining in this run: it is given back when Rest ends.
+    rest_stopped: bool,
     keys: Option<Arc<Keys>>,
     settings: Settings,
     activity: Activity,
@@ -818,6 +822,8 @@ impl Backend {
                 solo_seen: 0,
                 mined_owed: 0,
                 mined_owed_at: 0,
+                schedule_run: 0,
+                rest_stopped: false,
             }),
             events: Mutex::new(Vec::new()),
             p,
@@ -2120,38 +2126,73 @@ impl Backend {
         self.schedule_at().0
     }
 
-    /// The weekly schedule (issue 81), at every tick of an open wallet: the change in force acts once, as the
-    /// preset button does (the dials, then mining on), or as Rest (mining off; science is held by the science
-    /// look for as long as Rest is in force). A locked wallet does not mine, so the change in force acts once it
-    /// is opened. It never turns science on.
+    /// The weekly schedule (issue 81), at every tick of an open wallet. The change in force acts once, as the
+    /// preset button does (the dials, then mining on), or as Rest (mining off once science is held; the science
+    /// look holds science for as long as Rest is in force). After a start, a Rest in force stops mining again
+    /// (`start_mining` may have started it); a preset does not act again. When Rest stopped mining and then ends
+    /// by any route (the schedule switched off, the row changed), mining is given back. A locked wallet does not
+    /// mine, so the change in force acts once it is opened. It never turns science on.
     fn schedule_tick(&self) {
-        let Some(w) = crate::schedule::local_week_minute() else { return };
-        let level = {
+        use crate::schedule::Level;
+        enum Act {
+            Preset(Level, usize),
+            Rest,
+            Restore,
+        }
+        let Some(now_l) = crate::schedule::local_now() else { return };
+        let max = max_threads();
+        let act = {
             let mut i = lock(&self.inner);
-            let s = &mut i.settings;
-            let Some((start, level)) = crate::schedule::current(&s.schedule, w).filter(|_| s.schedule_on) else {
-                return;
-            };
-            let at = crate::schedule::began(start, w, now());
-            if at == s.schedule_done {
-                return;
+            let cur = Some(&i.settings)
+                .filter(|s| s.schedule_on)
+                .and_then(|s| crate::schedule::current(&s.schedule, now_l.w));
+            match cur {
+                None if std::mem::take(&mut i.rest_stopped) => Act::Restore,
+                None => return,
+                Some((start, level)) => {
+                    let at = crate::schedule::began(start, now_l);
+                    if at == i.schedule_run {
+                        return;
+                    }
+                    i.schedule_run = at;
+                    let fresh = at != i.settings.schedule_done;
+                    if fresh {
+                        // kept first: a change that fails is not tried again at every tick
+                        i.settings.schedule_done = at;
+                        if let Some((_, gpu)) = level.preset(max) {
+                            i.settings.gpu_pct = gpu;
+                        }
+                        let _ = i.settings.save(&self.cfg.data);
+                    }
+                    match level.preset(max) {
+                        Some((threads, _)) if fresh => Act::Preset(level, threads),
+                        None if !i.rest_stopped => Act::Rest,
+                        _ => return,
+                    }
+                }
             }
-            s.schedule_done = at; // kept first: a change that fails is not tried again at every tick
-            if let Some((_, gpu)) = level.preset(max_threads()) {
-                s.gpu_pct = gpu;
-            }
-            let _ = s.save(&self.cfg.data);
-            level
         };
         // the dial and the Rest hold first: mining stops only once science is held
-        self.science_step_with(true, false);
+        let w = self.science_step_with(true, false);
         let on = lock(&self.inner).mining_on;
-        let _ = match level.preset(max_threads()) {
-            Some((threads, _)) => self.apply_mining(true, Some(threads)),
-            None if on => self.apply_mining(false, None),
-            None => Ok(()),
+        let (r, name) = match act {
+            Act::Preset(level, threads) => {
+                lock(&self.inner).rest_stopped = false;
+                (self.apply_mining(true, Some(threads)), level.name())
+            }
+            Act::Rest if on && w != crate::science::Want::Run => {
+                let r = self.apply_mining(false, None);
+                lock(&self.inner).rest_stopped = r.is_ok();
+                (r, "rest")
+            }
+            Act::Rest => (Ok(()), "rest"),
+            Act::Restore if !on => (self.apply_mining(true, None), "off"),
+            Act::Restore => return,
         };
-        self.event("schedule", json!({"level": level.name()}));
+        match r {
+            Ok(()) => self.event("schedule", json!({"level": name})),
+            Err(e) => eprintln!("the schedule could not change mining: {e}"),
+        }
     }
 
     /// Every argument is checked before anything changes: a wrong one changes nothing. Then the switch to or
@@ -2226,16 +2267,6 @@ impl Backend {
         if let Some(k) = keep_in_tray {
             lock(&self.inner).settings.keep_in_tray = k;
         }
-        let schedule_changed = schedule_on.is_some() || schedule.is_some();
-        if schedule_changed {
-            let mut i = lock(&self.inner);
-            let s = &mut i.settings;
-            s.schedule_on = schedule_on.unwrap_or(s.schedule_on);
-            if let Some(l) = schedule {
-                s.schedule = l;
-            }
-            s.schedule_done = 0; // the change in force acts now (below), as if its time had just come
-        }
         if let Some(t) = threads {
             let on = lock(&self.inner).mining_on;
             if on && self.keys().is_ok() {
@@ -2248,7 +2279,19 @@ impl Backend {
         if let Some(u) = pool {
             self.set_pool(&u)?;
         }
-        if schedule_changed {
+        // the schedule last, once everything else took: a refused or failed call has not changed it
+        if schedule_on.is_some() || schedule.is_some() {
+            {
+                let mut i = lock(&self.inner);
+                let s = &mut i.settings;
+                s.schedule_on = schedule_on.unwrap_or(s.schedule_on);
+                if let Some(l) = schedule {
+                    s.schedule = l;
+                }
+                s.schedule_done = 0; // the change in force acts now (below), as if its time had just come
+                s.save(&self.cfg.data)?;
+                i.schedule_run = 0;
+            }
             if self.keys().is_ok() {
                 self.schedule_tick();
             }

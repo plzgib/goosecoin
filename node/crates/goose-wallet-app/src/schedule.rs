@@ -140,16 +140,37 @@ pub fn next(list: &[Change], w: u32) -> Option<At> {
     t.iter().find(|x| x.0 > w).or(t.first()).copied()
 }
 
-/// When the change in force began, in seconds since 1970 (whole minutes), for `now` at week minute `w`. The
-/// wallet keeps it, so that a change acts once and not again at the next start.
-pub fn began(start: u32, w: u32, now: u64) -> u64 {
-    let ago = (w + WEEK - start) % WEEK;
-    (now / 60).saturating_sub(u64::from(ago)) * 60
+/// The PC's local time: `w` the week minute (Monday 00:00 is 0), `day` the local date as days since 1970-01-01.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Local {
+    pub w: u32,
+    pub day: i64,
 }
 
-/// The PC's local time as a week minute (Monday 00:00 is 0), or None when it cannot be read.
-#[cfg(windows)]
+/// When the change in force began, as a count of local minutes (the local date and time, not the real clock):
+/// the wallet keeps it, so that a change acts once, and not again at the next start, when the clock goes back
+/// an hour for winter time, or when the clock is set.
+pub fn began(start: u32, now: Local) -> i64 {
+    let ago = (now.w + WEEK - start) % WEEK;
+    now.day * 1440 + i64::from(now.w % 1440) - i64::from(ago)
+}
+
+/// Days since 1970-01-01 of a date (proleptic Gregorian).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+}
+
 pub fn local_week_minute() -> Option<u32> {
+    local_now().map(|l| l.w)
+}
+
+/// The PC's local time, or None when it cannot be read.
+#[cfg(windows)]
+pub fn local_now() -> Option<Local> {
     #[repr(C)]
     struct SystemTime {
         year: u16,
@@ -176,11 +197,18 @@ pub fn local_week_minute() -> Option<u32> {
     };
     // SAFETY: a plain struct the call fills in
     unsafe { GetLocalTime(&mut t) };
-    week_minute(u32::from(t.day_of_week), u32::from(t.hour), u32::from(t.minute))
+    local(
+        u32::from(t.day_of_week),
+        u32::from(t.hour),
+        u32::from(t.minute),
+        i64::from(t.year),
+        i64::from(t.month),
+        i64::from(t.day),
+    )
 }
 
 #[cfg(unix)]
-pub fn local_week_minute() -> Option<u32> {
+pub fn local_now() -> Option<Local> {
     // struct tm: nine ints (sec, min, hour, mday, mon, year, wday, yday, isdst), then fields that differ by
     // system; the buffer is made larger than any of them
     #[repr(C)]
@@ -188,15 +216,17 @@ pub fn local_week_minute() -> Option<u32> {
         f: [i32; 9],
         rest: [u64; 8],
     }
+    // time_t is a C long on the systems the wallet is built for (64-bit Linux and macOS)
+    use std::ffi::c_long;
     extern "C" {
-        fn time(t: *mut i64) -> i64;
-        fn localtime_r(t: *const i64, out: *mut Tm) -> *mut Tm;
+        fn time(t: *mut c_long) -> c_long;
+        fn localtime_r(t: *const c_long, out: *mut Tm) -> *mut Tm;
     }
     let mut tm = Tm {
         f: [-1; 9],
         rest: [0; 8],
     };
-    // SAFETY: time_t is 64 bits on every system the wallet is built for; localtime_r fills in the buffer
+    // SAFETY: time() takes a null pointer; localtime_r fills in a buffer larger than any struct tm
     let ok = unsafe {
         let now = time(std::ptr::null_mut());
         !localtime_r(&now, &mut tm).is_null()
@@ -205,18 +235,23 @@ pub fn local_week_minute() -> Option<u32> {
         return None;
     }
     let f = tm.f.map(|x| u32::try_from(x).unwrap_or(99));
-    week_minute(f[6], f[2], f[1])
+    let (y, m, d) = (i64::from(tm.f[5]) + 1900, i64::from(tm.f[4]) + 1, i64::from(tm.f[3]));
+    local(f[6], f[2], f[1], y, m, d)
 }
 
 #[cfg(not(any(windows, unix)))]
-pub fn local_week_minute() -> Option<u32> {
+pub fn local_now() -> Option<Local> {
     None
 }
 
-/// `wday` counts from Sunday (0), as both systems do.
+/// `wday` counts from Sunday (0), as both systems do; `m` and `d` from 1.
 #[allow(dead_code)]
-fn week_minute(wday: u32, hour: u32, minute: u32) -> Option<u32> {
-    (wday < 7 && hour < 24 && minute < 60).then(|| ((wday + 6) % 7) * 1440 + hour * 60 + minute)
+fn local(wday: u32, hour: u32, minute: u32, y: i64, m: i64, d: i64) -> Option<Local> {
+    let ok = wday < 7 && hour < 24 && minute < 60 && (1..=12).contains(&m) && (1..=31).contains(&d);
+    ok.then(|| Local {
+        w: ((wday + 6) % 7) * 1440 + hour * 60 + minute,
+        day: days_from_civil(y, m, d),
+    })
 }
 
 #[cfg(test)]
@@ -254,9 +289,19 @@ mod tests {
 
     #[test]
     fn began_counts_back_over_the_week() {
-        let now = 1_800_000_000u64;
-        assert_eq!(began(100, 100, now), now / 60 * 60);
-        assert_eq!(began(WEEK - 60, 0, now), (now / 60 - 60) * 60);
+        // Monday 2026-12-07 is day 20_794
+        assert_eq!(days_from_civil(2026, 12, 7), 20_794);
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        let mon = |h: u32| Local { w: h * 60, day: 20_794 };
+        assert_eq!(began(7 * 60, mon(9)), 20_794 * 1440 + 7 * 60); // today 07:00
+        assert_eq!(began(WEEK - 60, mon(1)), 20_794 * 1440 - 60); // Sunday 23:00, the day before
+                                                                  // the same change seen at two times gives the same key (an hour's clock change does not act it again)
+        assert_eq!(began(7 * 60, mon(9)), began(7 * 60, mon(8)));
+        // a week later it is a new one
+        assert_eq!(
+            began(7 * 60, Local { w: 9 * 60, day: 20_801 }) - began(7 * 60, mon(9)),
+            7 * 1440
+        );
     }
 
     #[test]
@@ -272,8 +317,8 @@ mod tests {
         assert!(parse(&Value::Array(vec![v[0].clone(); MAX + 1])).is_err());
         // settings.json keeps what reads
         assert_eq!(load(Some(&json!([v[0], {"days": 9}]))).len(), 1);
-        assert_eq!(week_minute(0, 23, 0), Some(6 * 1440 + 23 * 60)); // Sunday
-        assert_eq!(week_minute(1, 0, 0), Some(0));
+        assert_eq!(local(0, 23, 0, 2026, 12, 13).map(|l| l.w), Some(6 * 1440 + 23 * 60)); // Sunday
+        assert_eq!(local(1, 0, 0, 2026, 12, 7), Some(Local { w: 0, day: 20_794 }));
         assert!(local_week_minute().is_none_or(|w| w < WEEK));
     }
 }

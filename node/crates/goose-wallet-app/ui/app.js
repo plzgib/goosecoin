@@ -1739,22 +1739,25 @@
     const s = S.settings, on = !!(s && s.schedule_on), L = schList(), nx = s && s.schedule_next;
     const opt = (list, v) => list.map(([k, n]) => `<option value="${k}"${String(k) === String(v) ? ' selected' : ''}>${n}</option>`).join('');
     $('#st-sch-on').checked = on; $('#st-sch-on').disabled = !s; $('#st-sch-add').disabled = !s || L.length >= 8;
-    setH(el, L.map((c, i) => `<div class="st-sch-row"><input type="time" class="field" id="sch-t-${i}" value="${hhmm(c.at)}" aria-label="Time">
-      <select class="field" id="sch-d-${i}" aria-label="Days">${opt(SCH_D.some(d => d[0] === c.days) ? SCH_D : SCH_D.concat([[c.days, 'Some days']]), c.days)}</select>
-      <select class="field" id="sch-l-${i}" aria-label="Switch to">${opt(SCH_L, c.level)}</select>
-      <button class="btn sm" type="button" data-act="sch-del" data-i="${i}" aria-label="Remove this change">×</button></div>`).join(''));
+    setH(el, L.map((c, i) => `<div class="st-sch-row"><input type="time" class="field" id="sch-t-${i}" value="${hhmm(c.at)}" aria-label="Change ${i + 1}: time">
+      <select class="field" id="sch-d-${i}" aria-label="Change ${i + 1}: days">${opt(SCH_D.some(d => d[0] === c.days) ? SCH_D : SCH_D.concat([[c.days, 'Some days']]), c.days)}</select>
+      <select class="field" id="sch-l-${i}" aria-label="Change ${i + 1}: switch to">${opt(SCH_L, c.level)}</select>
+      <button class="btn sm" type="button" data-act="sch-del" data-i="${i}" aria-label="Remove change ${i + 1}">×</button></div>`).join(''));
+    $$('#st-sch-rows .field, #st-sch-rows .btn').forEach(f => { f.disabled = SCH.busy; });
     put('st-sch-now', !s ? '' : !on ? 'Off. The dials stay as you set them.' : !L.length ? 'On, with no changes yet. Add one.'
       : s.schedule_now == null ? 'This PC’s clock cannot be read, so the schedule waits.'
       : `Now: ${lvName(s.schedule_now)}.` + (nx ? ` Next: ${lvName(nx.level)}, ${DAY[Math.floor(nx.at / 1440)]} ${hhmm(nx.at % 1440)}.` : ''));
   }
-  const schSend = L => setSet({ schedule: L }).then(() => { pullMining(); pullScience(); });
+  // one edit at a time: each sends the whole list, so the rows wait for the answer before the next edit
+  const SCH = { busy: false };
+  const schSend = async L => { SCH.busy = true; schPaint(); await setSet({ schedule: L }); SCH.busy = false; schPaint(); pullMining(); pullScience(); };
   CH['st-sch-on'] = t => setSet({ schedule_on: t.checked }).then(() => { pullMining(); pullScience(); });
-  ACT['sch-add'] = () => { const L = schList(); if (L.length < 8) schSend(L.concat([{ days: 127, at: 23 * 60, level: 'flat' }])); };
-  ACT['sch-del'] = t => schSend(schList().filter((c, i) => i !== +t.dataset.i));
+  ACT['sch-add'] = () => { const L = schList(); if (L.length < 8 && !SCH.busy) schSend(L.concat([{ days: 127, at: 23 * 60, level: 'flat' }])); };
+  ACT['sch-del'] = t => !SCH.busy && schSend(schList().filter((c, i) => i !== +t.dataset.i));
   // the rows' fields are sch-<t|d|l>-<row>: one change handler for all of them
   function schEdit(t) {
     const [, k, i] = t.id.split('-'), L = schList().map(c => Object.assign({}, c)), c = L[+i]; if (!c) return;
-    if (k === 't') { const [h, m] = String(t.value).split(':').map(Number); if (!(h >= 0 && h < 24 && m >= 0 && m < 60)) return; c.at = h * 60 + m; }
+    if (k === 't') { const [h, m] = String(t.value).split(':').map(Number); if (!(h >= 0 && h < 24 && m >= 0 && m < 60)) { t.value = hhmm(c.at); return; } c.at = h * 60 + m; }
     else if (k === 'd') c.days = +t.value; else c.level = t.value;
     schSend(L);
   }
