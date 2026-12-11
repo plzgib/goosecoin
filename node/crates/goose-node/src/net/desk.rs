@@ -35,7 +35,7 @@ const HOUR: Duration = Duration::from_secs(3600);
 /// Discord's embed bounds: a description of 4,096 characters, 6,000 for the whole embed
 const DESC_MAX: usize = 4000;
 
-/// Sends one JSON message to a webhook link; returns whether Discord took it. Tests put a fake here.
+/// Sends one JSON message to a webhook or relay link; returns whether it was taken. Tests put a fake here.
 pub type Sender = Arc<dyn Fn(&str, &Value) -> bool + Send + Sync>;
 
 /// (host, path) of a Discord webhook link, or None for anything else.
@@ -51,6 +51,26 @@ pub fn parse_webhook(url: &str) -> Option<(&str, &str)> {
     ok.then_some((host, path))
 }
 
+/// (host, path) of a relay link: a small web service on a clean address that passes the message on to the
+/// Discord webhook (Discord refuses some shared hosting addresses with a 429). Any HTTPS host, and a path that
+/// starts `/report-relay/` followed by plain letters, digits and `. - _ /`; no port, no login, no query. The
+/// relay's own link is as secret as a webhook.
+pub fn parse_relay(url: &str) -> Option<(&str, &str)> {
+    let rest = url.strip_prefix("https://")?;
+    let (host, path) = rest.split_at(rest.find('/')?);
+    let label_ok = |l: &str| !l.is_empty() && !l.starts_with('-') && !l.ends_with('-');
+    let host_ok = host.len() <= 100
+        && host.contains('.')
+        && host.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'.')
+        && host.split('.').all(label_ok)
+        && host.split('.').any(|l| l.bytes().any(|c| c.is_ascii_alphabetic())); // not an IP address
+    let path_ok = path.strip_prefix("/report-relay/").is_some_and(|t| !t.is_empty())
+        && path.len() <= 200
+        && !path.contains("..")
+        && path.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b'/'));
+    (host_ok && path_ok).then_some((host, path))
+}
+
 struct Counts {
     /// (when, sent by a session with no accepted share yet)
     all: VecDeque<(Instant, bool)>,
@@ -64,9 +84,9 @@ pub struct Desk {
 }
 
 impl Desk {
-    /// A desk for this link (closed if it is none or no Discord webhook).
+    /// A desk for this link (closed if it is none or neither a Discord webhook nor a relay link).
     pub fn new(url: Option<String>, send: Sender) -> Desk {
-        let url = url.filter(|u| parse_webhook(u).is_some());
+        let url = url.filter(|u| parse_webhook(u).is_some() || parse_relay(u).is_some());
         Desk {
             url,
             send,
@@ -77,14 +97,19 @@ impl Desk {
         }
     }
 
-    /// The desk of a pool: its link from `GOOSE_REPORT_WEBHOOK` (read once), sent over HTTPS.
+    /// The desk of a pool: its link from `GOOSE_REPORT_RELAY` (a relay, used first) or `GOOSE_REPORT_WEBHOOK`
+    /// (read once), sent over HTTPS.
     pub fn from_env(lim: super::limits::NetLimits) -> Desk {
-        let url = std::env::var("GOOSE_REPORT_WEBHOOK").ok().map(|u| u.trim().to_string());
+        let var = |k: &str| std::env::var(k).ok().map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
+        // a relay link that does not parse is ignored, so it cannot close a desk that has a good webhook
+        let url = var("GOOSE_REPORT_RELAY")
+            .filter(|u| parse_relay(u).is_some())
+            .or_else(|| var("GOOSE_REPORT_WEBHOOK"));
         let d = Desk::new(url, Arc::new(move |url, msg| post(url, msg, &lim)));
         if d.is_open() {
             log::info("report desk open");
         } else {
-            log::info("report desk closed (link is not a Discord webhook)");
+            log::info("report desk closed (link is not a Discord webhook or relay)");
         }
         d
     }
@@ -143,7 +168,7 @@ impl Desk {
         let send = self.send.clone();
         std::thread::spawn(move || {
             if !send(&url, &msg) {
-                log::warn("report desk: Discord did not take a report");
+                log::warn("report desk: a report was not delivered");
             }
         });
         Ok(())
@@ -502,18 +527,53 @@ pub fn message(text: &str, app: &str, os: &str, m: &More) -> Value {
 }
 
 fn post(url: &str, msg: &Value, lim: &super::limits::NetLimits) -> bool {
-    let Some((host, path)) = parse_webhook(url) else {
+    let Some((host, path)) = parse_webhook(url).or_else(|| parse_relay(url)) else {
         return false;
     };
-    matches!(
-        super::client::post_json_status("https", host, 443, path, msg, lim),
-        Ok(200..=299)
-    )
+    match super::client::post_json_status("https", host, 443, path, msg, lim) {
+        Ok(200..=299) => true,
+        // the status only, never the link
+        Ok(s) => {
+            log::warn(&format!("report desk: the webhook or relay answered HTTP {s}"));
+            false
+        }
+        // Discord answers a taken message 204 with no body, which the client reports as this error
+        Err(e) if e.kind == "bad_answer" && e.detail == "status 204" => true,
+        Err(_) => {
+            log::warn("report desk: no answer from the webhook or relay");
+            false
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_relay_link_is_plain_https_and_a_webhook_is_still_discord_only() {
+        assert!(parse_relay("https://reports.example.workers.dev/report-relay/abc_123-x").is_some());
+        for bad in [
+            "http://r.example.dev/x",
+            "https://r.example.dev",
+            "https://r.example.dev/",
+            &format!("https://user{}r.example.dev/x", '@'),
+            "https://r.example.dev:8443/x",
+            "https://r.example.dev/x?y=1",
+            "https://localhost/x",
+            "https://r.example.dev/api/webhooks/1/a",
+            "https://r.example.dev/report-relay/",
+            "https://r.example.dev/report-relay/../x",
+            "https://a..b.dev/report-relay/x",
+            "https://-x.example.dev/report-relay/x",
+            "https://93.184.216.34/report-relay/x",
+        ] {
+            assert!(parse_relay(bad).is_none(), "{bad}");
+        }
+        let send: Sender = Arc::new(|_, _| true);
+        assert!(Desk::new(Some("https://r.example.dev/report-relay/k".into()), send.clone()).is_open());
+        assert!(!Desk::new(Some("https://evil.example/api/webhooks/1/abc".into()), send).is_open());
+    }
 
     #[test]
     fn the_limits_hold_per_peer_and_for_the_pool_and_pass_with_the_hour() {
