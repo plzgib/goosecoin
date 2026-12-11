@@ -1732,6 +1732,7 @@
   const SCH_L = [['quiet', 'Quiet'], ['balanced', 'Balanced'], ['flat', 'Flat out'], ['rest', 'Rest']], DAY = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   const SCH_D = [[127, 'Every day'], [31, 'Weekdays'], [96, 'Weekends']].concat(DAY.map((d, i) => [1 << i, d]));
   const hhmm = m => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+  const schClock = m => new Date(2000, 0, 3, Math.floor(m / 60), m % 60).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });   // as the time boxes show it
   const schList = () => (S.settings && Array.isArray(S.settings.schedule) ? S.settings.schedule : []);
   const lvName = k => (SCH_L.find(l => l[0] === k) || [k, k])[1];
   function schPaint() {
@@ -1746,18 +1747,20 @@
     $$('#st-sch-rows .field, #st-sch-rows .btn').forEach(f => { f.disabled = SCH.busy; });
     put('st-sch-now', !s ? '' : !on ? 'Off. The dials stay as you set them.' : !L.length ? 'On, with no changes yet. Add one.'
       : s.schedule_now == null ? 'This PC’s clock cannot be read, so the schedule waits.'
-      : `Now: ${lvName(s.schedule_now)}.` + (nx ? ` Next: ${lvName(nx.level)}, ${DAY[Math.floor(nx.at / 1440)]} ${hhmm(nx.at % 1440)}.` : ''));
+      : `Now: ${lvName(s.schedule_now)}.` + (nx ? ` Next: ${lvName(nx.level)}, ${DAY[Math.floor(nx.at / 1440)]} ${schClock(nx.at % 1440)}.` : ''));
   }
   // one edit at a time: each sends the whole list, so the rows wait for the answer before the next edit
   const SCH = { busy: false };
   const schSend = async L => { SCH.busy = true; schPaint(); await setSet({ schedule: L }); SCH.busy = false; schPaint(); pullMining(); pullScience(); };
   CH['st-sch-on'] = t => setSet({ schedule_on: t.checked }).then(() => { pullMining(); pullScience(); });
-  ACT['sch-add'] = () => { const L = schList(); if (L.length < 8 && !SCH.busy) schSend(L.concat([{ days: 127, at: 23 * 60, level: 'flat' }])); };
+  // a new change starts at the next full hour, so it does not act the moment it is added (unless it is the only one)
+  ACT['sch-add'] = () => { const L = schList(), d = new Date(); if (L.length < 8 && !SCH.busy) schSend(L.concat([{ days: 127, at: (d.getHours() + 1) % 24 * 60, level: 'quiet' }])); };
   ACT['sch-del'] = t => !SCH.busy && schSend(schList().filter((c, i) => i !== +t.dataset.i));
   // the rows' fields are sch-<t|d|l>-<row>: one change handler for all of them
   function schEdit(t) {
     const [, k, i] = t.id.split('-'), L = schList().map(c => Object.assign({}, c)), c = L[+i]; if (!c) return;
-    if (k === 't') { const [h, m] = String(t.value).split(':').map(Number); if (!(h >= 0 && h < 24 && m >= 0 && m < 60)) { t.value = hhmm(c.at); return; } c.at = h * 60 + m; }
+    if (k === 't') {
+      const [h, m] = String(t.value).split(':').map(Number); if (!(h >= 0 && h < 24 && m >= 0 && m < 60)) { t.value = hhmm(c.at); return; } if (c.at === h * 60 + m) return; c.at = h * 60 + m; }
     else if (k === 'd') c.days = +t.value; else c.level = t.value;
     schSend(L);
   }
@@ -2119,11 +2122,14 @@
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') { if (!$('.sheet')) { mineFull(false); sxFull(false); } closeSheet(); }
     if (e.key === 'Tab') sheetTab(e);
+    if (e.key === 'Enter' && /^sch-t-\d$/.test(e.target.id || '')) e.target.blur();   // a schedule time is saved on Enter
     if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('a[role=button][data-act]')) { e.preventDefault(); const fn = ACT[e.target.dataset.act]; if (fn) fn(e.target, e); }
   });
   document.addEventListener('submit', e => { e.preventDefault(); const fn = FORMS[e.target.dataset.form]; if (fn) fn(e.target); });
   document.addEventListener('input', e => { const fn = IN[e.target.id]; if (fn) fn(e.target); });
-  document.addEventListener('change', e => { const id = e.target.id || '', fn = CH[id] || (/^sch-[tdl]-\d$/.test(id) && schEdit); if (fn) fn(e.target); });
+  document.addEventListener('change', e => { const id = e.target.id || '', fn = CH[id] || (/^sch-[dl]-\d$/.test(id) && schEdit); if (fn) fn(e.target); });
+  // a time box says "change" at every key: a schedule time is saved once the person leaves the box (or presses Enter)
+  document.addEventListener('focusout', e => { if (/^sch-t-\d$/.test(e.target.id || '')) schEdit(e.target); });
   addEventListener('hashchange', show);
   addEventListener('resize', debounce(() => { placeToasts(); fitBal(); }, 150));   // the big balance takes the room it has
   mq.addEventListener('change', () => { if (S.mode === 'app') show(); });

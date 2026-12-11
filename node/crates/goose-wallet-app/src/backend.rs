@@ -289,6 +289,8 @@ struct Inner {
     schedule_run: i64,
     /// Rest stopped mining in this run: it is given back when Rest ends.
     rest_stopped: bool,
+    /// A preset's mining start failed (the pool did not answer): tried again from this time (0: nothing to retry).
+    schedule_retry: u64,
     keys: Option<Arc<Keys>>,
     settings: Settings,
     activity: Activity,
@@ -824,6 +826,7 @@ impl Backend {
                 mined_owed_at: 0,
                 schedule_run: 0,
                 rest_stopped: false,
+                schedule_retry: 0,
             }),
             events: Mutex::new(Vec::new()),
             p,
@@ -2151,9 +2154,12 @@ impl Backend {
                 None => return,
                 Some((start, level)) => {
                     let at = crate::schedule::began(start, now_l);
-                    if at == i.schedule_run {
+                    let retry = i.schedule_retry != 0 && i.schedule_retry <= now();
+                    if at == i.schedule_run && !retry {
                         return;
                     }
+                    let retry = retry && at == i.schedule_run && !i.mining_on;
+                    i.schedule_retry = 0;
                     i.schedule_run = at;
                     let fresh = at != i.settings.schedule_done;
                     if fresh {
@@ -2165,7 +2171,7 @@ impl Backend {
                         let _ = i.settings.save(&self.cfg.data);
                     }
                     match level.preset(max) {
-                        Some((threads, _)) if fresh => Act::Preset(level, threads),
+                        Some((threads, _)) if fresh || retry => Act::Preset(level, threads),
                         None if !i.rest_stopped => Act::Rest,
                         _ => return,
                     }
@@ -2178,7 +2184,11 @@ impl Backend {
         let (r, name) = match act {
             Act::Preset(level, threads) => {
                 lock(&self.inner).rest_stopped = false;
-                (self.apply_mining(true, Some(threads)), level.name())
+                let r = self.apply_mining(true, Some(threads));
+                if r.is_err() {
+                    lock(&self.inner).schedule_retry = now() + 60; // the pool may be back in a minute
+                }
+                (r, level.name())
             }
             Act::Rest if on && w != crate::science::Want::Run => {
                 let r = self.apply_mining(false, None);
@@ -2291,6 +2301,7 @@ impl Backend {
                 s.schedule_done = 0; // the change in force acts now (below), as if its time had just come
                 s.save(&self.cfg.data)?;
                 i.schedule_run = 0;
+                i.schedule_retry = 0;
             }
             if self.keys().is_ok() {
                 self.schedule_tick();
