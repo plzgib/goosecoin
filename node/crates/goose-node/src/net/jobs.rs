@@ -44,6 +44,7 @@ struct Job {
 struct Queues {
     q: [VecDeque<Job>; 4],
     stop: bool,
+    wake: bool,
 }
 
 pub struct Jobs {
@@ -62,6 +63,15 @@ pub trait CoreHooks: Send + Sync {
     fn after_job(&self, core: &mut Core);
     /// A fault of the core: the node stops.
     fn on_fault(&self, f: &Fault);
+    /// Fast path for latency-sensitive work (the wallet's own-node miner when mining alone):
+    /// called on `Jobs::wake()` and every ~50 ms while `want_fast()` is true. Default: no-op.
+    fn on_fast(&self, _core: &mut Core) -> Result<(), Fault> {
+        Ok(())
+    }
+    /// Whether the core thread should wake every ~50 ms to call `on_fast`. Default: false.
+    fn want_fast(&self) -> bool {
+        false
+    }
 }
 
 /// A hook of the core thread runs under the same guard as a tick: a panic in it stops the node
@@ -76,7 +86,7 @@ impl Jobs {
     pub fn new(lim: NetLimits) -> Jobs {
         Jobs {
             lim,
-            inner: Mutex::new(Queues { q: Default::default(), stop: false }),
+            inner: Mutex::new(Queues { q: Default::default(), stop: false, wake: false }),
             cv: Condvar::new(),
         }
     }
@@ -131,6 +141,15 @@ impl Jobs {
         self.cv.notify_all();
     }
 
+    /// Wakes the core thread to run `on_fast` at once without queuing a job.
+    pub fn wake(&self) {
+        let mut g = self.inner.lock().unwrap();
+        if !g.wake {
+            g.wake = true;
+            self.cv.notify_one();
+        }
+    }
+
     fn pick(&self, g: &mut Queues) -> Option<Job> {
         let first = (0..4).find(|&c| !g.q[c].is_empty())?;
         for c in (first + 1..4).rev() {
@@ -147,11 +166,20 @@ impl Jobs {
     /// The core thread: runs until `stop`.
     pub fn run(&self, mut core: Core, hooks: Arc<dyn CoreHooks>) {
         let tick_every = Duration::from_secs(1);
+        let fast_every = Duration::from_millis(50);
         let mut last_tick = Instant::now() - tick_every;
+        let mut last_fast = Instant::now();
         let mut dirty = false;
         let mut last_refresh = Instant::now();
         loop {
-            let job = {
+            let fast = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hooks.want_fast())) {
+                Ok(v) => v,
+                Err(_) => {
+                    hooks.on_fault(&Fault("a hook of the core thread panicked".into()));
+                    false
+                }
+            };
+            let (job, woken) = {
                 let mut g = self.inner.lock().unwrap();
                 loop {
                     if g.stop {
@@ -161,10 +189,17 @@ impl Jobs {
                         return;
                     }
                     let j = self.pick(&mut g);
-                    if j.is_some() || last_tick.elapsed() >= tick_every {
-                        break j;
+                    let w = std::mem::take(&mut g.wake);
+                    let tick_due = last_tick.elapsed() >= tick_every;
+                    let fast_due = fast && last_fast.elapsed() >= fast_every;
+                    if j.is_some() || w || tick_due || fast_due {
+                        break (j, w);
                     }
-                    let wait = tick_every.saturating_sub(last_tick.elapsed()).max(Duration::from_millis(10));
+                    let mut wait = tick_every.saturating_sub(last_tick.elapsed());
+                    if fast {
+                        wait = wait.min(fast_every.saturating_sub(last_fast.elapsed()));
+                    }
+                    wait = wait.max(Duration::from_millis(if fast { 1 } else { 10 }));
                     g = self.cv.wait_timeout(g, wait).unwrap().0;
                 }
             };
@@ -182,8 +217,11 @@ impl Jobs {
                     }
                 }
             }
+            let mut ran_tick = false;
             if last_tick.elapsed() >= tick_every {
                 last_tick = Instant::now();
+                last_fast = last_tick;
+                ran_tick = true;
                 // a tick runs under the same guard as a job
                 let ticked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hooks.on_tick(&mut core)));
                 match ticked {
@@ -197,6 +235,20 @@ impl Jobs {
                 guarded(&*hooks, &mut core, |h, c| h.on_refresh(c));
                 dirty = false;
                 last_refresh = Instant::now();
+            }
+            if woken || (!ran_tick && fast && last_fast.elapsed() >= fast_every) {
+                last_fast = Instant::now();
+                let prev_tip = core.tip.clone();
+                let ticked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hooks.on_fast(&mut core)));
+                match ticked {
+                    Ok(Ok(())) => {}
+                    Ok(Err(f)) => hooks.on_fault(&f),
+                    Err(_) => hooks.on_fault(&Fault("a hook of the core thread panicked".into())),
+                }
+                if !Arc::ptr_eq(&prev_tip, &core.tip) {
+                    guarded(&*hooks, &mut core, |h, c| h.after_job(c));
+                    dirty = true;
+                }
             }
             if dirty && last_refresh.elapsed() >= Duration::from_millis(250) {
                 guarded(&*hooks, &mut core, |h, c| h.on_refresh(c));

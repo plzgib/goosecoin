@@ -154,6 +154,33 @@ impl Node {
                     }
                 }
             }
+            Ok(())
+        }));
+        match r {
+            Ok(x) => x?,
+            Err(_) => {
+                log::error("the mining part failed in its tick");
+            }
+        }
+        self.solo_tick(core)
+    }
+
+    /// Core thread: fast path for the wallet/node miner when mining alone (found blocks, tip changes, readiness).
+    pub fn solo_tick(&self, core: &mut Core) -> Result<(), Fault> {
+        if !self.solo_active.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let until = self.solo_retry_ms.load(Ordering::Relaxed);
+        if until != 0 {
+            let elapsed = u64::try_from(self.solo_t0.elapsed().as_millis()).unwrap_or(u64::MAX);
+            if elapsed < until {
+                return Ok(());
+            }
+            self.solo_retry_ms.store(0, Ordering::Relaxed);
+        }
+        let now = self.clock.now();
+        let r = catch_unwind(AssertUnwindSafe(|| -> Result<(), Fault> {
+            let mut g = self.mining();
             let ready = self.in_step() && core.ready();
             let on = g.on;
             let res = match g.solo.as_mut() {
@@ -161,6 +188,9 @@ impl Node {
                 _ => Vec::new(),
             };
             drop(g);
+            if !res.is_empty() {
+                self.publish_tip(core);
+            }
             for r in res {
                 self.log_events(&r.events, Some(core));
                 if let (true, Some(id)) = (r.relay, r.id) {
@@ -175,20 +205,34 @@ impl Node {
         match r {
             Ok(x) => x,
             Err(_) => {
+                let elapsed = u64::try_from(self.solo_t0.elapsed().as_millis()).unwrap_or(u64::MAX);
+                self.solo_retry_ms
+                    .store(elapsed.saturating_add(1_001).max(1), Ordering::Relaxed);
                 log::error("the mining part failed in its tick");
                 Ok(())
             }
         }
     }
 
-    fn get_miner(&self, st: &mut MiningState) -> Arc<Miner> {
+    fn get_miner(self: &Arc<Self>, st: &mut MiningState) -> Arc<Miner> {
         st.miner
-            .get_or_insert_with(|| Arc::new(Miner::new(self.params.clone())))
+            .get_or_insert_with(|| {
+                let m = Arc::new(Miner::new(self.params.clone()));
+                let weak = Arc::downgrade(self);
+                m.set_on_block(Arc::new(move || {
+                    if let Some(n) = weak.upgrade() {
+                        if n.solo_active.load(Ordering::Relaxed) {
+                            n.jobs.wake();
+                        }
+                    }
+                }));
+                m
+            })
             .clone()
     }
 
     /// Core thread: puts the miner, mining alone and the member in line with the settings.
-    fn configure(&self, st: &mut MiningState) {
+    fn configure(self: &Arc<Self>, st: &mut MiningState) {
         let m = self.get_miner(st);
         let member = st.on && st.member.is_some();
         if member {
@@ -220,7 +264,13 @@ impl Node {
                 mb.want_work = true;
             }
         }
+        let active = st.on && st.solo.is_some();
+        self.solo_active.store(active, Ordering::Relaxed);
+        self.solo_retry_ms.store(0, Ordering::Relaxed);
         m.set_threads(if st.on { st.threads } else { 0 });
+        if active {
+            self.jobs.wake();
+        }
     }
 
     // ------------------------------------------------------------ the settings
@@ -401,6 +451,8 @@ impl Node {
                 let _ = h.join();
             }
         }
+        self.solo_active.store(false, Ordering::Relaxed);
+        self.solo_retry_ms.store(0, Ordering::Relaxed);
         let mut g = self.mining();
         if let Some(m) = g.miner.take() {
             m.stop();

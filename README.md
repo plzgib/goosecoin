@@ -37,7 +37,7 @@ The full rules, in plain words, are in [spec/](spec/), with test vectors that ev
 | `spec/` | The rules and the test vectors. |
 | `chain3/` | The Python reference of the rules, used only to check the Rust code. |
 | `fetchers/` | The three science fetchers: they read Kessler@Home's public statistics and sign them, two of three must agree. |
-| `tools/` | Repository checks run by CI. |
+| `tools/` | Repository checks run by CI (`repo_policy.py`) and portable multi-process replay tests ([tools/replay/README.md](tools/replay/README.md)). |
 
 ## Build
 

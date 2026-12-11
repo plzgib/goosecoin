@@ -10,7 +10,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -55,6 +55,7 @@ struct Inner {
     stop: AtomicBool,
     faults: AtomicU64,
     logged: Mutex<HashSet<String>>,
+    on_block: OnceLock<Arc<dyn Fn() + Send + Sync>>,
 }
 
 pub struct Miner {
@@ -85,11 +86,22 @@ impl Inner {
     }
 
     fn push_found(&self, f: Found) {
-        let mut q = self.found.lock().unwrap();
-        if q.len() >= FOUND_MAX {
-            q.pop_front();
+        let is_block = f.3;
+        if is_block {
+            log::debug(&format!("miner found block job={}", f.0));
         }
-        q.push_back(f);
+        {
+            let mut q = self.found.lock().unwrap();
+            if q.len() >= FOUND_MAX {
+                q.pop_front();
+            }
+            q.push_back(f);
+        }
+        if is_block {
+            if let Some(cb) = self.on_block.get() {
+                cb();
+            }
+        }
     }
 
     fn set_cur(&self, job: Option<Arc<Job>>) {
@@ -200,9 +212,16 @@ impl Miner {
                 stop: AtomicBool::new(false),
                 faults: AtomicU64::new(0),
                 logged: Mutex::new(HashSet::new()),
+                on_block: OnceLock::new(),
             }),
             workers: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Registers the callback invoked whenever a worker finds a block (`is_block == true`).
+    /// Can only be set once; later calls are ignored.
+    pub fn set_on_block(&self, cb: Arc<dyn Fn() + Send + Sync>) {
+        let _ = self.inner.on_block.set(cb);
     }
 
     // ------------------------------------------------------------------ jobs

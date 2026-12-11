@@ -2,7 +2,7 @@
 //! calls (p2p, api, local) are written against (net/app.py).
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -130,6 +130,14 @@ pub struct Node {
     pub mining: Mutex<super::mining::MiningState>,
     pub mining_io: Mutex<Option<JoinHandle<()>>>,
     pub mining_io_stop: AtomicBool,
+    /// Advisory scheduling hint (true while the wallet/node miner is mining alone); correctness is
+    /// guarded by `mining`. Relaxed loads/stores are sufficient: a stale read only misses one
+    /// immediate wake or runs an empty `solo_tick`.
+    pub(super) solo_active: AtomicBool,
+    /// Monotonic clock epoch for `solo_retry_ms`.
+    pub(super) solo_t0: Instant,
+    /// Backoff deadline (ms since `solo_t0`, 0 = none) after a wallet/node miner tick panic.
+    pub(super) solo_retry_ms: AtomicU64,
     /// set once by `serve_pool`: the /pool/ calls answer
     pub pool_mode: AtomicBool,
     /// the pool's report desk (`POST /pool/report`): closed until `serve_pool` or `set_desk` opens it
@@ -244,6 +252,15 @@ impl CoreHooks for Hooks {
         n.mining_tick(core)
     }
 
+    fn on_fast(&self, core: &mut Core) -> Result<(), Fault> {
+        let Some(n) = self.0.upgrade() else { return Ok(()) };
+        n.solo_tick(core)
+    }
+
+    fn want_fast(&self) -> bool {
+        self.0.upgrade().is_some_and(|n| n.solo_active.load(Ordering::Relaxed))
+    }
+
     fn on_refresh(&self, core: &mut Core) {
         if let Some(n) = self.0.upgrade() {
             n.refresh(core);
@@ -252,10 +269,12 @@ impl CoreHooks for Hooks {
 
     fn after_job(&self, core: &mut Core) {
         if let Some(n) = self.0.upgrade() {
-            let t = core.tip.clone();
-            let mut g = n.tip.write().unwrap();
-            if !Arc::ptr_eq(&g, &t) {
-                *g = t;
+            // drop the tip write lock before solo_tick, which reads self.tip() via in_step()
+            if n.publish_tip(core) && n.solo_active.load(Ordering::Relaxed) {
+                if let Err(f) = n.solo_tick(core) {
+                    n.on_fault(&f);
+                }
+                n.publish_tip(core);
             }
         }
     }
@@ -307,6 +326,9 @@ impl Node {
             mining: Mutex::new(super::mining::MiningState { threads: 1, ..Default::default() }),
             mining_io: Mutex::new(None),
             mining_io_stop: AtomicBool::new(false),
+            solo_active: AtomicBool::new(false),
+            solo_t0: Instant::now(),
+            solo_retry_ms: AtomicU64::new(0),
             pool_mode: AtomicBool::new(false),
             desk: RwLock::new(Arc::new(super::desk::Desk::closed())),
             stats_cache: Mutex::new(None),
@@ -408,6 +430,24 @@ impl Node {
     // ------------------------------------------------------------ what the calls read
     pub fn tip(&self) -> Arc<Tip> {
         self.tip.read().unwrap().clone()
+    }
+
+    /// Publishes `core.tip` into `self.tip` if changed, returning true on change. Releases the
+    /// write lock before returning.
+    pub(super) fn publish_tip(&self, core: &Core) -> bool {
+        let t = core.tip.clone();
+        let mut g = self.tip.write().unwrap();
+        if !Arc::ptr_eq(&g, &t) {
+            *g = t;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// True while the wallet/node miner is mining alone on this node.
+    pub fn solo_active(&self) -> bool {
+        self.solo_active.load(Ordering::Relaxed)
     }
 
     pub fn view(&self) -> Arc<View> {

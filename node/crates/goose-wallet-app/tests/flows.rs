@@ -29,13 +29,27 @@ const NET: &str = "goosecoin-3-test";
 // blocks of about 128 hashes, shares of about 16 (as the pool's process tests)
 const START_TARGET: &str = "904625697166532776746648320380374280103671755200316906558262375061821325311";
 const POW_LIMIT: &str = "7237005577332262213973186563042994240829374041602535252466099000494570602495";
+// The wallet's own-node miner wakes immediately on each found block instead of waiting for a 1 s
+// tick. A 128-hash target lets a fast CPU mine past income::RECEIPT_BLOCKS (40) inside one 700 ms
+// poll, where the wallet stops attributing unknown-gap balance jumps as "mined". About 4M hashes
+// (MAX >> 22) keeps own-node wallet blocks on the ~1 s scale so each poll inspects a few blocks at
+// a time.
+const SOLO_START_TARGET: &str = "27606985387162255149739023449108101809804435888681546220650096895197183";
 
 fn test_params() -> Vec<String> {
-    vec![format!("START_TARGET={START_TARGET}"), format!("POW_LIMIT={POW_LIMIT}")]
+    test_params_with(START_TARGET)
+}
+
+fn test_params_with(start_target: &str) -> Vec<String> {
+    vec![format!("START_TARGET={start_target}"), format!("POW_LIMIT={POW_LIMIT}")]
 }
 
 fn pool_node(dir: &Path, genesis: i128) -> Arc<Node> {
-    let p = Arc::new(goose_wallet::params_for(NET, &test_params(), Some(genesis)).unwrap());
+    pool_node_with(dir, genesis, &test_params())
+}
+
+fn pool_node_with(dir: &Path, genesis: i128, tp: &[String]) -> Arc<Node> {
+    let p = Arc::new(goose_wallet::params_for(NET, tp, Some(genesis)).unwrap());
     let core = Core::open(p, dir, None, &[], U512::ZERO, Limits::default()).unwrap();
     let d = NetLimits::default();
     let mut lim = d.clone();
@@ -62,11 +76,22 @@ fn pool_node(dir: &Path, genesis: i128) -> Arc<Node> {
 }
 
 fn wallet(ed: Edition, dir: &Path, genesis: i128, pool: Option<String>, peers: Vec<String>) -> Arc<Backend> {
+    wallet_with(ed, dir, genesis, pool, peers, test_params())
+}
+
+fn wallet_with(
+    ed: Edition,
+    dir: &Path,
+    genesis: i128,
+    pool: Option<String>,
+    peers: Vec<String>,
+    tp: Vec<String>,
+) -> Arc<Backend> {
     quiet(Backend::open(Config {
         edition: Some(ed),
         data: dir.to_path_buf(),
         net: NET.into(),
-        test_params: test_params(),
+        test_params: tp,
         genesis_time: Some(genesis),
         peers,
         pool_url: pool,
@@ -353,9 +378,10 @@ fn own_node_mining_counts_blocks_and_lists_them_as_mined() {
         .as_secs() as i128
         - 120;
     // a node to sync from; it mines nothing itself
-    let peer = pool_node(&tmp.join("peer"), genesis);
+    let tp = test_params_with(SOLO_START_TARGET);
+    let peer = pool_node_with(&tmp.join("peer"), genesis, &tp);
     let peer_url = format!("http://127.0.0.1:{}", peer.port());
-    let full = wallet(Edition::Full, &tmp.join("full"), genesis, None, vec![peer_url]);
+    let full = wallet_with(Edition::Full, &tmp.join("full"), genesis, None, vec![peer_url], tp);
     ok(full.call("wallet.create", &json!({"password": null, "passphrase": "long walk off a short pier"})));
     until("the node follows the chain", 120, &[&full], || {
         let c = full.call("chain.status", &json!({}));
