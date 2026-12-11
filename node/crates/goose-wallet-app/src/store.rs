@@ -47,6 +47,11 @@ pub struct Settings {
     /// 64 hex: the person's other wallet that this wallet's Kessler account may move to without a
     /// cancel (08 §10.4: "an owner who means to do this gives the old wallet the new address first").
     pub allow_move_to: String,
+    /// The weekly schedule (issue 81): off by default.
+    pub schedule_on: bool,
+    pub schedule: Vec<crate::schedule::Change>,
+    /// When the change that last acted began, in local minutes (`schedule::began`), so that it acts once.
+    pub schedule_done: i64,
 }
 
 /// Whole or not at all, synced: a power cut never leaves an empty settings file (see goose_update::save).
@@ -118,6 +123,9 @@ impl Settings {
                 .filter(|a| a.len() == 64 && a.bytes().all(|c| c.is_ascii_hexdigit()))
                 .unwrap_or("")
                 .to_ascii_lowercase(),
+            schedule_on: v.get("schedule_on").and_then(Value::as_bool).unwrap_or(false),
+            schedule: crate::schedule::load(v.get("schedule")),
+            schedule_done: v.get("schedule_done").and_then(Value::as_i64).unwrap_or(0),
         }
     }
 
@@ -128,7 +136,8 @@ impl Settings {
                     "pool_url": self.pool_url, "solo": self.solo, "gpu_on": self.gpu_on, "paused_until": self.paused_until,
                     "pause_on_battery": self.pause_on_battery, "temp_limit_c": self.temp_limit_c, "gpu_pct": self.gpu_pct,
                     "science_held": self.science_held, "sci_user": self.sci_user, "fetchers": self.fetchers,
-                    "allow_move_to": self.allow_move_to}),
+                    "allow_move_to": self.allow_move_to, "schedule_on": self.schedule_on,
+                    "schedule": crate::schedule::to_json(&self.schedule), "schedule_done": self.schedule_done}),
         )
     }
 }

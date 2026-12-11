@@ -285,6 +285,12 @@ const AUTO_LINK_SECONDS: u64 = 30 * 60;
 const MINED_WAIT_BLOCKS: u64 = 100;
 
 struct Inner {
+    /// The schedule's change that last acted or was seen in this run (local minutes, `schedule::began`).
+    schedule_run: i64,
+    /// Rest stopped mining in this run: it is given back when Rest ends.
+    rest_stopped: bool,
+    /// A preset's mining start failed (the pool did not answer): tried again from this time (0: nothing to retry).
+    schedule_retry: u64,
     keys: Option<Arc<Keys>>,
     settings: Settings,
     activity: Activity,
@@ -818,6 +824,9 @@ impl Backend {
                 solo_seen: 0,
                 mined_owed: 0,
                 mined_owed_at: 0,
+                schedule_run: 0,
+                rest_stopped: false,
+                schedule_retry: 0,
             }),
             events: Mutex::new(Vec::new()),
             p,
@@ -1693,6 +1702,7 @@ impl Backend {
 
     fn mining_set(&self, a: &Value) -> R {
         let on = a.get("on").and_then(Value::as_bool).ok_or("on is true or false")?;
+        lock(&self.inner).schedule_retry = 0; // the person's own start or stop wins over the schedule's retry
         let threads = match a.get("threads") {
             None | Some(Value::Null) => None,
             Some(t) => Some(
@@ -2090,13 +2100,115 @@ impl Backend {
 
     // ------------------------------------------------------------------ settings
     fn settings_get(&self) -> R {
+        let (now_l, next_l) = self.schedule_at();
         let i = lock(&self.inner);
         let s = &i.settings;
         Ok(
             json!({"threads": s.threads, "max_threads": max_threads(), "proxy": s.proxy, "pool_url": s.pool_url,
                   "start_mining": s.start_mining, "mining_toasts": s.mining_toasts, "idle_lock": s.idle_lock,
-                  "idle_lock_minutes": IDLE_LOCK_SECONDS / 60, "keep_in_tray": s.keep_in_tray, "own_node": s.own_node}),
+                  "idle_lock_minutes": IDLE_LOCK_SECONDS / 60, "keep_in_tray": s.keep_in_tray, "own_node": s.own_node,
+                  "schedule_on": s.schedule_on, "schedule": crate::schedule::to_json(&s.schedule),
+                  "schedule_now": now_l.map(|(l, _)| l.name()), "schedule_next": next_l.map(|(m, l)| json!({"level": l.name(), "at": m}))}),
         )
+    }
+
+    /// The schedule's change in force now and the next one, (level, week minute), when the schedule is on, has
+    /// changes and the PC's clock can be read.
+    fn schedule_at(&self) -> (Option<(crate::schedule::Level, u32)>, Option<crate::schedule::At>) {
+        let i = lock(&self.inner);
+        let s = &i.settings;
+        match crate::schedule::local_week_minute() {
+            Some(w) if s.schedule_on => (
+                crate::schedule::current(&s.schedule, w).map(|(m, l)| (l, m)),
+                crate::schedule::next(&s.schedule, w),
+            ),
+            _ => (None, None),
+        }
+    }
+
+    fn schedule_now(&self) -> Option<(crate::schedule::Level, u32)> {
+        self.schedule_at().0
+    }
+
+    /// The weekly schedule (issue 81), at every tick of an open wallet. The change in force acts once, as the
+    /// preset button does (the dials, then mining on), or as Rest (mining off once science is held; the science
+    /// look holds science for as long as Rest is in force). After a start, a Rest in force stops mining again
+    /// (`start_mining` may have started it); a preset does not act again. When Rest stopped mining and then ends
+    /// by any route (the schedule switched off, the row changed), mining is given back. A locked wallet does not
+    /// mine, so the change in force acts once it is opened. It never turns science on.
+    fn schedule_tick(&self) {
+        use crate::schedule::Level;
+        enum Act {
+            Preset(Level, usize),
+            Rest,
+            Restore,
+        }
+        let Some(now_l) = crate::schedule::local_now() else { return };
+        let max = max_threads();
+        let mut retry_act = false;
+        let act = {
+            let mut i = lock(&self.inner);
+            let cur = Some(&i.settings)
+                .filter(|s| s.schedule_on)
+                .and_then(|s| crate::schedule::current(&s.schedule, now_l.w));
+            match cur {
+                None if std::mem::take(&mut i.rest_stopped) => Act::Restore,
+                None => return,
+                Some((start, level)) => {
+                    let at = crate::schedule::began(start, now_l);
+                    let retry = i.schedule_retry != 0 && i.schedule_retry <= now();
+                    if at == i.schedule_run && !retry {
+                        return;
+                    }
+                    let retry = retry && at == i.schedule_run && !i.mining_on;
+                    i.schedule_retry = 0;
+                    i.schedule_run = at;
+                    let fresh = at != i.settings.schedule_done;
+                    if fresh {
+                        // kept first: a change that fails is not tried again at every tick
+                        i.settings.schedule_done = at;
+                        if let Some((_, gpu)) = level.preset(max) {
+                            i.settings.gpu_pct = gpu;
+                        }
+                        let _ = i.settings.save(&self.cfg.data);
+                    }
+                    match level.preset(max) {
+                        Some((threads, _)) if fresh || retry => {
+                            retry_act = !fresh;
+                            Act::Preset(level, threads)
+                        }
+                        None if !i.rest_stopped => Act::Rest,
+                        _ => return,
+                    }
+                }
+            }
+        };
+        // the dial and the Rest hold first: mining stops only once science is held
+        let w = self.science_step_with(true, false);
+        let on = lock(&self.inner).mining_on;
+        let (r, name) = match act {
+            Act::Preset(level, threads) => {
+                lock(&self.inner).rest_stopped = false;
+                // a retry keeps the threads as they are now: the person may have moved the dial since
+                let r = self.apply_mining(true, if retry_act { None } else { Some(threads) });
+                if r.is_err() {
+                    lock(&self.inner).schedule_retry = now() + 60; // the pool may be back in a minute
+                }
+                (r, level.name())
+            }
+            Act::Rest if on && w != crate::science::Want::Run => {
+                let r = self.apply_mining(false, None);
+                lock(&self.inner).rest_stopped = r.is_ok();
+                (r, "rest")
+            }
+            Act::Rest => (Ok(()), "rest"),
+            Act::Restore if !on => (self.apply_mining(true, None), "off"),
+            Act::Restore => return,
+        };
+        if let Err(e) = r {
+            eprintln!("the schedule could not change mining: {e}");
+        }
+        self.event("schedule", json!({"level": name})); // the dials may have moved even when mining did not start
     }
 
     /// Every argument is checked before anything changes: a wrong one changes nothing. Then the switch to or
@@ -2122,6 +2234,8 @@ impl Backend {
         let idle_lock = flag("idle_lock")?;
         let keep_in_tray = flag("keep_in_tray")?;
         let own_node = flag("own_node")?;
+        let schedule_on = flag("schedule_on")?;
+        let schedule = a.get("schedule").map(crate::schedule::parse).transpose()?;
         let threads = a
             .get("threads")
             .map(|t| {
@@ -2180,6 +2294,25 @@ impl Backend {
         lock(&self.inner).settings.save(&self.cfg.data)?;
         if let Some(u) = pool {
             self.set_pool(&u)?;
+        }
+        // the schedule last, once everything else took: a refused or failed call has not changed it
+        if schedule_on.is_some() || schedule.is_some() {
+            {
+                let mut i = lock(&self.inner);
+                let s = &mut i.settings;
+                s.schedule_on = schedule_on.unwrap_or(s.schedule_on);
+                if let Some(l) = schedule {
+                    s.schedule = l;
+                }
+                s.schedule_done = 0; // the change in force acts now (below), as if its time had just come
+                s.save(&self.cfg.data)?;
+                i.schedule_run = 0;
+                i.schedule_retry = 0;
+            }
+            if self.keys().is_ok() {
+                self.schedule_tick();
+            }
+            self.science_step_with(true, false); // a Rest that ended, or began, is seen at once
         }
         self.settings_get()
     }
@@ -2268,7 +2401,9 @@ impl Backend {
         };
         let was = held;
         let battery = crate::power::on_battery();
+        let rest = self.schedule_now().is_some_and(|(l, _)| l == crate::schedule::Level::Rest);
         let mut watch = lock(&self.science);
+        watch.rest = rest;
         if self.closed.load(Ordering::SeqCst) {
             return crate::science::Want::Off;
         }
@@ -2324,7 +2459,7 @@ impl Backend {
                 "{}The wallet could not stop BOINC's GPU work: {}. BOINC may still be using the GPU: stop it in BOINC \
                  Manager.",
                 match w {
-                    Want::Battery => format!("{} ", w.words()),
+                    Want::Battery | Want::Rest => format!("{} ", w.words()),
                     // the card's temperature is measured only while it can be read now
                     Want::Hot if sc.temp_c.is_some() => format!("{} ", w.words()),
                     Want::Hot => "Paused: the GPU was at or above your temperature limit. ".to_string(),
@@ -2938,6 +3073,7 @@ impl Backend {
             self.event("locked", json!({"why": "idle"}));
             return;
         }
+        self.schedule_tick();
         // the pool sign-in is signed again an hour before it ends
         let (on, until) = {
             let i = lock(&self.inner);
