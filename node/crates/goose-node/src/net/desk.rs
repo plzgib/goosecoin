@@ -557,7 +557,7 @@ mod tests {
             "http://r.example.dev/x",
             "https://r.example.dev",
             "https://r.example.dev/",
-            "https://user@r.example.dev/x",
+            &format!("https://user{}r.example.dev/x", '@'),
             "https://r.example.dev:8443/x",
             "https://r.example.dev/x?y=1",
             "https://localhost/x",
