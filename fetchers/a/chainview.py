@@ -88,30 +88,35 @@ class ChainView:
                 break
             common -= 1
         changed = False
-        if common < mt:
-            self.truncate(common)
-            changed = True
-        a = self.tip + 1
-        while a <= th:
-            blocks = self._get("/blocks?from=%d&max=100" % a)["blocks"]
-            if not blocks:
-                break
-            for b in blocks:
-                if b["height"] != self.tip + 1 or bytes.fromhex(b["prev"]) != self.hc.tip_id:
-                    self._finish(changed)
-                    return changed
-                if not self._apply(bytes.fromhex(b["hex"])):
-                    self._finish(changed)
-                    return changed
+        try:
+            if common < mt:
+                self.truncate(common)
                 changed = True
             a = self.tip + 1
-        self._finish(changed)
-        return changed
+            while a <= th:
+                blocks = self._get("/blocks?from=%d&max=100" % a)["blocks"]
+                if not blocks:
+                    break
+                for b in blocks:
+                    if b["height"] != self.tip + 1 or bytes.fromhex(b["prev"]) != self.hc.tip_id:
+                        return changed
+                    if not self._apply(bytes.fromhex(b["hex"])):
+                        return changed
+                    changed = True
+                    self._prune()
+                a = self.tip + 1
+            return changed
+        finally:
+            if changed:
+                self._finish(changed)
 
-    def _finish(self, changed):
+    def _prune(self):
         t = self.tip
         for x in [x for x in self.states if x < t - self.KEEP]:
             del self.states[x]
+
+    def _finish(self, changed):
+        self._prune()
         self._pub()
 
     def _apply(self, blk):

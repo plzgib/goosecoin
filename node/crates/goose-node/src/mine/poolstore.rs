@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
+use rusqlite::config::DbConfig;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use goose_rules::hash::Addr;
@@ -101,6 +102,7 @@ pub struct PoolStore {
     window: i64,
     pub path: PathBuf,
     db: Connection,
+    ready: bool,
 }
 
 impl PoolStore {
@@ -109,35 +111,63 @@ impl PoolStore {
         let path = data_dir.join(DB_NAME);
         let fresh = !path.exists();
         let db = Connection::open(&path).map_err(|e| Fault(format!("the pool's file cannot be read: {e}")))?;
-        let s = PoolStore {
+        let bad = |e: rusqlite::Error| Fault(format!("the pool's file cannot be read: {e}"));
+        // Disable SQLite's implicit close-time checkpoint so failed mismatch opens never mutate a
+        // pool store with pending WAL data; clean shutdown checkpoints explicitly in `Drop` when `ready`.
+        db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+            .map_err(bad)?;
+        let mut s = PoolStore {
             window: window as i64,
             path,
             db,
+            ready: false,
         };
-        let bad = |e: rusqlite::Error| Fault(format!("the pool's file cannot be read: {e}"));
-        s.db.pragma_update(None, "journal_mode", "WAL").map_err(bad)?;
-        s.db.pragma_update(None, "synchronous", "NORMAL").map_err(bad)?;
         let has_meta: bool =
             s.db.query_row("SELECT name FROM sqlite_master WHERE name='meta'", [], |_| Ok(()))
                 .optional()
                 .map_err(bad)?
                 .is_some();
-        if fresh || !has_meta {
-            s.db.execute_batch(&format!("BEGIN;{SQL}COMMIT;")).map_err(bad)?;
-            s.put("schema", SCHEMA.to_string().as_bytes())?;
-            s.put("chain_id", chain_id)?;
-            s.put("blocks", b"0")?;
-        } else if s.get("chain_id")?.as_deref() != Some(chain_id)
-            || s.get("schema")?.as_deref() != Some(SCHEMA.to_string().as_bytes())
+        // Check identity before changing journal_mode or writing anything on an existing store.
+        if !fresh && has_meta
+            && (s.get("chain_id")?.as_deref() != Some(chain_id)
+                || s.get("schema")?.as_deref() != Some(SCHEMA.to_string().as_bytes()))
         {
             return Err(Fault(
                 "the pool's file belongs to another chain or another schema".into(),
             ));
         }
+        s.db.pragma_update(None, "journal_mode", "WAL").map_err(bad)?;
+        s.db.pragma_update(None, "synchronous", "NORMAL").map_err(bad)?;
+        if fresh || !has_meta {
+            s.db.execute_batch(&format!("BEGIN;{SQL}COMMIT;")).map_err(bad)?;
+            s.put("schema", SCHEMA.to_string().as_bytes())?;
+            s.put("chain_id", chain_id)?;
+            s.put("blocks", b"0")?;
+        }
         s.db.execute_batch(SQL_DAYS).map_err(bad)?;
         s.db.execute_batch(SQL_HISTORY).map_err(bad)?;
+        s.ready = true;
         Ok(s)
     }
+
+    /// Moves the WAL into the main file (so that the folder can be copied as it stands).
+    pub fn checkpoint(&self) -> Result<(), Fault> {
+        self.db
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .map_err(f)
+    }
+}
+
+impl Drop for PoolStore {
+    fn drop(&mut self) {
+        if self.ready && !std::thread::panicking() {
+            let _ = self.db.pragma_update(None, "synchronous", "FULL");
+            let _ = self.checkpoint();
+        }
+    }
+}
+
+impl PoolStore {
 
     fn get(&self, k: &str) -> Result<Option<Vec<u8>>, Fault> {
         self.db
@@ -681,6 +711,89 @@ mod tests {
         assert_eq!((count, low), (200, 5));
         let r = s.reader().read(T + 9 * DAY + 300, 10).unwrap();
         assert_eq!((r.recent.len(), r.recent[0].height), (10, 204));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn drop_checkpoints_wal_for_single_file_copy() {
+        let d = dir("drop-ckpt");
+        let copy_raw = dir("drop-ckpt-copy-raw");
+        let copy_clean = dir("drop-ckpt-copy-clean");
+        let wal_path = d.join(format!("{DB_NAME}-wal"));
+        // Initialize and checkpoint schema/meta so the main DB file is valid on its own.
+        drop(open(&d));
+        // Negative control: with our Drop checkpoint disabled (ready=false) and NO_CKPT_ON_CLOSE active,
+        // committed shares remain in -wal and are missing from a DB-only copy.
+        {
+            let mut s = open(&d);
+            for k in 1..=3u64 {
+                s.add_share(&A, T + k, block(k), 0, 1.0, 0.25).unwrap();
+            }
+            s.ready = false;
+        }
+        assert!(
+            std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0) > 0,
+            "control: without Drop checkpoint, pending frames stay in the WAL"
+        );
+        std::fs::create_dir_all(&copy_raw).unwrap();
+        std::fs::copy(d.join(DB_NAME), copy_raw.join(DB_NAME)).unwrap();
+        let raw_reopened = open(&copy_raw);
+        let (raw_shares, _) = raw_reopened.load().unwrap();
+        assert!(
+            raw_shares.len() < 3,
+            "control: DB-only copy without Drop checkpoint misses uncheckpointed shares"
+        );
+        drop(raw_reopened);
+
+        // Positive proof: reopening and dropping cleanly (ready=true) flushes & truncates the WAL.
+        {
+            let mut s = open(&d);
+            for k in 4..=5u64 {
+                s.add_share(&A, T + k, block(k), 0, 1.0, 0.25).unwrap();
+            }
+            assert!(
+                std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0) > 0,
+                "WAL holds frames before clean drop"
+            );
+        }
+        let wal_len = std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+        assert_eq!(wal_len, 0, "clean drop must truncate the WAL");
+        std::fs::create_dir_all(&copy_clean).unwrap();
+        std::fs::copy(d.join(DB_NAME), copy_clean.join(DB_NAME)).unwrap();
+        let reopened = open(&copy_clean);
+        let (shares, blocks) = reopened.load().unwrap();
+        assert_eq!(shares.len(), 5, "all committed shares survive a db-only copy after clean drop");
+        assert_eq!(blocks, 5);
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&copy_raw);
+        let _ = std::fs::remove_dir_all(&copy_clean);
+    }
+
+    #[test]
+    fn failed_open_on_mismatch_does_not_touch_pool_store_with_pending_wal() {
+        let d = dir("mismatch-wal");
+        drop(open(&d));
+        {
+            let mut s = open(&d);
+            s.add_share(&A, T + 1, block(1), 0, 1.0, 0.25).unwrap();
+            s.ready = false;
+        }
+        let wal_path = d.join(format!("{DB_NAME}-wal"));
+        let db_before = std::fs::read(d.join(DB_NAME)).unwrap();
+        let wal_before = std::fs::read(&wal_path).unwrap();
+        assert!(!wal_before.is_empty(), "precondition: pending WAL data exists");
+
+        assert!(PoolStore::open(&d, &[9u8; 32], 100).is_err());
+        let db_after = std::fs::read(d.join(DB_NAME)).unwrap();
+        let wal_after = std::fs::read(&wal_path).unwrap();
+        assert_eq!(db_before, db_after, "mismatched open must leave pool DB unchanged");
+        assert_eq!(wal_before, wal_after, "mismatched open must leave pending pool WAL unchanged");
+
+        let reopened = open(&d);
+        let (shares, blocks) = reopened.load().unwrap();
+        assert_eq!((shares.len(), blocks), (1, 1));
+        drop(reopened);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

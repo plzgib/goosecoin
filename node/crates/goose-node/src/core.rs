@@ -57,6 +57,8 @@ pub struct PeerInfo {
     pub since: u64,
     pub clock: Option<i64>,
     pub asked: HashMap<Id, (Option<u64>, u32)>,
+    wanted_ahead_cursor: usize,
+    wanted_cursor: usize,
 }
 
 pub struct Missing {
@@ -121,6 +123,8 @@ pub struct Core {
     bad: IndexMap<Id, (String, BadKind)>,
     far_seen: IndexMap<Id, ()>,
     pub missing: IndexMap<Id, Missing>,
+    wanted_ahead_cursor: usize,
+    wanted_cursor: usize,
     clock_warned: bool,
     release_queue: VecDeque<Id>,
     resume: Vec<Id>,
@@ -266,6 +270,8 @@ impl Core {
             bad: IndexMap::new(),
             far_seen: IndexMap::new(),
             missing: IndexMap::new(),
+            wanted_ahead_cursor: 0,
+            wanted_cursor: 0,
             clock_warned: false,
             release_queue: VecDeque::new(),
             resume: Vec::new(),
@@ -852,6 +858,18 @@ impl Core {
         match self.side.heaviest() {
             Some(top) if self.side.work(&top).is_some_and(|w| w > self.tip.work) => self.side.chain_down(top),
             _ => HashSet::new(),
+        }
+    }
+
+    fn ahead_missing(&self) -> Vec<Id> {
+        match self.side.heaviest() {
+            Some(top) if self.side.work(&top).is_some_and(|w| w > self.tip.work) => self
+                .side
+                .chain_up(top)
+                .into_iter()
+                .filter(|bid| self.missing.contains_key(bid))
+                .collect(),
+            _ => Vec::new(),
         }
     }
 
@@ -2001,6 +2019,8 @@ impl Core {
                     since: now,
                     clock: None,
                     asked: HashMap::new(),
+                    wanted_ahead_cursor: 0,
+                    wanted_cursor: 0,
                 },
             );
         }
@@ -2040,58 +2060,163 @@ impl Core {
         clock_offset_warning(mid, self.limits.clock_off)
     }
 
-    /// 07 §5, B-8: for each missing body, at most WANT_PEERS peers in all that are asked at a time.
-    pub fn wanted(&mut self, now: u64) -> Vec<(Id, Vec<Peer>)> {
-        let lim = self.limits.clone();
-        let mut out = Vec::new();
-        let connected: Vec<Peer> = self.peers.keys().cloned().collect();
-        let ids: Vec<Id> = self.missing.keys().take(lim.wanted_scan).copied().collect();
-        for bid in ids {
-            if out.len() >= lim.wanted_batch {
-                break;
-            }
-            let over: Vec<(Peer, u64)> = self.missing[&bid]
-                .out
-                .iter()
-                .filter(|(_, t)| *t + lim.ask_timeout <= now)
-                .map(|(p, t)| (p.clone(), *t))
-                .collect();
-            for (pr, t) in over {
-                self.ask_over(&pr, &bid, t + lim.ask_timeout);
-            }
-            let m = &self.missing[&bid];
-            let slots = lim.want_peers.saturating_sub(m.out.len());
-            if slots == 0 || connected.is_empty() {
-                continue;
-            }
-            let order: Vec<Peer> = m.from.keys().cloned().chain(connected.iter().cloned()).collect();
-            let mut cands: Vec<Peer> = Vec::new();
-            for again in [false, true] {
-                for pr in &order {
-                    if cands.len() >= slots {
-                        break;
-                    }
-                    let Some(pi) = self.peers.get(pr) else { continue };
-                    if m.out.contains_key(pr) || cands.contains(pr) {
-                        continue;
-                    }
-                    let a = pi.asked.get(&bid);
-                    if a.is_some() != again {
-                        continue;
-                    }
-                    if let Some((retry, _)) = a {
-                        if retry.is_none_or(|r| r > now) {
-                            continue;
-                        }
-                    }
-                    cands.push(pr.clone());
+    fn wanted_one(&mut self, bid: Id, now: u64, connected: &[Peer], lim: &Limits) -> Option<(Id, Vec<Peer>)> {
+        let over: Vec<(Peer, u64)> = self.missing[&bid]
+            .out
+            .iter()
+            .filter(|(_, t)| *t + lim.ask_timeout <= now)
+            .map(|(p, t)| (p.clone(), *t))
+            .collect();
+        for (pr, t) in over {
+            self.ask_over(&pr, &bid, t + lim.ask_timeout);
+        }
+        let m = &self.missing[&bid];
+        let slots = lim.want_peers.saturating_sub(m.out.len());
+        if slots == 0 || connected.is_empty() {
+            return None;
+        }
+        let order: Vec<Peer> = m.from.keys().cloned().chain(connected.iter().cloned()).collect();
+        let mut cands: Vec<Peer> = Vec::new();
+        for again in [false, true] {
+            for pr in &order {
+                if cands.len() >= slots {
+                    break;
                 }
-            }
-            if !cands.is_empty() {
-                out.push((bid, cands));
+                let Some(pi) = self.peers.get(pr) else { continue };
+                if m.out.contains_key(pr) || cands.contains(pr) {
+                    continue;
+                }
+                let a = pi.asked.get(&bid);
+                if a.is_some() != again {
+                    continue;
+                }
+                if let Some((retry, _)) = a {
+                    if retry.is_none_or(|r| r > now) {
+                        continue;
+                    }
+                }
+                cands.push(pr.clone());
             }
         }
+        if cands.is_empty() {
+            None
+        } else {
+            Some((bid, cands))
+        }
+    }
+
+    fn wanted_scan(&mut self, only_peer: Option<&Peer>, now: u64) -> Vec<(Id, Vec<Peer>)> {
+        let lim = self.limits.clone();
+        if self.missing.is_empty() || lim.wanted_scan == 0 || lim.wanted_batch == 0 {
+            return Vec::new();
+        }
+        if let Some(p) = only_peer {
+            if !self.peers.contains_key(p) {
+                return Vec::new();
+            }
+        }
+        let mut out = Vec::new();
+        let connected: Vec<Peer> = self.peers.keys().cloned().collect();
+        let ahead = self.ahead_missing();
+        let total = self.missing.len();
+        let has_other = total > ahead.len();
+        let other_reserve = if has_other && lim.wanted_batch > 1 {
+            (lim.wanted_batch / 4).max(1)
+        } else {
+            0
+        };
+        let ahead_batch = lim.wanted_batch - other_reserve;
+        let mut scanned = 0usize;
+        let (mut ahead_cursor, mut other_cursor) = match only_peer {
+            Some(p) => {
+                let pi = &self.peers[p];
+                (pi.wanted_ahead_cursor, pi.wanted_cursor)
+            }
+            None => (self.wanted_ahead_cursor, self.wanted_cursor),
+        };
+
+        if !ahead.is_empty() {
+            let cap = if has_other && total > lim.wanted_scan {
+                (lim.wanted_scan / 2).max(1)
+            } else {
+                lim.wanted_scan
+            };
+            let an = ahead.len();
+            let start = if an > cap { ahead_cursor % an } else { 0 };
+            let mut steps = 0usize;
+            while steps < an && steps < cap && out.len() < ahead_batch {
+                let bid = ahead[(start + steps) % an];
+                steps += 1;
+                if let Some(item) = self.wanted_one(bid, now, &connected, &lim) {
+                    if only_peer.is_none_or(|p| item.1.contains(p)) {
+                        out.push(item);
+                    }
+                }
+            }
+            scanned += steps;
+            ahead_cursor = if an <= cap || (start == 0 && out.len() >= ahead_batch) {
+                0
+            } else {
+                (start + steps) % an
+            };
+        } else {
+            ahead_cursor = 0;
+        }
+
+        if has_other && out.len() < lim.wanted_batch && scanned < lim.wanted_scan {
+            let rem = lim.wanted_scan - scanned;
+            let ahead_set: HashSet<Id> = ahead.into_iter().collect();
+            let start = other_cursor % total;
+            let mut steps = 0usize;
+            let mut checked = 0usize;
+            while steps < total && checked < rem && out.len() < lim.wanted_batch {
+                let bid = *self.missing.get_index((start + steps) % total).unwrap().0;
+                steps += 1;
+                if ahead_set.contains(&bid) {
+                    continue;
+                }
+                checked += 1;
+                if let Some(item) = self.wanted_one(bid, now, &connected, &lim) {
+                    if only_peer.is_none_or(|p| item.1.contains(p)) {
+                        out.push(item);
+                    }
+                }
+            }
+            other_cursor = if steps >= total {
+                0
+            } else {
+                (start + steps) % total
+            };
+        } else if !has_other {
+            other_cursor = 0;
+        }
+
+        match only_peer {
+            Some(p) => {
+                if let Some(pi) = self.peers.get_mut(p) {
+                    pi.wanted_ahead_cursor = ahead_cursor;
+                    pi.wanted_cursor = other_cursor;
+                }
+            }
+            None => {
+                self.wanted_ahead_cursor = ahead_cursor;
+                self.wanted_cursor = other_cursor;
+            }
+        }
+
         out
+    }
+
+    /// 07 §5, B-8: for each missing body, at most WANT_PEERS peers in all that are asked at a time.
+    /// Visits the heaviest ahead branch first so withheld headers on a weaker branch cannot starve it,
+    /// and advances scan cursors when capped by `wanted_scan` so a withheld branch cannot starve others.
+    pub fn wanted(&mut self, now: u64) -> Vec<(Id, Vec<Peer>)> {
+        self.wanted_scan(None, now)
+    }
+
+    /// Bodies this core wants from `peer` right now, respecting B-8 slots, retry waits and `wanted_scan`.
+    pub fn wanted_for(&mut self, peer: &Peer, now: u64) -> Vec<Id> {
+        self.wanted_scan(Some(peer), now).into_iter().map(|(bid, _)| bid).collect()
     }
 
     pub fn asked(&mut self, peer: &Peer, bid: &Id, now: u64) {

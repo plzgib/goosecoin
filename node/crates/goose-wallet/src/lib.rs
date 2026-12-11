@@ -23,12 +23,12 @@ pub fn params(net: &str) -> Result<Params, String> {
 }
 
 /// [`params`] with a test node's changes (`--test-param NAME=N` on goosecoin-3-test; `--genesis-time` on
-/// goosecoin-3-test and goosecoin-main-rehearsal), so that the wallet signs for the chain that node runs.
+/// goosecoin-3-test and goosecoin-main-rehearsal), checked against the program's pinned first-block constants
+/// (06 §2) so both the CLI wallet and the wallet's own node refuse mismatched parameters at start.
 pub fn params_for(net: &str, test_params: &[String], genesis_time: Option<i128>) -> Result<Params, String> {
     // any launch network whose constants are not pinned yet (06 §2): goosecoin-main until its first time is set
     if goose_rules::pinned::pin_of(net) == Some(goose_rules::pinned::Pinned::NotYet) {
         return Err(format!("this build does not have the {net} values pinned: use a test or rehearsal network"));
     }
-    let v = goose_node::testnet::test_values(net, test_params, genesis_time)?;
-    Params::new(v).map_err(|e| e.to_string())
+    goose_node::testnet::start_params(net, test_params, genesis_time, None)
 }

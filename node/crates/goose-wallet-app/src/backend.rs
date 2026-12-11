@@ -1465,6 +1465,12 @@ impl Backend {
                     "{ON_ITS_WAY_MAX} sends are on their way: wait for one to land"
                 ));
             }
+            if i.activity.recovery_bytes() >= crate::store::RAW_RECOVERY_MAX {
+                return Err(
+                    "too many recent sends are still waiting to settle: wait for older sends to get deeper before sending again"
+                        .into(),
+                );
+            }
             // a nonce near the top of the range is not one a real account reaches: an answer not to trust
             if acc.nonce > NONCE_BELIEVABLE {
                 return Err("the node's answer for this wallet is not believable: send nothing through it".into());
@@ -3437,6 +3443,11 @@ impl Backend {
     /// The program a restart starts: where the update was put.
     pub fn restart_program(&self) -> Option<PathBuf> {
         self.update.program()
+    }
+
+    /// Restores the previous binary if spawning an installed update failed during restart.
+    pub fn rollback_failed_restart(&self, exe: &std::path::Path) -> bool {
+        self.update.rollback_failed_restart(exe)
     }
 
     /// Quits for a restart into an update: notes whether mining and science were on (`restart.json`, read by

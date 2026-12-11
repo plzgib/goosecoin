@@ -319,6 +319,26 @@ impl Updater {
         self.exe.clone()
     }
 
+    /// Restores the previous binary (`<exe>.prev`) and marks the just-installed version refused when
+    /// spawning the replacement fails during restart. Returns true if the previous binary was restored.
+    pub fn rollback_failed_restart(&self, exe: &std::path::Path) -> bool {
+        let Some(v) = lock(&self.installed).take() else {
+            return false;
+        };
+        match goose_update::put_back(exe) {
+            Ok(()) => {
+                let mut l = read_launch(&self.dir);
+                l.refuse(v);
+                let _ = goose_update::save(&self.dir.join(LAUNCH_FILE), &l.to_bytes());
+                true
+            }
+            Err(why) => {
+                eprintln!("could not restore the previous wallet version ({why})");
+                false
+            }
+        }
+    }
+
     /// True once after the status changed (the backend sends the `update` event).
     pub fn take_changed(&self) -> bool {
         self.changed.swap(false, Ordering::AcqRel)
@@ -625,5 +645,25 @@ mod tests {
         ] {
             assert!(split(bad, false).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn rollback_failed_restart_restores_prev_and_refuses_version() {
+        let dir = std::env::temp_dir().join(format!("goose-update-rb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("goosecoin-wallet");
+        let prev = dir.join("goosecoin-wallet.prev");
+        std::fs::write(&exe, b"broken-new-binary").unwrap();
+        std::fs::write(&prev, b"working-old-binary").unwrap();
+
+        let u = Updater::with_launch(dir.clone(), Sources::official(), Some(exe.clone()), "1.0.0", false, false);
+        *lock(&u.installed) = Some(Version(1, 0, 1));
+        assert!(u.rollback_failed_restart(&exe));
+        assert_eq!(std::fs::read(&exe).unwrap(), b"working-old-binary");
+        assert!(read_launch(&dir).refused.contains(&Version(1, 0, 1)));
+        // Second call is a no-op (does not double-rollback).
+        assert!(!u.rollback_failed_restart(&exe));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

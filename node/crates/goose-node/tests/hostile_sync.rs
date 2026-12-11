@@ -381,3 +381,165 @@ fn a_sender_of_snapshots_refused_without_points_is_slowed_down() {
     let codes: Vec<u16> = answers.iter().map(|a| a.0).collect();
     assert!(codes.contains(&429), "{codes:?}");
 }
+
+#[test]
+fn withheld_headers_on_a_weaker_branch_cannot_starve_a_heavier_branch_in_wanted() {
+    let weak = chain("starve-weak", [0x11; 32], 30);
+    let heavy = chain("starve-heavy", [0x22; 32], 35);
+    let d = dir("starve-heavy-wins");
+    let mut c = open(
+        &d,
+        Limits {
+            wanted_scan: 20,
+            wanted_batch: 10,
+            ..Limits::default()
+        },
+    );
+    let p = c.params.clone();
+    let now = GENESIS + 30 * 40;
+    let peer_a = Some("http://peer-a.test".to_string());
+    let peer_b = Some("http://peer-b.test".to_string());
+    c.peer_connected(&peer_a, true, now);
+    c.peer_connected(&peer_b, true, now);
+
+    // Peer A inserts 30 (> wanted_scan=20) withheld headers first; honest Peer B inserts 35 heavier headers after.
+    assert_eq!(c.offer_headers(&peer_a, &weak, now).unwrap().status, "accepted");
+    assert_eq!(c.offer_headers(&peer_b, &heavy, now).unwrap().status, "accepted");
+
+    let want_ahead: Vec<Id> = heavy[..8].iter().map(|h| id_of(&p, h)).collect();
+    let got_all: Vec<Id> = c.wanted(now).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(
+        &got_all[..want_ahead.len()],
+        &want_ahead[..],
+        "wanted() must request the heaviest ahead branch first instead of stalling behind weaker withheld headers"
+    );
+    let got_b = c.wanted_for(&peer_b, now);
+    assert_eq!(
+        &got_b[..want_ahead.len()],
+        &want_ahead[..],
+        "wanted_for(peer_b) must immediately return peer_b's heaviest branch"
+    );
+    drop(c);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn withheld_headers_on_the_heaviest_branch_cannot_starve_an_honest_branch_in_wanted() {
+    let withheld_heavy = chain("starve-top-a", [0x11; 32], 35);
+    let honest = chain("starve-top-b", [0x22; 32], 25);
+    let lim = Limits {
+        wanted_scan: 20,
+        wanted_batch: 10,
+        ..Limits::default()
+    };
+    let now = GENESIS + 30 * 40;
+    let peer_a = Some("http://peer-a.test".to_string());
+    let peer_b = Some("http://peer-b.test".to_string());
+
+    // Test both `wanted()` and `wanted_for(peer_b)` independently across repeated failure/retry cycles
+    // where the withheld heavy prefix becomes retryable again every round.
+    for (label, use_for_peer) in [("wanted", false), ("wanted_for", true)] {
+        let d = dir(&format!("starve-honest-{label}"));
+        let mut c = open(&d, lim.clone());
+        let p = c.params.clone();
+        c.peer_connected(&peer_a, true, now);
+        c.peer_connected(&peer_b, true, now);
+        assert_eq!(c.offer_headers(&peer_a, &withheld_heavy, now).unwrap().status, "accepted");
+        assert_eq!(c.offer_headers(&peer_b, &honest, now).unwrap().status, "accepted");
+
+        let honest_ids: std::collections::HashSet<Id> = honest.iter().map(|h| id_of(&p, h)).collect();
+        let withheld_ids: std::collections::HashSet<Id> = withheld_heavy.iter().map(|h| id_of(&p, h)).collect();
+        let mut seen = std::collections::HashSet::new();
+
+        for round in 0..15u64 {
+            let t = now + round * lim.ask_retry;
+            let got: Vec<Id> = if use_for_peer {
+                c.wanted_for(&peer_b, t)
+            } else {
+                c.wanted(t).into_iter().map(|(id, _)| id).collect()
+            };
+            let honest_now: Vec<Id> = got.iter().copied().filter(|id| honest_ids.contains(id)).collect();
+            assert!(
+                !honest_now.is_empty(),
+                "{label} round {round}: starved honest branch while withheld heavy prefix was eligible"
+            );
+            seen.extend(honest_now);
+
+            // Fail only the withheld headers returned this round; earlier ones become retryable again.
+            for bid in got {
+                if withheld_ids.contains(&bid) {
+                    c.asked(&peer_b, &bid, t);
+                    c.ask_failed(&peer_b, &bid, t);
+                    if !use_for_peer {
+                        c.asked(&peer_a, &bid, t);
+                        c.ask_failed(&peer_a, &bid, t);
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            seen.len(),
+            honest_ids.len(),
+            "{label}: must cover the entire honest branch across retry cycles (saw {}/{})",
+            seen.len(),
+            honest_ids.len()
+        );
+        drop(c);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+#[test]
+fn multi_peer_wanted_for_scans_cannot_starve_an_honest_peer_via_cursor_interference() {
+    let withheld_a = chain("starve-mp-a", [0x11; 32], 35);
+    let withheld_c = chain("starve-mp-c", [0x33; 32], 30);
+    let honest_b = chain("starve-mp-b", [0x22; 32], 25);
+    let d = dir("starve-mp");
+    let lim = Limits {
+        wanted_scan: 20,
+        wanted_batch: 10,
+        want_peers: 3,
+        ..Limits::default()
+    };
+    let mut c = open(&d, lim.clone());
+    let p = c.params.clone();
+    let now = GENESIS + 30 * 40;
+    let peers: Vec<Option<String>> = (1..=5)
+        .map(|i| Some(format!("http://peer-{i}.test")))
+        .collect();
+    for pr in &peers {
+        c.peer_connected(pr, true, now);
+    }
+    // peer-1 offers heaviest withheld chain A, peer-2 offers withheld chain C, peer-5 offers honest chain B.
+    // Because want_peers = 3 and peer-5 connects last, peer-5 is excluded from the initial candidates for
+    // both A and C, yet peer-1..peer-4 hammering wanted_for() must never perturb peer-5's scan progress.
+    assert_eq!(c.offer_headers(&peers[0], &withheld_a, now).unwrap().status, "accepted");
+    assert_eq!(c.offer_headers(&peers[1], &withheld_c, now).unwrap().status, "accepted");
+    assert_eq!(c.offer_headers(&peers[4], &honest_b, now).unwrap().status, "accepted");
+
+    let honest_ids: std::collections::HashSet<Id> = honest_b.iter().map(|h| id_of(&p, h)).collect();
+    let mut seen_p5 = std::collections::HashSet::new();
+    for round in 0..20u64 {
+        let t = now + round * lim.ask_retry;
+        // Other peers and global wanted() actively scan every round.
+        let _ = c.wanted(t);
+        for other in &peers[..4] {
+            let _ = c.wanted_for(other, t);
+        }
+        let got_p5 = c.wanted_for(&peers[4], t);
+        for bid in got_p5 {
+            if honest_ids.contains(&bid) {
+                seen_p5.insert(bid);
+            }
+        }
+    }
+    assert_eq!(
+        seen_p5.len(),
+        honest_ids.len(),
+        "peer-5 must discover every header of its honest branch despite concurrent scans by peers 1..4 (saw {}/{})",
+        seen_p5.len(),
+        honest_ids.len()
+    );
+    drop(c);
+    let _ = std::fs::remove_dir_all(&d);
+}

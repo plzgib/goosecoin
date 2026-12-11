@@ -665,18 +665,22 @@ fn leading_known(res: &Res) -> u64 {
 fn catch_up(n: &Arc<Node>, url: &str) -> S<()> {
     let s = n.sync.as_ref().unwrap();
     let deadline = n.clock.mono() + 40.0;
+    let batch = (n.lim.headers_max as u64).clamp(1, HEADER_BATCH);
     let mut frm = locate(n, url)?;
     let mut refetched = false;
+    let mut backed = false;
     while !s.stopping() && n.clock.mono() < deadline {
-        let mut spec = ListSpec::new("headers", HEADER_BATCH as usize);
+        let mut spec = ListSpec::new("headers", batch as usize);
         spec.exact = Some(HEADER_LEN);
-        let mut out = get_lists(n, url, &format!("/p2p/headers?from={frm}&count={HEADER_BATCH}"), HEADERS_ANSWER_MAX, &[spec])?;
+        let mut out = get_lists(n, url, &format!("/p2p/headers?from={frm}&count={batch}"), HEADERS_ANSWER_MAX, &[spec])?;
         let hbs = hexlist_of(&mut out, "headers", "a header that is not hex")?;
         if hbs.is_empty() {
-            // a peer that states more work than ours and has no headers to show for it: points, and
-            // it is asked less often (a named peer is never dropped for it, INTERFACE §2)
-            n.peers.with(url, |p| p.empty += 1);
-            penalise(n, url, 20);
+            if !backed {
+                // a peer that states more work than ours and has no headers to show for it: points, and
+                // it is asked less often (a named peer is never dropped for it, INTERFACE §2)
+                n.peers.with(url, |p| p.empty += 1);
+                penalise(n, url, 20);
+            }
             return Ok(());
         }
         let now = n.clock.now();
@@ -692,41 +696,67 @@ fn catch_up(n: &Arc<Node>, url: &str) -> S<()> {
         // Issue 209: a peer's stated work holds this node back (`in_step`) only while the peer backs it. New
         // headers back it. Headers the node already holds back it only while bodies are still to come.
         if res.status == "accepted" {
+            backed = true;
             n.peers.with(url, |p| p.empty = 0);
             gave(n, url, (hbs.len() as u64).saturating_sub(leading_known(&res)), 0);
         } else if res.status == "known" {
             // bodies are still to come for headers THIS peer gave: the work it states is real, not a claim
-            let (params, batch, who) = (n.params.clone(), hbs.clone(), peer.clone());
+            let (params, hbs_check, who) = (n.params.clone(), hbs.clone(), peer.clone());
             let pending = job(n, Class::Reads, move |c| {
-                Ok(batch.iter().any(|h| {
+                Ok(hbs_check.iter().any(|h| {
                     c.missing.get(&goose_rules::codec::block_id(&params, h)).is_some_and(|m| m.from.contains_key(&who))
                 }))
             })?;
-            if !pending {
-                n.peers.with(url, |p| p.empty += 1);
+            if pending {
+                backed = true;
+                n.peers.with(url, |p| p.empty = 0);
+            } else if hbs.len() as u64 == batch
+                && hbs.iter().enumerate().all(|(i, h)| {
+                    frm.checked_add(i as u64) == Some(u64::from_le_bytes(h[2..10].try_into().unwrap()))
+                })
+            {
+                // A full contiguous page of already-known headers at the requested heights can precede a
+                // deep fork when `locate` steps back past it; advance before deciding whether the peer
+                // backs its claim.
+                let Some(next) = frm.checked_add(batch) else {
+                    if !backed {
+                        n.peers.with(url, |p| p.empty += 1);
+                    }
+                    return Ok(());
+                };
+                frm = next;
+                continue;
+            } else {
+                if !backed {
+                    n.peers.with(url, |p| p.empty += 1);
+                }
                 return Ok(());
             }
-            n.peers.with(url, |p| p.empty = 0);
         }
         if !matches!(res.status, "accepted" | "known") {
             // `dropped`: what of the branch is in this batch has no more work than the tip. If the
             // batch was full and began with headers the node holds, the branch starts later: ask once
-            // more from the first new header, so that the sequence is the branch's first 3,000.
+            // more from the first new header, so that the sequence is the branch's first `batch`.
             let known = leading_known(&res);
-            if res.status == "dropped" && hbs.len() as u64 == HEADER_BATCH && known > 0 && !refetched {
+            if res.status == "dropped" && hbs.len() as u64 == batch && known > 0 && !refetched {
                 refetched = true;
-                frm += known;
+                frm = frm.saturating_add(known);
                 continue;
             }
             // headers that carry no more work than the tip back no claim of more
-            n.peers.with(url, |p| p.empty += 1);
+            if !backed {
+                n.peers.with(url, |p| p.empty += 1);
+            }
             return Ok(());
         }
         bodies(n, url)?;
-        frm += hbs.len() as u64;
-        if (hbs.len() as u64) < HEADER_BATCH {
+        frm = frm.saturating_add(hbs.len() as u64);
+        if (hbs.len() as u64) < batch {
             return Ok(());
         }
+    }
+    if !backed && !s.stopping() {
+        n.peers.with(url, |p| p.empty += 1);
     }
     Ok(())
 }
@@ -816,13 +846,7 @@ fn bodies(n: &Arc<Node>, url: &str) -> S<()> {
         let peer = Some(url.to_string());
         let now = n.clock.now();
         let want: Vec<(u64, Id)> = job(n, Class::Blocks, move |c| {
-            let mine: Vec<Id> = c
-                .wanted(now)
-                .into_iter()
-                .filter(|(_, who)| who.contains(&peer))
-                .map(|(b, _)| b)
-                .take(128)
-                .collect();
+            let mine: Vec<Id> = c.wanted_for(&peer, now);
             let mut out = Vec::new();
             for bid in mine {
                 if let Some(hb) = c.header(&bid)? {

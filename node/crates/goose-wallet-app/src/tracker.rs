@@ -295,7 +295,7 @@ pub fn watched(items: &[Item], sched: &Schedule, tip: u64) -> Vec<(String, u64)>
 
 /// How many blocks deep a block at `at` is under a tip at `tip` (1 for the tip itself), from the heights, not
 /// from what a node says about confirmations.
-fn depth(tip: u64, at: u64) -> u64 {
+pub(crate) fn depth(tip: u64, at: u64) -> u64 {
     tip.saturating_sub(at).saturating_add(1)
 }
 

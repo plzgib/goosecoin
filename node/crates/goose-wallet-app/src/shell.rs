@@ -546,7 +546,12 @@ fn run(backend: Arc<Backend>, smoke: bool) -> i32 {
                 crate::instance::release();
                 if let Some(p) = program {
                     if let Err(e) = std::process::Command::new(&p).args(std::env::args_os().skip(1)).spawn() {
-                        eprintln!("the new version did not start ({e}): open the wallet again");
+                        eprintln!("the new version did not start ({e}): restoring previous version");
+                        if backend.rollback_failed_restart(&p) {
+                            if let Err(e2) = std::process::Command::new(&p).args(std::env::args_os().skip(1)).spawn() {
+                                eprintln!("the previous version did not start ({e2}): open the wallet again");
+                            }
+                        }
                     }
                 }
                 std::process::exit(0);

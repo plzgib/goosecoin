@@ -9,9 +9,13 @@ use serde_json::{json, Value};
 use crate::tracker::Status;
 
 pub const ACTIVITY_MAX: usize = 200;
-/// The signed bytes kept for sends in a block (so that a reorganisation can offer them again) take at most
-/// this much of activity.json: the oldest are let go first, so the file stays well under what is read back.
+/// The signed bytes kept for deep/ordinary sends in a block take at most this much of activity.json.
 const RAW_KEPT_MAX: usize = 400_000;
+/// Recovery storage ceiling for unsettled (pending + shallow confirmed) sends before send admission
+/// pauses new sends, keeping activity.json strictly bounded without ever dropping shallow recovery data.
+pub const RAW_RECOVERY_MAX: usize = 1_500_000;
+/// Max bytes read back from activity.json (large enough for RAW_RECOVERY_MAX plus JSON overhead).
+const ACTIVITY_FILE_MAX: usize = 4 << 20;
 
 pub struct Settings {
     pub threads: usize,
@@ -166,44 +170,232 @@ pub struct Seen {
 pub struct Activity {
     pub items: Vec<Item>, // oldest first
     pub seen: Option<Seen>,
+    /// Set when an existing `activity.json` could not be read or parsed; prevents silently overwriting
+    /// damaged history or sending with a lost pending-nonce journal until resolved.
+    pub load_error: Option<String>,
+}
+
+fn backup_corrupt_activity(path: &Path) {
+    let bak = path.with_file_name("activity.json.corrupt");
+    if !bak.exists() {
+        let _ = std::fs::copy(path, &bak);
+    }
+}
+
+fn is_shallow_sent(x: &Item, tip: Option<u64>) -> bool {
+    if x.kind != "sent" || x.raw.is_none() {
+        return false;
+    }
+    match x.status {
+        Status::InBlock(at) => tip.is_none_or(|t| crate::tracker::depth(t, at) < crate::tracker::DEEP),
+        _ => false,
+    }
 }
 
 impl Activity {
     pub fn load(dir: &Path) -> Activity {
-        let v = read(&dir.join("activity.json")).unwrap_or(Value::Null);
-        let items = v
-            .get("items")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| {
-                        let s = |k: &str| x.get(k).and_then(Value::as_str).map(str::to_string);
-                        let n = |k: &str| x.get(k).and_then(Value::as_str).and_then(|t| t.parse::<u64>().ok());
-                        Some(Item {
-                            kind: s("kind")?,
-                            amount: n("amount")?,
-                            fee: n("fee").unwrap_or(0),
-                            other: s("other"),
-                            id: s("id"),
-                            nonce: n("nonce"),
-                            height: n("height"),
-                            time: n("time").unwrap_or(0),
-                            status: Status::parse(&s("status").unwrap_or_default()),
-                            raw: s("raw").filter(|r| r.len() <= 16_384 && r.bytes().all(|b| b.is_ascii_hexdigit())),
-                            absorbed: false,
-                        })
-                    })
-                    .collect()
+        let path = dir.join("activity.json");
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Activity {
+                    items: vec![],
+                    seen: None,
+                    load_error: None,
+                };
+            }
+            Err(e) => {
+                let msg = format!("cannot read activity.json: {e}");
+                eprintln!("warning: {msg}");
+                return Activity {
+                    items: vec![],
+                    seen: None,
+                    load_error: Some(msg),
+                };
+            }
+        };
+        if bytes.len() > ACTIVITY_FILE_MAX {
+            backup_corrupt_activity(&path);
+            let msg = format!("activity.json is too large ({} bytes)", bytes.len());
+            eprintln!("warning: {msg}");
+            return Activity {
+                items: vec![],
+                seen: None,
+                load_error: Some(msg),
+            };
+        }
+        let v: Value = match serde_json::from_slice::<Value>(&bytes) {
+            Ok(v) if v.is_object() => v,
+            Ok(_) => {
+                backup_corrupt_activity(&path);
+                let msg = "activity.json is not a JSON object".to_string();
+                eprintln!("warning: {msg}");
+                return Activity {
+                    items: vec![],
+                    seen: None,
+                    load_error: Some(msg),
+                };
+            }
+            Err(e) => {
+                backup_corrupt_activity(&path);
+                let msg = format!("activity.json is damaged: {e}");
+                eprintln!("warning: {msg}");
+                return Activity {
+                    items: vec![],
+                    seen: None,
+                    load_error: Some(msg),
+                };
+            }
+        };
+        let fail_corrupt = |msg: String| {
+            backup_corrupt_activity(&path);
+            eprintln!("warning: {msg}");
+            Activity {
+                items: vec![],
+                seen: None,
+                load_error: Some(msg),
+            }
+        };
+        let opt_str = |x: &Value, idx: usize, k: &str| -> Result<Option<String>, String> {
+            match x.get(k) {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::String(s)) => Ok(Some(s.clone())),
+                Some(_) => Err(format!("activity.json item {idx} has a non-string {k}")),
+            }
+        };
+        let opt_u64 = |x: &Value, idx: usize, k: &str| -> Result<Option<u64>, String> {
+            match x.get(k) {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::String(s)) => s
+                    .parse::<u64>()
+                    .map(Some)
+                    .map_err(|_| format!("activity.json item {idx} has an invalid {k}")),
+                Some(_) => Err(format!("activity.json item {idx} has a non-string {k}")),
+            }
+        };
+        let mut items = Vec::new();
+        if let Some(raw_items) = v.get("items") {
+            let Some(arr) = raw_items.as_array() else {
+                return fail_corrupt("activity.json has a non-array items field".into());
+            };
+            for (idx, x) in arr.iter().enumerate() {
+                if !x.is_object() {
+                    return fail_corrupt(format!("activity.json item {idx} is not an object"));
+                }
+                let Ok(Some(kind)) = opt_str(x, idx, "kind") else {
+                    return fail_corrupt(format!("activity.json item {idx} is missing or invalid kind"));
+                };
+                let Ok(Some(amount)) = opt_u64(x, idx, "amount") else {
+                    return fail_corrupt(format!("activity.json item {idx} is missing or invalid amount"));
+                };
+                let fee = match opt_u64(x, idx, "fee") {
+                    Ok(v) => v.unwrap_or(0),
+                    Err(e) => return fail_corrupt(e),
+                };
+                let other = match opt_str(x, idx, "other") {
+                    Ok(v) => v,
+                    Err(e) => return fail_corrupt(e),
+                };
+                let id = match opt_str(x, idx, "id") {
+                    Ok(v) => v,
+                    Err(e) => return fail_corrupt(e),
+                };
+                let nonce = match opt_u64(x, idx, "nonce") {
+                    Ok(v) => v,
+                    Err(e) => return fail_corrupt(e),
+                };
+                let height = match opt_u64(x, idx, "height") {
+                    Ok(v) => v,
+                    Err(e) => return fail_corrupt(e),
+                };
+                let time = match opt_u64(x, idx, "time") {
+                    Ok(v) => v.unwrap_or(0),
+                    Err(e) => return fail_corrupt(e),
+                };
+                let status = match opt_str(x, idx, "status") {
+                    Ok(v) => Status::parse(&v.unwrap_or_default()),
+                    Err(e) => return fail_corrupt(e),
+                };
+                let raw = match opt_str(x, idx, "raw") {
+                    Ok(None) => None,
+                    Ok(Some(r)) if r.len() <= 16_384 && goose_rules::codec::from_hex(&r).is_ok() => Some(r),
+                    Ok(Some(_)) => return fail_corrupt(format!("activity.json item {idx} has an invalid raw field")),
+                    Err(e) => return fail_corrupt(e),
+                };
+                items.push(Item {
+                    kind,
+                    amount,
+                    fee,
+                    other,
+                    id,
+                    nonce,
+                    height,
+                    time,
+                    status,
+                    raw,
+                    absorbed: false,
+                });
+            }
+        }
+        let seen = match v.get("seen") {
+            None | Some(Value::Null) => None,
+            Some(x) if x.is_object() => {
+                let n = |k: &str| x.get(k).and_then(Value::as_str).and_then(|t| t.parse::<u64>().ok());
+                let (Some(addr), Some(balance), Some(nonce)) = (
+                    x.get("addr").and_then(Value::as_str).map(str::to_string),
+                    n("balance"),
+                    n("nonce"),
+                ) else {
+                    return fail_corrupt("activity.json has a damaged seen record".into());
+                };
+                let height = match x.get("height") {
+                    None | Some(Value::Null) => 0,
+                    Some(Value::String(s)) => match s.parse::<u64>() {
+                        Ok(h) => h,
+                        Err(_) => return fail_corrupt("activity.json has an invalid seen.height".into()),
+                    },
+                    Some(_) => return fail_corrupt("activity.json has a non-string seen.height".into()),
+                };
+                Some(Seen {
+                    addr,
+                    balance,
+                    nonce,
+                    height,
+                })
+            }
+            Some(_) => return fail_corrupt("activity.json has a non-object seen field".into()),
+        };
+        Activity {
+            items,
+            seen,
+            load_error: None,
+        }
+    }
+
+    /// Total hex bytes currently held for unsettled sends (pending or shallow confirmed < DEEP).
+    pub fn recovery_bytes(&self) -> usize {
+        let tip = self
+            .items
+            .iter()
+            .filter_map(|x| match x.status {
+                Status::InBlock(h) => Some(h),
+                _ => None,
             })
-            .unwrap_or_default();
-        let seen = v.get("seen").and_then(|x| {
-            let n = |k: &str| x.get(k).and_then(Value::as_str).and_then(|t| t.parse::<u64>().ok());
-            Some(Seen { addr: x.get("addr")?.as_str()?.to_string(), balance: n("balance")?, nonce: n("nonce")?, height: n("height").unwrap_or(0) })
-        });
-        Activity { items, seen }
+            .chain(self.seen.as_ref().map(|s| s.height))
+            .max();
+        self.items
+            .iter()
+            .filter(|x| x.kind == "sent" && (x.status.is_pending() || is_shallow_sent(x, tip)))
+            .filter_map(|x| x.raw.as_ref().map(String::len))
+            .sum()
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {
+        if let Some(err) = &self.load_error {
+            return Err(format!(
+                "activity history could not be loaded ({err}): inspect or remove activity.json before saving"
+            ));
+        }
         let items: Vec<Value> = self
             .items
             .iter()
@@ -221,23 +413,36 @@ impl Activity {
 
     /// Adds an item; past ACTIVITY_MAX the oldest settled items go. Payouts and other lines with no
     /// send's id (they come with nearly every block) have their own ACTIVITY_MAX, so they never push out
-    /// a send or a receipt that has one. A send on its way is never dropped: it holds a nonce and the
-    /// signed send that is offered again.
+    /// a send or a receipt that has one. Pending sends and shallow confirmed sends (< DEEP) with signed
+    /// recovery bytes are preserved so reorgs can still rebroadcast them.
     pub fn push(&mut self, i: Item) {
         self.items.push(i);
+        let tip = self
+            .items
+            .iter()
+            .filter_map(|x| match x.status {
+                Status::InBlock(h) => Some(h),
+                _ => None,
+            })
+            .chain(self.seen.as_ref().map(|s| s.height))
+            .max();
         let mut kept: usize = self
             .items
             .iter()
             .filter(|x| matches!(x.status, Status::InBlock(_)))
             .filter_map(|x| x.raw.as_ref().map(String::len))
             .sum();
+        // Clear signed bytes past RAW_KEPT_MAX only on deep (or non-sent) confirmed entries;
+        // shallow confirmed sends keep recovery data until settlement (bounded by send admission).
         for x in self.items.iter_mut().filter(|x| matches!(x.status, Status::InBlock(_))) {
-            match &x.raw {
-                Some(r) if kept > RAW_KEPT_MAX => {
+            if is_shallow_sent(x, tip) {
+                continue;
+            }
+            if let Some(r) = &x.raw {
+                if kept > RAW_KEPT_MAX {
                     kept -= r.len();
                     x.raw = None;
                 }
-                _ => {}
             }
         }
         for income in [true, false] {
@@ -245,7 +450,7 @@ impl Activity {
             let mut over = self.items.iter().filter(|x| of_it(x)).count().saturating_sub(ACTIVITY_MAX);
             if over > 0 {
                 self.items.retain(|x| {
-                    if over > 0 && of_it(x) && !x.status.is_pending() {
+                    if over > 0 && of_it(x) && !x.status.is_pending() && !is_shallow_sent(x, tip) {
                         over -= 1;
                         false
                     } else {
@@ -281,7 +486,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(Activity::load(&dir).seen, None);
-        let a = Activity { items: vec![], seen: Some(Seen { addr: "goose1x".into(), balance: 7, nonce: 2, height: 9 }) };
+        let a = Activity {
+            items: vec![],
+            seen: Some(Seen { addr: "goose1x".into(), balance: 7, nonce: 2, height: 9 }),
+            load_error: None,
+        };
         a.save(&dir).unwrap();
         assert_eq!(Activity::load(&dir).seen, a.seen);
         // an activity file from before this existed loads with nothing seen
@@ -305,7 +514,7 @@ mod tests {
             raw: None,
             absorbed: false,
         };
-        let mut a = Activity { items: vec![], seen: None };
+        let mut a = Activity { items: vec![], seen: None, load_error: None };
         a.push(item("sent", Some("a"), 1));
         for n in 0..(ACTIVITY_MAX as u64 * 3) {
             a.push(item(if n % 2 == 0 { "pool" } else { "vault" }, None, n + 2));
@@ -313,5 +522,107 @@ mod tests {
         assert_eq!(a.items.len(), ACTIVITY_MAX + 1);
         assert_eq!(a.items[0].kind, "sent", "the send is still there");
         assert_eq!(a.items.last().unwrap().height, Some(ACTIVITY_MAX as u64 * 3 + 1), "the newest payouts stay");
+    }
+
+    #[test]
+    fn damaged_activity_file_is_backed_up_and_never_silently_overwritten() {
+        let dir = std::env::temp_dir().join(format!("goose-store-corrupt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("activity.json");
+        std::fs::write(&path, "{not valid json").unwrap();
+        let a = Activity::load(&dir);
+        assert!(a.load_error.is_some(), "corrupt activity.json must surface a load_error");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("activity.json.corrupt")).unwrap(),
+            "{not valid json"
+        );
+        assert!(a.save(&dir).is_err(), "must refuse to overwrite damaged activity.json");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{not valid json");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Structurally corrupt JSON (valid JSON object, but damaged metadata/raw) must also surface load_error.
+        for (tag, payload) in [
+            ("bad-amount", r#"{"items":[{"kind":"sent","amount":"not-a-number","status":"on its way"}]}"#),
+            ("bad-nonce", r#"{"items":[{"kind":"sent","amount":"1","nonce":"bad","status":"on its way"}]}"#),
+            ("bad-status", r#"{"items":[{"kind":"sent","amount":"1","status":42}]}"#),
+            ("odd-raw", r#"{"items":[{"kind":"sent","amount":"1","status":"on its way","raw":"abc"}]}"#),
+            ("upper-raw", r#"{"items":[{"kind":"sent","amount":"1","status":"on its way","raw":"AABB"}]}"#),
+        ] {
+            let d = std::env::temp_dir().join(format!("goose-store-corrupt-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("activity.json"), payload).unwrap();
+            let loaded = Activity::load(&d);
+            assert!(loaded.load_error.is_some(), "{tag}: malformed journal must surface load_error");
+            assert!(loaded.save(&d).is_err(), "{tag}: must refuse to overwrite damaged journal");
+            assert_eq!(std::fs::read_to_string(d.join("activity.json.corrupt")).unwrap(), payload);
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    #[test]
+    fn shallow_confirmed_sends_keep_raw_bytes_and_survive_history_pruning() {
+        let mut a = Activity {
+            items: vec![],
+            seen: Some(Seen { addr: "goose1x".into(), balance: 0, nonce: 1, height: 5000 }),
+            load_error: None,
+        };
+        let raw_hex = "ab".repeat(5_000); // 10_000 hex chars
+        // Old deep send (height 100 -> depth 4901 >= DEEP): eligible for raw stripping first.
+        a.push(Item {
+            kind: "sent".into(),
+            amount: 1,
+            fee: 1,
+            other: None,
+            id: Some("deep0".into()),
+            nonce: Some(0),
+            height: Some(100),
+            time: 1,
+            status: Status::InBlock(100),
+            raw: Some(raw_hex.clone()),
+            absorbed: false,
+        });
+        // 50 shallow confirmed sends (height 4990..5000 -> depth <= 11 < DEEP): total > RAW_KEPT_MAX.
+        for k in 0..50u64 {
+            a.push(Item {
+                kind: "sent".into(),
+                amount: 1,
+                fee: 1,
+                other: None,
+                id: Some(format!("shallow-{k}")),
+                nonce: Some(k + 1),
+                height: Some(4990 + (k % 10)),
+                time: k + 2,
+                status: Status::InBlock(4990 + (k % 10)),
+                raw: Some(raw_hex.clone()),
+                absorbed: false,
+            });
+        }
+        // Push 250 incoming receipts (non-income bucket, since id is Some) past ACTIVITY_MAX.
+        for k in 0..250u64 {
+            a.push(Item {
+                kind: "received".into(),
+                amount: 1,
+                fee: 0,
+                other: None,
+                id: Some(format!("rx-{k}")),
+                nonce: None,
+                height: Some(5000),
+                time: 100 + k,
+                status: Status::InBlock(5000),
+                raw: None,
+                absorbed: false,
+            });
+        }
+        assert!(
+            a.items.iter().find(|x| x.id.as_deref() == Some("deep0")).is_none_or(|x| x.raw.is_none()),
+            "deep send should shed raw bytes or age out first"
+        );
+        for k in 0..50u64 {
+            let id = format!("shallow-{k}");
+            let found = a.items.iter().find(|x| x.id.as_deref() == Some(id.as_str()));
+            assert!(found.is_some_and(|x| x.raw.is_some()), "shallow send {id} must keep recovery bytes");
+        }
     }
 }

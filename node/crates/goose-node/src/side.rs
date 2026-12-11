@@ -108,4 +108,19 @@ impl SideSet {
         }
         out
     }
+
+    /// `bid` and its ancestors as far as they are kept here, oldest (lowest height) first.
+    pub fn chain_up(&self, mut bid: Id) -> Vec<Id> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        while let Some(e) = self.items.get(&bid) {
+            if !seen.insert(bid) {
+                break;
+            }
+            out.push(bid);
+            bid = e.parent;
+        }
+        out.reverse();
+        out
+    }
 }

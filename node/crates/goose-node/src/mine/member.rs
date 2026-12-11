@@ -115,11 +115,14 @@ pub struct PoolMember {
     pub want_work: bool,
     retry_at: u64,
     inflight: HashMap<&'static str, u64>,
-    queue: Vec<(String, u64)>,
+    /// `(job, nonce, is_block)` waiting to be handed in; winning blocks sit ahead of plain shares
+    queue: Vec<(String, u64, bool)>,
     /// shares handed in a second time after a `busy` or no answer (never a third)
     resent: Vec<(String, u64)>,
     /// shares the pool did not answer, held until its call on them is surely over
-    held: Vec<(u64, String, u64)>,
+    held: Vec<(u64, String, u64, bool)>,
+    /// winning blocks currently in flight so a retry keeps block priority
+    inflight_blocks: Vec<(String, u64)>,
     sent_sec: u64,
     sent_n: u32,
     behind_since: Option<u64>,
@@ -155,6 +158,7 @@ impl PoolMember {
             queue: Vec::new(),
             resent: Vec::new(),
             held: Vec::new(),
+            inflight_blocks: Vec::new(),
             sent_sec: u64::MAX,
             sent_n: 0,
             behind_since: None,
@@ -250,6 +254,7 @@ impl PoolMember {
             }
             self.queue.clear();
             self.held.clear();
+            self.inflight_blocks.clear();
             return Ok(out);
         }
         self.check_ahead(core, now)?;
@@ -273,19 +278,23 @@ impl PoolMember {
             self.sent_n = 0;
         }
         while let Some(i) = self.held.iter().position(|h| h.0 <= now) {
-            let (_, job, nonce) = self.held.remove(i);
-            if self.queue.len() < QUEUE_MAX {
-                self.queue.push((job, nonce));
-            }
+            let (_, job, nonce, is_block) = self.held.remove(i);
+            self.enqueue(job, nonce, is_block);
         }
         while !self.queue.is_empty() && self.sent_n < SHARES_PER_SECOND {
-            let (job, nonce) = self.queue.remove(0);
+            let (job, nonce, is_block) = self.queue.remove(0);
             if Some(&job) != self.job.as_ref() {
                 continue; // nothing is handed in for an old job (M10)
             }
             self.sent_n += 1;
             if !self.resent.iter().any(|k| k.0 == job && k.1 == nonce) {
                 self.shares_sent += 1; // a share handed in again is counted once
+            }
+            if is_block {
+                self.inflight_blocks.push((job.clone(), nonce));
+                if self.inflight_blocks.len() > QUEUE_MAX {
+                    self.inflight_blocks.remove(0);
+                }
             }
             out.push(Action::Share(session.clone(), job, nonce));
         }
@@ -339,28 +348,55 @@ impl PoolMember {
             || self.last_work.is_none_or(|t| now.saturating_sub(t) >= REFRESH_SECONDS)
     }
 
-    fn collect(&mut self) {
-        for (job, nonce, _h, _b) in self.miner.poll() {
-            if self.queue.len() < QUEUE_MAX {
-                self.queue.push((job, nonce));
+    fn enqueue(&mut self, job: String, nonce: u64, is_block: bool) {
+        if Some(&job) != self.job.as_ref() {
+            return;
+        }
+        if is_block {
+            if self.queue.len() >= QUEUE_MAX {
+                let Some(victim) = self.queue.iter().rposition(|q| !q.2) else {
+                    return;
+                };
+                self.queue.remove(victim);
             }
+            let pos = self.queue.iter().position(|q| !q.2).unwrap_or(self.queue.len());
+            self.queue.insert(pos, (job, nonce, true));
+        } else if self.queue.len() < QUEUE_MAX {
+            self.queue.push((job, nonce, false));
+        }
+    }
+
+    fn collect(&mut self) {
+        for (job, nonce, _h, is_block) in self.miner.poll() {
+            self.enqueue(job, nonce, is_block);
         }
     }
 
     // ------------------------------------------------------------------ what came back
     pub fn answer(&mut self, core: &Core, action: &Action, reply: Option<Reply>, now: u64) -> Result<(), Fault> {
         let kind = action.kind();
+        let is_block = match action {
+            Action::Share(_, job, nonce) => {
+                if let Some(i) = self.inflight_blocks.iter().position(|k| k.0 == *job && k.1 == *nonce) {
+                    self.inflight_blocks.remove(i);
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        };
         self.inflight.remove(if kind == "share" { "_" } else { kind });
         let Some(reply) = reply else {
             self.retry_at = now + RETRY_SECONDS;
             // the pool's call may still hold the share (and give it back later): handed in again
             // only after that call is surely over, or it would be called a duplicate and lost
-            self.again(action, Some(now + HOLD_SECONDS));
+            self.again(action, Some(now + HOLD_SECONDS), is_block);
             return Ok(());
         };
         if let Reply::Unsent = reply {
             self.retry_at = now + RETRY_SECONDS;
-            self.again(action, None); // the pool never had it: handed in again at once
+            self.again(action, None, is_block); // the pool never had it: handed in again at once
             return Ok(());
         }
         match (kind, reply) {
@@ -412,7 +448,7 @@ impl PoolMember {
                     }
                 }
                 "too_many" => self.retry_at = self.retry_at.max(now + 1),
-                "busy" => self.again(action, None),
+                "busy" => self.again(action, None, is_block),
                 _ => {}
             },
             _ => self.retry_at = now + RETRY_SECONDS,
@@ -423,7 +459,7 @@ impl PoolMember {
     /// A share the pool answered `busy`, never got, or did not answer (then `hold` until), is handed
     /// in once more: the pool gives back the nonce of a share it did not judge (and answers
     /// `duplicate` for one it did).
-    fn again(&mut self, action: &Action, hold: Option<u64>) {
+    fn again(&mut self, action: &Action, hold: Option<u64>, is_block: bool) {
         let Action::Share(_, job, nonce) = action else {
             return;
         };
@@ -432,15 +468,28 @@ impl PoolMember {
             self.resent.retain(|k| *k != key);
             return;
         }
-        if self.queue.len() + self.held.len() < QUEUE_MAX && Some(job) == self.job.as_ref() {
-            match hold {
-                Some(at) => self.held.push((at, key.0.clone(), key.1)),
-                None => self.queue.push(key.clone()),
+        if Some(job) != self.job.as_ref() {
+            return;
+        }
+        if self.queue.len() + self.held.len() >= QUEUE_MAX {
+            if !is_block {
+                return;
             }
-            self.resent.push(key);
-            if self.resent.len() > QUEUE_MAX {
-                self.resent.remove(0);
+            if let Some(v) = self.queue.iter().rposition(|q| !q.2) {
+                self.queue.remove(v);
+            } else if let Some(v) = self.held.iter().rposition(|h| !h.3) {
+                self.held.remove(v);
+            } else {
+                return;
             }
+        }
+        match hold {
+            Some(at) => self.held.push((at, key.0.clone(), key.1, is_block)),
+            None => self.enqueue(key.0.clone(), key.1, is_block),
+        }
+        self.resent.push(key);
+        if self.resent.len() > QUEUE_MAX {
+            self.resent.remove(0);
         }
     }
 
@@ -507,6 +556,7 @@ impl PoolMember {
         self.tip_seen = Some(core.tip.id);
         self.queue.retain(|q| q.0 == job);
         self.held.retain(|q| q.1 == job);
+        self.inflight_blocks.retain(|k| k.0 == job);
         self.miner.set_job(job, &h, r.target.unwrap(), r.share_target);
         Ok(())
     }
@@ -576,5 +626,118 @@ impl PoolMember {
             accepted: self.shares_ok,
             blocks: self.blocks,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::limits::Limits;
+    use crate::testnet::test_values;
+
+    fn test_member(name: &str) -> (PoolMember, Core, std::path::PathBuf, u64) {
+        let d = std::env::temp_dir().join(format!("goose-member-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let now = 1_800_000_030u64;
+        let p = Arc::new(
+            Params::new(test_values("goosecoin-3-test", &[], Some((now - 30) as i128)).unwrap()).unwrap(),
+        );
+        let core = Core::open(p.clone(), &d, None, &[], U512::ZERO, Limits::default()).unwrap();
+        let mut m = PoolMember::new(p.clone(), Arc::new(Miner::new(p)), false);
+        let signin = Signin {
+            addr: [1; 32],
+            pk: vec![2; 32],
+            expiry: now + 7200,
+            sig: vec![3; 64],
+        };
+        m.set_signin(signin.clone());
+        m.answer(
+            &core,
+            &Action::Hello(signin),
+            Some(Reply::Hello {
+                session: "s".into(),
+                until: now + 3600,
+            }),
+            now,
+        )
+        .unwrap();
+        m.job = Some("j".into());
+        m.want_work = false;
+        m.last_work = Some(now);
+        m.tip_seen = Some(core.tip.id);
+        (m, core, d, now)
+    }
+
+    fn share_nonces(actions: Vec<Action>) -> Vec<u64> {
+        actions
+            .into_iter()
+            .filter_map(|a| match a {
+                Action::Share(_, _, n) => Some(n),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn winning_block_evicts_plain_share_and_jumps_ahead_of_full_queue() {
+        let (mut m, core, d, now) = test_member("block-prio");
+        for n in 1..=(QUEUE_MAX as u64) {
+            m.enqueue("j".into(), n, false);
+        }
+        assert_eq!(m.queue.len(), QUEUE_MAX);
+        // Stale-job block must not evict live shares.
+        m.enqueue("old".into(), 777, true);
+        assert_eq!(m.queue.len(), QUEUE_MAX);
+        assert_eq!(m.queue[0].1, 1);
+
+        // Winning blocks for the active job evict newest plain shares and jump ahead in FIFO order.
+        m.enqueue("j".into(), 999, true);
+        m.enqueue("j".into(), 1000, true);
+        assert_eq!(m.queue.len(), QUEUE_MAX);
+        let sent = share_nonces(m.actions(&core, now, true).unwrap());
+        assert_eq!(&sent[..3], &[999, 1000, 1]);
+        drop(core);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn winning_block_retry_survives_full_share_queue_on_busy_and_timeout() {
+        let (mut m, core, d, now) = test_member("block-retry");
+        // Busy retry while queue is full of plain shares.
+        m.enqueue("j".into(), 500, true);
+        assert_eq!(share_nonces(m.actions(&core, now, true).unwrap()), vec![500]);
+        for n in 1..=(QUEUE_MAX as u64) {
+            m.enqueue("j".into(), n, false);
+        }
+        m.answer(
+            &core,
+            &Action::Share("s".into(), "j".into(), 500),
+            Some(Reply::Refused("busy".into())),
+            now,
+        )
+        .unwrap();
+        assert_eq!(m.queue.len(), QUEUE_MAX);
+        let sent = share_nonces(m.actions(&core, now + 1, true).unwrap());
+        assert_eq!(sent[0], 500, "retried winning block must not be dropped or stuck behind plain shares");
+
+        // Timeout (held) retry while queue is full of plain shares.
+        m.enqueue("j".into(), 600, true);
+        let sent2 = share_nonces(m.actions(&core, now + 2, true).unwrap());
+        assert_eq!(sent2[0], 600);
+        m.queue.clear();
+        for n in 100..(100 + QUEUE_MAX as u64) {
+            m.enqueue("j".into(), n, false);
+        }
+        m.answer(&core, &Action::Share("s".into(), "j".into(), 600), None, now + 2)
+            .unwrap();
+        assert_eq!(m.queue.len() + m.held.len(), QUEUE_MAX);
+        // Refill queue to QUEUE_MAX before the hold expires.
+        m.enqueue("j".into(), 9999, false);
+        assert_eq!(m.queue.len(), QUEUE_MAX);
+        let sent3 = share_nonces(m.actions(&core, now + 2 + HOLD_SECONDS, true).unwrap());
+        assert_eq!(sent3[0], 600, "held winning block must re-enter ahead of a full share queue");
+        drop(core);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

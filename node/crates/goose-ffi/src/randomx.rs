@@ -124,6 +124,46 @@ pub struct Dataset {
     flags: u32,
 }
 
+/// Joins every started worker thread on drop so a caller's buffer cannot be freed while workers still run.
+struct JoinAll(Vec<std::thread::JoinHandle<()>>);
+
+impl Drop for JoinAll {
+    fn drop(&mut self) {
+        for h in self.0.drain(..) {
+            let _ = h.join();
+        }
+    }
+}
+
+/// Runs `threads` worker closures with a fallible spawn, guaranteeing that every started worker is joined
+/// before this function returns or unwinds (even on spawn failure or worker panic).
+fn run_dataset_workers<S, F>(threads: usize, mut spawn_one: S, task: F) -> Result<(), Error>
+where
+    S: FnMut(usize, Box<dyn FnOnce() + Send>) -> std::io::Result<std::thread::JoinHandle<()>>,
+    F: Fn(usize) + Send + Sync + 'static,
+{
+    let task = Arc::new(task);
+    let mut workers = JoinAll(Vec::with_capacity(threads));
+    for i in 0..threads {
+        let t = task.clone();
+        match spawn_one(i, Box::new(move || t(i))) {
+            Ok(h) => workers.0.push(h),
+            Err(_) => return Err(Error::Dataset), // `workers` drops and joins all 0..i before returning
+        }
+    }
+    let mut ok = true;
+    for h in workers.0.drain(..) {
+        if h.join().is_err() {
+            ok = false;
+        }
+    }
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::Dataset)
+    }
+}
+
 impl Dataset {
     /// Build the dataset for the key of `cache`, using `threads` threads (a few seconds with all of
     /// a PC's cores). `Err(Error::Dataset)` when the memory is not there: the caller falls back to
@@ -135,21 +175,22 @@ impl Dataset {
         if p.is_null() {
             return Err(Error::Dataset);
         }
-        let raw = RawDataset(p); // from here on Drop releases it
+        let raw = RawDataset(p); // declared first so it drops only AFTER every worker has joined
                                  // SAFETY: takes no arguments.
         let items = unsafe { sys::randomx_dataset_item_count() } as u64;
         let threads = (threads.max(1) as u64).min(items);
         let per = items / threads;
         let cache_ptr = cache.raw.0 as usize;
         let data_ptr = p as usize;
-        let mut handles = Vec::new();
-        for i in 0..threads {
-            let start = i * per;
-            let count = if i + 1 == threads { items - start } else { per };
-            handles.push(std::thread::spawn(move || {
-                // SAFETY: the cache is live and read-only for the whole build (the caller's `cache`
-                // is borrowed until every thread is joined below); the dataset is live; the item
-                // ranges of the threads do not overlap, which RandomX allows.
+        run_dataset_workers(
+            threads as usize,
+            |i, f| std::thread::Builder::new().name(format!("rx-init-{i}")).spawn(f),
+            move |i| {
+                let i = i as u64;
+                let start = i * per;
+                let count = if i + 1 == threads { items - start } else { per };
+                // SAFETY: `cache` is borrowed read-only until `run_dataset_workers` joins every thread;
+                // `raw` outlives `run_dataset_workers` on all return and unwind paths; item ranges do not overlap.
                 unsafe {
                     sys::randomx_init_dataset(
                         data_ptr as *mut c_void,
@@ -158,13 +199,8 @@ impl Dataset {
                         count as std::os::raw::c_ulong,
                     )
                 }
-            }));
-        }
-        for h in handles {
-            if h.join().is_err() {
-                return Err(Error::Dataset);
-            }
-        }
+            },
+        )?;
         Ok(Dataset {
             raw: Arc::new(raw),
             flags,
@@ -239,5 +275,91 @@ impl Drop for Vm {
         // SAFETY: non-null, from `randomx_create_vm`, destroyed once. The cache outlives it
         // because `_keep` is dropped after this runs.
         unsafe { sys::randomx_destroy_vm(self.raw) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    #[test]
+    fn dataset_workers_join_started_threads_before_returning_on_spawn_error() {
+        let finished = Arc::new(AtomicUsize::new(0));
+        let freed = Arc::new(AtomicBool::new(false));
+        let saw_freed = Arc::new(AtomicBool::new(false));
+
+        struct BufGuard(Arc<AtomicBool>);
+        impl Drop for BufGuard {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let res = {
+            let _buf = BufGuard(freed.clone());
+            let fin = finished.clone();
+            let fr = freed.clone();
+            let sf = saw_freed.clone();
+            run_dataset_workers(
+                4,
+                |i, f| {
+                    if i == 2 {
+                        Err(std::io::Error::other("synthetic spawn failure"))
+                    } else {
+                        std::thread::Builder::new().spawn(f)
+                    }
+                },
+                move |_| {
+                    std::thread::sleep(Duration::from_millis(40));
+                    if fr.load(Ordering::SeqCst) {
+                        sf.store(true, Ordering::SeqCst);
+                    }
+                    fin.fetch_add(1, Ordering::SeqCst);
+                },
+            )
+        };
+        assert_eq!(res, Err(Error::Dataset));
+        assert_eq!(finished.load(Ordering::SeqCst), 2, "all started workers must finish before drop");
+        assert!(!saw_freed.load(Ordering::SeqCst), "buffer must not be freed while a worker is running");
+    }
+
+    #[test]
+    fn dataset_workers_join_remaining_threads_after_worker_panic() {
+        let finished = Arc::new(AtomicUsize::new(0));
+        let freed = Arc::new(AtomicBool::new(false));
+        let saw_freed = Arc::new(AtomicBool::new(false));
+
+        struct BufGuard(Arc<AtomicBool>);
+        impl Drop for BufGuard {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let res = {
+            let _buf = BufGuard(freed.clone());
+            let fin = finished.clone();
+            let fr = freed.clone();
+            let sf = saw_freed.clone();
+            run_dataset_workers(
+                3,
+                |_, f| std::thread::Builder::new().spawn(f),
+                move |i| {
+                    if i == 0 {
+                        panic!("synthetic worker panic");
+                    }
+                    std::thread::sleep(Duration::from_millis(40));
+                    if fr.load(Ordering::SeqCst) {
+                        sf.store(true, Ordering::SeqCst);
+                    }
+                    fin.fetch_add(1, Ordering::SeqCst);
+                },
+            )
+        };
+        assert_eq!(res, Err(Error::Dataset));
+        assert_eq!(finished.load(Ordering::SeqCst), 2, "remaining workers must join even after worker 0 panics");
+        assert!(!saw_freed.load(Ordering::SeqCst), "buffer must not be freed before remaining workers finish");
     }
 }

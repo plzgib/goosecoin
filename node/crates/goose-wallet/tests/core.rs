@@ -287,3 +287,18 @@ fn the_wallet_refuses_mainnet_until_it_is_pinned() {
     assert!(goose_wallet::params("goosecoin-main-rehearsal").is_ok());
     assert!(goose_wallet::params_for("goosecoin-main-rehearsal", &[], Some(1_800_000_000)).is_ok());
 }
+
+#[test]
+fn wallet_params_for_enforces_start_params_pin_checks() {
+    // Pinned networks pass startup pin verification and refuse disallowed overrides.
+    assert!(goose_wallet::params("goosecoin-3-test").is_ok());
+    assert!(goose_wallet::params("goosecoin-3-rehearsal").is_ok());
+    assert!(goose_wallet::params_for("goosecoin-3-rehearsal", &["BLOCK_TIME=5".into()], None).is_err());
+    if let Some(goose_rules::pinned::Pinned::Yes(_)) = goose_rules::pinned::pin_of("goosecoin-main") {
+        assert!(goose_wallet::params("goosecoin-main").is_ok());
+        assert!(goose_wallet::params_for("goosecoin-main", &[], Some(1_800_000_000)).is_err());
+    }
+    // Pin-check implementation delegates directly to goose_node::testnet::start_params (06 §2).
+    let src = include_str!("../src/lib.rs");
+    assert!(src.contains("goose_node::testnet::start_params("));
+}

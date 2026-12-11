@@ -9,6 +9,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use goose_rules::bigint::U512;
+use rusqlite::config::DbConfig;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::Fault;
@@ -93,6 +94,7 @@ pub struct Store {
     db: Connection,
     full: Cell<bool>,
     in_tx: Cell<bool>,
+    ready: bool,
 }
 
 const COLS: &str = "id, height, parent, raw, work, status, code, seen, seq";
@@ -120,11 +122,16 @@ impl Store {
         let path = dir.join(DB_NAME);
         let fresh = !path.exists();
         let db = Connection::open(&path).map_err(|e| Fault(format!("the store cannot be opened: {e}")))?;
-        let s = Store {
+        // Disable SQLite's implicit close-time checkpoint so failed mismatch opens never mutate a
+        // store with pending WAL data; clean shutdown checkpoints explicitly in `Drop` when `ready`.
+        db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+            .map_err(f)?;
+        let mut s = Store {
             dir: dir.to_path_buf(),
             db,
             full: Cell::new(true),
             in_tx: Cell::new(false),
+            ready: false,
         };
         if !fresh && s.has_tables()? {
             s.check_meta(chain_id, params_hash)?;
@@ -149,6 +156,7 @@ impl Store {
             })?;
         }
         s.db.execute_batch(TXINDEX).map_err(f)?;
+        s.ready = true;
         Ok(s)
     }
 
@@ -629,5 +637,116 @@ impl Store {
         self.db
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
             .map_err(f)
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        if self.ready && !self.in_tx.get() && !std::thread::panicking() {
+            if !self.full.get() {
+                let _ = self.db.pragma_update(None, "synchronous", "FULL");
+            }
+            let _ = self.checkpoint();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("goose-store-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn drop_checkpoints_wal_for_single_file_copy() {
+        let d = dir("drop-ckpt");
+        let copy_raw = dir("drop-ckpt-copy-raw");
+        let copy_clean = dir("drop-ckpt-copy-clean");
+        let chain = [0x11u8; 32];
+        let ph = [0x22u8; 32];
+        // Initialize and checkpoint schema/meta so the main DB file is valid on its own.
+        drop(Store::open(&d, &chain, &ph).unwrap());
+        // Negative control: with our Drop checkpoint disabled (ready=false) and NO_CKPT_ON_CLOSE active,
+        // a normal-sync write remains in -wal and is missing from a DB-only copy.
+        {
+            let mut s = Store::open(&d, &chain, &ph).unwrap();
+            s.tx(false, |st| st.set_meta("after_normal", b"present")).unwrap();
+            assert!(!s.full.get(), "normal tx leaves synchronous=NORMAL before drop");
+            s.ready = false;
+        }
+        let wal_path = d.join(format!("{DB_NAME}-wal"));
+        assert!(
+            fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0) > 0,
+            "control: without Drop checkpoint, pending frames stay in the WAL"
+        );
+        fs::copy(d.join(DB_NAME), copy_raw.join(DB_NAME)).unwrap();
+        let raw_reopened = Store::open(&copy_raw, &chain, &ph).unwrap();
+        assert_eq!(
+            raw_reopened.meta("after_normal").unwrap(),
+            None,
+            "control: DB-only copy without Drop checkpoint misses uncheckpointed WAL rows"
+        );
+        drop(raw_reopened);
+
+        // Positive proof: reopening and dropping cleanly (ready=true) flushes & truncates the WAL so a
+        // DB-only copy preserves every committed row.
+        {
+            let s = Store::open(&d, &chain, &ph).unwrap();
+            s.tx(false, |st| st.set_meta("after_normal_2", b"present2")).unwrap();
+            assert!(
+                fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0) > 0,
+                "WAL holds frames before clean drop"
+            );
+        }
+        let wal_len = fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+        assert_eq!(wal_len, 0, "clean drop must truncate the WAL");
+        fs::copy(d.join(DB_NAME), copy_clean.join(DB_NAME)).unwrap();
+        let reopened = Store::open(&copy_clean, &chain, &ph).unwrap();
+        assert_eq!(reopened.meta("after_normal").unwrap().as_deref(), Some(&b"present"[..]));
+        assert_eq!(
+            reopened.meta("after_normal_2").unwrap().as_deref(),
+            Some(&b"present2"[..])
+        );
+        drop(reopened);
+        let _ = fs::remove_dir_all(&d);
+        let _ = fs::remove_dir_all(&copy_raw);
+        let _ = fs::remove_dir_all(&copy_clean);
+    }
+
+    #[test]
+    fn failed_open_on_mismatch_does_not_touch_store() {
+        let d = dir("mismatch");
+        let chain = [0x11u8; 32];
+        let ph = [0x22u8; 32];
+        // Initialize and checkpoint schema/meta, then leave pending frames in the WAL.
+        drop(Store::open(&d, &chain, &ph).unwrap());
+        {
+            let mut s = Store::open(&d, &chain, &ph).unwrap();
+            s.tx(false, |st| st.set_meta("pending_wal", b"keep")).unwrap();
+            s.ready = false;
+        }
+        let wal_path = d.join(format!("{DB_NAME}-wal"));
+        let db_before = fs::read(d.join(DB_NAME)).unwrap();
+        let wal_before = fs::read(&wal_path).unwrap();
+        assert!(!wal_before.is_empty(), "precondition: pending WAL data exists");
+
+        assert!(Store::open(&d, &[0x99u8; 32], &ph).is_err());
+        let db_after = fs::read(d.join(DB_NAME)).unwrap();
+        let wal_after = fs::read(&wal_path).unwrap();
+        assert_eq!(db_before, db_after, "mismatched open must leave the database file unchanged");
+        assert_eq!(wal_before, wal_after, "mismatched open must leave pending WAL bytes unchanged");
+
+        let reopened = Store::open(&d, &chain, &ph).unwrap();
+        assert_eq!(
+            reopened.meta("pending_wal").unwrap().as_deref(),
+            Some(&b"keep"[..])
+        );
+        drop(reopened);
+        let _ = fs::remove_dir_all(&d);
     }
 }
