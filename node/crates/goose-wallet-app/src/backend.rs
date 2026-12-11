@@ -1702,6 +1702,7 @@ impl Backend {
 
     fn mining_set(&self, a: &Value) -> R {
         let on = a.get("on").and_then(Value::as_bool).ok_or("on is true or false")?;
+        lock(&self.inner).schedule_retry = 0; // the person's own start or stop wins over the schedule's retry
         let threads = match a.get("threads") {
             None | Some(Value::Null) => None,
             Some(t) => Some(
@@ -2144,6 +2145,7 @@ impl Backend {
         }
         let Some(now_l) = crate::schedule::local_now() else { return };
         let max = max_threads();
+        let mut retry_act = false;
         let act = {
             let mut i = lock(&self.inner);
             let cur = Some(&i.settings)
@@ -2171,7 +2173,10 @@ impl Backend {
                         let _ = i.settings.save(&self.cfg.data);
                     }
                     match level.preset(max) {
-                        Some((threads, _)) if fresh || retry => Act::Preset(level, threads),
+                        Some((threads, _)) if fresh || retry => {
+                            retry_act = !fresh;
+                            Act::Preset(level, threads)
+                        }
                         None if !i.rest_stopped => Act::Rest,
                         _ => return,
                     }
@@ -2184,7 +2189,8 @@ impl Backend {
         let (r, name) = match act {
             Act::Preset(level, threads) => {
                 lock(&self.inner).rest_stopped = false;
-                let r = self.apply_mining(true, Some(threads));
+                // a retry keeps the threads as they are now: the person may have moved the dial since
+                let r = self.apply_mining(true, if retry_act { None } else { Some(threads) });
                 if r.is_err() {
                     lock(&self.inner).schedule_retry = now() + 60; // the pool may be back in a minute
                 }

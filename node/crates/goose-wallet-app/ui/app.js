@@ -1739,7 +1739,7 @@
     const el = $('#st-sch-rows'); if (!el) return;
     const s = S.settings, on = !!(s && s.schedule_on), L = schList(), nx = s && s.schedule_next;
     const opt = (list, v) => list.map(([k, n]) => `<option value="${k}"${String(k) === String(v) ? ' selected' : ''}>${n}</option>`).join('');
-    $('#st-sch-on').checked = on; $('#st-sch-on').disabled = !s; $('#st-sch-add').disabled = !s || L.length >= 8;
+    $('#st-sch-on').checked = on; $('#st-sch-on').disabled = !s; $('#st-sch-add').disabled = !s || L.length >= 8;   // not while busy: a click there right after a time box is kept (below)
     setH(el, L.map((c, i) => `<div class="st-sch-row"><input type="time" class="field" id="sch-t-${i}" value="${hhmm(c.at)}" aria-label="Change ${i + 1}: time">
       <select class="field" id="sch-d-${i}" aria-label="Change ${i + 1}: days">${opt(SCH_D.some(d => d[0] === c.days) ? SCH_D : SCH_D.concat([[c.days, 'Some days']]), c.days)}</select>
       <select class="field" id="sch-l-${i}" aria-label="Change ${i + 1}: switch to">${opt(SCH_L, c.level)}</select>
@@ -1751,10 +1751,11 @@
   }
   // one edit at a time: each sends the whole list, so the rows wait for the answer before the next edit
   const SCH = { busy: false };
-  const schSend = async L => { SCH.busy = true; schPaint(); await setSet({ schedule: L }); SCH.busy = false; schPaint(); pullMining(); pullScience(); };
+  const schSend = async L => { SCH.busy = true; schPaint(); await setSet({ schedule: L }); SCH.busy = false; schPaint(); pullMining(); pullScience();
+    if (SCH.add) { SCH.add = false; ACT['sch-add'](); } };
   CH['st-sch-on'] = t => setSet({ schedule_on: t.checked }).then(() => { pullMining(); pullScience(); });
   // a new change starts at the next full hour, so it does not act the moment it is added (unless it is the only one)
-  ACT['sch-add'] = () => { const L = schList(), d = new Date(); if (L.length < 8 && !SCH.busy) schSend(L.concat([{ days: 127, at: (d.getHours() + 1) % 24 * 60, level: 'quiet' }])); };
+  ACT['sch-add'] = () => { const L = schList(), d = new Date(); if (SCH.busy) { SCH.add = true; return; } if (L.length < 8) schSend(L.concat([{ days: 127, at: (d.getHours() + 1) % 24 * 60, level: 'quiet' }])); };
   ACT['sch-del'] = t => !SCH.busy && schSend(schList().filter((c, i) => i !== +t.dataset.i));
   // the rows' fields are sch-<t|d|l>-<row>: one change handler for all of them
   function schEdit(t) {
