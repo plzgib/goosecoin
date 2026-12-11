@@ -2205,10 +2205,10 @@ impl Backend {
             Act::Restore if !on => (self.apply_mining(true, None), "off"),
             Act::Restore => return,
         };
-        match r {
-            Ok(()) => self.event("schedule", json!({"level": name})),
-            Err(e) => eprintln!("the schedule could not change mining: {e}"),
+        if let Err(e) = r {
+            eprintln!("the schedule could not change mining: {e}");
         }
+        self.event("schedule", json!({"level": name})); // the dials may have moved even when mining did not start
     }
 
     /// Every argument is checked before anything changes: a wrong one changes nothing. Then the switch to or
