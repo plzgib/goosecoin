@@ -2090,13 +2090,68 @@ impl Backend {
 
     // ------------------------------------------------------------------ settings
     fn settings_get(&self) -> R {
+        let (now_l, next_l) = self.schedule_at();
         let i = lock(&self.inner);
         let s = &i.settings;
         Ok(
             json!({"threads": s.threads, "max_threads": max_threads(), "proxy": s.proxy, "pool_url": s.pool_url,
                   "start_mining": s.start_mining, "mining_toasts": s.mining_toasts, "idle_lock": s.idle_lock,
-                  "idle_lock_minutes": IDLE_LOCK_SECONDS / 60, "keep_in_tray": s.keep_in_tray, "own_node": s.own_node}),
+                  "idle_lock_minutes": IDLE_LOCK_SECONDS / 60, "keep_in_tray": s.keep_in_tray, "own_node": s.own_node,
+                  "schedule_on": s.schedule_on, "schedule": crate::schedule::to_json(&s.schedule),
+                  "schedule_now": now_l.map(|(l, _)| l.name()), "schedule_next": next_l.map(|(m, l)| json!({"level": l.name(), "at": m}))}),
         )
+    }
+
+    /// The schedule's change in force now and the next one, (level, week minute), when the schedule is on, has
+    /// changes and the PC's clock can be read.
+    fn schedule_at(&self) -> (Option<(crate::schedule::Level, u32)>, Option<crate::schedule::At>) {
+        let i = lock(&self.inner);
+        let s = &i.settings;
+        match crate::schedule::local_week_minute() {
+            Some(w) if s.schedule_on => (
+                crate::schedule::current(&s.schedule, w).map(|(m, l)| (l, m)),
+                crate::schedule::next(&s.schedule, w),
+            ),
+            _ => (None, None),
+        }
+    }
+
+    fn schedule_now(&self) -> Option<(crate::schedule::Level, u32)> {
+        self.schedule_at().0
+    }
+
+    /// The weekly schedule (issue 81), at every tick of an open wallet: the change in force acts once, as the
+    /// preset button does (the dials, then mining on), or as Rest (mining off; science is held by the science
+    /// look for as long as Rest is in force). A locked wallet does not mine, so the change in force acts once it
+    /// is opened. It never turns science on.
+    fn schedule_tick(&self) {
+        let Some(w) = crate::schedule::local_week_minute() else { return };
+        let level = {
+            let mut i = lock(&self.inner);
+            let s = &mut i.settings;
+            let Some((start, level)) = crate::schedule::current(&s.schedule, w).filter(|_| s.schedule_on) else {
+                return;
+            };
+            let at = crate::schedule::began(start, w, now());
+            if at == s.schedule_done {
+                return;
+            }
+            s.schedule_done = at; // kept first: a change that fails is not tried again at every tick
+            if let Some((_, gpu)) = level.preset(max_threads()) {
+                s.gpu_pct = gpu;
+            }
+            let _ = s.save(&self.cfg.data);
+            level
+        };
+        // the dial and the Rest hold first: mining stops only once science is held
+        self.science_step_with(true, false);
+        let on = lock(&self.inner).mining_on;
+        let _ = match level.preset(max_threads()) {
+            Some((threads, _)) => self.apply_mining(true, Some(threads)),
+            None if on => self.apply_mining(false, None),
+            None => Ok(()),
+        };
+        self.event("schedule", json!({"level": level.name()}));
     }
 
     /// Every argument is checked before anything changes: a wrong one changes nothing. Then the switch to or
@@ -2122,6 +2177,8 @@ impl Backend {
         let idle_lock = flag("idle_lock")?;
         let keep_in_tray = flag("keep_in_tray")?;
         let own_node = flag("own_node")?;
+        let schedule_on = flag("schedule_on")?;
+        let schedule = a.get("schedule").map(crate::schedule::parse).transpose()?;
         let threads = a
             .get("threads")
             .map(|t| {
@@ -2169,6 +2226,16 @@ impl Backend {
         if let Some(k) = keep_in_tray {
             lock(&self.inner).settings.keep_in_tray = k;
         }
+        let schedule_changed = schedule_on.is_some() || schedule.is_some();
+        if schedule_changed {
+            let mut i = lock(&self.inner);
+            let s = &mut i.settings;
+            s.schedule_on = schedule_on.unwrap_or(s.schedule_on);
+            if let Some(l) = schedule {
+                s.schedule = l;
+            }
+            s.schedule_done = 0; // the change in force acts now (below), as if its time had just come
+        }
         if let Some(t) = threads {
             let on = lock(&self.inner).mining_on;
             if on && self.keys().is_ok() {
@@ -2180,6 +2247,12 @@ impl Backend {
         lock(&self.inner).settings.save(&self.cfg.data)?;
         if let Some(u) = pool {
             self.set_pool(&u)?;
+        }
+        if schedule_changed {
+            if self.keys().is_ok() {
+                self.schedule_tick();
+            }
+            self.science_step_with(true, false); // a Rest that ended, or began, is seen at once
         }
         self.settings_get()
     }
@@ -2268,7 +2341,9 @@ impl Backend {
         };
         let was = held;
         let battery = crate::power::on_battery();
+        let rest = self.schedule_now().is_some_and(|(l, _)| l == crate::schedule::Level::Rest);
         let mut watch = lock(&self.science);
+        watch.rest = rest;
         if self.closed.load(Ordering::SeqCst) {
             return crate::science::Want::Off;
         }
@@ -2324,7 +2399,7 @@ impl Backend {
                 "{}The wallet could not stop BOINC's GPU work: {}. BOINC may still be using the GPU: stop it in BOINC \
                  Manager.",
                 match w {
-                    Want::Battery => format!("{} ", w.words()),
+                    Want::Battery | Want::Rest => format!("{} ", w.words()),
                     // the card's temperature is measured only while it can be read now
                     Want::Hot if sc.temp_c.is_some() => format!("{} ", w.words()),
                     Want::Hot => "Paused: the GPU was at or above your temperature limit. ".to_string(),
@@ -2938,6 +3013,7 @@ impl Backend {
             self.event("locked", json!({"why": "idle"}));
             return;
         }
+        self.schedule_tick();
         // the pool sign-in is signed again an hour before it ends
         let (on, until) = {
             let i = lock(&self.inner);

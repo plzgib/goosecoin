@@ -883,6 +883,8 @@ pub enum Want {
     Battery,
     /// The GPU is over the person's limit.
     Hot,
+    /// The person's weekly schedule says Rest now (issue 81): held as for the battery, until the next change.
+    Rest,
 }
 
 impl Want {
@@ -893,6 +895,7 @@ impl Want {
             Want::Paused => "GPU science is paused.",
             Want::Battery => "Paused while the PC runs on battery.",
             Want::Hot => "Paused: the GPU is at or above your temperature limit.",
+            Want::Rest => "Resting until the next change in your schedule.",
         }
     }
 }
@@ -945,6 +948,9 @@ pub struct Watch {
     pub start_wait: Option<Duration>,
     /// How often the wallet looks (None: `EVERY`; tests set less).
     pub every: Option<Duration>,
+    /// The weekly schedule says Rest now: science that would run is held instead (`Want::Rest`). Only ever a
+    /// hold: off and paused come first, and nothing here turns science on.
+    pub rest: bool,
     /// The bundled client this wallet started, while it runs.
     proc: Option<Proc>,
     /// The client was started a moment ago and has not been given its first settings yet.
@@ -1160,11 +1166,20 @@ impl Watch {
                     (cc.gpu_mode, cc.gpu_perm, cc.gpu_left) = (3, 3, 0);
                 }
             }
-            Want::Battery | Want::Hot => {
+            Want::Battery | Want::Hot | Want::Rest => {
                 if !cc.stopped_longer_than(HOLD_SECONDS) && rpc.set_gpu_mode("never", HOLD_SECONDS).is_ok() {
                     (cc.gpu_mode, cc.gpu_left) = (3, HOLD_SECONDS);
                 }
             }
+        }
+    }
+
+    /// Science that would run is held while the schedule says Rest; every other answer stands.
+    fn rested(&self, w: Want) -> Want {
+        if self.rest && w == Want::Run {
+            Want::Rest
+        } else {
+            w
         }
     }
 
@@ -1191,13 +1206,13 @@ impl Watch {
             self.gave_up = None; // the person asks for science now: the client is tried again at once
         }
         if !force && self.last.is_some_and(|t| t.elapsed() < self.every.unwrap_or(EVERY)) {
-            return want(gpu_on, paused_until, now, pause_on_battery, on_battery, self.temp_c, limit_c, self.hot);
+            return self.rested(want(gpu_on, paused_until, now, pause_on_battery, on_battery, self.temp_c, limit_c, self.hot));
         }
         self.last = Some(Instant::now());
         self.temp_c = gpu_temp_c();
-        let w = want(gpu_on, paused_until, now, pause_on_battery, on_battery, self.temp_c, limit_c, self.hot);
-        // a battery spell does not end a heat pause: only a reading that shows the card cooled does
-        self.hot = w == Want::Hot || (self.hot && w == Want::Battery);
+        let w = self.rested(want(gpu_on, paused_until, now, pause_on_battery, on_battery, self.temp_c, limit_c, self.hot));
+        // a battery spell (or a Rest) does not end a heat pause: only a reading that shows the card cooled does
+        self.hot = w == Want::Hot || (self.hot && matches!(w, Want::Battery | Want::Rest));
         self.last_want = Some(w);
         if w == Want::Off {
             self.resume_pending = false; // turned off again before BOINC answered
@@ -1275,10 +1290,10 @@ impl Watch {
                     Ok(())
                 }
             }
-            // battery and heat: a hold that BOINC lets go of by itself when it is not renewed. A stop that lasts
+            // battery, heat and Rest: a hold that BOINC lets go of by itself when it is not renewed. A stop that lasts
             // longer (the person's own lasting stop or "Snooze GPU" in BOINC Manager) is left as it is: BOINC
             // keeps one temporary mode, so a hold would replace the person's snooze with 90 seconds.
-            Want::Battery | Want::Hot => {
+            Want::Battery | Want::Hot | Want::Rest => {
                 if cc.stopped_longer_than(HOLD_SECONDS) {
                     Ok(())
                 } else {

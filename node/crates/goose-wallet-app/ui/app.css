@@ -828,6 +828,17 @@ body[data-tab=science] .top{position:sticky;top:0;z-index:5;box-shadow:8px 0 0 v
 .st-preset.on{background:var(--ink);border-color:var(--ink);color:var(--paper)}
 .st-preset.on .st-preset-d,.st-preset.on .st-preset-v{color:var(--line)}
 .st-now{padding:2px 9px;border-radius:8px;font:400 11px/1.5 var(--mono);letter-spacing:.08em;text-transform:uppercase;background:var(--paper);color:var(--ink)}
+.st-sch{display:flex;flex-direction:column;gap:10px;margin-top:6px}
+.st-sch .kv label{display:flex;flex-direction:column;gap:2px}
+.st-sch-sub,.st-sch-note{font-size:14px;color:var(--mute)}
+.st-sch-now{margin:0;font-weight:600}
+.st-sch-rows{display:grid;gap:8px}
+.st-sch-rows:empty{display:none}
+.st-sch-row{display:grid;grid-template-columns:132px minmax(0,1fr) minmax(0,1fr) 44px;gap:8px;align-items:center}
+.st-sch-row .field{min-height:44px;padding:8px 10px}
+#st-sch-add{align-self:flex-start}
+.st-sch-note{margin:0}
+@media (max-width:600px){.st-sch-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
 
 /* everything else looks after itself */
 .st-auto{display:flex;flex-direction:column;gap:12px}

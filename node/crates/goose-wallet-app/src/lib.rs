@@ -16,6 +16,7 @@ pub mod kessler;
 pub mod light;
 pub mod power;
 pub mod proxy;
+pub mod schedule;
 pub mod science;
 #[cfg(feature = "gui")]
 pub mod shell;

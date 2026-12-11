@@ -135,7 +135,8 @@
   const syncing = () => !mini() && Date.now() < st.syncUntil;
   const mstate = () => !st.mining.on ? 'stopped' : O.mstate || (syncing() ? 'waiting for the chain' : 'mining');
   const mining = () => { const m = st.mining, live = m.on && mstate() === 'mining'; return { on: m.on, threads: m.threads, max_threads: m.max_threads, hashrate: live ? Math.round(m.threads * 820 * (.97 + Math.random() * .06)) : 0, mode: m.mode, pool: m.mode === 'pool' ? POOL : null, shares: m.shares, blocks: m.blocks, state: mstate() }; };
-  const settings = () => ({ threads: st.mining.threads, max_threads: st.mining.max_threads, proxy: st.settings.proxy, pool_url: mini() ? POOL_URL : st.settings.pool_url, start_mining: st.settings.start_mining, mining_toasts: !!st.settings.mining_toasts, idle_lock: !!st.settings.idle_lock, idle_lock_minutes: 15, keep_in_tray: st.settings.keep_in_tray !== false, own_node: !mini() });
+  const settings = () => ({ threads: st.mining.threads, max_threads: st.mining.max_threads, proxy: st.settings.proxy, pool_url: mini() ? POOL_URL : st.settings.pool_url, start_mining: st.settings.start_mining, mining_toasts: !!st.settings.mining_toasts, idle_lock: !!st.settings.idle_lock, idle_lock_minutes: 15, keep_in_tray: st.settings.keep_in_tray !== false, own_node: !mini(),
+    schedule_on: !!st.settings.schedule_on, schedule: st.settings.schedule || [], schedule_now: st.settings.schedule_on && (st.settings.schedule || []).length ? 'flat' : null, schedule_next: st.settings.schedule_on && (st.settings.schedule || []).length ? { level: 'quiet', at: 4 * 1440 + 420 } : null });
   function science() {
     const s = st.sci; if (s.gpu === 'paused' && s.paused_until && s.paused_until <= now()) { s.gpu = 'off'; s.paused_until = null; }   // a pause that runs out reads "off" (UI-CONTRACT.md): science never starts again by itself
     // ?boinc=deaf: the installed BOINC runs but does not answer the wallet, so a stop cannot be made
@@ -329,6 +330,8 @@
       if (a.pool_url != null) { const u = String(a.pool_url).trim().replace(/\/+$/, ''); if (mini()) throw err('light mode always uses a goose pool. Turn on Run my own node in Settings to change it.');
         if (u && !/^(https:\/\/[a-z0-9.-]+|http:\/\/(localhost|127(\.\d+){3}|\[::1\]))(:\d{1,5})?$/.test(u)) throw err("a goose pool's address looks like https://pool.example.org (no path, no user name, lowercase)");
         st.settings.pool_url = u; st.mining.mode = O.mode = u ? 'pool' : 'alone'; }
+      if (a.schedule_on != null) st.settings.schedule_on = !!a.schedule_on;
+      if (a.schedule != null) { if (!Array.isArray(a.schedule) || a.schedule.length > 8) throw err('the schedule holds at most 8 changes'); st.settings.schedule = a.schedule; }
       return settings(); },
     'science.status': () => science(),
     'science.link': a => { need('open'); const s = st.sci, v = a.user_id; let u = 0;

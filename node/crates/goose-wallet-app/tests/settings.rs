@@ -1704,3 +1704,80 @@ fn keep_in_the_tray_is_on_by_default_is_saved_and_the_hint_comes_once() {
     b.close();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Issue 81: the weekly schedule is kept, a wrong one is refused whole, and Rest only ever holds science: off
+/// stays off, and science goes on when Rest is no longer in force.
+#[test]
+fn a_schedule_is_kept_checked_and_never_turns_science_on() {
+    let dir = std::env::temp_dir().join(format!("goose-app-schedule-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let b = mini(&dir);
+    let g = b.call("settings.get", &json!({}));
+    assert_eq!((g["schedule_on"].as_bool(), g["schedule"].as_array().map(Vec::len)), (Some(false), Some(0)));
+    // Rest every day at midnight: the one change, so it is in force all week
+    let rest = json!([{"days": 127, "at": 0, "level": "rest"}]);
+    assert_eq!(b.call("settings.set", &json!({"schedule": rest}))["schedule"], rest);
+    for bad in [json!([{"days": 0, "at": 0, "level": "rest"}]), json!([{"days": 1, "at": 1440, "level": "rest"}]),
+                json!([{"days": 1, "at": 0, "level": "turbo"}]), json!("rest")] {
+        let r = b.call("settings.set", &json!({"schedule": bad, "schedule_on": true}));
+        assert_eq!(r["ok"], false, "{bad}");
+    }
+    let g = b.call("settings.get", &json!({}));
+    assert_eq!((g["schedule"].clone(), g["schedule_on"].as_bool()), (rest.clone(), Some(false)), "a refused set changes nothing");
+    assert!(std::fs::read_to_string(dir.join("settings.json")).unwrap().contains("\"schedule\""));
+    // science off, schedule on: science stays off
+    assert_eq!(b.call("science.set", &json!({"gpu": "off"}))["gpu"], "off");
+    let g = b.call("settings.set", &json!({"schedule_on": true}));
+    assert!(!g["schedule_now"].is_null(), "the PC's clock reads on Windows and Linux");
+    assert_eq!(g["schedule_now"], "rest");
+    assert_eq!(g["schedule_next"]["level"], "rest");
+    assert_eq!(b.call("science.status", &json!({}))["gpu"], "off", "Rest never turns science on");
+    // the person turns science on during Rest: held, with words that say why
+    let s = b.call("science.set", &json!({"gpu": "on"}));
+    assert_eq!((s["gpu"].as_str(), s["note"].as_str()), (Some("paused"), Some("Resting until the next change in your schedule.")));
+    // the schedule off: Rest ends, and science (which the person turned on) runs
+    b.call("settings.set", &json!({"schedule_on": false}));
+    assert_eq!(b.call("science.status", &json!({}))["gpu"], "on");
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Issue 81: Rest is a timed hold in BOINC, as for the battery, and it is never a lasting stop.
+#[cfg(unix)]
+#[test]
+fn rest_holds_science_as_the_battery_does() {
+    use goose_wallet_app::science::Want;
+    let boinc = fake_boinc("rest");
+    let mut w = watch_on(&boinc);
+    let mut held = false;
+    w.rest = true;
+    assert_eq!(look_on(&mut w, &mut held, true, false), Want::Rest);
+    assert_eq!(boinc.calls("--set_gpu_mode "), ["never 90"]);
+    assert!(!held, "a hold, not the person's stop");
+    assert_eq!(look_on(&mut w, &mut held, false, false), Want::Off, "off comes first");
+    w.rest = false;
+    boinc.temporary_mode_runs_out();
+    let _ = std::fs::remove_dir_all(&boinc.dir);
+}
+
+/// Issue 81: a change acts as its preset button does (the CPU threads and the GPU work dial), once; a change by
+/// hand afterwards stays until the next change.
+#[test]
+fn a_schedule_change_sets_the_dials_once() {
+    let dir = std::env::temp_dir().join(format!("goose-app-schedule-dials-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let b = mini(&dir);
+    assert_eq!(b.call("wallet.create", &json!({"password": null, "passphrase": null}))["ok"], true);
+    let max = b.call("settings.get", &json!({}))["max_threads"].as_u64().unwrap();
+    let g = b.call("settings.set", &json!({"schedule_on": true, "schedule": [{"days": 127, "at": 0, "level": "flat"}]}));
+    assert!(!g["schedule_now"].is_null());
+    assert_eq!((g["threads"].as_u64(), b.call("science.status", &json!({}))["gpu_pct"].as_u64()), (Some(max), Some(100)));
+    // by hand: Quiet's dials. The next tick does not undo it (the change already acted)
+    b.call("settings.set", &json!({"threads": 1}));
+    b.call("science.set", &json!({"gpu_pct": 30}));
+    b.tick();
+    assert_eq!(b.call("settings.get", &json!({}))["threads"], 1);
+    assert_eq!(b.call("science.status", &json!({}))["gpu_pct"], 30);
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}

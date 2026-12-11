@@ -1528,6 +1528,13 @@
         <div class="st-presets-wrap"><p class="eyebrow" id="st-presets-h">Presets</p>
           <div class="st-presets" role="group" aria-labelledby="st-presets-h">${PRESETS.map(p => `<button type="button" class="st-preset" data-act="st-preset" data-preset="${p.id}" aria-pressed="false">
             <span class="st-preset-h"><b>${p.name}</b><span class="st-now" hidden>now</span></span><span class="st-preset-d">${p.txt}</span><span class="st-preset-v" data-b="st-p-${p.id}">CPU …</span></button>`).join('')}</div></div>
+        <div class="st-sch" role="group" aria-labelledby="st-sch-h">
+          <div class="kv"><label for="st-sch-on"><b id="st-sch-h">Schedule</b><span class="st-sch-sub">Switch to a preset at set times, like a thermostat.</span></label><input type="checkbox" class="sw" id="st-sch-on"></div>
+          <p class="st-sch-now" data-b="st-sch-now" role="status"></p>
+          <div class="st-sch-rows" id="st-sch-rows"></div>
+          <button class="btn sm" type="button" id="st-sch-add" data-act="sch-add">Add a change</button>
+          <p class="st-sch-note">Rest stops mining and holds GPU science until the next change. The schedule never turns science on: off or paused stays that way. A change you make by hand lasts until the next one.</p>
+        </div>
       </section>
 
       <section class="card st-auto" aria-labelledby="st-auto-h">
@@ -1699,7 +1706,7 @@
     const hr = $('#st-heat'); hr.disabled = !sc || sc.client === 'none'; if (sc) { if (Date.now() - ST.heatAt < 2500) sc.temp_limit_c = Math.max(60, Math.min(95, +hr.value | 0)); else hr.value = sc.temp_limit_c; } paintDial('g');
     const wr = $('#st-gpu'); wr.disabled = !sc || sc.client === 'none'; if (sc) { if (Date.now() - ST.workAt < 2500) sc.gpu_pct = Math.max(30, Math.min(100, +wr.value | 0)); else wr.value = sc.gpu_pct; } paintDial('p');
     const tr = $('#st-th'); tr.disabled = !s; if (s) { tr.max = Math.max(1, s.max_threads); if (document.activeElement !== tr) tr.value = s.threads; } paintDial('c'); markPresets();
-    paintChecks();
+    paintChecks(); schPaint();
     if (sc) { setupPaint(sc); sxSheetPaint(); }
     if (!s) return;
     $('#st-start').checked = !!s.start_mining; $('#st-mtoast').checked = !!s.mining_toasts; $('#st-tray').checked = s.keep_in_tray !== false; const idl = $('#st-idle'); if (idl) idl.checked = !!s.idle_lock;
@@ -1720,6 +1727,37 @@
   IN['st-gpu'] = t => { if (!S.sci) return; const v = Math.max(30, Math.min(100, +t.value | 0)); ST.workAt = Date.now(); S.sci.gpu_pct = v; paintDial('p'); markPresets(); sendWork(v); };
   IN['st-heat'] = t => { if (!S.sci) return; const v = Math.max(60, Math.min(95, +t.value | 0)); ST.heatAt = Date.now(); S.sci.temp_limit_c = v; paintDial('g'); paintChecks(); sendTemp(v); };
   ACT['st-preset'] = t => { const p = PRESETS.find(x => x.id === t.dataset.preset), s = S.settings; if (p && s) { $('#st-th').value = p.th(s.max_threads); setSetThreads(p.th(s.max_threads)); if (S.sci && S.sci.client !== 'none') { ST.workAt = Date.now(); S.sci.gpu_pct = p.gpu; $('#st-gpu').value = p.gpu; paintDial('p'); sendWork(p.gpu); } } };
+  /* the weekly schedule (settings.set schedule_on, schedule; issue 81): at set times the wallet switches to a preset, or
+     to Rest. The wallet keeps the list and acts on it, also with the window closed; these rows only edit it. */
+  const SCH_L = [['quiet', 'Quiet'], ['balanced', 'Balanced'], ['flat', 'Flat out'], ['rest', 'Rest']], DAY = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const SCH_D = [[127, 'Every day'], [31, 'Weekdays'], [96, 'Weekends']].concat(DAY.map((d, i) => [1 << i, d]));
+  const hhmm = m => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+  const schList = () => (S.settings && Array.isArray(S.settings.schedule) ? S.settings.schedule : []);
+  const lvName = k => (SCH_L.find(l => l[0] === k) || [k, k])[1];
+  function schPaint() {
+    const el = $('#st-sch-rows'); if (!el) return;
+    const s = S.settings, on = !!(s && s.schedule_on), L = schList(), nx = s && s.schedule_next;
+    const opt = (list, v) => list.map(([k, n]) => `<option value="${k}"${String(k) === String(v) ? ' selected' : ''}>${n}</option>`).join('');
+    $('#st-sch-on').checked = on; $('#st-sch-on').disabled = !s; $('#st-sch-add').disabled = !s || L.length >= 8;
+    setH(el, L.map((c, i) => `<div class="st-sch-row"><input type="time" class="field" id="sch-t-${i}" value="${hhmm(c.at)}" aria-label="Time">
+      <select class="field" id="sch-d-${i}" aria-label="Days">${opt(SCH_D.some(d => d[0] === c.days) ? SCH_D : SCH_D.concat([[c.days, 'Some days']]), c.days)}</select>
+      <select class="field" id="sch-l-${i}" aria-label="Switch to">${opt(SCH_L, c.level)}</select>
+      <button class="btn sm" type="button" data-act="sch-del" data-i="${i}" aria-label="Remove this change">×</button></div>`).join(''));
+    put('st-sch-now', !s ? '' : !on ? 'Off. The dials stay as you set them.' : !L.length ? 'On, with no changes yet. Add one.'
+      : s.schedule_now == null ? 'This PC’s clock cannot be read, so the schedule waits.'
+      : `Now: ${lvName(s.schedule_now)}.` + (nx ? ` Next: ${lvName(nx.level)}, ${DAY[Math.floor(nx.at / 1440)]} ${hhmm(nx.at % 1440)}.` : ''));
+  }
+  const schSend = L => setSet({ schedule: L }).then(() => { pullMining(); pullScience(); });
+  CH['st-sch-on'] = t => setSet({ schedule_on: t.checked }).then(() => { pullMining(); pullScience(); });
+  ACT['sch-add'] = () => { const L = schList(); if (L.length < 8) schSend(L.concat([{ days: 127, at: 23 * 60, level: 'flat' }])); };
+  ACT['sch-del'] = t => schSend(schList().filter((c, i) => i !== +t.dataset.i));
+  // the rows' fields are sch-<t|d|l>-<row>: one change handler for all of them
+  function schEdit(t) {
+    const [, k, i] = t.id.split('-'), L = schList().map(c => Object.assign({}, c)), c = L[+i]; if (!c) return;
+    if (k === 't') { const [h, m] = String(t.value).split(':').map(Number); if (!(h >= 0 && h < 24 && m >= 0 && m < 60)) return; c.at = h * 60 + m; }
+    else if (k === 'd') c.days = +t.value; else c.level = t.value;
+    schSend(L);
+  }
   ACT['st-copy'] = t => { if (S.info && S.info.address) copyText(S.info.address, t); };
   ACT['see-up'] = () => { if (S.tab === 'settings') return into($('#set-up')); ST.goUp = true; location.hash = 'settings'; };
   // "Run my own node": the wallet switches between light mode and its own node without a restart. It can take a few
@@ -2082,7 +2120,7 @@
   });
   document.addEventListener('submit', e => { e.preventDefault(); const fn = FORMS[e.target.dataset.form]; if (fn) fn(e.target); });
   document.addEventListener('input', e => { const fn = IN[e.target.id]; if (fn) fn(e.target); });
-  document.addEventListener('change', e => { const fn = CH[e.target.id]; if (fn) fn(e.target); });
+  document.addEventListener('change', e => { const id = e.target.id || '', fn = CH[id] || (/^sch-[tdl]-\d$/.test(id) && schEdit); if (fn) fn(e.target); });
   addEventListener('hashchange', show);
   addEventListener('resize', debounce(() => { placeToasts(); fitBal(); }, 150));   // the big balance takes the room it has
   mq.addEventListener('change', () => { if (S.mode === 'app') show(); });
@@ -2143,6 +2181,7 @@
       G.on('balance', b => { if (S.mode !== 'app' || !b) return; S.bal = b; paintWallet(); if (S.tab === 'science') sciUpd(); else if (S.tab === 'mine') mineUpd(); });
       G.on('block', b => { if (S.mode === 'app') onBlock(b); });
       G.on('mining', m => { if (S.mode === 'app' && m) setMining(m); });
+      G.on('schedule', () => { if (S.mode === 'app') { pullSettings(); pullMining(); pullScience(); } });
       G.on('landed', l => { if (S.mode === 'app') onLanded(l); });
       G.on('refused', r => { if (S.mode === 'app') onRefused(r); });
       G.on('science_move', onMove);
