@@ -100,6 +100,9 @@
     wallet: O.wallet, protected: fresh ? false : O.protected, passphrase: false, password: 'goose', words: null, address: fresh ? null : fakeAddr(3),
     height: 48212, balance: fresh ? 0n : toBase('2173.2494'), held: fresh ? 0n : toBase('131.82'), drip: fresh ? 0n : toBase('204.37'), nonce: fresh ? 0 : 14,
     items: fresh ? [] : [
+      ...Array.from({ length: 14 }, (_, i) => ({ kind: 'pool', amount_goose: '0.00003', other: null, id: null, height: 48210 - i, time: now() - 30 - i * 30, status: 'in block ' + (48210 - i) })),
+      { kind: 'mined', amount_goose: '0.0017', other: null, id: null, height: 48205, time: now() - 180, status: 'in block 48205' },
+      { kind: 'received', amount_goose: '1', other: others[0], id: 'tx-aa11', height: 48195, time: now() - 500, status: 'in block 48195' },
       { kind: 'pool', amount_goose: '3.184', other: null, id: null, height: 48120, time: now() - 2760, status: 'in block 48120' },
       { kind: 'vault', amount_goose: '1.8125', other: null, id: null, height: 48120, time: now() - 2760, status: 'in block 48120' },
       { kind: 'received', amount_goose: '5', other: others[0], id: 'tx-7c1e', height: 47850, time: now() - 10800, status: 'in block 47850' },
