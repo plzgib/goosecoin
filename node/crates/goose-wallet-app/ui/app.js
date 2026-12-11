@@ -1466,7 +1466,7 @@
      is never rebuilt. The old wallet's GPU power dial has no command in the contract, so the GPU dial is the heat
      limit (science.set temp_limit_c), the same setting the Science tab has. Neither dial ever turns science on. */
   const NODE = { busy: false, want: false, err: '', at: 0 };
-  const ST = { adv: false, goUp: false, heatAt: 0, workAt: 0 };   // adv: Advanced stays open when the page is drawn again. goUp: come in at the Updates card. heatAt: the heat dial was last moved
+  const ST = { adv: false, sch: false, goUp: false, heatAt: 0, workAt: 0 };   // adv, sch: Advanced and the schedule stay open when the page is drawn again. goUp: come in at the Updates card. heatAt: the heat dial was last moved
   const PRESETS = [
     { id: 'quiet', name: 'Quiet', gpu: 30, txt: 'Fans stay low. Fine while you work or play.', th: () => 1 },
     { id: 'balanced', name: 'Balanced', gpu: 60, txt: 'Leaves half the PC for you.', th: max => Math.max(1, Math.round(max / 2)) },
@@ -1528,13 +1528,15 @@
         <div class="st-presets-wrap"><p class="eyebrow" id="st-presets-h">Presets</p>
           <div class="st-presets" role="group" aria-labelledby="st-presets-h">${PRESETS.map(p => `<button type="button" class="st-preset" data-act="st-preset" data-preset="${p.id}" aria-pressed="false">
             <span class="st-preset-h"><b>${p.name}</b><span class="st-now" hidden>now</span></span><span class="st-preset-d">${p.txt}</span><span class="st-preset-v" data-b="st-p-${p.id}">CPU …</span></button>`).join('')}</div></div>
-        <div class="st-sch" role="group" aria-labelledby="st-sch-h">
-          <div class="kv"><label for="st-sch-on"><b id="st-sch-h">Schedule</b><span class="st-sch-sub">Switch to a preset at set times, like a thermostat.</span></label><input type="checkbox" class="sw" id="st-sch-on"></div>
+        <details class="st-sch" id="st-sch"${ST.sch ? ' open' : ''}>
+          <summary><span class="st-adv-t"><b>Schedule</b><span class="st-sch-sub" data-b="st-sch-sum">Switch to a preset at set times, like a thermostat.</span></span>
+            <span class="st-adv-chev" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></span></summary>
+          <div class="kv"><label for="st-sch-on">Follow the schedule</label><input type="checkbox" class="sw" id="st-sch-on"></div>
           <p class="st-sch-now" data-b="st-sch-now" role="status"></p>
           <div class="st-sch-rows" id="st-sch-rows"></div>
           <button class="btn sm" type="button" id="st-sch-add" data-act="sch-add">Add a change</button>
           <p class="st-sch-note">Rest stops mining and holds GPU science until the next change. The schedule never turns science on: off or paused stays that way. A change you make by hand lasts until the next one.</p>
-        </div>
+        </details>
       </section>
 
       <section class="card st-auto" aria-labelledby="st-auto-h">
@@ -1745,6 +1747,7 @@
       <select class="field" id="sch-l-${i}" aria-label="Change ${i + 1}: switch to">${opt(SCH_L, c.level)}</select>
       <button class="btn sm" type="button" data-act="sch-del" data-i="${i}" aria-label="Remove change ${i + 1}">×</button></div>`).join(''));
     $$('#st-sch-rows .field, #st-sch-rows .btn').forEach(f => { f.disabled = SCH.busy; });
+    put('st-sch-sum', !s || !on ? 'Off. Switch to a preset at set times, like a thermostat.' : `On, ${L.length} ${L.length === 1 ? 'change' : 'changes'}` + (s.schedule_now ? `. Now: ${lvName(s.schedule_now)}.` : '.'));
     put('st-sch-now', !s ? '' : !on ? 'Off. The dials stay as you set them.' : !L.length ? 'On, with no changes yet. Add one.'
       : s.schedule_now == null ? 'This PC’s clock cannot be read, so the schedule waits.'
       : `Now: ${lvName(s.schedule_now)}.` + (nx ? ` Next: ${lvName(nx.level)}, ${DAY[Math.floor(nx.at / 1440)]} ${schClock(nx.at % 1440)}.` : ''));
@@ -1796,6 +1799,7 @@
   WIRE.settings = came => { if (SX.goSetup) { SX.goSetup = false; requestAnimationFrame(() => { const h = $('#sx-setup-title'); if (h) h.scrollIntoView({ block: 'center', behavior: RM ? 'auto' : 'smooth' }); }); } if (!NODE.busy && Date.now() - (NODE.at || 0) > 60000) NODE.err = ''; setUpd(); pullSettings(); pullScience();
     if (came) UP.err = ''; if (came || !S.up) upCheck(true); every(upTick, 5000); every(pullScience, 20000);
     const adv = $('#st-adv'); adv.addEventListener('toggle', () => { ST.adv = adv.open; });
+    const sch = $('#st-sch'); sch.addEventListener('toggle', () => { ST.sch = sch.open; });   // closed until asked, kept open while the page is redrawn
     if (ST.goUp) { ST.goUp = false; after(() => into($('#set-up')), 80); } };
   ACT.lock = async () => { try { await call('wallet.lock'); S.info = await call('app.info'); route(); } catch (e) { oops(e); } };
   ACT.quit = () => openSheet('Quit the wallet?', `<p>Quitting stops mining, GPU science in BOINC (for every project on this PC) and the wallet's own node. Then the window closes. Nothing keeps running behind your back.</p><p>Your GOOSE stays where it is, on the chain.</p><p class="err" id="q-err" role="alert"></p><div style="display:flex;gap:10px"><button class="btn" data-act="close">Stay</button><button class="btn ink big" style="flex:1" data-act="quit-now" data-focus>Quit wallet</button></div>`);

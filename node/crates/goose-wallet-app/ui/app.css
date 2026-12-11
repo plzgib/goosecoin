@@ -828,8 +828,14 @@ body[data-tab=science] .top{position:sticky;top:0;z-index:5;box-shadow:8px 0 0 v
 .st-preset.on{background:var(--ink);border-color:var(--ink);color:var(--paper)}
 .st-preset.on .st-preset-d,.st-preset.on .st-preset-v{color:var(--line)}
 .st-now{padding:2px 9px;border-radius:8px;font:400 11px/1.5 var(--mono);letter-spacing:.08em;text-transform:uppercase;background:var(--paper);color:var(--ink)}
-.st-sch{display:flex;flex-direction:column;gap:10px;margin-top:6px}
-.st-sch .kv label{display:flex;flex-direction:column;gap:2px}
+.st-sch{margin-top:6px;border-radius:18px;background:var(--paper)}
+.st-sch>summary{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:12px 16px;border-radius:18px;cursor:pointer;list-style:none}
+.st-sch>summary::-webkit-details-marker{display:none}
+.st-sch>summary b{font:700 18px/1.2 var(--display)}
+.st-sch>summary:hover .st-adv-chev{background:var(--ink);color:var(--paper)}
+.st-sch[open]>summary .st-adv-chev svg{transform:rotate(180deg)}
+.st-sch[open]{display:flex;flex-direction:column;gap:10px;padding-bottom:16px}
+.st-sch[open]>:not(summary){margin:0 16px}
 .st-sch-sub,.st-sch-note{font-size:14px;color:var(--mute)}
 .st-sch-now{margin:0;font-weight:600}
 .st-sch-rows{display:grid;gap:8px}
