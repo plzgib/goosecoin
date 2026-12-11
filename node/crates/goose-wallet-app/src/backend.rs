@@ -1201,7 +1201,7 @@ impl Backend {
             i.settings.start_mining
         };
         // a restart into an update with mining on: mining carries on
-        let start = start | self.restart_mining.swap(false, Ordering::SeqCst);
+        let start = start | self.restart_mining.swap(false, Ordering::SeqCst) | self.science_needs_cpu();
         if start {
             let _ = self.apply_mining(true, None);
         }
@@ -1691,8 +1691,19 @@ impl Backend {
         Ok(v)
     }
 
+    /// GPU science is on and not paused: a science account is paid only in blocks its own wallet helps mine, so the
+    /// wallet then mines with at least one CPU thread and refuses to stop it.
+    fn science_needs_cpu(&self) -> bool {
+        let i = lock(&self.inner);
+        i.settings.gpu_on && i.settings.paused_until == 0
+    }
+
     fn mining_set(&self, a: &Value) -> R {
         let on = a.get("on").and_then(Value::as_bool).ok_or("on is true or false")?;
+        if !on && self.science_needs_cpu() {
+            return Err("Mining stays on while GPU science is on: your science is paid only in blocks this wallet helps \
+                        mine (one CPU thread is enough). Switch science off or pause it first.".into());
+        }
         let threads = match a.get("threads") {
             None | Some(Value::Null) => None,
             Some(t) => Some(
@@ -2535,8 +2546,25 @@ impl Backend {
             }
             s.save(&self.cfg.data)?;
         }
+        // science that works needs the CPU to mine too: switch mining on at the person's thread count (at least 1)
+        let mut started = None;
+        if resume && self.science_needs_cpu() && !lock(&self.inner).mining_on {
+            started = Some(self.apply_mining(true, None));
+        }
         self.science_step_with(true, resume);
-        self.science_status()
+        let mut st = self.science_status()?;
+        match started {
+            Some(Ok(())) => {
+                st["mining_note"] = json!("Mining is on too. Your science is paid only in blocks this wallet helps mine, \
+                                           and one CPU thread is enough.");
+            }
+            Some(Err(e)) => {
+                st["mining_note"] = json!(format!("Mining could not start ({e}). Your science is paid only in blocks \
+                                                   this wallet helps mine, so start mining on the Mine tab."));
+            }
+            None => {}
+        }
+        Ok(st)
     }
 
     /// (link, user, code, note): `link` is "none", "waiting for the code", "linked" or "move waiting".
