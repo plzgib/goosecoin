@@ -7,7 +7,8 @@ need to know.
 ## What a pool does, and what it does not
 
 - Members mine RandomX for the pool and hand in shares. When the pool finds a block, the miners' 20% of the reward is
-  split between the addresses in the pool's last 512 shares, by share count. The chain pays them directly; the pool
+  split by share count between the addresses in the pool's last 512 shares (up to 1,024 addresses, at most 16
+  new ones per block). The chain pays them directly; the pool
   never holds anyone's coins.
 - The pool takes no fee. `POOL_OPERATOR` is paid the miners' 20% only for a block found before any member's share
   counts (a pool's first minutes), or if the node refuses the split.
@@ -38,14 +39,14 @@ The image runs `node/deploy/start.sh`, which reads these variables:
 | `POOL_NAME` | exactly the host name members type, lowercase, no `https://`, port or path: `pool.example.org` |
 | `POOL_OPERATOR` | an address of yours as 64 hex digits (`goosewallet --file wallet.key address` prints it as `hex`) |
 | `PEERS` | `https://seeds.plzgib.info https://seeds.gary.is` |
-| `TRUSTED_PROXY` | the address your proxy connects from (`127.0.0.1` for a proxy on the same server) |
+| `TRUSTED_PROXY` | the address your proxy's requests come from, as the node sees it (`172.17.0.1`, Docker's bridge, for the command below) |
 | `GOOSE_REPORT_WEBHOOK` | optional: a Discord webhook link for your pool's report desk |
 
 ```sh
 docker run -d --name goose-pool --restart always -v goose-pool:/data -p 127.0.0.1:8475:8475 \
   -e NET_ID=goosecoin-main -e CHAIN_ID=d573647720d59a061d9f9df3838f85980bce5f563dc4509a3df0f4a0d9afe810 \
   -e NODE_ROLE=pool -e POOL_NAME=pool.example.org -e POOL_OPERATOR=<64 hex digits> \
-  -e PEERS="https://seeds.plzgib.info https://seeds.gary.is" -e TRUSTED_PROXY=127.0.0.1 goosenode
+  -e PEERS="https://seeds.plzgib.info https://seeds.gary.is" -e TRUSTED_PROXY=172.17.0.1 goosenode
 ```
 
 Caddy, in `/etc/caddy/Caddyfile`:
@@ -57,7 +58,10 @@ pool.example.org {
 ```
 
 Keep port 8475 closed to the internet (the `127.0.0.1:` in `-p` does that) so every member comes through the proxy.
-Without `TRUSTED_PROXY` every member looks like one address to the node's limits and bans.
+Without the right `TRUSTED_PROXY` every member looks like one address to the node's limits and bans. If it is wrong,
+the node's log says so on the first request: "a request with X-Forwarded-For came from ADDRESS: if that is your own
+proxy, name it with --proxy ADDRESS". Put that address in `TRUSTED_PROXY` and restart. (Run without Docker, a proxy
+on the same server is `127.0.0.1`.)
 
 Check it from anywhere:
 
@@ -70,13 +74,15 @@ Check it from anywhere:
 
 - **Wallet with its own node:** Mine tab, "RandomX pool address": type `https://pool.example.org` and Save. Mining
   moves over at once.
-- **Light (Mini) wallet:** the box is read-only in light mode. Start the wallet once with
+- **Light (Mini) wallet:** the box is hidden in light mode. Start the wallet once with
   `--pool https://pool.example.org` (on Windows, add it to the shortcut's Target). The choice is saved and kept.
 
 The wallet refuses to sign in when the pool's name is not the host in its address ("the pool at X calls itself Y"),
 so a pool cannot collect sign-ins meant for another pool.
 
 ## Good to know
+
+- **Names:** the node's log and the wallet's messages call this a "goose pool"; it is the RandomX pool.
 
 - **Bug reports go to your desk.** A member's "Report a problem" goes to the pool they mine for. Without
   `GOOSE_REPORT_WEBHOOK` the wallet says the desk is closed. Point members at the project's Discord for wallet bugs.

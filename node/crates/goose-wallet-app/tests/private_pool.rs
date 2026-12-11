@@ -1,4 +1,4 @@
-//! A private goose pool: someone other than the project runs `goosenode --pool-name NAME --pool-operator ADDRESS`
+//! A private RandomX pool (the node's pool mode): someone other than the project runs `goosenode --pool-name NAME --pool-operator ADDRESS`
 //! as its own program, and wallets are pointed at it. Nothing here is allowed the test-only shortcuts
 //! (`allow_private_peers` stays off), so the wallet checks the pool's name against its address exactly as it
 //! does for a pool on the internet. The pool runs on this computer (http://localhost is allowed like https).
@@ -204,19 +204,16 @@ fn a_private_pool_signs_in_pays_and_reports() {
         "wallet.create",
         &json!({"password": "hunter-pass-22", "passphrase": null}),
     ));
-    let r = other.call("mining.set", &json!({"on": true, "threads": 1}));
-    let st = other.call("mining.status", &json!({}));
-    println!("mining on a misnamed pool: set {r}, status {st}");
-    std::thread::sleep(Duration::from_secs(5));
-    other.tick();
-    let st = other.call("mining.status", &json!({}));
-    println!("after a tick: {st}");
-    assert!(
-        st["shares"].as_u64().unwrap_or(0) == 0,
-        "shares went to a misnamed pool: {st}"
+    let e = err(other.call("mining.set", &json!({"on": true, "threads": 1})));
+    assert!(e.contains("calls itself pool.someone-else.org"), "{e}");
+    let st = ok(other.call("mining.status", &json!({})));
+    assert_eq!(
+        (st["on"].as_bool(), st["shares"].as_u64()),
+        (Some(false), Some(0)),
+        "{st}"
     );
 
-    // a Full wallet (its own node) moves to the private pool from Settings, the pool address box
+    // a Full wallet (its own node) moves to the private pool from the Mine tab's pool address box
     // its node follows the chain from the pool's node (on the real network: from the seeds, like the pool)
     let full = wallet(Edition::Full, &tmp.join("full"), genesis, None, vec![url.clone()]);
     ok(full.call("wallet.create", &json!({"password": null, "passphrase": null})));
@@ -230,11 +227,11 @@ fn a_private_pool_signs_in_pays_and_reports() {
         &[&full, &mini],
         || {
             let m = full.call("mining.status", &json!({}));
-            let ok = m["mode"] == "pool" && m["pool"] == "localhost" && m["shares"].as_u64().unwrap_or(0) > 0;
-            if !ok {
+            let mining = m["mode"] == "pool" && m["pool"] == "localhost" && m["shares"].as_u64().unwrap_or(0) > 0;
+            if !mining {
                 println!("full: {m} chain {}", full.call("chain.status", &json!({})));
             }
-            ok
+            mining
         },
     );
     let ps = ok(mini.call("pool.stats", &json!({})));
