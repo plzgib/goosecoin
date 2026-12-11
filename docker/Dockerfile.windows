@@ -1,0 +1,70 @@
+# Linux-to-Windows MSVC cross-compiler for single-file Goosecoin .exe binaries
+# (static CRT + static WebView2LoaderStatic.lib + embedded .ico & version metadata, zero companion DLLs).
+# Works on Linux, Windows (Docker Desktop / WSL2), and macOS (Docker Desktop).
+# Build locally via: ./build.sh --windows --build-docker
+FROM ubuntu:24.04
+
+ARG RUST_VERSION=1.100.1
+ARG XWIN_VERSION=0.10.0
+ARG LLVM_VERSION=20
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    XWIN_DIR=/xwin \
+    PATH=/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    ca-certificates \
+    "clang-${LLVM_VERSION}" \
+    cmake \
+    curl \
+    git \
+    "lld-${LLVM_VERSION}" \
+    "llvm-${LLVM_VERSION}" \
+    ninja-build \
+    pkg-config \
+    python3 \
+    zip \
+    && rm -rf /var/lib/apt/lists/*
+
+# Expose unversioned LLVM cross-build tools expected by CMake and Cargo.
+RUN set -eu; \
+    ll="/usr/lib/llvm-${LLVM_VERSION}/bin"; \
+    ln -sf "$ll/clang" /usr/bin/clang-cl; \
+    ln -sf "$ll/lld-link" /usr/bin/lld-link; \
+    ln -sf "$ll/llvm-lib" /usr/bin/llvm-lib; \
+    ln -sf "$ll/llvm-ml" /usr/bin/llvm-ml; \
+    ln -sf "$ll/llvm-readobj" /usr/bin/llvm-readobj
+
+RUN set -eu; \
+    arch="$(dpkg --print-architecture)"; \
+    case "$arch" in \
+        amd64) target="x86_64-unknown-linux-gnu" ;; \
+        arm64) target="aarch64-unknown-linux-gnu" ;; \
+        *) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
+    esac; \
+    cd /tmp; \
+    curl -fsSLO "https://static.rust-lang.org/rustup/dist/${target}/rustup-init"; \
+    curl -fsSLO "https://static.rust-lang.org/rustup/dist/${target}/rustup-init.sha256"; \
+    sha256sum -c rustup-init.sha256; \
+    chmod +x rustup-init; \
+    ./rustup-init -y --profile minimal --default-toolchain "${RUST_VERSION}" --no-modify-path; \
+    rm -f rustup-init rustup-init.sha256; \
+    rustup target add x86_64-pc-windows-msvc; \
+    rustup component add llvm-tools; \
+    cargo install --locked --version "${XWIN_VERSION}" xwin; \
+    xwin --accept-license --arch x86_64 splat --output "${XWIN_DIR}"; \
+    rm -rf /tmp/* "${CARGO_HOME}/registry" "${CARGO_HOME}/git"; \
+    chmod -R a+rX "${RUSTUP_HOME}" "${CARGO_HOME}" "${XWIN_DIR}"; \
+    rustc -V; \
+    clang-cl --version; \
+    lld-link --version; \
+    llvm-ml --version
+
+COPY windows-msvc.cmake /opt/windows-msvc.cmake
+COPY build-windows.sh /opt/build-windows.sh
+RUN chmod 644 /opt/windows-msvc.cmake && chmod 755 /opt/build-windows.sh
+
+WORKDIR /work

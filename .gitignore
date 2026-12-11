@@ -5,3 +5,4 @@ testnet-run/
 chain3/native/build/
 chain/lib/*.so
 chain/lib/*.dll
+outputs/

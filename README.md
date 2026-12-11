@@ -52,6 +52,16 @@ package command for each distribution and what GPU science needs.
 
 `goosenode --help` lists every node option.
 
+### Cross-platform build scripts
+
+From the repository root (`goosecoin/`), run one-command native or optional Docker builds on Linux, Windows, and macOS (outputs go to `outputs/<Platform>/` with `SHA256SUMS.txt` and self-updates disabled):
+
+- **Linux / macOS (native):** `./build.sh` (`--daemon`, `--wallet`, `--test`, `--strip`, `--release`)
+- **Windows CMD / PowerShell (native MSVC, single standalone `.exe`, zero companion DLLs):** `.\build.cmd`
+- **Optional Docker builds (no host toolchain needed):** `./build.sh --linux --docker` (Ubuntu 22.04 / 24.04) or `./build.sh --windows --docker` / `.\build.cmd --docker`
+
+Full prerequisites, flags, desktop installer notes, and Docker builder details (`docker/`) are in [docs/BUILDING.md](docs/BUILDING.md).
+
 ## The wallet's promises
 
 - It never blacklists, blocks or censors an address or a send.
