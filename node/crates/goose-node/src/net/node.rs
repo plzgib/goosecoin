@@ -128,6 +128,8 @@ pub struct Node {
     stopped: AtomicBool,
     /// what the node mines and the goose pool it serves (net/mining.rs)
     pub mining: Mutex<super::mining::MiningState>,
+    /// optional public URL this node advertises to peers via `POST /p2p/peers`
+    advertise: RwLock<Option<String>>,
     pub mining_io: Mutex<Option<JoinHandle<()>>>,
     pub mining_io_stop: AtomicBool,
     /// set once by `serve_pool`: the /pool/ calls answer
@@ -305,6 +307,7 @@ impl Node {
             core_thread: Mutex::new(None),
             stopped: AtomicBool::new(false),
             mining: Mutex::new(super::mining::MiningState { threads: 1, ..Default::default() }),
+            advertise: RwLock::new(None),
             mining_io: Mutex::new(None),
             mining_io_stop: AtomicBool::new(false),
             pool_mode: AtomicBool::new(false),
@@ -326,6 +329,33 @@ impl Node {
         for u in urls {
             self.peers.add_saved(u);
         }
+    }
+
+    /// Set the public URL this node advertises to active peers (`POST /p2p/peers`) and excludes from
+    /// self-peering. Requires `--public`.
+    pub fn set_advertise(&self, url: Option<String>) -> Result<(), String> {
+        if let Some(ref u) = url {
+            if !self.public {
+                return Err("--advertise needs --public".into());
+            }
+            let (_, host, _) =
+                super::wire::peer_address(u).ok_or_else(|| format!("--advertise wants an address like https://host:port, not {u:?}"))?;
+            if !self.allow_private {
+                if host == "localhost"
+                    || host.parse::<std::net::IpAddr>().is_ok_and(|ip| !super::client::is_public(&ip))
+                {
+                    return Err("--advertise must be a public address unless --allow-private-peers".into());
+                }
+            }
+        }
+        self.peers.set_self_url(url.as_deref());
+        *self.advertise.write().unwrap() = url;
+        Ok(())
+    }
+
+    /// Public URL this node advertises to peers, if configured.
+    pub fn advertise_url(&self) -> Option<String> {
+        self.advertise.read().unwrap().clone()
     }
 
     pub fn port(&self) -> u16 {

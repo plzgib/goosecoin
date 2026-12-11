@@ -6,6 +6,7 @@
 //! states. They only decide whom to ask.
 
 use std::collections::{HashMap, VecDeque};
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -18,12 +19,13 @@ use goose_rules::codec::HEADER_LEN;
 
 use crate::{Id, Res};
 
-use super::client::{fetch_lists, PeerError};
+use super::client::{fetch_lists, fetch_pinned, post_json_response_for, resolve_matching_ip, PeerError};
 use super::guard::log;
 use super::jobs::{Class, JobErr};
 use super::json::{ListSpec, Parsed};
 use super::limits::NetLimits;
 use super::node::{Node, BEHIND_BLOCKS};
+use super::peers::PendingProbe;
 use super::wire;
 
 const HEADER_BATCH: u64 = 3000;
@@ -32,6 +34,12 @@ const INFO_MAX: usize = 8192;
 const LISTING_MAX: usize = 6008 * 70 + 4096;
 const HEADERS_ANSWER_MAX: usize = HEADER_BATCH as usize * 392 + 4096;
 const BLOCKS_ANSWER_MAX: usize = 2 * BODY_RUN_BYTES + 65536;
+/// Re-announce our `--advertise` URL to each active peer every 30 minutes.
+const ANNOUNCE_EVERY: f64 = 1800.0;
+/// Backoff before retrying a peer announcement after `429` busy.
+const ANNOUNCE_BUSY_BACKOFF: f64 = 120.0;
+/// Backoff before retrying a peer announcement after an error or non-200 status.
+const ANNOUNCE_ERR_BACKOFF: f64 = 300.0;
 
 /// Why a task ends early.
 enum Stop {
@@ -57,6 +65,63 @@ fn bad_answer(d: &str) -> Stop {
 enum Task {
     Poll,
     Push,
+}
+
+/// Validated `/p2p/info` fields shared by both normal sync polls and announcement probes.
+struct PeerInfo {
+    chain: Vec<u8>,
+    proto: i64,
+    height: u64,
+    work: goose_rules::bigint::U512,
+    tip_id: Vec<u8>,
+    their_time: u64,
+    versions: Vec<u8>,
+}
+
+fn parse_peer_info(info: &Map<String, Value>) -> Option<PeerInfo> {
+    if info.get("ok") != Some(&Value::Bool(true)) {
+        return None;
+    }
+    let g = |k: &str| info.get(k).cloned().unwrap_or(Value::Null);
+    let parsed = (|| -> wire::W<PeerInfo> {
+        let chain = wire::hexbytes(&g("chain_id"), "chain_id", Some(32), None, 1)?;
+        let proto = match g("proto") {
+            Value::Number(x) if x.as_i64().is_some() => x.as_i64().unwrap(),
+            _ => return Err(wire::bad("proto")),
+        };
+        let height = wire::decimal(&g("height"), "height", 20, None)?;
+        let work = wire::decimal_big(&g("work"), "work", 90)?;
+        let tip_id = wire::hexbytes(&g("tip"), "tip", Some(32), None, 1)?;
+        let their_time = wire::decimal(&g("time"), "time", 20, None)?;
+        let versions = wire::hexbytes(&g("versions"), "versions", Some(32), None, 1)?;
+        Ok(PeerInfo { chain, proto, height, work, tip_id, their_time, versions })
+    })();
+    parsed.ok()
+}
+
+/// RAII guard ensuring an in-flight probe slot is always released on panic or early shutdown.
+struct ProbeGuard<'a> {
+    node: &'a Arc<Node>,
+    probe: PendingProbe,
+    active: bool,
+}
+
+impl<'a> ProbeGuard<'a> {
+    fn new(node: &'a Arc<Node>, probe: PendingProbe) -> Self {
+        Self { node, probe, active: true }
+    }
+
+    fn disarm(&mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for ProbeGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            self.node.peers.cancel_probe(&self.probe);
+        }
+    }
 }
 
 struct Queue {
@@ -106,6 +171,8 @@ pub struct Sync {
     stop: AtomicBool,
     wake_flag: Mutex<bool>,
     wake_cv: Condvar,
+    probe_flag: Mutex<bool>,
+    probe_cv: Condvar,
     q: Mutex<Queue>,
     q_cv: Condvar,
     alarms: Mutex<Alarms>,
@@ -133,6 +200,8 @@ impl Sync {
             stop: AtomicBool::new(false),
             wake_flag: Mutex::new(false),
             wake_cv: Condvar::new(),
+            probe_flag: Mutex::new(false),
+            probe_cv: Condvar::new(),
             q: Mutex::new(Queue { items: VecDeque::new() }),
             q_cv: Condvar::new(),
             alarms: Mutex::new(Alarms::default()),
@@ -173,11 +242,24 @@ impl Sync {
             let n = node.clone();
             th.push(std::thread::Builder::new().name(format!("sync-{i}")).spawn(move || fetcher(&n)).unwrap());
         }
+        // Dedicated probe workers: async DNS + pinned /p2p/info verification never touches HTTP
+        // server workers or the PEERS_OUT sync fetcher threads.
+        let probe_workers = if self.lim.peers_out >= 4 { 2 } else { 1 };
+        for i in 0..probe_workers {
+            let n = node.clone();
+            th.push(
+                std::thread::Builder::new()
+                    .name(format!("sync-probe-{i}"))
+                    .spawn(move || probe_worker(&n))
+                    .unwrap(),
+            );
+        }
     }
 
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
         self.wake();
+        self.wake_probes();
         {
             let mut q = self.q.lock().unwrap();
             for _ in 0..self.lim.peers_out {
@@ -201,6 +283,11 @@ impl Sync {
     pub fn wake(&self) {
         *self.wake_flag.lock().unwrap() = true;
         self.wake_cv.notify_all();
+    }
+
+    pub fn wake_probes(&self) {
+        *self.probe_flag.lock().unwrap() = true;
+        self.probe_cv.notify_all();
     }
 
     /// The warnings that peers cause now: `asked` are the peers asked at the moment.
@@ -298,6 +385,44 @@ fn coordinator(n: &Arc<Node>) {
         }
         for u in n.peers.take_pushable() {
             s.put(Task::Push, u);
+        }
+    }
+}
+
+fn probe_worker(n: &Arc<Node>) {
+    let s = n.sync.as_ref().unwrap();
+    loop {
+        if s.stopping() {
+            return;
+        }
+        let Some(probe) = n.peers.take_probe() else {
+            let g = s.probe_flag.lock().unwrap();
+            let (mut g, _) = s
+                .probe_cv
+                .wait_timeout_while(g, Duration::from_millis(500), |w| !*w && !s.stopping())
+                .unwrap();
+            *g = false;
+            continue;
+        };
+        let mut guard = ProbeGuard::new(n, probe.clone());
+        if s.stopping() {
+            return;
+        }
+        log::debug(&format!("task probe {}", log::esc(&probe.url, 200)));
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            probe_announced(n, &probe)
+        }));
+        let (verified_ip, ok, other_chain) = match outcome {
+            Ok(res) => res,
+            Err(_) => {
+                log::error("sync probe task failed");
+                (None, false, false)
+            }
+        };
+        let promoted = n.peers.finish_probe(&probe, verified_ip, ok, other_chain);
+        guard.disarm();
+        if promoted {
+            s.wake();
         }
     }
 }
@@ -463,21 +588,7 @@ fn after_peer(n: &Arc<Node>, url: &str, res: &Res, kind: &'static str, payload: 
 fn poll(n: &Arc<Node>, url: &str) -> S<()> {
     let s = n.sync.as_ref().unwrap();
     let info = get(n, url, "/p2p/info", INFO_MAX)?;
-    let g = |k: &str| info.get(k).cloned().unwrap_or(Value::Null);
-    let parsed = (|| -> wire::W<_> {
-        let chain = wire::hexbytes(&g("chain_id"), "chain_id", Some(32), None, 1)?;
-        let proto = match g("proto") {
-            Value::Number(x) if x.as_i64().is_some() => x.as_i64().unwrap(),
-            _ => return Err(wire::bad("proto")),
-        };
-        let height = wire::decimal(&g("height"), "height", 20, None)?;
-        let work = wire::decimal_big(&g("work"), "work", 90)?;
-        let tip_id = wire::hexbytes(&g("tip"), "tip", Some(32), None, 1)?;
-        let their_time = wire::decimal(&g("time"), "time", 20, None)?;
-        let versions = wire::hexbytes(&g("versions"), "versions", Some(32), None, 1)?;
-        Ok((chain, proto, height, work, tip_id, their_time, versions))
-    })();
-    let Ok((chain, proto, height, work, tip_id, their_time, versions)) = parsed else {
+    let Some(PeerInfo { chain, proto, height, work, tip_id, their_time, versions }) = parse_peer_info(&info) else {
         return Err(bad_answer("info"));
     };
     if chain[..] != n.params.chain_id()[..] {
@@ -572,11 +683,114 @@ fn poll(n: &Arc<Node>, url: &str) -> S<()> {
     }
     bodies(n, url)?;
     waiting(n, url)?;
-    if n.discovery && n.peers.random() < 0.25 {
-        learn(n, url)?;
+    if n.discovery {
+        if let Some(my_url) = n.advertise_url() {
+            announce_self(n, url, &my_url);
+        }
+        if n.peers.random() < 0.25 {
+            learn(n, url)?;
+        }
     }
     n.peers.schedule(url);
     Ok(())
+}
+
+/// Announce this node's `--advertise` URL to an active peer via `POST /p2p/peers`.
+/// Best-effort: older nodes that return 404/405 (or 400 "method not allowed") are remembered as
+/// unsupported, capacity rejections (429/503) use short backoff, and errors never fail sync.
+fn announce_self(n: &Arc<Node>, url: &str, my_url: &str) {
+    let now = n.peers.mono();
+    let due = n.peers.with(url, |p| {
+        !p.announce_unsupported && p.announce_next.is_none_or(|next| now >= next)
+    });
+    if due != Some(true) {
+        return;
+    }
+    let Some(t) = n.peers.target(url) else { return };
+    let s = n.sync.as_ref().unwrap();
+    s.pace(url, true);
+    match post_json_response_for(
+        &t.scheme,
+        &t.host,
+        t.port,
+        "/p2p/peers",
+        &json!({"url": my_url}),
+        t.public_only,
+        &n.lim,
+    ) {
+        Ok((200, _)) => {
+            n.peers.with(url, |p| p.announce_next = Some(now + ANNOUNCE_EVERY));
+        }
+        Ok((404 | 405, _)) => {
+            n.peers.with(url, |p| p.announce_unsupported = true);
+        }
+        Ok((400, ref raw))
+            if String::from_utf8_lossy(raw)
+                .to_ascii_lowercase()
+                .contains("method not allowed") =>
+        {
+            // Upstream goosenode returns 400 ("method not allowed for this call") when a path exists
+            // for GET (/p2p/peers) but not POST.
+            n.peers.with(url, |p| p.announce_unsupported = true);
+        }
+        Ok((429 | 503, _)) => {
+            n.peers.with(url, |p| p.announce_next = Some(now + ANNOUNCE_BUSY_BACKOFF));
+        }
+        Ok((status, _)) => {
+            log::debug(&format!("announce to {} returned status {status}", log::esc(url, 200)));
+            n.peers.with(url, |p| p.announce_next = Some(now + ANNOUNCE_ERR_BACKOFF));
+        }
+        Err(e) => {
+            log::debug(&format!(
+                "announce to {} failed: {}",
+                log::esc(url, 200),
+                log::esc(&e.to_string(), 200)
+            ));
+            n.peers.with(url, |p| p.announce_next = Some(now + ANNOUNCE_ERR_BACKOFF));
+        }
+    }
+}
+
+/// Verify an announced candidate on a dedicated probe worker: first resolve `host` (if not a literal
+/// IP) and confirm caller-IP binding + public-only rules, then probe `GET /p2p/info` pinned to the
+/// matched IP and validate the full `/p2p/info` response contract.
+/// Returns `(verified_ip, verified_ok, other_chain)`.
+fn probe_announced(n: &Arc<Node>, probe: &PendingProbe) -> (Option<IpAddr>, bool, bool) {
+    let Ok(verified_ip) = resolve_matching_ip(&probe.host, probe.port, probe.caller_ip, probe.public_only) else {
+        return (None, false, false);
+    };
+    let mut probe_lim = n.lim.clone();
+    probe_lim.client_head_seconds = probe_lim.client_head_seconds.min(5.0);
+    probe_lim.client_body_seconds = probe_lim.client_body_seconds.min(5.0);
+    probe_lim.client_total_seconds = probe_lim.client_total_seconds.min(10.0);
+    let Ok((status, info, _)) = fetch_pinned(
+        &probe.scheme,
+        &probe.host,
+        probe.port,
+        verified_ip,
+        "GET",
+        "/p2p/info",
+        None,
+        INFO_MAX,
+        probe.public_only,
+        &probe_lim,
+    ) else {
+        return (Some(verified_ip), false, false);
+    };
+    if status != 200 {
+        return (Some(verified_ip), false, false);
+    }
+    let Some(pi) = parse_peer_info(&info) else {
+        return (Some(verified_ip), false, false);
+    };
+    if pi.chain[..] != n.params.chain_id()[..] {
+        log::debug(&format!("announced peer {} is on another chain", log::esc(&probe.url, 200)));
+        return (Some(verified_ip), false, true);
+    }
+    if pi.proto != 1 || pi.versions[..] != n.versions[..] {
+        return (Some(verified_ip), false, false);
+    }
+    (Some(verified_ip), true, false)
 }
 
 /// The peer gave new headers or new blocks. BEHIND_BLOCKS of either in one poll back what it states: a peer

@@ -18,11 +18,81 @@ use goose_rules::bigint::U512;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{json, Value};
 
-use super::client::is_public_str;
+use super::client::{canonical_host, canonical_ip, is_public_str};
 use super::limits::NetLimits;
 use super::wire;
 
 const DAY: f64 = 24.0 * 3600.0;
+const ANNOUNCE_COOLDOWN_MAX: usize = 4096;
+const PROBE_QUEUE_MAX: usize = 64;
+const ANNOUNCE_GLOBAL_BURST: f64 = 16.0;
+const ANNOUNCE_GLOBAL_RATE: f64 = 2.0;
+
+/// Canonical `(scheme, normalized_host, port)` key used for deduplication and self-address filtering.
+pub fn canonical_peer_key(scheme: &str, host: &str, port: u16) -> (String, String, u16) {
+    (scheme.to_ascii_lowercase(), canonical_host(host), port)
+}
+
+/// Cooldown identity key: exact IPv4 address or IPv6 `/64` prefix.
+fn announce_cooldown_key(ip: IpAddr) -> String {
+    match canonical_ip(ip) {
+        IpAddr::V4(a) => format!("v4:{a}"),
+        IpAddr::V6(a) => {
+            let s = a.segments();
+            format!("v6:{:x}:{:x}:{:x}:{:x}", s[0], s[1], s[2], s[3])
+        }
+    }
+}
+
+/// Network-prefix key for Sybil accounting: IPv4 `/24` or IPv6 `/64`.
+fn announce_prefix_key(ip: IpAddr) -> String {
+    match canonical_ip(ip) {
+        IpAddr::V4(a) => {
+            let o = a.octets();
+            format!("v4:{}.{}.{}", o[0], o[1], o[2])
+        }
+        IpAddr::V6(a) => {
+            let s = a.segments();
+            format!("v6:{:x}:{:x}:{:x}:{:x}", s[0], s[1], s[2], s[3])
+        }
+    }
+}
+
+/// Maximum verified announced peers admitted per network prefix in strict mode.
+fn announce_prefix_known_cap(ip: IpAddr) -> usize {
+    match canonical_ip(ip) {
+        IpAddr::V4(_) => 4,
+        IpAddr::V6(_) => 2,
+    }
+}
+
+/// Maximum announcements accepted per cooldown window from one network prefix in strict mode.
+fn announce_prefix_window_cap(ip: IpAddr) -> usize {
+    match canonical_ip(ip) {
+        IpAddr::V4(_) => 4,
+        IpAddr::V6(_) => 1,
+    }
+}
+
+/// Self-announced candidate waiting in the separate probe queue (never enters `known` until verified).
+#[derive(Clone, Debug)]
+pub struct PendingProbe {
+    pub url: String,
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+    pub caller_ip: IpAddr,
+    pub public_only: bool,
+}
+
+/// Outcome of `POST /p2p/peers` admission checks (all non-blocking, zero DNS).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnnounceAdmission {
+    Queued,
+    AlreadyFresh,
+    RateLimited,
+    Busy,
+}
 /// The port a node of a goosecoin-3 network listens on, and expects its peers on: always allowed for a
 /// learned address (06 §1 policy constants: node policy, not a chain rule).
 pub const TEST_PORT: u16 = 8470;
@@ -95,6 +165,10 @@ pub struct Peer {
     pub picked_at: f64,
     /// resting after failures and not asked since
     pub resting: bool,
+    /// earliest `mono` time when we may next announce our `--advertise` URL to this peer (`None`: immediately)
+    pub announce_next: Option<f64>,
+    /// true when this peer answered 404/405 (or 400 method not allowed) to `POST /p2p/peers`
+    pub announce_unsupported: bool,
 }
 
 impl Peer {
@@ -126,6 +200,8 @@ impl Peer {
             picked_unproven: false,
             picked_at: 0.0,
             resting: false,
+            announce_next: None,
+            announce_unsupported: false,
         }
     }
 
@@ -180,6 +256,19 @@ struct Inner {
     t0: Instant,
     /// learned peers are held to one asked peer for each address (off when private addresses are allowed)
     strict: bool,
+    /// canonical `(scheme, normalized_host, port)` of this node's own advertised URL (never dialed or gossiped)
+    self_addr: Option<(String, String, u16)>,
+    /// global announce admission token bucket (independent of caller IP)
+    announce_tokens: f64,
+    announce_refill_at: f64,
+    /// per-caller-IP (IPv4 `/32` or IPv6 `/64`) cooldown timestamps (`mono`) for `POST /p2p/peers`
+    announce_cooldown: IndexMap<String, f64>,
+    /// per-IPv4-`/24` sliding window of announcement expiry timestamps (`mono`) in strict mode
+    announce_prefix_window: IndexMap<String, VecDeque<f64>>,
+    /// separate queue of unverified announced candidates awaiting async DNS + pinned `/p2p/info` probe
+    pending_probes: VecDeque<PendingProbe>,
+    /// canonical keys of probes currently running on dedicated probe workers
+    in_flight_probes: IndexMap<(String, String, u16), PendingProbe>,
 }
 
 pub struct Peers {
@@ -204,6 +293,12 @@ fn unix_now(offset: i64) -> i64 {
 }
 
 impl Inner {
+    fn is_self(&self, scheme: &str, host: &str, port: u16) -> bool {
+        self.self_addr
+            .as_ref()
+            .is_some_and(|k| *k == canonical_peer_key(scheme, host, port))
+    }
+
     fn fill(&mut self, want: usize) {
         let known = &self.known;
         self.active.retain(|u| known.contains_key(u));
@@ -215,7 +310,12 @@ impl Inner {
             let best = self
                 .known
                 .values()
-                .filter(|p| !self.active.contains(&p.url) && !p.other_chain && p.retry_at <= now)
+                .filter(|p| {
+                    !self.active.contains(&p.url)
+                        && !p.other_chain
+                        && !self.is_self(&p.scheme, &p.host, p.port)
+                        && p.retry_at <= now
+                })
                 .filter(|p| p.named || !self.strict || !asked.iter().any(|q| q.ip_key() == p.ip_key()))
                 .min_by(|a, b| {
                     let crowd = |p: &Peer| asked.iter().filter(|q| q.net_key() == p.net_key()).count();
@@ -375,7 +475,37 @@ impl Peers {
                 evicted: Vec::new(),
                 t0,
                 strict: !allow_private,
+                self_addr: None,
+                announce_tokens: ANNOUNCE_GLOBAL_BURST,
+                announce_refill_at: 0.0,
+                announce_cooldown: IndexMap::new(),
+                announce_prefix_window: IndexMap::new(),
+                pending_probes: VecDeque::new(),
+                in_flight_probes: IndexMap::new(),
             }),
+        }
+    }
+
+    /// Record this node's own advertised address so it never learns, dials, or re-gossips itself.
+    /// Purges any matching peer from `known`, `active`, and `pending_probes` regardless of `named`.
+    pub fn set_self_url(&self, url: Option<&str>) {
+        let parsed = url.and_then(wire::peer_address).map(|(s, h, p)| canonical_peer_key(&s, &h, p));
+        let mut g = self.g.lock().unwrap();
+        g.self_addr = parsed;
+        if let Some(ref self_key) = g.self_addr.clone() {
+            let self_urls: Vec<String> = g
+                .known
+                .values()
+                .filter(|q| canonical_peer_key(&q.scheme, &q.host, q.port) == *self_key)
+                .map(|q| q.url.clone())
+                .collect();
+            for u in self_urls {
+                g.active.retain(|a| a != &u);
+                g.known.shift_remove(&u);
+            }
+            g.pending_probes
+                .retain(|p| canonical_peer_key(&p.scheme, &p.host, p.port) != *self_key);
+            g.fill(self.lim.peers_out);
         }
     }
 
@@ -404,6 +534,9 @@ impl Peers {
         let parsed = wire::peer_address(url).ok_or_else(|| format!("not a peer address: {url:?}"))?;
         let now = self.mono();
         let mut g = self.g.lock().unwrap();
+        if g.is_self(&parsed.0, &parsed.1, parsed.2) {
+            return Err("cannot add own advertised address as a peer".into());
+        }
         match g.known.get_mut(url) {
             Some(p) => p.named = true,
             None => {
@@ -419,7 +552,14 @@ impl Peers {
         let Some(parsed) = wire::peer_address(url) else { return false };
         let now = self.mono();
         let mut g = self.g.lock().unwrap();
-        if g.known.contains_key(url) || g.known.len() >= self.lim.peers_known {
+        if g.is_self(&parsed.0, &parsed.1, parsed.2) {
+            return false;
+        }
+        let key = canonical_peer_key(&parsed.0, &parsed.1, parsed.2);
+        if g.known.contains_key(url)
+            || g.known.values().any(|q| canonical_peer_key(&q.scheme, &q.host, q.port) == key)
+            || g.known.len() >= self.lim.peers_known
+        {
             return false;
         }
         let mut p = Peer::new(url, false, parsed, now);
@@ -436,10 +576,21 @@ impl Peers {
         let Some(parsed) = wire::peer_address(url) else { return false };
         let now = self.mono();
         let mut g = self.g.lock().unwrap();
-        if g.known.contains_key(url) {
+        if g.is_self(&parsed.0, &parsed.1, parsed.2) {
             return false;
         }
-        if g.removed.get(url).is_some_and(|until| now < *until) {
+        let key = canonical_peer_key(&parsed.0, &parsed.1, parsed.2);
+        if g.known.contains_key(url)
+            || g.known.values().any(|q| canonical_peer_key(&q.scheme, &q.host, q.port) == key)
+        {
+            return false;
+        }
+        if g.removed.iter().any(|(u, until)| {
+            now < *until
+                && (u == url
+                    || wire::peer_address(u)
+                        .is_some_and(|(s, h, p)| canonical_peer_key(&s, &h, p) == key))
+        }) {
             return false;
         }
         let taught = g.known.values().filter(|q| q.source.as_deref() == Some(source)).count();
@@ -481,6 +632,406 @@ impl Peers {
         let mut p = Peer::new(url, false, parsed, now);
         p.source = Some(source.to_string());
         g.known.insert(url.to_string(), p);
+        g.fill(self.lim.peers_out);
+        true
+    }
+
+    /// Non-blocking admission check for `POST /p2p/peers`. Never performs DNS and never inserts into
+    /// `known` or evicts existing peers; accepted candidates go into the bounded separate probe queue.
+    pub fn enqueue_announce(
+        &self,
+        url: &str,
+        caller_ip: IpAddr,
+        fresh_secs: f64,
+        cooldown: f64,
+    ) -> AnnounceAdmission {
+        let Some((scheme, host, port)) = wire::peer_address(url) else {
+            return AnnounceAdmission::Busy;
+        };
+        let key = canonical_peer_key(&scheme, &host, port);
+        let caller_ip = canonical_ip(caller_ip);
+        let now = self.mono();
+        let cd_key = announce_cooldown_key(caller_ip);
+        let pfx_key = announce_prefix_key(caller_ip);
+        let pfx_src = format!("announce:{pfx_key}");
+        let mut g = self.g.lock().unwrap();
+
+        if g.is_self(&scheme, &host, port) {
+            return AnnounceAdmission::AlreadyFresh;
+        }
+        if g.removed.iter().any(|(u, until)| {
+            now < *until
+                && (u == url
+                    || wire::peer_address(u)
+                        .is_some_and(|(s, h, p)| canonical_peer_key(&s, &h, p) == key))
+        }) {
+            return AnnounceAdmission::AlreadyFresh;
+        }
+        let mut is_refresh = false;
+        if let Some(existing) = g
+            .known
+            .values()
+            .find(|q| canonical_peer_key(&q.scheme, &q.host, q.port) == key)
+        {
+            if existing.named
+                || g.active.contains(&existing.url)
+                || existing.other_chain
+                || existing.last_ok.is_some_and(|t| now - t < fresh_secs)
+            {
+                return AnnounceAdmission::AlreadyFresh;
+            }
+            is_refresh = true;
+        }
+        if g.in_flight_probes.contains_key(&key)
+            || g.pending_probes
+                .iter()
+                .any(|p| canonical_peer_key(&p.scheme, &p.host, p.port) == key)
+        {
+            return AnnounceAdmission::AlreadyFresh;
+        }
+
+        // Capacity checks before consuming rate-limit tokens or cooldown slots.
+        if g.pending_probes.len() >= PROBE_QUEUE_MAX {
+            return AnnounceAdmission::Busy;
+        }
+        if g.strict {
+            let pending_same_cd = g
+                .pending_probes
+                .iter()
+                .chain(g.in_flight_probes.values())
+                .filter(|p| announce_cooldown_key(p.caller_ip) == cd_key)
+                .count();
+            if pending_same_cd >= 1 {
+                return AnnounceAdmission::Busy;
+            }
+            let pending_same_pfx = g
+                .pending_probes
+                .iter()
+                .chain(g.in_flight_probes.values())
+                .filter(|p| announce_prefix_key(p.caller_ip) == pfx_key)
+                .count();
+            if pending_same_pfx >= announce_prefix_window_cap(caller_ip) {
+                return AnnounceAdmission::Busy;
+            }
+            if !is_refresh {
+                let known_pfx = g
+                    .known
+                    .values()
+                    .filter(|q| q.source.as_deref() == Some(pfx_src.as_str()))
+                    .count();
+                if known_pfx >= announce_prefix_known_cap(caller_ip) {
+                    return AnnounceAdmission::Busy;
+                }
+                if port != self.default_port {
+                    let caller_str = caller_ip.to_string();
+                    let host_canon = canonical_host(&host);
+                    let known_ports = g
+                        .known
+                        .values()
+                        .filter(|q| !q.named && q.port != self.default_port)
+                        .filter(|q| {
+                            canonical_host(&q.host) == host_canon
+                                || q.ip.as_deref() == Some(caller_str.as_str())
+                        })
+                        .count();
+                    let pending_ports = g
+                        .pending_probes
+                        .iter()
+                        .chain(g.in_flight_probes.values())
+                        .filter(|p| p.port != self.default_port)
+                        .filter(|p| canonical_host(&p.host) == host_canon || p.caller_ip == caller_ip)
+                        .count();
+                    if known_ports + pending_ports >= self.lim.ports_per_host {
+                        return AnnounceAdmission::Busy;
+                    }
+                }
+            }
+        }
+        if !is_refresh {
+            let announced_cap = (self.lim.peers_known / 2).max(1);
+            let announced_now = g
+                .known
+                .values()
+                .filter(|q| q.source.as_deref().is_some_and(|s| s.starts_with("announce:")))
+                .count();
+            if announced_now >= announced_cap {
+                let has_stale_announced = g.known.values().any(|q| {
+                    !q.named
+                        && !g.active.contains(&q.url)
+                        && q.source.as_deref().is_some_and(|s| s.starts_with("announce:"))
+                        && q.last_ok.is_none_or(|t| now - t > DAY)
+                });
+                if !has_stale_announced {
+                    return AnnounceAdmission::Busy;
+                }
+            }
+        }
+
+        // Global admission token bucket (independent of caller IP).
+        let dt = (now - g.announce_refill_at).max(0.0);
+        g.announce_tokens = (g.announce_tokens + dt * ANNOUNCE_GLOBAL_RATE).min(ANNOUNCE_GLOBAL_BURST);
+        g.announce_refill_at = now;
+        if g.announce_tokens < 1.0 {
+            return AnnounceAdmission::RateLimited;
+        }
+
+        // Per-caller cooldown (IPv4 /32 or IPv6 /64). Fail closed if map is full of unexpired entries.
+        if g.announce_cooldown.get(&cd_key).is_some_and(|until| now < *until) {
+            return AnnounceAdmission::RateLimited;
+        }
+        if !g.announce_cooldown.contains_key(&cd_key) && g.announce_cooldown.len() >= ANNOUNCE_COOLDOWN_MAX {
+            g.announce_cooldown.retain(|_, until| now < *until);
+            if g.announce_cooldown.len() >= ANNOUNCE_COOLDOWN_MAX {
+                return AnnounceAdmission::RateLimited;
+            }
+        }
+
+        // Per-IPv4-/24 sliding window cap in strict mode (fail closed if full of unexpired entries).
+        if g.strict && matches!(caller_ip, IpAddr::V4(_)) {
+            if let Some(win) = g.announce_prefix_window.get_mut(&pfx_key) {
+                while win.front().is_some_and(|until| now >= *until) {
+                    win.pop_front();
+                }
+                if win.len() >= announce_prefix_window_cap(caller_ip) {
+                    return AnnounceAdmission::RateLimited;
+                }
+            } else if g.announce_prefix_window.len() >= ANNOUNCE_COOLDOWN_MAX {
+                g.announce_prefix_window.retain(|_, win| {
+                    while win.front().is_some_and(|until| now >= *until) {
+                        win.pop_front();
+                    }
+                    !win.is_empty()
+                });
+                if g.announce_prefix_window.len() >= ANNOUNCE_COOLDOWN_MAX {
+                    return AnnounceAdmission::RateLimited;
+                }
+            }
+        }
+
+        // Commit admission.
+        g.announce_tokens -= 1.0;
+        g.announce_cooldown.insert(cd_key, now + cooldown);
+        if g.strict && matches!(caller_ip, IpAddr::V4(_)) {
+            g.announce_prefix_window
+                .entry(pfx_key)
+                .or_default()
+                .push_back(now + cooldown);
+        }
+        g.pending_probes.push_back(PendingProbe {
+            url: url.to_string(),
+            scheme,
+            host,
+            port,
+            caller_ip,
+            public_only: !self.allow_private,
+        });
+        AnnounceAdmission::Queued
+    }
+
+    /// Take the next pending announced candidate for a dedicated probe worker.
+    pub fn take_probe(&self) -> Option<PendingProbe> {
+        let mut g = self.g.lock().unwrap();
+        while let Some(probe) = g.pending_probes.pop_front() {
+            if g.is_self(&probe.scheme, &probe.host, probe.port) {
+                continue;
+            }
+            let key = canonical_peer_key(&probe.scheme, &probe.host, probe.port);
+            if g.in_flight_probes.contains_key(&key) {
+                continue;
+            }
+            g.in_flight_probes.insert(key, probe.clone());
+            return Some(probe);
+        }
+        None
+    }
+
+    /// Release an in-flight probe slot on shutdown or panic without mutating `known`.
+    pub fn cancel_probe(&self, probe: &PendingProbe) {
+        let key = canonical_peer_key(&probe.scheme, &probe.host, probe.port);
+        self.g.lock().unwrap().in_flight_probes.shift_remove(&key);
+    }
+
+    /// Number of currently queued + in-flight announcement probes (for tests).
+    pub fn pending_probe_count(&self) -> usize {
+        let g = self.g.lock().unwrap();
+        g.pending_probes.len() + g.in_flight_probes.len()
+    }
+
+    /// Complete an async DNS + pinned `/p2p/info` reachability probe. Only verified candidates
+    /// enter `known` or trigger eviction (preferring unproven / stale announced peers over organic peers).
+    pub fn finish_probe(
+        &self,
+        probe: &PendingProbe,
+        verified_ip: Option<IpAddr>,
+        ok: bool,
+        other_chain: bool,
+    ) -> bool {
+        let key = canonical_peer_key(&probe.scheme, &probe.host, probe.port);
+        let now = self.mono();
+        let mut g = self.g.lock().unwrap();
+        g.in_flight_probes.shift_remove(&key);
+
+        if !ok {
+            let has_proven = g.known.values().any(|q| {
+                canonical_peer_key(&q.scheme, &q.host, q.port) == key
+                    && (q.named || g.active.contains(&q.url) || q.last_ok.is_some())
+            });
+            if !has_proven {
+                let wait = if other_chain {
+                    self.lim.peer_other_chain_seconds
+                } else {
+                    self.lim.peer_retry_seconds
+                };
+                g.removed.insert(probe.url.clone(), now + wait);
+                while g.removed.len() > 1024 {
+                    g.removed.shift_remove_index(0);
+                }
+            }
+            return false;
+        }
+        let Some(raw_ip) = verified_ip else { return false };
+        let ip = canonical_ip(raw_ip);
+        if g.is_self(&probe.scheme, &probe.host, probe.port) {
+            return false;
+        }
+        let ip_str = ip.to_string();
+
+        // Refresh an already-known canonical peer without displacing anything.
+        if let Some(existing_url) = g
+            .known
+            .values()
+            .find(|q| canonical_peer_key(&q.scheme, &q.host, q.port) == key)
+            .map(|q| q.url.clone())
+        {
+            if let Some(p) = g.known.get_mut(&existing_url) {
+                if !p.other_chain {
+                    p.fails = 0;
+                    p.last_ok = Some(now);
+                    p.ip = Some(ip_str);
+                }
+            }
+            g.fill(self.lim.peers_out);
+            return true;
+        }
+
+        let pfx_key = announce_prefix_key(ip);
+        let source = format!("announce:{pfx_key}");
+        if g.strict {
+            let known_pfx = g
+                .known
+                .values()
+                .filter(|q| q.source.as_deref() == Some(source.as_str()))
+                .count();
+            if known_pfx >= announce_prefix_known_cap(ip) {
+                return false;
+            }
+            if probe.port != self.default_port {
+                let host_canon = canonical_host(&probe.host);
+                let ports = g
+                    .known
+                    .values()
+                    .filter(|q| !q.named && q.port != self.default_port)
+                    .filter(|q| {
+                        canonical_host(&q.host) == host_canon
+                            || q.ip.as_deref() == Some(ip_str.as_str())
+                    })
+                    .count();
+                if ports >= self.lim.ports_per_host {
+                    return false;
+                }
+            }
+        }
+
+        // Enforce dedicated cap on announced peers so named + organically learned peers keep reserved capacity.
+        let announced_cap = (self.lim.peers_known / 2).max(1);
+        let announced_now = g
+            .known
+            .values()
+            .filter(|q| q.source.as_deref().is_some_and(|s| s.starts_with("announce:")))
+            .count();
+        if announced_now >= announced_cap {
+            let stale_announced: Vec<String> = g
+                .known
+                .values()
+                .filter(|q| {
+                    !q.named
+                        && !g.active.contains(&q.url)
+                        && q.source.as_deref().is_some_and(|s| s.starts_with("announce:"))
+                        && q.last_ok.is_none_or(|t| now - t > DAY)
+                })
+                .map(|q| q.url.clone())
+                .collect();
+            if stale_announced.is_empty() {
+                return false;
+            }
+            let v = &stale_announced[rand_below(stale_announced.len())];
+            g.known.shift_remove(v);
+        }
+
+        if g.known.len() >= self.lim.peers_known {
+            // Tiered victim selection: unproven strangers -> stale announced -> stale organic.
+            let unproven: Vec<String> = g
+                .known
+                .values()
+                .filter(|q| !q.named && !g.active.contains(&q.url) && q.last_ok.is_none())
+                .map(|q| q.url.clone())
+                .collect();
+            let stale_announced: Vec<String> = if unproven.is_empty() {
+                g.known
+                    .values()
+                    .filter(|q| {
+                        !q.named
+                            && !g.active.contains(&q.url)
+                            && q.source.as_deref().is_some_and(|s| s.starts_with("announce:"))
+                            && q.last_ok.is_some_and(|t| now - t > DAY)
+                    })
+                    .map(|q| q.url.clone())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let stale_organic: Vec<String> = if unproven.is_empty() && stale_announced.is_empty() {
+                g.known
+                    .values()
+                    .filter(|q| {
+                        !q.named
+                            && !g.active.contains(&q.url)
+                            && q.last_ok.is_some_and(|t| now - t > DAY)
+                    })
+                    .map(|q| q.url.clone())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let victims = if !unproven.is_empty() {
+                unproven
+            } else if !stale_announced.is_empty() {
+                stale_announced
+            } else {
+                stale_organic
+            };
+            if victims.is_empty() {
+                return false;
+            }
+            let v = &victims[rand_below(victims.len())];
+            g.known.shift_remove(v);
+        }
+
+        g.removed.retain(|u, _| {
+            u != &probe.url
+                && !wire::peer_address(u)
+                    .is_some_and(|(s, h, p)| canonical_peer_key(&s, &h, p) == key)
+        });
+        let mut p = Peer::new(
+            &probe.url,
+            false,
+            (probe.scheme.clone(), probe.host.clone(), probe.port),
+            now,
+        );
+        p.source = Some(source);
+        p.ip = Some(ip_str);
+        p.last_ok = Some(now);
+        g.known.insert(probe.url.clone(), p);
         g.fill(self.lim.peers_out);
         true
     }
@@ -605,14 +1156,18 @@ impl Peers {
             .collect()
     }
 
-    /// At most PEERS_ANSWER_MAX addresses of public nodes this node reached itself in the last day.
+    /// At most PEERS_ANSWER_MAX addresses of public nodes this node reached itself in the last day,
+    /// shuffled so every verified peer in the table gets fair gossip coverage.
     pub fn addresses_for_answer(&self) -> Vec<String> {
         let now = self.mono();
-        let g = self.g.lock().unwrap();
+        let mut g = self.g.lock().unwrap();
         let mut out = Vec::new();
         for p in g.known.values() {
             let Some(ok) = p.last_ok else { continue };
             if now - ok > DAY || p.other_chain {
+                continue;
+            }
+            if g.is_self(&p.scheme, &p.host, p.port) {
                 continue;
             }
             let Some(ip) = &p.ip else { continue };
@@ -620,10 +1175,13 @@ impl Peers {
                 continue;
             }
             out.push(p.url.clone());
-            if out.len() >= self.lim.peers_answer_max {
-                break;
-            }
         }
+        // Fisher-Yates shuffle using the table's PRNG so callers don't pile onto the same first 4 peers.
+        for i in (1..out.len()).rev() {
+            let j = ((g.random() * (i + 1) as f64) as usize).min(i);
+            out.swap(i, j);
+        }
+        out.truncate(self.lim.peers_answer_max);
         out
     }
 

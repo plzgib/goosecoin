@@ -34,7 +34,7 @@ const NETS: [&str; 5] = [
     "goosecoin-main-rehearsal",
 ];
 
-const USAGE: &str = "usage: goosenode --net NAME --data FOLDER [--listen HOST:PORT] [--public] [--peer ADDRESS]...
+const USAGE: &str = "usage: goosenode --net NAME --data FOLDER [--listen HOST:PORT] [--public] [--advertise ADDRESS] [--peer ADDRESS]...
   [--first-state FILE] [--checkpoint HEIGHT:ID]... [--min-work N] [--proxy ADDRESS_OR_RANGE]...
   [--allow-private-peers] [--origin ORIGIN]... [--alone] [--clock-offset SECONDS]
   [--chain-id] [--sync-every SECONDS] [--rate-scale X] [--no-discovery] [--silence SECONDS]
@@ -55,6 +55,7 @@ struct Args {
     data: Option<String>,
     listen: Option<String>,
     public: bool,
+    advertise: Option<String>,
     peer: Vec<String>,
     first_state: Option<String>,
     checkpoint: Vec<String>,
@@ -102,6 +103,7 @@ fn parse_args(argv: &[String]) -> Result<Args, Usage> {
             "--data" => a.data = Some(val()?),
             "--listen" => a.listen = Some(val()?),
             "--public" => a.public = true,
+            "--advertise" => a.advertise = Some(val()?),
             "--peer" => a.peer.push(val()?),
             "--first-state" => a.first_state = Some(val()?),
             "--checkpoint" => a.checkpoint.push(val()?),
@@ -214,9 +216,32 @@ fn build(a: &Args) -> Result<Plan, Usage> {
     if !a.public && !is_loopback(&host) {
         return usage("without --public the node listens on the loopback address only");
     }
+    let advertise_key = if let Some(u) = &a.advertise {
+        if !a.public {
+            return usage("--advertise needs --public");
+        }
+        let Some((adv_scheme, adv_host, adv_port)) = peer_address(u) else {
+            return usage(format!("--advertise wants an address like https://host:port, not {u:?}"));
+        };
+        if !a.allow_private_peers
+            && (adv_host == "localhost"
+                || adv_host.parse::<IpAddr>().is_ok_and(|ip| !goose_node::net::client::is_public(&ip)))
+        {
+            return usage("--advertise must be a public address unless --allow-private-peers");
+        }
+        Some(goose_node::net::peers::canonical_peer_key(&adv_scheme, &adv_host, adv_port))
+    } else {
+        None
+    };
     for u in &a.peer {
-        if peer_address(u).is_none() {
+        let Some((ps, ph, pp)) = peer_address(u) else {
             return usage(format!("--peer wants an address like https://host:port, not {u:?}"));
+        };
+        if advertise_key
+            .as_ref()
+            .is_some_and(|ak| *ak == goose_node::net::peers::canonical_peer_key(&ps, &ph, pp))
+        {
+            return usage("--advertise and --peer must not name the same address");
         }
     }
     let mut checkpoints = Vec::new();
@@ -386,6 +411,7 @@ fn run(a: &Args, plan: Plan) -> Result<i32, Usage> {
         clock_offset: a.clock_offset,
     };
     let node = Node::new(core, lim, opts, Some(&data)).map_err(|e| Usage(format!("cannot listen: {e}")))?;
+    node.set_advertise(a.advertise.clone()).map_err(Usage)?;
     // /local/mining and /local/pool (INTERFACE §5), and pool mode
     if let Some((name, operator)) = &plan.pool {
         if let Err(f) = node.serve_pool(*operator, &data.join("pool"), name) {

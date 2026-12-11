@@ -85,6 +85,57 @@ pub fn is_public_str(ip: &str) -> bool {
     ip.parse::<IpAddr>().map(|a| is_public(&a)).unwrap_or(false)
 }
 
+/// Normalize IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`) to plain IPv4 so caller-IP matching
+/// works consistently on dual-stack sockets.
+pub fn canonical_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(a) => match a.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(a),
+        },
+        IpAddr::V4(a) => IpAddr::V4(a),
+    }
+}
+
+/// Canonicalize a host string for peer identity comparison: IP literals normalize via [`canonical_ip`]
+/// (collapsing IPv6 textual variants and IPv4-mapped IPv6), while hostnames are lowercased with any
+/// trailing dot removed.
+pub fn canonical_host(host: &str) -> String {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        canonical_ip(ip).to_string()
+    } else {
+        host.trim_end_matches('.').to_ascii_lowercase()
+    }
+}
+
+/// Verify that `host` resolves to `caller` (and only public addresses when `public_only`).
+/// Literal IP hosts skip DNS. Returns the canonical matched IP on success.
+pub fn resolve_matching_ip(host: &str, port: u16, caller: IpAddr, public_only: bool) -> Result<IpAddr, &'static str> {
+    let caller = canonical_ip(caller);
+    if public_only && !is_public(&caller) {
+        return Err("not_public");
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        let ip = canonical_ip(ip);
+        if public_only && !is_public(&ip) {
+            return Err("not_public");
+        }
+        return if ip == caller { Ok(caller) } else { Err("ip_mismatch") };
+    }
+    let addrs: Vec<SocketAddr> = (host, port).to_socket_addrs().map_err(|_| "dns_failed")?.collect();
+    if addrs.is_empty() {
+        return Err("dns_failed");
+    }
+    if public_only && addrs.iter().any(|sa| !is_public(&sa.ip())) {
+        return Err("not_public");
+    }
+    if addrs.iter().any(|sa| canonical_ip(sa.ip()) == caller) {
+        Ok(caller)
+    } else {
+        Err("ip_mismatch")
+    }
+}
+
 /// Resolve once; return the address to connect to (checked when `public_only`).
 fn resolve(host: &str, port: u16, public_only: bool) -> P<SocketAddr> {
     let addrs: Vec<SocketAddr> = match (host, port).to_socket_addrs() {
@@ -378,11 +429,79 @@ pub fn fetch(
     Ok((status, p.obj, sa))
 }
 
+/// Same as [`fetch`], but connects directly to `pinned_ip` (when no proxy is configured) while still
+/// sending `host` in the `Host` header and TLS SNI. Used to probe announced peers without DNS rebinding.
+#[allow(clippy::too_many_arguments)]
+pub fn fetch_pinned(
+    scheme: &str,
+    host: &str,
+    port: u16,
+    pinned_ip: IpAddr,
+    method: &str,
+    target: &str,
+    obj: Option<&Value>,
+    max_bytes: usize,
+    public_only: bool,
+    lim: &NetLimits,
+) -> P<(u16, Map<String, Value>, Option<IpAddr>)> {
+    let (status, raw, sa, _) = exchange(
+        scheme,
+        host,
+        port,
+        method,
+        target,
+        obj,
+        "application/json",
+        max_bytes,
+        public_only,
+        false,
+        lim,
+        None,
+        Some(pinned_ip),
+    )?;
+    let obj = if raw.is_empty() {
+        return Err(PeerError::new("bad_answer", "not a JSON object").after_send());
+    } else {
+        wire::parse_object_lists(&raw, 4, &[]).map_err(|_| PeerError::new("bad_answer", "not a JSON object").after_send())?
+    };
+    Ok((status, obj.obj, sa))
+}
+
 /// A POST of a JSON object whose answer only matters by its HTTP status (a Discord webhook answers 204
 /// with no body, which [`fetch`] refuses). Same proxy, TLS and bounds as [`fetch`]; the body of the
 /// answer is read within a small bound and dropped.
 pub fn post_json_status(scheme: &str, host: &str, port: u16, target: &str, obj: &Value, lim: &NetLimits) -> P<u16> {
-    let (status, _, _, _) = exchange(scheme, host, port, "POST", target, Some(obj), "*/*", 65536, true, false, lim, None)?;
+    post_json_status_for(scheme, host, port, target, obj, true, lim)
+}
+
+/// Same as [`post_json_status`], returning `(status, raw_body)` with explicit `public_only` control
+/// (for P2P peer announcements, where older nodes return `400` "method not allowed" or `404`/`405`).
+#[allow(clippy::too_many_arguments)]
+pub fn post_json_response_for(
+    scheme: &str,
+    host: &str,
+    port: u16,
+    target: &str,
+    obj: &Value,
+    public_only: bool,
+    lim: &NetLimits,
+) -> P<(u16, Vec<u8>)> {
+    let (status, raw, _, _) = exchange(scheme, host, port, "POST", target, Some(obj), "*/*", 65536, public_only, false, lim, None, None)?;
+    Ok((status, raw))
+}
+
+/// Same as [`post_json_status`], with explicit `public_only` control.
+#[allow(clippy::too_many_arguments)]
+pub fn post_json_status_for(
+    scheme: &str,
+    host: &str,
+    port: u16,
+    target: &str,
+    obj: &Value,
+    public_only: bool,
+    lim: &NetLimits,
+) -> P<u16> {
+    let (status, _) = post_json_response_for(scheme, host, port, target, obj, public_only, lim)?;
     Ok(status)
 }
 
@@ -402,7 +521,7 @@ pub fn fetch_lists(
     lists: &[ListSpec],
 ) -> P<(u16, Parsed, Option<IpAddr>)> {
     let (status, raw, sa, _) =
-        exchange(scheme, host, port, method, target, obj, "application/json", max_bytes, public_only, false, lim, None)?;
+        exchange(scheme, host, port, method, target, obj, "application/json", max_bytes, public_only, false, lim, None, None)?;
     let obj = if raw.is_empty() {
         return Err(PeerError::new("bad_answer", "not a JSON object").after_send());
     } else {
@@ -423,7 +542,7 @@ pub fn fetch_bytes(
     max_bytes: usize,
     lim: &NetLimits,
 ) -> P<(u16, Vec<u8>, Option<String>)> {
-    let (status, raw, _, location) = exchange(scheme, host, port, "GET", target, None, "*/*", max_bytes, false, true, lim, None)?;
+    let (status, raw, _, location) = exchange(scheme, host, port, "GET", target, None, "*/*", max_bytes, false, true, lim, None, None)?;
     Ok((status, raw, location))
 }
 
@@ -469,6 +588,7 @@ pub fn fetch_page(
         true,
         lim,
         Some(&extra),
+        None,
     )?;
     Ok((status, raw, location))
 }
@@ -493,20 +613,44 @@ fn exchange(
     redirects: bool,
     lim: &NetLimits,
     extra: Option<&Extra>,
+    pinned_ip: Option<IpAddr>,
 ) -> P<(u16, Vec<u8>, Option<IpAddr>, Option<String>)> {
     let head_cap = 65536;
     let t0 = Instant::now();
     let total_end = t0 + Duration::from_secs_f64(lim.client_total_seconds);
     let wait = Duration::from_secs_f64(lim.client_head_seconds);
-    let (sa, tcp) = match proxy().filter(|_| !is_loopback_host(host)) {
-        // through the proxy: the name is not resolved here (the peer's address is then unknown)
-        Some(px) => (None, via_proxy(&px, host, port, public_only, wait)?),
-        None => {
-            let sa = resolve(host, port, public_only)?;
-            match TcpStream::connect_timeout(&sa, wait) {
-                Ok(s) => (Some(sa), s),
-                Err(e) if timed_out(&e) => return Err(PeerError::new("timeout", "connect")),
-                Err(_) => return Err(PeerError::new("connect", "refused or unreachable")),
+    let (sa, tcp) = if let Some(ip) = pinned_ip {
+        let ip = canonical_ip(ip);
+        if public_only && !is_public(&ip) {
+            return Err(PeerError::new("private", "no usable address"));
+        }
+        match proxy().filter(|_| !ip.is_loopback()) {
+            // Through a configured proxy, dial strictly the numeric pinned IP (never the hostname)
+            // so the proxy cannot re-resolve DNS, while still sending `host` for HTTP Host and TLS SNI.
+            Some(px) => {
+                let ip_str = ip.to_string();
+                (None, via_proxy(&px, &ip_str, port, public_only, wait)?)
+            }
+            None => {
+                let sa = SocketAddr::new(ip, port);
+                match TcpStream::connect_timeout(&sa, wait) {
+                    Ok(s) => (Some(sa), s),
+                    Err(e) if timed_out(&e) => return Err(PeerError::new("timeout", "connect")),
+                    Err(_) => return Err(PeerError::new("connect", "refused or unreachable")),
+                }
+            }
+        }
+    } else {
+        match proxy().filter(|_| !is_loopback_host(host)) {
+            // through the proxy: the name is not resolved here (the peer's address is then unknown)
+            Some(px) => (None, via_proxy(&px, host, port, public_only, wait)?),
+            None => {
+                let sa = resolve(host, port, public_only)?;
+                match TcpStream::connect_timeout(&sa, wait) {
+                    Ok(s) => (Some(sa), s),
+                    Err(e) if timed_out(&e) => return Err(PeerError::new("timeout", "connect")),
+                    Err(_) => return Err(PeerError::new("connect", "refused or unreachable")),
+                }
             }
         }
     };

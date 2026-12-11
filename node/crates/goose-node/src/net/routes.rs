@@ -264,9 +264,69 @@ fn snapshot_get(n: &Arc<Node>, req: &Request) -> Ans {
     Ok((200, json!({"ok": true, "snapshot": hexs(v.snapshot_raw.as_deref())})))
 }
 
+/// Minimum age before an already-verified announced peer is re-probed.
+const ANNOUNCE_FRESH_SECONDS: f64 = 300.0;
+/// Per-caller-IP cooldown between non-fresh `POST /p2p/peers` announcements.
+const ANNOUNCE_COOLDOWN_SECONDS: f64 = 60.0;
+
 fn peers_get(n: &Arc<Node>, req: &Request) -> Ans {
     no_args(req)?;
     Ok((200, json!({"ok": true, "peers": n.peers.addresses_for_answer()})))
+}
+
+/// Accept a self-announcement from another public node (`POST /p2p/peers`, `{"url": "..."}`).
+/// Anti-SSRF / anti-amplification: performs zero blocking DNS on HTTP request workers; literal-IP
+/// mismatches and non-public addresses are rejected immediately, and accepted candidates are queued
+/// under global + network-prefix rate limits for async DNS verification and pinned `/p2p/info`
+/// probing on dedicated probe workers before entering `known` or `/p2p/peers`.
+/// Note: when `--proxy` is configured, trusted reverse proxies must overwrite or append the true
+/// client IP in `X-Forwarded-For` (rightmost entry is used).
+fn peers_post(n: &Arc<Node>, req: &Request) -> Ans {
+    no_args(req)?;
+    if !n.discovery {
+        return Err(Refused::new("not_found", "peer discovery is off", 404));
+    }
+    let a = body(n, req, &["url"])?;
+    let url = a["url"].as_str().ok_or_else(|| bad("url: text"))?;
+    let (_scheme, host, _port) = wire::peer_address(url).ok_or_else(|| bad("url: not a peer address"))?;
+    let caller_ip = req
+        .addr
+        .parse::<IpAddr>()
+        .map(super::client::canonical_ip)
+        .map_err(|_| bad("caller address"))?;
+    if !n.allow_private && !super::client::is_public(&caller_ip) {
+        return Err(bad("announced address must be public"));
+    }
+    if !n.allow_private && host == "localhost" {
+        return Err(bad("announced address must be public"));
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        let ip = super::client::canonical_ip(ip);
+        if !n.allow_private && !super::client::is_public(&ip) {
+            return Err(bad("announced address must be public"));
+        }
+        if ip != caller_ip {
+            return Err(bad("announced address does not match caller"));
+        }
+    }
+    match n
+        .peers
+        .enqueue_announce(url, caller_ip, ANNOUNCE_FRESH_SECONDS, ANNOUNCE_COOLDOWN_SECONDS)
+    {
+        super::peers::AnnounceAdmission::Queued => {
+            if let Some(s) = &n.sync {
+                s.wake_probes();
+            }
+            Ok((200, json!({"ok": true, "accepted": true})))
+        }
+        super::peers::AnnounceAdmission::AlreadyFresh => Ok((200, json!({"ok": true, "accepted": false}))),
+        super::peers::AnnounceAdmission::RateLimited => {
+            Err(Refused::new("busy", "too many peer announcements", 429))
+        }
+        super::peers::AnnounceAdmission::Busy => {
+            Err(Refused::new("busy", "peer announcement queue is busy", 503))
+        }
+    }
 }
 
 // ================================================================ /api/
@@ -709,6 +769,7 @@ pub fn all(l: &NetLimits) -> Vec<Route> {
         r("GET", "/p2p/tx", tx_get, 0),
         r("GET", "/p2p/snapshot", snapshot_get, 0),
         r("GET", "/p2p/peers", peers_get, 0),
+        r("POST", "/p2p/peers", peers_post, l.body_small),
     ];
     for x in p2p.iter_mut() {
         x.check = Some(p2p_gate); // a node that is not public answers /p2p/ to nobody
