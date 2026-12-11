@@ -2555,6 +2555,7 @@ impl Backend {
         let mut st = self.science_status()?;
         match started {
             Some(Ok(())) => {
+                st["mining_started"] = json!(true);
                 st["mining_note"] = json!("Mining is on too. Your science is paid only in blocks this wallet helps mine, \
                                            and one CPU thread is enough.");
             }

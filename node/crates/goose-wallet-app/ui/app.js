@@ -981,7 +981,7 @@
   async function sciCmd(name, args, t) {
     if (t && t.dataset.busy) return false;
     hold(t); sciSeq++;
-    let ok = false; try { const r = await call(name, args); setSci(r); ok = true; if (r && r.mining_note) { toast('Mining turned on', String(r.mining_note)); pullMining(); } } catch (e) { oops(e); }
+    let ok = false; try { const r = await call(name, args); setSci(r); ok = true; if (r && r.mining_note) { toast(r.mining_started ? 'Mining turned on' : 'Mining did not start', String(r.mining_note)); pullMining(); } } catch (e) { oops(e); }
     sciSeq++; unhold(t); if (S.tab === 'science') sciUpd(); else if (S.tab === 'mine') mineUpd(); else if (S.tab === 'settings') setUpd(); rbPaint();
     return ok;
   }
