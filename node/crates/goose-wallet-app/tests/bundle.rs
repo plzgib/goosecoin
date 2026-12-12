@@ -324,6 +324,7 @@ fn a_client_that_never_answers_is_ended_and_the_screen_says_why() {
     let f = Fake::new("silent", Kind::Silent, 31994);
     let b = wallet(&dir, &f, 31994);
     b.set_science_start_wait(Duration::from_secs(2));
+    b.set_science_first_wait(Duration::from_secs(2));
     let s = b.call("science.set", &json!({"gpu": "on"}));
     assert_eq!(s["boinc"], "starting", "{s}");
     until("the client is up", || f.up());
@@ -364,6 +365,76 @@ fn a_client_that_never_answers_is_ended_and_the_screen_says_why() {
     assert!(t.elapsed() < Duration::from_secs(3), "quitting took {:?}", t.elapsed());
     assert!(!f.up(), "the client is still up after the wallet quit");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #85: a client just started that takes longer than a minute to answer for the first time (BOINC 8.2.11 looks into
+/// every WSL distro first) is kept while science is on, and the screen says science is starting. Once it has
+/// answered, a client that goes silent is ended after the short wait as before.
+#[test]
+fn a_client_slow_to_start_is_kept_until_it_answers_and_a_silent_one_is_still_ended() {
+    let dir = std::env::temp_dir().join(format!("goose-bundle-slowstart-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let f = Fake::new("slowstart", Kind::Late, 31984);
+    let b = wallet(&dir, &f, 31984);
+    b.set_science_start_wait(Duration::from_secs(1));
+    b.set_science_first_wait(Duration::from_secs(60));
+    let s = b.call("science.set", &json!({"gpu": "on"}));
+    assert_eq!(s["boinc"], "starting", "{s}");
+    until("the client is up", || f.up());
+    // silent for four times the short wait: still kept, and the screen says it is starting
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(4) {
+        let s = look(&b);
+        assert_eq!(s["boinc"], "starting", "{s}");
+        assert!(s["note"].as_str().unwrap().starts_with("Science is starting."), "{s}");
+        assert!(f.up(), "the client was ended while it was still starting");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    f.answers(true);
+    settled(&b, &f);
+    assert_eq!(look(&b)["boinc"], "connected");
+    assert_eq!(f.read("client.log").lines().count(), 1, "the client was started more than once");
+    // it answered before: going silent now gets the short wait, not the long one
+    f.answers(false);
+    let t = Instant::now();
+    let s = loop {
+        let s = look(&b);
+        if s["boinc"].as_str().unwrap().contains("so the wallet stopped it") {
+            break s;
+        }
+        assert!(t.elapsed() < Duration::from_secs(10), "a client that went silent was kept: {s}");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert!(s["note"].as_str().unwrap().contains("cannot reach it"), "{s}");
+    until("the client was ended", || !f.up());
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #85: the long first wait is only for science that is meant to run. With science paused, a client just started
+/// that does not answer gets the short wait, because science the wallet cannot pause must not run.
+#[test]
+fn a_slow_client_started_while_science_is_paused_gets_only_the_short_wait() {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let f = Fake::new("slowpaused", Kind::Late, 31983);
+    // a mainnet wallet's client: started on mainnet's own control port (the stand-in listens on the test's port)
+    let mut bundle = f.bundle.clone();
+    bundle.port = goose_wallet_app::bundle::MAIN_PORT;
+    let mut w = Watch::with_bundle(Some(bundle));
+    w.port = Some(31983);
+    w.start_wait = Some(Duration::from_secs(1));
+    w.first_wait = Some(Duration::from_secs(60));
+    w.every = Some(Duration::from_millis(10));
+    let mut held = false;
+    let t = Instant::now();
+    until("the silent client is given up on", || {
+        assert_eq!(w.step(&mut held, true, false, true, now + 3600, now, false, None, 90), Want::Paused);
+        w.boinc.contains("so the wallet stopped it")
+    });
+    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+    until("the client was ended", || !f.up());
+    assert!(f.read("client.log").contains("--gui_rpc_port 31429 "), "{}", f.read("client.log"));
+    w.stop(&mut held);
 }
 
 /// A client the wallet's own BOINC left behind after a crash or a kill has "auto" saved for the CPU and the GPU. A

@@ -1155,7 +1155,8 @@
     catch (e) { if (f.isConnected) { if (!coded(e)) err.textContent = dot(cap(e && e.message)) + ' Type the password again.'; btn.disabled = false; btn.textContent = 'Sign in'; pw.focus(); } }
     SX.signing = false;
   };
-  // the sign-in runs in the wallet for a few seconds to a minute: ask every 2 seconds until it is over, then say how it ended
+  // the sign-in runs in the wallet for a few seconds to a few minutes (a client slow to start gets about 5, #85): ask
+  // every 2 seconds until it is over, then say how it ended
   let sxTimer = 0, sxOut = false;   // sxOut: watching a sign-out
   function sxWatch(out) {
     sxOut = !!out;
@@ -1163,7 +1164,7 @@
     let n = 0;
     sxTimer = setInterval(async () => {
       if (S.mode === 'app') await pullScience();
-      const s = S.sci; if (S.mode === 'app' && s && s.account === 'working' && ++n < 90) return;   // three minutes at most
+      const s = S.sci; if (S.mode === 'app' && s && s.account === 'working' && ++n < 170) return;   // about six minutes at most
       const was = sxOut; sxOut = false;
       clearInterval(sxTimer); sxTimer = 0; if (S.mode !== 'app' || !s) return;
       if (was) { if (s.account === 'working') toast('Still signing out', 'Look here again in a minute.', 9000, 'calm'); else if (s.account === 'none') toast('Signed out of Kessler@Home', 'GPU science is off.', 6000, 'calm'); else sxOutFailed(s.setup_note); }

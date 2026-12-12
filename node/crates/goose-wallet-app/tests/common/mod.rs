@@ -43,6 +43,9 @@ pub enum Kind {
     Stuck,
     /// Runs but never answers on its port (it closes every connection).
     Silent,
+    /// Runs, but answers on its port only while the test lets it (`Fake::answers`): a slow start, a client that
+    /// stops answering.
+    Late,
 }
 
 impl Fake {
@@ -75,7 +78,7 @@ impl Fake {
                     break;
                 }
                 let Ok(c) = c else { continue };
-                if kind == Kind::Silent || !up(&root2) {
+                if kind == Kind::Silent || !up(&root2) || (kind == Kind::Late && !root2.join("state/answer").exists()) {
                     continue; // closed at once
                 }
                 let root3 = root2.clone();
@@ -89,6 +92,15 @@ impl Fake {
     /// client is up (call before the client starts).
     pub fn with_family(&self) {
         std::fs::write(self.root.join("family"), "").unwrap();
+    }
+
+    /// A `Kind::Late` client answers on its port from now on (true) or stops answering (false).
+    pub fn answers(&self, yes: bool) {
+        if yes {
+            std::fs::write(self.root.join("state/answer"), "").unwrap();
+        } else {
+            let _ = std::fs::remove_file(self.root.join("state/answer"));
+        }
     }
 
     /// The process number of the program the client started.

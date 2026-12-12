@@ -122,7 +122,7 @@ on battery and above a GPU temperature. **Science starts off**: a new wallet rea
 the person turns it on.
 
 The wallet never reads a BOINC password file. It talks to its own bundled client directly on that
-client's control port (127.0.0.1:31428), with a password it makes fresh for every start of the client and
+client's control port (127.0.0.1:31428, mainnet 31429), with a password it makes fresh for every start of the client and
 writes into the client's own folder before starting it; it drives a BOINC already on the PC only through
 BOINC's own command-line tool (`boinccmd`, which finds that BOINC's password itself). Which BOINC (`client`):
 
