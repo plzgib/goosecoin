@@ -1700,7 +1700,10 @@ impl Backend {
 
     fn mining_set(&self, a: &Value) -> R {
         let on = a.get("on").and_then(Value::as_bool).ok_or("on is true or false")?;
-        if !on && self.science_needs_cpu() {
+        // only a real stop is refused: with mining already off (a start that failed, the pool down) the thread
+        // dial still sends on=false and its threads are kept
+        let mining_now = lock(&self.inner).mining_on;
+        if !on && mining_now && self.science_needs_cpu() {
             return Err("Mining stays on while GPU science is on: your science is paid only in blocks this wallet helps \
                         mine (one CPU thread is enough). Switch science off or pause it first.".into());
         }
