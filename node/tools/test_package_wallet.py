@@ -33,6 +33,10 @@ def test_names_and_key():
 
 def test_install_sh():
     """install.sh writes an entry whose Exec= reads back as the program's path, and refuses what one cannot hold."""
+    if os.name != "posix":
+        # install.sh is the Linux installer (install.cmd is Windows'); its paths are POSIX paths
+        import pytest
+        pytest.skip("install.sh runs on Linux only")
     sh = os.path.join(HERE, "install", "install.sh")
     with tempfile.TemporaryDirectory() as d:
         pkg = os.path.join(d, "pkg")
@@ -115,9 +119,10 @@ def main():
         # no BOINC folder: the Windows zip is what it was before (three files)
         r = run(*base, "--os", "windows", "--out", os.path.join(d, "a"))
         assert r.returncode == 0, r.stderr
-        z = zipfile.ZipFile(os.path.join(d, "a", "goosecoin-wallet-3.0.3-windows-x86_64.zip"))
-        assert [i.filename for i in z.infolist()] == ["README.txt", "goosecoin-wallet.exe", "install.cmd"]
-        assert b"BOINC" not in z.read("README.txt")
+        # every zip is closed before the folder goes (Windows will not delete an open file)
+        with zipfile.ZipFile(os.path.join(d, "a", "goosecoin-wallet-3.0.3-windows-x86_64.zip")) as z:
+            assert [i.filename for i in z.infolist()] == ["README.txt", "goosecoin-wallet.exe", "install.cmd"]
+            assert b"BOINC" not in z.read("README.txt")
         # a folder of stand-ins is refused, whatever it holds
         fake = os.path.join(d, "fake")
         os.makedirs(fake)
@@ -137,13 +142,15 @@ def main():
                 assert r.returncode == 0, r.stderr
             e, f = (os.path.join(d, o, "goosecoin-wallet-3.0.3-windows-x86_64.zip") for o in ("e", "f"))
             assert open(e, "rb").read() == open(f, "rb").read(), "two packages of the same files differ"
-            z = zipfile.ZipFile(e)
-            names = [i.filename for i in z.infolist()]
+            with zipfile.ZipFile(e) as z:
+                names = [i.filename for i in z.infolist()]
+                boinc_readme = z.read("README.txt")
+                sums = {n: hashlib.sha256(z.read("boinc/" + n)).hexdigest() for n in pins["files"]}
             assert names == ["README.txt", "goosecoin-wallet.exe", "install.cmd", "boinc/boinc.exe", "boinc/boinccmd.exe",
                              "boinc/COPYING", "boinc/COPYRIGHT"], names
             for n, p in pins["files"].items():
-                assert hashlib.sha256(z.read("boinc/" + n)).hexdigest() == p["sha256"]
-            assert b"BOINC 8.2.11" in z.read("README.txt")
+                assert sums[n] == p["sha256"]
+            assert b"BOINC 8.2.11" in boinc_readme
 
 
 # pytest (the CI job "Release tool tests") runs the test_ functions; python3 -I runs them all too
@@ -152,6 +159,7 @@ test_boinc_part = main
 
 if __name__ == "__main__":
     test_names_and_key()
-    test_install_sh()
+    if os.name == "posix":
+        test_install_sh()
     main()
     print("ok")
