@@ -2592,6 +2592,12 @@ impl Backend {
         let c = code.as_deref().unwrap_or("the code");
         let mut n = if auto_note.is_empty() && self.account.signed_in_as() == Some(want) {
             format!("The wallet put {c} in your Kessler@Home user name and is linking it by itself.")
+        } else if !auto_note.is_empty() {
+            format!(
+                "The wallet could not put its code in your Kessler@Home name by itself: {}. Put {c} in your Kessler@Home \
+                 user name, in place of any old [goose:...] code.",
+                auto_note.trim_end_matches('.')
+            )
         } else {
             format!("Put {c} in your Kessler@Home user name, in place of any old [goose:...] code.")
         };
@@ -2674,7 +2680,8 @@ impl Backend {
     /// a wallet that is not linked and asks for no user (never a switch); a signed-in wallet with no link tries
     /// it once a run, and again every 30 minutes while it does not work. A wallet that asks for a user the chain
     /// does not show yet also tries, so that its code takes the place of an older one in the name (a typed user
-    /// ID with a Goose3 test code left in the name). Nothing here starts the science client.
+    /// ID with a Goose3 test code left in the name); once its code is in that account's name it stops asking.
+    /// Nothing here starts the science client.
     fn auto_link_step(&self, paid_by: Option<u32>) {
         let want = lock(&self.inner).settings.sci_user;
         if let Some(id) = self.account.take_found() {
@@ -2686,6 +2693,9 @@ impl Backend {
         let Ok(keys) = self.keys() else { return };
         if paid_by.is_some() || self.account.busy() || !self.signed_in() {
             return;
+        }
+        if want != 0 && self.account.signed_in_as() == Some(want) {
+            return; // this wallet's code is in the typed account's name: the link request does the rest
         }
         {
             let mut l = lock(&self.link);
