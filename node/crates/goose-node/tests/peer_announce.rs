@@ -15,10 +15,11 @@ use goose_node::limits::Limits;
 use goose_node::net::client::{fetch, within};
 use goose_node::net::limits::NetLimits;
 use goose_node::net::node::{Node, Options};
-use goose_node::net::peers::{net_of, Peers, ANNOUNCED_MAX, ANNOUNCED_OUT, ANNOUNCED_PER_NET};
+use goose_node::net::peers::{net_of, Peers, ANNOUNCED_MAX, ANNOUNCED_OUT, ANNOUNCED_PER_NET, RECHECK_SECONDS};
 use goose_node::testnet::test_values;
 use goose_rules::bigint::U512;
 use goose_rules::params::Params;
+use goose_rules::pow;
 use serde_json::json;
 
 fn table() -> Peers {
@@ -125,11 +126,64 @@ fn the_address_need_not_be_the_callers_and_strangers_get_no_private_or_odd_ones(
 }
 
 #[test]
-fn a_slow_name_lookup_ends_in_its_time() {
+fn listed_peers_are_checked_again_first_and_a_dead_one_leaves_without_a_ban() {
+    let peers = table();
+    let a = "http://30.1.1.1:8470";
+    peers.announce(a, "c1", true);
+    assert_eq!(peers.take_check().as_deref(), Some(a));
+    assert!(peers.vouch(a));
+    peers.with(a, |p| p.checked_at -= RECHECK_SECONDS + 1.0);
+    // a steady stream of newcomers cannot keep the listed one from its check
+    peers.announce("http://31.1.1.1:8470", "c2", true);
+    assert_eq!(peers.take_check().as_deref(), Some(a));
+    peers.check_failed(a);
+    assert!(peers.known_urls().contains(&a.to_string()), "one strike is not enough");
+    peers.with(a, |p| p.checked_at -= RECHECK_SECONDS);
+    assert_eq!(peers.take_check().as_deref(), Some(a));
+    peers.check_failed(a);
+    assert!(!peers.known_urls().contains(&a.to_string()));
+    assert!(peers.learn(a, "http://teacher.example"), "a dead listed peer left a ban");
+}
+
+#[test]
+fn one_caller_or_one_machine_holds_few_listed_slots() {
+    let peers = table();
+    for (i, u) in ["http://30.1.1.1:8470", "http://40.1.1.1:8470"].iter().enumerate() {
+        assert_eq!(peers.announce(u, "c", true), "accepted", "{i}");
+        let u = peers.take_check().unwrap();
+        assert!(peers.vouch(&u));
+    }
+    assert_eq!(peers.announce("http://50.1.1.1:8470", "c", true), "full", "one network holds two at most");
+    // two names for a machine already listed: the second takes no slot of its network
+    let (x, y) = ("https://a.example", "https://b.example");
+    assert_eq!(peers.announce(x, "d1", true), "accepted");
+    assert_eq!(peers.announce(y, "d2", true), "accepted");
+    // as the check would find them, one after the other
+    assert_eq!(peers.take_check().as_deref(), Some(x));
+    peers.with(x, |p| p.ip = Some("60.1.1.1".into()));
+    assert!(peers.vouch(x));
+    assert_eq!(peers.take_check().as_deref(), Some(y));
+    peers.with(y, |p| p.ip = Some("60.1.1.1".into()));
+    assert!(!peers.vouch(y));
+    assert!(!peers.known_urls().contains(&y.to_string()));
+}
+
+#[test]
+fn a_slow_name_lookup_ends_in_its_time_and_few_run_at_once() {
     let t = Instant::now();
     assert_eq!(within(Duration::from_millis(200), || std::thread::sleep(Duration::from_secs(3))), None);
     assert!(t.elapsed() < Duration::from_secs(2));
     assert_eq!(within(Duration::from_secs(5), || 7), Some(7));
+    let slow: Vec<_> = (0..8)
+        .map(|_| std::thread::spawn(|| within(Duration::from_millis(300), || std::thread::sleep(Duration::from_secs(4)))))
+        .collect();
+    std::thread::sleep(Duration::from_millis(100));
+    let t = Instant::now();
+    assert_eq!(within(Duration::from_secs(5), || 7), None, "past the cap a lookup is refused at once");
+    assert!(t.elapsed() < Duration::from_secs(1));
+    for h in slow {
+        let _ = h.join();
+    }
 }
 
 // ------------------------------------------------------------ live nodes
@@ -144,11 +198,48 @@ fn params() -> Arc<Params> {
     Arc::new(Params::new(test_values("goosecoin-3-test", &tp, Some(GENESIS as i128)).unwrap()).unwrap())
 }
 
-fn node(tag: &str, peers: Vec<String>, discovery: bool) -> (Arc<Node>, PathBuf) {
+/// Mines one block on the tip at clock `now` (as tests/in_step.rs) and returns it.
+fn mine(core: &mut Core, now: u64) -> Vec<u8> {
+    let p = core.params.clone();
+    let t = core.template([7u8; 32], &[], now, 0).unwrap();
+    let mut hdr = t.header.unwrap();
+    hdr.extend_from_slice(&[0u8; 8]);
+    let mut target = [0u8; 32];
+    target.copy_from_slice(&hdr[50..82]);
+    let mut nonce = 0u64;
+    loop {
+        hdr[186..194].copy_from_slice(&nonce.to_le_bytes());
+        if pow::meets_target(&pow::pow_hash(&p, &hdr), &target) {
+            break;
+        }
+        nonce += 1;
+    }
+    hdr.extend_from_slice(&t.body.unwrap());
+    assert_eq!(core.offer_block(&None, &hdr, now).unwrap().status, "accepted");
+    hdr
+}
+
+/// Blocks this many deep, so that a copy stating height 0 is far behind (sync.rs CHECK_LAG is 100).
+const BLOCKS: u64 = 120;
+
+fn core(tag: &str, blocks: &[Vec<u8>]) -> (Core, PathBuf) {
     let dir = std::env::temp_dir().join(format!("goose-announce-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let core = Core::open(params(), &dir, None, &[], U512::ZERO, Limits::default()).unwrap();
+    let mut core = Core::open(params(), &dir, None, &[], U512::ZERO, Limits::default()).unwrap();
+    for (i, b) in blocks.iter().enumerate() {
+        assert_eq!(core.offer_block(&None, b, GENESIS + 30 * (i as u64 + 1)).unwrap().status, "accepted");
+    }
+    (core, dir)
+}
+
+fn node(tag: &str, peers: Vec<String>, discovery: bool) -> (Arc<Node>, PathBuf) {
+    node_on(tag, peers, discovery, &[])
+}
+
+fn node_on(tag: &str, peers: Vec<String>, discovery: bool, blocks: &[Vec<u8>]) -> (Arc<Node>, PathBuf) {
+    let (core, dir) = core(tag, blocks);
+    let real = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let opts = Options {
         host: "127.0.0.1".into(),
         port: 0,
@@ -160,7 +251,7 @@ fn node(tag: &str, peers: Vec<String>, discovery: bool) -> (Arc<Node>, PathBuf) 
         alone: false,
         discovery,
         start_sync: true,
-        clock_offset: 0,
+        clock_offset: (GENESIS + 30 * (blocks.len() as u64 + 1)) as i64 - real as i64,
     };
     let n = Node::new(core, NetLimits { sync_every: 0.05, ..NetLimits::default() }, opts, Some(&dir)).unwrap();
     (n, dir)
@@ -177,8 +268,9 @@ fn wait_for(what: &str, f: impl Fn() -> bool) {
     panic!("timed out: {what}");
 }
 
-/// A relay that copies a real node's `/p2p/info` and has nothing else.
-fn copier(real: Arc<Node>) -> String {
+/// A relay that copies a real node's `/p2p/info` and has nothing else; with `first`, it states height 0 and
+/// serves the first header (which anyone has) for every header asked.
+fn copier(real: Arc<Node>, first: Option<String>) -> String {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -188,7 +280,13 @@ fn copier(real: Arc<Node>) -> String {
             let n = s.read(&mut buf).unwrap_or(0);
             let head = String::from_utf8_lossy(&buf[..n]).to_string();
             let (code, body) = if head.starts_with("GET /p2p/info ") {
-                (200, goose_node::net::routes::info_obj(&real).to_string())
+                let mut info = goose_node::net::routes::info_obj(&real);
+                if first.is_some() {
+                    info["height"] = json!("0");
+                }
+                (200, info.to_string())
+            } else if let (true, Some(h)) = (head.starts_with("GET /p2p/headers?"), &first) {
+                (200, json!({"ok": true, "headers": [h]}).to_string())
             } else {
                 (404, json!({"ok": false, "error": "not_found"}).to_string())
             };
@@ -200,18 +298,24 @@ fn copier(real: Arc<Node>) -> String {
 
 #[test]
 fn a_seed_lists_a_real_node_that_asks_and_not_a_copy_of_its_info() {
-    let (seed, d1) = node("seed", vec![], true);
+    let (mut c, d0) = core("miner", &[]);
+    let blocks: Vec<Vec<u8>> = (1..=BLOCKS).map(|i| mine(&mut c, GENESIS + 30 * i)).collect();
+    let first = goose_node::hex(&c.headers_from(0, 1).unwrap()[0]);
+    drop(c);
+    let (seed, d1) = node_on("seed", vec![], true, &blocks);
     seed.start();
     let seed_url = format!("http://127.0.0.1:{}", seed.port());
-    let (real, d2) = node("real", vec![seed_url.clone()], true);
+    let (real, d2) = node_on("real", vec![seed_url.clone()], true, &blocks);
     let real_url = format!("http://127.0.0.1:{}", real.port());
-    // H2: the copy asks first (by hand, as a stranger would); it is checked and forgotten, never handed out
-    let fake = copier(real.clone());
+    // H2: copies ask first (by hand, as a stranger would); each is checked and forgotten, never handed out.
+    // One has nothing but the info; one states height 0 and serves the first header for anything.
     let lim = NetLimits::default();
-    let (code, out, _) = fetch("http", "127.0.0.1", seed.port(), "POST", "/p2p/peers", Some(&json!({"url": fake})), 4096, false, &lim).unwrap();
-    assert_eq!((code, out["status"].as_str()), (200, Some("accepted")));
-    wait_for("the copy to be checked", || !seed.peers.known_urls().contains(&fake));
-    assert!(seed.peers.addresses_for_answer().is_empty());
+    for fake in [copier(real.clone(), None), copier(real.clone(), Some(first.clone()))] {
+        let (code, out, _) = fetch("http", "127.0.0.1", seed.port(), "POST", "/p2p/peers", Some(&json!({"url": fake})), 4096, false, &lim).unwrap();
+        assert_eq!((code, out["status"].as_str()), (200, Some("accepted")));
+        wait_for("the copy to be checked", || !seed.peers.known_urls().contains(&fake));
+        assert!(seed.peers.addresses_for_answer().is_empty(), "{fake} was listed");
+    }
     // the real node asks by itself (`--advertise`) once it has reached the seed, and passes
     real.advertise.set(real_url.clone()).unwrap();
     real.start();
@@ -219,7 +323,7 @@ fn a_seed_lists_a_real_node_that_asks_and_not_a_copy_of_its_info() {
     assert!(seed.peers.with(&real_url, |p| p.vouched).unwrap());
     real.stop();
     seed.stop();
-    let _ = (std::fs::remove_dir_all(d1), std::fs::remove_dir_all(d2));
+    let _ = (std::fs::remove_dir_all(d0), std::fs::remove_dir_all(d1), std::fs::remove_dir_all(d2));
 }
 
 #[test]

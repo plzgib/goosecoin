@@ -34,6 +34,8 @@ const SELF_MAX: usize = 64;
 pub const ANNOUNCED_MAX: usize = 16;
 /// ... and of them at most this many in one network ([`net_of`]: an IPv4 /16, an IPv6 /32).
 pub const ANNOUNCED_PER_NET: usize = 2;
+/// One calling network has at most this many addresses listed, and one of them waiting for its check.
+pub const ANNOUNCED_PER_CALLER: usize = 2;
 /// At most this many asked peers came in by asking to be listed: the other slots stay for named and learned peers.
 pub const ANNOUNCED_OUT: usize = 2;
 /// A listed address is checked again after this long, so that one that went away leaves the answers.
@@ -660,6 +662,7 @@ impl Peers {
         let listed: Vec<&Peer> = g.known.values().filter(|q| q.announced.is_some()).collect();
         if listed.len() >= ANNOUNCED_MAX
             || listed.iter().any(|q| !q.vouched && q.announced.as_deref() == Some(caller))
+            || listed.iter().filter(|q| q.announced.as_deref() == Some(caller)).count() >= ANNOUNCED_PER_CALLER
             || listed.iter().filter(|q| q.net_key() == p.net_key()).count() >= ANNOUNCED_PER_NET
         {
             return "full";
@@ -674,8 +677,8 @@ impl Peers {
         "accepted"
     }
 
-    /// The next address that asked to be listed and is due for a check (never checked first, oldest first;
-    /// then listed ones whose check is RECHECK_SECONDS old). It is marked busy.
+    /// The next address that asked to be listed and is due for a check (listed ones whose check is
+    /// RECHECK_SECONDS old first, then those never checked, oldest first). It is marked busy.
     pub fn take_check(&self) -> Option<String> {
         let now = self.mono();
         let mut g = self.g.lock().unwrap();
@@ -683,22 +686,25 @@ impl Peers {
             .known
             .values()
             .filter(|p| p.announced.is_some() && !p.busy && (!p.vouched || now - p.checked_at >= RECHECK_SECONDS))
-            .min_by(|a, b| (a.vouched, a.checked_at, a.first_seen).partial_cmp(&(b.vouched, b.checked_at, b.first_seen)).unwrap_or(std::cmp::Ordering::Equal))
+            // a due check again first: newcomers, however many, cannot keep the listed ones from being checked
+            .min_by(|a, b| (!a.vouched, a.checked_at, a.first_seen).partial_cmp(&(!b.vouched, b.checked_at, b.first_seen)).unwrap_or(std::cmp::Ordering::Equal))
             .map(|p| p.url.clone())?;
         g.known.get_mut(&url).unwrap().busy = true;
         Some(url)
     }
 
     /// The address passed the check: it may now be asked and handed out, like a peer that answered. Not if
-    /// ANNOUNCED_PER_NET listed ones are already in its network (a name may turn out to be anywhere): it is
-    /// then forgotten. Returns true if it is listed.
+    /// ANNOUNCED_PER_NET listed ones are already in its network (a name may turn out to be anywhere), or another
+    /// known peer is at its address: it is then forgotten. Returns true if it is listed.
     pub fn vouch(&self, url: &str) -> bool {
         let now = self.mono();
         let mut g = self.g.lock().unwrap();
         let Some(p) = g.known.get(url) else { return false };
-        let net = p.net_key();
+        let (net, ip) = (p.net_key(), p.ip.clone());
         let crowd = g.known.values().filter(|q| q.url != url && q.vouched && q.net_key() == net).count();
-        if crowd >= ANNOUNCED_PER_NET {
+        // another name for a machine already known (in strict mode) would take a slot of its network from it
+        let twin = g.strict && ip.is_some() && g.known.values().any(|q| q.url != url && q.ip == ip);
+        if crowd >= ANNOUNCED_PER_NET || twin {
             g.forget(url);
             return false;
         }

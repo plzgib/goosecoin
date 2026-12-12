@@ -125,7 +125,8 @@ fn resolve(host: &str, port: u16, public_only: bool) -> P<SocketAddr> {
     let addrs: Vec<SocketAddr> = match found {
         Some(Ok(a)) => a,
         Some(Err(_)) => return Err(PeerError::new("connect", "the name does not resolve")),
-        None => return Err(PeerError::new("timeout", "the name lookup")),
+        // as a name that does not resolve (no points): it may be this machine's own DNS that is slow
+        None => return Err(PeerError::new("connect", "the name lookup took too long")),
     };
     for sa in &addrs {
         if public_only && !is_public(&sa.ip()) {

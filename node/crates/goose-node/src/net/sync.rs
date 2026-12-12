@@ -103,8 +103,11 @@ const ANNOUNCE_UNKNOWN_WAIT: f64 = 24.0 * 3600.0;
 const ANNOUNCE_RETRY: f64 = 600.0;
 /// At most one check of an address that asked to be listed in this many seconds.
 const CHECK_EVERY: f64 = 2.0;
-/// The header a listed address must show is at least this far below both tips (a fork near the tip is no lie).
+/// The header a listed address must show is at least this far below both tips (a fork near the tip is no lie) ...
 const CHECK_DEPTH: u64 = 12;
+/// ... and it must state a height at most this far below this node's tip: a node still catching up asks again
+/// later, and a copy that states height 0 cannot get by with the public first header.
+const CHECK_LAG: u64 = 100;
 
 /// The most urls each of the per-peer maps holds.
 const MAP_MAX: usize = 64;
@@ -183,9 +186,12 @@ impl Sync {
             let n = node.clone();
             th.push(std::thread::Builder::new().name(format!("sync-{i}")).spawn(move || fetcher(&n)).unwrap());
         }
-        // asking to be listed and checking those who ask: a thread of its own, so it never holds up a poll
-        let n = node.clone();
-        th.push(std::thread::Builder::new().name("sync-listing".into()).spawn(move || listing(&n)).unwrap());
+        // asking to be listed and checking those who ask (public nodes only): a thread of its own, so it never
+        // holds up a poll
+        if node.public {
+            let n = node.clone();
+            th.push(std::thread::Builder::new().name("sync-listing".into()).spawn(move || listing(&n)).unwrap());
+        }
     }
 
     pub fn stop(&self) {
@@ -361,6 +367,7 @@ fn fetcher(n: &Arc<Node>) {
 fn listing(n: &Arc<Node>) {
     let s = n.sync.as_ref().unwrap();
     let mut told: HashMap<String, f64> = HashMap::new();
+    let mut heard: HashMap<String, String> = HashMap::new();
     let mut last_check = f64::MIN;
     while !s.stopping() {
         for _ in 0..10 {
@@ -379,24 +386,36 @@ fn listing(n: &Arc<Node>) {
         let Some(me) = n.advertise.get() else { continue };
         if told.len() > MAP_MAX {
             told.retain(|_, t| *t > now);
+            heard.retain(|u, _| told.contains_key(u));
         }
         let due = n.peers.active_urls().into_iter().find(|u| {
             told.get(u).is_none_or(|t| now >= *t) && n.peers.with(u, |p| p.last_ok.is_some()).unwrap_or(false)
         });
         if let Some(u) = due {
-            let wait = match call(n, &u, "POST", "/p2p/peers", Some(json!({"url": me})), 4096, true) {
-                Ok(Some(_)) => ANNOUNCE_EVERY,
-                Ok(None) | Err(Stop::Peer(PeerError { kind: "status", .. })) => ANNOUNCE_UNKNOWN_WAIT,
-                Err(_) => ANNOUNCE_RETRY,
+            let r = call(n, &u, "POST", "/p2p/peers", Some(json!({"url": me})), 4096, true);
+            let status = match &r {
+                Ok(Some(o)) => o.get("status").and_then(Value::as_str).unwrap_or("?").to_string(),
+                Ok(None) | Err(Stop::Peer(PeerError { kind: "status", .. })) => "unknown call".to_string(),
+                Err(_) => "no answer".to_string(),
             };
+            let wait = match status.as_str() {
+                "accepted" | "known" => ANNOUNCE_EVERY,
+                "unknown call" => ANNOUNCE_UNKNOWN_WAIT,
+                _ => ANNOUNCE_RETRY,
+            };
+            if heard.insert(u.clone(), status.clone()).as_deref() != Some(status.as_str()) {
+                log::info(&format!("asked peer {} to list this node: {}", log::esc(&u, 200), log::esc(&status, 40)));
+            }
             told.insert(u, now + wait);
         }
     }
 }
 
 /// Checks an address that asked to be listed, more closely than a poll does: its `/p2p/info` must be on this
-/// chain and not this node, and it must give the header this node holds at a random height well below both
-/// tips, so a copied `/p2p/info` answer proves nothing. Only then is it asked and handed out to others. A
+/// chain and not this node, state a height near this node's tip, and give the header this node holds at a
+/// random height well below both tips, so a copied `/p2p/info` answer proves nothing (a relay that passes every
+/// request on to a real node does pass: it serves the chain as well as that node does). On a young chain (a tip
+/// below CHECK_DEPTH) the header is the first one, which anyone has. Only then is it asked and handed out to others. A
 /// failed check forgets the address and nothing more: no points, no ban, nothing written to `removed`.
 fn check(n: &Arc<Node>, url: &str) {
     let passed = (|| -> S<bool> {
@@ -411,8 +430,12 @@ fn check(n: &Arc<Node>, url: &str) {
             n.peers.mark_self(url);
             return Ok(false);
         }
+        let tip = n.tip().height;
+        if height.saturating_add(CHECK_LAG) < tip {
+            return Ok(false);
+        }
         let g0 = n.params.genesis_height;
-        let top = n.tip().height.min(height).saturating_sub(CHECK_DEPTH).max(g0);
+        let top = tip.min(height).saturating_sub(CHECK_DEPTH).max(g0);
         let h = g0 + ((n.peers.random() * (top - g0 + 1) as f64) as u64).min(top - g0);
         let ours = job(n, Class::Reads, move |c| c.headers_from(h, 1))?;
         let mut spec = ListSpec::new("headers", 1);
@@ -421,7 +444,9 @@ fn check(n: &Arc<Node>, url: &str) {
         let theirs = hexlist_of(&mut out, "headers", "a header that is not hex")?;
         Ok(!ours.is_empty() && theirs.first() == ours.first())
     })();
-    if matches!(passed, Ok(true)) && n.peers.vouch(url) {
+    if matches!(passed, Err(Stop::Skip) | Err(Stop::Peer(PeerError { kind: "busy", .. }))) {
+        n.peers.with(url, |p| p.busy = false); // this node's core, or the peer, was busy: checked again later
+    } else if matches!(passed, Ok(true)) && n.peers.vouch(url) {
         log::info(&format!("peer {} asked to be listed and passed the check", log::esc(url, 200)));
     } else if n.peers.with(url, |p| p.busy).unwrap_or(false) {
         n.peers.check_failed(url);
