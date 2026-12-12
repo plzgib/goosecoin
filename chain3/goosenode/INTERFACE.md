@@ -294,18 +294,22 @@ site themselves. Only numbers are taken from the file. It changes no rule of the
 answers how fast each worker (host) of team 79 does science: `{ok, team, ready, time, updated, workers, count}`, with
 `ready` false until the pool has read the numbers (then nothing else), `updated` the unix time of the read,
 `count` the number of hosts of team 79 whose owner shows hosts (at most 200,000 are counted), `time` the node's
-clock now (ready answers only) and `workers` the fastest 100, each `{name (the user's public Kessler@Home name
-with every `[goose:...]` link code taken out, XML entities read back, control and invisible characters dropped,
-spaces collapsed, at most 40 characters; null when nothing is left), gpu (first card model, cleaned, or null),
-credit (whole), credit_hour (recent average per hour, 1 decimal), last_seen (the last contact rounded down to its
-UTC day start, or null), first_seen (the UTC day start of the first day this pool saw the host on team 79, or
-null)}`, by `credit_hour` descending. The name is public text from the statistics site: show it as text, never as
-markup. No user id and no host id is served. The pool reads `/stats/user.gz` and `/stats/host.gz` like the team
-file (same hourly cache and retry, a test chain asks nobody; each file up to 4 MiB packed); only the team's user
-ids with their cleaned names and the best 100 hosts are kept in memory. For `first_seen` the pool keeps
-`science.json` in its folder: the team's host ids (at most 50,000, never served) with the first and last UTC day
-it saw each on the team; a host not seen for 30 days is forgotten and counts afresh when it comes back. Counting
-starts when a pool first runs this, so older workers read from that day. It changes no rule of the chain.
+clock now (ready answers only) and `workers` the fastest 100, each `{name (the user's public Kessler@Home name:
+XML entities read back, spacing made plain spaces, control and invisible characters dropped, then every link code
+taken out (anything from `[goose`, any case, to its `]` within 48 characters, or to the end of the name when no `]`
+comes), spaces collapsed, at most 40 characters; null when nothing is left), gpu (first card model, cleaned, or
+null), credit (whole), credit_hour (recent average per hour, 1 decimal), last_seen (the last contact rounded down
+to its UTC day start, or null), first_seen (the UTC day start of the first day this pool saw the host on team 79,
+or null)}`, by `credit_hour` descending. The name is public text from the statistics site: show it as text, never
+as markup. It is not an identity (two users can have the same or look-alike names): never use it to link, pay or
+tell this PC's own GPU. No user id and no host id is served. The pool reads `/stats/user.gz` and `/stats/host.gz`
+like the team file (same hourly cache and retry, a test chain asks nobody; each file up to 4 MiB packed). Kept in
+memory: the team's user ids with their cleaned names (dropped after each read), the best 100 hosts, and the team's
+host ids with their days. For `first_seen` the pool keeps `science.json` in its folder (read back only up to
+8 MiB): the team's host ids (at most 50,000, never served) with the first and last UTC day it saw each on the
+team. A host not seen for 30 days is forgotten and counts afresh when it comes back; above 50,000 team hosts the
+newest are not kept and read as seen first that day. No first day is ever later than the day of the read.
+Counting starts when a pool first runs this, so older workers read from that day. It changes no rule of the chain.
 
 ## 5. The node's own controls (`/local/`), 07 §8
 

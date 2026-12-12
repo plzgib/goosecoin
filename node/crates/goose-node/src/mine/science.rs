@@ -36,8 +36,10 @@ const MISC_MAX: usize = 64 << 10;
 const HALF_LIFE: f64 = 7.0 * 86_400.0;
 /// A host not seen on the team for this many days is forgotten (back later, it counts from that day).
 const GONE_DAYS: u64 = 30;
-/// The most hosts the pool's file keeps (the ones seen most recently stay).
+/// The most hosts the pool's file keeps (the ones seen most recently stay), and the largest file read back
+/// (a full file is about 1.3 MB).
 const KEPT: usize = 50_000;
+const MAX_FILE: u64 = 8 << 20;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Worker {
@@ -130,8 +132,12 @@ fn unescape(s: &str) -> String {
                 "apos" => '\'',
                 n => {
                     let v = match n.strip_prefix("#x").or_else(|| n.strip_prefix("#X")) {
-                        Some(h) => u32::from_str_radix(h, 16).ok(),
-                        None => n.strip_prefix('#').and_then(|d| d.parse::<u32>().ok()),
+                        Some(h) if !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit()) => u32::from_str_radix(h, 16).ok(),
+                        Some(_) => None,
+                        None => n
+                            .strip_prefix('#')
+                            .filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+                            .and_then(|d| d.parse::<u32>().ok()),
                     };
                     char::from_u32(v?)?
                 }
@@ -162,22 +168,27 @@ fn hidden(c: char) -> bool {
             | 0xFFA0 | 0xFFF0..=0xFFFF | 0xE0000..=0xE0FFF)
 }
 
-/// A user's public Kessler@Home name as served: XML read back, every `[goose:...]` link code taken out (any
-/// case, up to its `]` within 48 characters), invisible characters dropped, runs of spaces made one, at most
-/// 40 characters. None when nothing is left.
+/// A user's public Kessler@Home name as served: XML read back, spacing made plain spaces, invisible
+/// characters dropped (so none can hide a code), then every link code taken out: anything that starts with
+/// `[goose` (any case, any separator) up to its `]` within 48 characters, or to the end of the name when no
+/// `]` comes; then runs of spaces made one, at most 40 characters. None when nothing is left. The name is
+/// not an identity: two users can have the same or look-alike names.
 pub fn clean_name(raw: &str) -> Option<String> {
     let raw = raw.strip_prefix("<![CDATA[").and_then(|r| r.strip_suffix("]]>")).unwrap_or(raw);
     let cut = raw.char_indices().nth(NAME_RAW).map_or(raw.len(), |(i, _)| i);
-    let mut s = unescape(&raw[..cut]);
-    while let Some(i) = s.to_ascii_lowercase().find("[goose:") {
+    let mut s: String = unescape(&raw[..cut])
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !hidden(*c))
+        .collect();
+    while let Some(i) = s.to_ascii_lowercase().find("[goose") {
         match s[i..].char_indices().take(48).find(|(_, c)| *c == ']') {
             Some((j, _)) => s.replace_range(i..i + j + 1, " "),
             None => s.replace_range(i.., ""),
         }
     }
     let mut out = String::new();
-    for c in s.chars().filter(|c| !hidden(*c)) {
-        let c = if c.is_whitespace() { ' ' } else { c };
+    for c in s.chars() {
         if c == ' ' && (out.is_empty() || out.ends_with(' ')) {
             continue;
         }
@@ -262,11 +273,16 @@ fn shown(all: &[Worker], first: impl Fn(u64) -> Option<u64>) -> Vec<Value> {
         .collect()
 }
 
-/// The days of the pool's file: host id to (first, last) UTC day on the team. What does not read is left out.
+/// The days of the pool's file: host id to (first, last) UTC day on the team. What does not read is left out;
+/// a file over `MAX_FILE` or of another team is not read at all.
 fn read_days(file: &Path) -> HashMap<u64, (u64, u64)> {
+    if std::fs::metadata(file).map_or(true, |m| m.len() > MAX_FILE) {
+        return HashMap::new();
+    }
     let v = std::fs::read(file)
         .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .filter(|v| v.get("team").is_none_or(|t| t.as_u64() == Some(TEAM)));
     let Some(hosts) = v.as_ref().and_then(|v| v.get("hosts")).and_then(Value::as_object) else {
         return HashMap::new();
     };
@@ -280,14 +296,20 @@ fn read_days(file: &Path) -> HashMap<u64, (u64, u64)> {
         .collect()
 }
 
-/// Marks `hosts` seen on `day`, forgets hosts gone more than `GONE_DAYS`, and keeps at most `KEPT` (the most
-/// recently seen, then the longest on the team). A day before a host's first day changes nothing.
+/// Forgets hosts gone more than `GONE_DAYS`, marks `hosts` seen on `day` (one that was forgotten counts
+/// afresh), and keeps at most `KEPT` (the most recently seen, then the longest on the team). No first day is ever after `day`, so a clock that once ran
+/// ahead heals at the next right read. When `day` is more than `GONE_DAYS` past every kept day (a month without
+/// a read, or a clock far ahead) nobody is forgotten at that read. Above `KEPT` team hosts the newest ones
+/// are not kept and read "today" each day.
 fn mark(days: &mut HashMap<u64, (u64, u64)>, hosts: &[u64], day: u64) {
+    let newest = days.values().map(|d| d.1).max();
+    if newest.is_some_and(|n| n.saturating_add(GONE_DAYS) >= day) {
+        days.retain(|_, (_, last)| last.saturating_add(GONE_DAYS) >= day);
+    }
     for h in hosts {
         let d = days.entry(*h).or_insert((day, day));
-        d.1 = d.1.max(day);
+        (d.0, d.1) = (d.0.min(day), d.1.max(day));
     }
-    days.retain(|_, (_, last)| last.saturating_add(GONE_DAYS) >= day);
     if days.len() > KEPT {
         let mut all: Vec<_> = days.drain().collect();
         all.sort_by(|a, b| b.1 .1.cmp(&a.1 .1).then(a.1 .0.cmp(&b.1 .0)).then(a.0.cmp(&b.0)));
@@ -346,7 +368,7 @@ impl ScienceStats {
         let Some(f) = got else { return };
         let day = now / 86_400;
         mark(&mut g.days, &f.hosts, day);
-        let list = shown(&f.top, |h| g.days.get(&h).map(|d| d.0.min(day)));
+        let list = shown(&f.top, |h| g.days.get(&h).map(|d| d.0));
         g.last = Some((now, list, f.count));
         let Some(file) = g.file.clone() else { return };
         let hosts: Map<String, Value> = g.days.iter().map(|(h, d)| (h.to_string(), json!([d.0, d.1]))).collect();
@@ -458,6 +480,14 @@ mod tests {
         assert_eq!(n("caf&#233; &#x1F986;").as_deref(), Some("café 🦆"));
         assert_eq!(n("a &bogus; &#xD800; & b").as_deref(), Some("a &bogus; &#xD800; & b"), "what is no entity stays");
         assert_eq!(n("[goose&#58;abcdefghijklmnop] z").as_deref(), Some("z"), "a code written with an entity too");
+        // an invisible character or spacing inside the code cannot hide it
+        assert_eq!(n("[go\u{200B}ose:abcdefghijklmnop] bob").as_deref(), Some("bob"));
+        assert_eq!(n("[go&#x200B;ose:abcdefghijklmnop]"), None);
+        assert_eq!(n("[go\tose:abcdefghijklmnop]").as_deref(), Some("[go ose:abcdefghijklmnop]"), "no code left");
+        assert_eq!(n("x [goose\u{FF1A}abcdefghijklmnop] y").as_deref(), Some("x y"), "any separator");
+        assert_eq!(n("goose\tlord").as_deref(), Some("goose lord"), "a tab is a space");
+        assert_eq!(n("a\nb\r\nc").as_deref(), Some("a b c"));
+        assert_eq!(n("&#+65;&#x+41;&#;&#x;").as_deref(), Some("&#+65;&#x+41;&#;&#x;"), "no sign, no empty number");
         assert_eq!(n("ev\u{202E}il\u{200B} \u{FEFF}one\u{7}").as_deref(), Some("evil one"), "invisible characters go");
         assert_eq!(n("&#8238;x").as_deref(), Some("x"));
         assert_eq!(n("\u{200B}\u{3164}"), None);
@@ -554,7 +584,7 @@ mod tests {
         let back = ScienceStats::default();
         back.watch(src(), &dir);
         back.done(NOW - 86_400, Some(at(&[(10, "48")], NOW - 86_400)));
-        assert_eq!(first(&back, 0), Some((DAY - 1) * 86_400), "shown as the day it reads now, at the latest");
+        assert_eq!(first(&back, 0), Some((DAY - 1) * 86_400), "never a first day after the day it reads now");
         // gone more than 30 days: forgotten, and back later it counts from that day
         let much = NOW + 40 * 86_400;
         let s2 = ScienceStats::default();
@@ -567,6 +597,21 @@ mod tests {
     }
 
     #[test]
+    fn a_clock_far_ahead_forgets_nobody_and_heals() {
+        let mut days = HashMap::from([(1, (100, 110)), (2, (105, 110))]);
+        mark(&mut days, &[3], 500); // one read with the clock far ahead: host 1 and 2 are absent from it
+        assert_eq!(days, HashMap::from([(1, (100, 110)), (2, (105, 110)), (3, (500, 500))]));
+        mark(&mut days, &[1, 2, 3], 111); // the clock is right again
+        assert_eq!((days[&1], days[&2], days[&3]), ((100, 111), (105, 111), (111, 500)));
+        // a pool that read nothing for two months forgets nobody at its first read, then as usual
+        let mut days = HashMap::from([(1, (100, 110)), (2, (100, 110))]);
+        mark(&mut days, &[1], 170);
+        assert_eq!(days.len(), 2);
+        mark(&mut days, &[1], 171);
+        assert_eq!(days, HashMap::from([(1, (100, 171))]));
+    }
+
+    #[test]
     fn a_damaged_days_file_is_read_for_what_it_holds_and_the_file_is_bounded() {
         let dir = folder("damaged");
         std::fs::write(dir.join(FILE), "not json").unwrap();
@@ -575,6 +620,11 @@ mod tests {
         std::fs::write(dir.join(FILE), bad.to_string()).unwrap();
         assert_eq!(read_days(&dir.join(FILE)), HashMap::from([(1, (5, 9))]));
         assert!(read_days(&dir.join("missing.json")).is_empty());
+        std::fs::write(dir.join(FILE), json!({"team": 5, "hosts": {"1": [5, 9]}}).to_string()).unwrap();
+        assert!(read_days(&dir.join(FILE)).is_empty(), "another team's file");
+        let big = format!("{{\"hosts\": {{\"1\": [5, 9]}}, \"pad\": \"{}\"}}", "x".repeat(MAX_FILE as usize));
+        std::fs::write(dir.join(FILE), big).unwrap();
+        assert!(read_days(&dir.join(FILE)).is_empty(), "a file over 8 MiB is not read");
         // at most KEPT hosts: the ones seen most recently stay
         let mut days: HashMap<u64, (u64, u64)> = (0..KEPT as u64 + 10).map(|h| (h, (100, 100))).collect();
         mark(&mut days, &[7, 8], 101);
