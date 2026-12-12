@@ -834,15 +834,17 @@ body[data-tab=science] .top{position:sticky;top:0;z-index:5;box-shadow:8px 0 0 v
 .st-sch>summary b{font:700 18px/1.2 var(--display)}
 .st-sch>summary:hover .st-adv-chev{background:var(--ink);color:var(--paper)}
 .st-sch[open]>summary .st-adv-chev svg{transform:rotate(180deg)}
-.st-sch[open]{display:flex;flex-direction:column;gap:10px;padding-bottom:16px}
+.st-sch[open]{padding-bottom:16px}
 .st-sch[open]>:not(summary){margin:0 16px}
+/* margins, not flex gap: a <details> box does not lay out its content as flex in every webview */
+.st-sch[open]>:not(summary)~:not(summary){margin-top:10px}
+#st-sch-add{display:block}
 .st-sch-sub,.st-sch-note{font-size:14px;color:var(--mute)}
 .st-sch-now{margin:0;font-weight:600}
 .st-sch-rows{display:grid;gap:8px}
 .st-sch-rows:empty{display:none}
 .st-sch-row{display:grid;grid-template-columns:132px minmax(0,1fr) minmax(0,1fr) 44px;gap:8px;align-items:center}
 .st-sch-row .field{min-height:44px;padding:8px 10px}
-#st-sch-add{align-self:flex-start}
 .st-sch-note{margin:0}
 @media (max-width:600px){.st-sch-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
 
