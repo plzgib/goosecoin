@@ -63,8 +63,8 @@ fn rand_below(n: usize) -> usize {
     (u64::from_le_bytes(b) % n as u64) as usize
 }
 
-/// One spelling for every way of writing the same peer address: `scheme://host:port` with the port always
-/// written out, an IPv6 address in its short form and an IPv4 address written as IPv6 (`[::ffff:a.b.c.d]`)
+/// One spelling for every way of writing the same peer address: `scheme://host:port` with the port written
+/// out unless it is the scheme's own (443, 80), an IPv6 address in its short form and an IPv4 address written as IPv6 (`[::ffff:a.b.c.d]`)
 /// as plain IPv4. Two URLs with the same key are the same peer.
 pub fn peer_key(url: &str) -> Option<String> {
     let (scheme, host, port) = wire::peer_address(url)?;
@@ -81,12 +81,15 @@ fn canonical(parsed: (String, String, u16)) -> Option<(String, (String, String, 
 }
 
 fn key_of(scheme: &str, host: &str, port: u16) -> String {
+    // the scheme's own port is left out, as nodes have always written it (older nodes compare addresses
+    // as text, so `https://x:443` next to `https://x` would be two peers to them)
+    let port = if (scheme, port) == ("https", 443) || (scheme, port) == ("http", 80) { String::new() } else { format!(":{port}") };
     match host.parse::<Ipv6Addr>() {
         Ok(a) => match a.to_ipv4_mapped() {
-            Some(v4) => format!("{scheme}://{v4}:{port}"),
-            None => format!("{scheme}://[{a}]:{port}"),
+            Some(v4) => format!("{scheme}://{v4}{port}"),
+            None => format!("{scheme}://[{a}]{port}"),
         },
-        Err(_) => format!("{scheme}://{host}:{port}"),
+        Err(_) => format!("{scheme}://{host}{port}"),
     }
 }
 

@@ -55,8 +55,12 @@ fn an_ipv4_address_written_as_ipv6_is_kept_as_ipv4() {
     let peers = table();
     assert!(peers.learn("http://[::ffff:1e01:101]:8470", &teacher(0)));
     assert!(peers.known_urls().contains(&"http://30.1.1.1:8470".to_string()));
-    assert!(peers.add_saved("https://saved.example"));
-    assert!(peers.known_urls().contains(&"https://saved.example:443".to_string()));
+    // the scheme's own port is left out, as older nodes write it
+    assert!(peers.add_saved("https://saved.example:443"));
+    assert!(peers.known_urls().contains(&"https://saved.example".to_string()));
+    assert!(!peers.learn("https://saved.example", &teacher(1)));
+    assert!(peers.learn("http://30.1.1.2:80", &teacher(2)));
+    assert!(peers.known_urls().contains(&"http://30.1.1.2".to_string()));
 }
 
 #[test]
