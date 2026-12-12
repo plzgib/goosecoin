@@ -346,7 +346,7 @@
     return res;
   }
   const payLabel = a => a.kind === 'pool' ? 'Goose pool payout' : a.kind === 'vault' ? 'Science vault release' : a.kind === 'received' ? 'Received' : 'Block reward';
-  const grpOpen = h => S.actOpen && S.actOpen.has(h);
+  const grpOpen = h => !!(S.actOpen && S.actOpen.has(h));
   // a run is open while a height remembered at its click lies in it: new payouts and the oldest lines falling off the
   // end of the list (the wallet keeps 200) move its ends, so its own key changes, but the remembered block stays inside
   const runHits = (lo, hi) => S.actOpen ? [...S.actOpen].filter(k => typeof k === 'string' && /^r\d+$/.test(k) && +k.slice(1) >= lo && +k.slice(1) <= hi) : [];
