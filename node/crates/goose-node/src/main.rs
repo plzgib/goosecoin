@@ -36,7 +36,7 @@ const NETS: [&str; 5] = [
 
 const USAGE: &str = "usage: goosenode --net NAME --data FOLDER [--listen HOST:PORT] [--public] [--peer ADDRESS]...
   [--first-state FILE] [--checkpoint HEIGHT:ID]... [--min-work N] [--proxy ADDRESS_OR_RANGE]...
-  [--allow-private-peers] [--origin ORIGIN]... [--alone] [--clock-offset SECONDS]
+  [--advertise ADDRESS] [--allow-private-peers] [--origin ORIGIN]... [--alone] [--clock-offset SECONDS]
   [--chain-id] [--sync-every SECONDS] [--rate-scale X] [--no-discovery] [--silence SECONDS]
   [--test-param NAME=N]... [--genesis-time SECONDS] [--mine ADDRESS] [--threads N]
   [--pool-name NAME --pool-operator ADDRESS] [--join-pool ADDRESS --signin FILE]";
@@ -55,6 +55,8 @@ struct Args {
     data: Option<String>,
     listen: Option<String>,
     public: bool,
+    /// This node's own public address, which it asks its peers to list (issue 96).
+    advertise: Option<String>,
     peer: Vec<String>,
     first_state: Option<String>,
     checkpoint: Vec<String>,
@@ -102,6 +104,7 @@ fn parse_args(argv: &[String]) -> Result<Args, Usage> {
             "--data" => a.data = Some(val()?),
             "--listen" => a.listen = Some(val()?),
             "--public" => a.public = true,
+            "--advertise" => a.advertise = Some(val()?),
             "--peer" => a.peer.push(val()?),
             "--first-state" => a.first_state = Some(val()?),
             "--checkpoint" => a.checkpoint.push(val()?),
@@ -213,6 +216,14 @@ fn build(a: &Args) -> Result<Plan, Usage> {
     let (host, port) = split_listen(a.listen.as_deref(), a.public, default_port(net))?;
     if !a.public && !is_loopback(&host) {
         return usage("without --public the node listens on the loopback address only");
+    }
+    if let Some(u) = &a.advertise {
+        if !a.public || a.no_discovery {
+            return usage("--advertise wants --public, and peer discovery on (no --no-discovery)");
+        }
+        if goose_node::net::peers::peer_key(u).as_deref() != Some(u.as_str()) {
+            return usage(format!("--advertise wants this node's public address like https://host:port (no :443 or :80), not {u:?}"));
+        }
     }
     for u in &a.peer {
         if peer_address(u).is_none() {
@@ -413,6 +424,9 @@ fn run(a: &Args, plan: Plan) -> Result<i32, Usage> {
     if let Err(e) = started {
         node.close_mining();
         return usage(format!("mining: {}", e.detail));
+    }
+    if let Some(u) = &a.advertise {
+        let _ = node.advertise.set(u.clone());
     }
     sig::install();
     node.start();

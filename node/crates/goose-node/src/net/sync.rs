@@ -96,6 +96,16 @@ impl Drop for Checking<'_> {
     }
 }
 
+/// A node with `--advertise` asks each asked peer to list it this often (issue 96) ...
+const ANNOUNCE_EVERY: f64 = 1800.0;
+/// ... a peer that does not know the call (a 1.0.0 node: 404) once a day, and one that failed again in 10 minutes.
+const ANNOUNCE_UNKNOWN_WAIT: f64 = 24.0 * 3600.0;
+const ANNOUNCE_RETRY: f64 = 600.0;
+/// At most one check of an address that asked to be listed in this many seconds.
+const CHECK_EVERY: f64 = 2.0;
+/// The header a listed address must show is at least this far below both tips (a fork near the tip is no lie).
+const CHECK_DEPTH: u64 = 12;
+
 /// The most urls each of the per-peer maps holds.
 const MAP_MAX: usize = 64;
 /// The most buckets the pace map holds.
@@ -173,6 +183,9 @@ impl Sync {
             let n = node.clone();
             th.push(std::thread::Builder::new().name(format!("sync-{i}")).spawn(move || fetcher(&n)).unwrap());
         }
+        // asking to be listed and checking those who ask: a thread of its own, so it never holds up a poll
+        let n = node.clone();
+        th.push(std::thread::Builder::new().name("sync-listing".into()).spawn(move || listing(&n)).unwrap());
     }
 
     pub fn stop(&self) {
@@ -338,6 +351,80 @@ fn fetcher(n: &Arc<Node>) {
         }
         n.peers.with(&url, |p| p.busy = false);
         s.wake();
+    }
+}
+
+// ------------------------------------------------------------ being listed (issue 96)
+
+/// One step a second at most: check one address that asked to be listed (a public node that learns peers),
+/// and ask one asked peer that answered to list this node (`--advertise`).
+fn listing(n: &Arc<Node>) {
+    let s = n.sync.as_ref().unwrap();
+    let mut told: HashMap<String, f64> = HashMap::new();
+    let mut last_check = f64::MIN;
+    while !s.stopping() {
+        for _ in 0..10 {
+            if s.stopping() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let now = n.peers.mono();
+        if n.public && n.discovery && now - last_check >= CHECK_EVERY {
+            if let Some(u) = n.peers.take_check() {
+                last_check = now;
+                check(n, &u);
+            }
+        }
+        let Some(me) = n.advertise.get() else { continue };
+        if told.len() > MAP_MAX {
+            told.retain(|_, t| *t > now);
+        }
+        let due = n.peers.active_urls().into_iter().find(|u| {
+            told.get(u).is_none_or(|t| now >= *t) && n.peers.with(u, |p| p.last_ok.is_some()).unwrap_or(false)
+        });
+        if let Some(u) = due {
+            let wait = match call(n, &u, "POST", "/p2p/peers", Some(json!({"url": me})), 4096, true) {
+                Ok(Some(_)) => ANNOUNCE_EVERY,
+                Ok(None) | Err(Stop::Peer(PeerError { kind: "status", .. })) => ANNOUNCE_UNKNOWN_WAIT,
+                Err(_) => ANNOUNCE_RETRY,
+            };
+            told.insert(u, now + wait);
+        }
+    }
+}
+
+/// Checks an address that asked to be listed, more closely than a poll does: its `/p2p/info` must be on this
+/// chain and not this node, and it must give the header this node holds at a random height well below both
+/// tips, so a copied `/p2p/info` answer proves nothing. Only then is it asked and handed out to others. A
+/// failed check forgets the address and nothing more: no points, no ban, nothing written to `removed`.
+fn check(n: &Arc<Node>, url: &str) {
+    let passed = (|| -> S<bool> {
+        let info = get(n, url, "/p2p/info", INFO_MAX)?;
+        let g = |k: &str| info.get(k).cloned().unwrap_or(Value::Null);
+        let chain = wire::hexbytes(&g("chain_id"), "chain_id", Some(32), None, 1).map_err(|_| bad_answer("info"))?;
+        let height = wire::decimal(&g("height"), "height", 20, None).map_err(|_| bad_answer("info"))?;
+        if chain[..] != n.params.chain_id()[..] || g("proto").as_u64() != Some(1) {
+            return Ok(false);
+        }
+        if info.get("nonce").and_then(Value::as_str).is_some_and(|x| n.peers.own_nonce(x)) {
+            n.peers.mark_self(url);
+            return Ok(false);
+        }
+        let g0 = n.params.genesis_height;
+        let top = n.tip().height.min(height).saturating_sub(CHECK_DEPTH).max(g0);
+        let h = g0 + ((n.peers.random() * (top - g0 + 1) as f64) as u64).min(top - g0);
+        let ours = job(n, Class::Reads, move |c| c.headers_from(h, 1))?;
+        let mut spec = ListSpec::new("headers", 1);
+        spec.exact = Some(HEADER_LEN);
+        let mut out = get_lists(n, url, &format!("/p2p/headers?from={h}&count=1"), 4096, &[spec])?;
+        let theirs = hexlist_of(&mut out, "headers", "a header that is not hex")?;
+        Ok(!ours.is_empty() && theirs.first() == ours.first())
+    })();
+    if matches!(passed, Ok(true)) && n.peers.vouch(url) {
+        log::info(&format!("peer {} asked to be listed and passed the check", log::esc(url, 200)));
+    } else if n.peers.with(url, |p| p.busy).unwrap_or(false) {
+        n.peers.check_failed(url);
     }
 }
 

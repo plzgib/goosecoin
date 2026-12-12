@@ -269,6 +269,21 @@ fn peers_get(n: &Arc<Node>, req: &Request) -> Ans {
     Ok((200, json!({"ok": true, "peers": n.peers.addresses_for_answer()})))
 }
 
+/// A public node asks to be listed (issue 96): its address waits, unproven, until this node has checked it
+/// itself (sync.rs `check`). No name is looked up and no peer is dialed here. Only a public node that learns
+/// peers has the call (a 1.0.0 node, or one with `--no-discovery`, answers 404 and is not asked again for a day).
+fn peers_post(n: &Arc<Node>, req: &Request) -> Ans {
+    if !n.discovery {
+        return Err(Refused::new("not_found", "this node does not list peers", 404));
+    }
+    let obj = body(n, req, &["url"])?;
+    let Some(Value::String(url)) = obj.get("url") else { return Err(bad("url")) };
+    let caller = super::peers::net_of(&req.addr);
+    let names_ok = super::client::proxy().is_none();
+    let status = n.peers.announce(url, &caller, names_ok);
+    Ok((200, json!({"ok": true, "status": status})))
+}
+
 // ================================================================ /api/
 
 const RULE_NAMES: [&str; 11] = [
@@ -709,6 +724,7 @@ pub fn all(l: &NetLimits) -> Vec<Route> {
         r("GET", "/p2p/tx", tx_get, 0),
         r("GET", "/p2p/snapshot", snapshot_get, 0),
         r("GET", "/p2p/peers", peers_get, 0),
+        r("POST", "/p2p/peers", peers_post, 1024),
     ];
     for x in p2p.iter_mut() {
         x.check = Some(p2p_gate); // a node that is not public answers /p2p/ to nobody
