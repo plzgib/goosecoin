@@ -237,6 +237,15 @@ pub fn peer_address(text: &str) -> Option<(String, String, u16)> {
         if !ok {
             return None;
         }
+        // a name made only of numbers (503382273, 0x1e.1.1.1, 30.1.257) is an address in disguise: the
+        // system's resolver reads it as one, so it must be written as a plain IPv4 address or not at all
+        let numeric = |l: &str| {
+            l.bytes().all(|c| c.is_ascii_digit())
+                || l.strip_prefix("0x").is_some_and(|x| x.bytes().all(|c| c.is_ascii_hexdigit()))
+        };
+        if h.split('.').all(numeric) && h.parse::<std::net::Ipv4Addr>().is_err() {
+            return None;
+        }
         (h.to_string(), &rest[end..])
     };
     let port = if port.is_empty() {

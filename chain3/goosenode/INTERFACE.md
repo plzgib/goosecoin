@@ -37,7 +37,7 @@ peers every few seconds).
 
 | call | request | answer |
 |---|---|---|
-| `GET /p2p/info` | | `proto` (number, 1 for this document), `net_id` (text), `chain_id` (hex 32), `versions` (hex 32, below), `height`, `tip` (hex 32), `work`, `time` (the node's clock), `ready` (bool), `agent` (text, at most 64 characters) |
+| `GET /p2p/info` | | `proto` (number, 1 for this document), `net_id` (text), `chain_id` (hex 32), `versions` (hex 32, below), `height`, `tip` (hex 32), `work`, `time` (the node's clock), `ready` (bool), `agent` (text, at most 64 characters), `nonce` (optional, 32 hex digits: a fresh random salt and a tag only the answering node can make from it; a node that reads back a nonce of its own has reached itself and drops that address. It is new in every answer, so it does not link a node's addresses) |
 | `POST /p2p/locate` | `ids`: at most 64 block ids of the asker's chain, newest first | `id`, `height`: the first of them that is on the answerer's chain (the first block of the chain if none is) |
 | `GET /p2p/headers?from=<height>&count=<n>` | `count` at most 3,000 | `headers`: list of hex 194, the answerer's chain from that height on, in order; empty past the tip |
 | `GET /p2p/block?id=<hex 32>` | | `block`: hex. 404 if the node has no body for it |

@@ -494,6 +494,13 @@ fn poll(n: &Arc<Node>, url: &str) -> S<()> {
         gone(n, url);
         return Ok(());
     }
+    if info.get("nonce").and_then(Value::as_str).is_some_and(|x| n.peers.own_nonce(x)) {
+        // this node itself, under an address someone gossiped or the operator gave
+        log::info(&format!("peer {} is this node itself and is not asked again", log::esc(url, 200)));
+        n.peers.mark_self(url);
+        gone(n, url);
+        return Ok(());
+    }
     if proto != 1 {
         return Err(PeerError::new("status", "a protocol this node does not speak").into());
     }

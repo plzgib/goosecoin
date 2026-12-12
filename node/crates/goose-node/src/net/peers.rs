@@ -9,12 +9,13 @@
 //! reference to a peer.
 
 use std::collections::VecDeque;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Mutex;
 use std::time::Instant;
 
 use indexmap::IndexMap;
 use goose_rules::bigint::U512;
+use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{json, Value};
 
@@ -23,6 +24,11 @@ use super::limits::NetLimits;
 use super::wire;
 
 const DAY: f64 = 24.0 * 3600.0;
+/// At most this many addresses of one network ([`Peer::net_key`]) in one `peers` answer, so that one
+/// provider's block cannot fill the list a node hands out (06 §1 policy, not a chain rule).
+const ANSWER_PER_NET: usize = 2;
+/// Addresses found to be this node itself, kept so that they are never learned or dialed again.
+const SELF_MAX: usize = 64;
 /// The port a node of a goosecoin-3 network listens on, and expects its peers on: always allowed for a
 /// learned address (06 §1 policy constants: node policy, not a chain rule).
 pub const TEST_PORT: u16 = 8470;
@@ -41,6 +47,13 @@ pub fn default_port(net_id: &str) -> u16 {
     }
 }
 
+/// Puts the list in a random order (Fisher-Yates, from the system's random source).
+fn shuffle<T>(v: &mut [T]) {
+    for i in (1..v.len()).rev() {
+        v.swap(i, rand_below(i + 1));
+    }
+}
+
 /// A number below `n` (n > 0), from the system's random source.
 fn rand_below(n: usize) -> usize {
     let mut b = [0u8; 8];
@@ -48,6 +61,33 @@ fn rand_below(n: usize) -> usize {
         return 0;
     }
     (u64::from_le_bytes(b) % n as u64) as usize
+}
+
+/// One spelling for every way of writing the same peer address: `scheme://host:port` with the port always
+/// written out, an IPv6 address in its short form and an IPv4 address written as IPv6 (`[::ffff:a.b.c.d]`)
+/// as plain IPv4. Two URLs with the same key are the same peer.
+pub fn peer_key(url: &str) -> Option<String> {
+    let (scheme, host, port) = wire::peer_address(url)?;
+    Some(key_of(&scheme, &host, port))
+}
+
+/// The address in its one spelling ([`peer_key`]), read back: what a learned or saved peer is kept,
+/// dialed and passed on as, so that an odd spelling of an honest peer (an IPv4 address written as IPv6,
+/// which some systems cannot dial) cannot stand in for it.
+fn canonical(parsed: (String, String, u16)) -> Option<(String, (String, String, u16))> {
+    let url = key_of(&parsed.0, &parsed.1, parsed.2);
+    let p = wire::peer_address(&url)?;
+    Some((url, p))
+}
+
+fn key_of(scheme: &str, host: &str, port: u16) -> String {
+    match host.parse::<Ipv6Addr>() {
+        Ok(a) => match a.to_ipv4_mapped() {
+            Some(v4) => format!("{scheme}://{v4}:{port}"),
+            None => format!("{scheme}://[{a}]:{port}"),
+        },
+        Err(_) => format!("{scheme}://{host}:{port}"),
+    }
 }
 
 #[derive(Clone)]
@@ -58,6 +98,8 @@ pub struct News {
 
 pub struct Peer {
     pub url: String,
+    /// [`peer_key`] of `url`
+    key: String,
     pub scheme: String,
     pub host: String,
     pub port: u16,
@@ -101,6 +143,7 @@ impl Peer {
     fn new(url: &str, named: bool, parsed: (String, String, u16), now: f64) -> Peer {
         Peer {
             url: url.to_string(),
+            key: key_of(&parsed.0, &parsed.1, parsed.2),
             scheme: parsed.0,
             host: parsed.1,
             port: parsed.2,
@@ -139,17 +182,20 @@ impl Peer {
         self.ip.as_deref().unwrap_or(&self.host)
     }
 
-    /// Its network: the /16 of an IPv4 address, the /64 of an IPv6 one (else the host name).
+    /// Its network: the /16 of an IPv4 address, the /32 of an IPv6 one (else the host name). A /32 is
+    /// about what one provider holds, as a /16 is for IPv4 (Bitcoin Core groups the same way); with
+    /// /64 or /48 groups one cheap block, or free tunnel-broker /48s, would count as thousands of networks.
     fn net_key(&self) -> String {
         match self.ip_key().parse::<IpAddr>() {
             Ok(IpAddr::V4(a)) => format!("{}.{}", a.octets()[0], a.octets()[1]),
             Ok(IpAddr::V6(a)) => match a.to_ipv4_mapped() {
                 Some(v4) => format!("{}.{}", v4.octets()[0], v4.octets()[1]),
-                None => a.segments()[..4].iter().map(|x| format!("{x:x}")).collect::<Vec<_>>().join(":"),
+                None => a.segments()[..2].iter().map(|x| format!("{x:x}")).collect::<Vec<_>>().join(":"),
             },
             Err(_) => self.host.clone(),
         }
     }
+
 
     /// Learned addresses must resolve to a public address; named ones are the operator's.
     pub fn public_only(&self, allow_private: bool) -> bool {
@@ -172,8 +218,10 @@ struct Inner {
     known: IndexMap<String, Peer>,
     /// urls, at most PEERS_OUT, the ones asked
     active: Vec<String>,
-    /// urls dropped (until when), so that they are not learned again at once
+    /// peers dropped, by [`peer_key`] (until when), so that they are not learned again at once
     removed: IndexMap<String, f64>,
+    /// addresses that turned out to be this node itself, by [`peer_key`] (at most SELF_MAX)
+    me: IndexMap<String, ()>,
     rng: u64,
     /// asked peers that a returning peer took the place of (the sync lets the core know)
     evicted: Vec<String>,
@@ -192,6 +240,9 @@ pub struct Peers {
     /// the port of this network ([`default_port`]); peers on another port count against
     /// `ports_per_host` in strict mode
     default_port: u16,
+    /// random for each run and never sent: `/p2p/info` carries a fresh salt and a tag made with it
+    /// ([`Peers::nonce`]), so only this node can tell its own answers, and two answers cannot be linked
+    secret: hmac::Key,
     g: Mutex<Inner>,
 }
 
@@ -290,8 +341,8 @@ impl Inner {
 
     fn drop_peer(&mut self, url: &str, lim: &NetLimits) {
         self.active.retain(|u| u != url);
-        let (named, other) = match self.known.get(url) {
-            Some(p) => (p.named, p.other_chain),
+        let (named, other, key) = match self.known.get(url) {
+            Some(p) => (p.named, p.other_chain, p.key.clone()),
             None => return,
         };
         if !named || other {
@@ -301,7 +352,7 @@ impl Inner {
             let now = self.t0.elapsed().as_secs_f64();
             // a peer on another chain is not wanted back for a long time
             let wait = if other { lim.peer_other_chain_seconds } else { lim.peer_retry_seconds };
-            self.removed.insert(url.to_string(), now + wait);
+            self.removed.insert(key, now + wait);
             while self.removed.len() > 1024 {
                 self.removed.shift_remove_index(0);
             }
@@ -360,6 +411,10 @@ impl Peers {
             .unwrap_or(1)
             | 1;
         let t0 = Instant::now();
+        let mut secret = [0u8; 32];
+        if SystemRandom::new().fill(&mut secret).is_err() {
+            secret[..8].copy_from_slice(&seed.to_le_bytes()); // only to spot this node itself
+        }
         Peers {
             lim,
             t0,
@@ -367,10 +422,12 @@ impl Peers {
             now_fn: unix_now,
             offset,
             default_port: TEST_PORT,
+            secret: hmac::Key::new(hmac::HMAC_SHA256, &secret),
             g: Mutex::new(Inner {
                 known: IndexMap::new(),
                 active: Vec::new(),
                 removed: IndexMap::new(),
+                me: IndexMap::new(),
                 rng: seed,
                 evicted: Vec::new(),
                 t0,
@@ -391,6 +448,30 @@ impl Peers {
         self.default_port
     }
 
+    /// What this node sends as `nonce` in `/p2p/info`: 32 hex digits, a random salt and the first 8 bytes
+    /// of HMAC-SHA256(secret of this run, salt). New for every answer, so it tells nobody else anything.
+    /// None (no nonce sent) if the system's random source fails: a fixed salt would link the answers.
+    pub fn nonce(&self) -> Option<String> {
+        let mut salt = [0u8; 8];
+        SystemRandom::new().fill(&mut salt).ok()?;
+        let tag = hmac::sign(&self.secret, &salt);
+        let mut b = salt.to_vec();
+        b.extend_from_slice(&tag.as_ref()[..8]);
+        Some(crate::hex(&b))
+    }
+
+    /// Was this `nonce` made by this node (in this run)? Then the peer that sent it is this node.
+    pub fn own_nonce(&self, text: &str) -> bool {
+        if text.len() != 32 {
+            return false;
+        }
+        let Ok(b) = goose_rules::codec::from_hex(text) else { return false };
+        if b.len() != 16 {
+            return false;
+        }
+        hmac::sign(&self.secret, &b[..8]).as_ref()[..8] == b[8..]
+    }
+
     pub fn mono(&self) -> f64 {
         self.t0.elapsed().as_secs_f64()
     }
@@ -403,7 +484,18 @@ impl Peers {
     pub fn add_named(&self, url: &str) -> Result<(), String> {
         let parsed = wire::peer_address(url).ok_or_else(|| format!("not a peer address: {url:?}"))?;
         let now = self.mono();
+        let key = key_of(&parsed.0, &parsed.1, parsed.2);
         let mut g = self.g.lock().unwrap();
+        // the same peer learned under another spelling gives way to the operator's
+        let twins: Vec<String> =
+            g.known.values().filter(|q| !q.named && q.key == key && q.url != url).map(|q| q.url.clone()).collect();
+        for t in twins {
+            g.known.shift_remove(&t);
+            if g.active.contains(&t) {
+                g.active.retain(|u| *u != t);
+                g.evicted.push(t); // the sync lets the core know
+            }
+        }
         match g.known.get_mut(url) {
             Some(p) => p.named = true,
             None => {
@@ -416,10 +508,11 @@ impl Peers {
 
     /// An address kept from an earlier run: a candidate like a learned one, not a named one.
     pub fn add_saved(&self, url: &str) -> bool {
-        let Some(parsed) = wire::peer_address(url) else { return false };
+        let Some((url, parsed)) = wire::peer_address(url).and_then(canonical) else { return false };
+        let url = url.as_str();
         let now = self.mono();
         let mut g = self.g.lock().unwrap();
-        if g.known.contains_key(url) || g.known.len() >= self.lim.peers_known {
+        if g.me.contains_key(url) || g.known.values().any(|q| q.key == url) || g.known.len() >= self.lim.peers_known {
             return false;
         }
         let mut p = Peer::new(url, false, parsed, now);
@@ -431,12 +524,14 @@ impl Peers {
 
     /// From a `peers` answer of the peer `source`. Returns true if it is a new candidate.
     /// A source teaches only a few at a time, a host only a few ports, and an address that never
-    /// answered cannot push out one that did.
+    /// answered cannot push out one that did. A peer already known under another spelling of its
+    /// address, and this node itself, are not learned.
     pub fn learn(&self, url: &str, source: &str) -> bool {
-        let Some(parsed) = wire::peer_address(url) else { return false };
+        let Some((key, parsed)) = wire::peer_address(url).and_then(canonical) else { return false };
+        let url = key.as_str();
         let now = self.mono();
         let mut g = self.g.lock().unwrap();
-        if g.known.contains_key(url) {
+        if g.me.contains_key(url) || g.known.values().any(|q| q.key == url) {
             return false;
         }
         if g.removed.get(url).is_some_and(|until| now < *until) {
@@ -605,11 +700,13 @@ impl Peers {
             .collect()
     }
 
-    /// At most PEERS_ANSWER_MAX addresses of public nodes this node reached itself in the last day.
+    /// At most PEERS_ANSWER_MAX addresses of public nodes this node reached itself in the last day, in a
+    /// new random order each time and at most ANSWER_PER_NET from one network: every such node gets its
+    /// turn in the answers, not only the oldest ones, and one provider's block cannot fill them.
     pub fn addresses_for_answer(&self) -> Vec<String> {
         let now = self.mono();
         let g = self.g.lock().unwrap();
-        let mut out = Vec::new();
+        let mut all: Vec<(&str, String)> = Vec::new();
         for p in g.known.values() {
             let Some(ok) = p.last_ok else { continue };
             if now - ok > DAY || p.other_chain {
@@ -619,11 +716,27 @@ impl Peers {
             if !(self.allow_private || is_public_str(ip)) {
                 continue;
             }
-            out.push(p.url.clone());
-            if out.len() >= self.lim.peers_answer_max {
-                break;
+            all.push((&p.url, p.net_key()));
+        }
+        shuffle(&mut all);
+        let max = self.lim.peers_answer_max;
+        let mut per_net: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        let mut out = Vec::new();
+        let mut rest = Vec::new();
+        for (url, net) in &all {
+            let n = per_net.entry(net.as_str()).or_insert(0);
+            if *n >= ANSWER_PER_NET {
+                rest.push(*url);
+                continue;
+            }
+            *n += 1;
+            out.push(url.to_string());
+            if out.len() >= max {
+                return out;
             }
         }
+        // room left (a young network on few providers): the others, so the answer does not shrink
+        out.extend(rest.into_iter().take(max - out.len()).map(str::to_string));
         out
     }
 
@@ -699,6 +812,34 @@ impl Peers {
         let Some(p) = g.known.get_mut(url) else { return false };
         p.points += points;
         g.maybe_drop(url, &self.lim)
+    }
+
+    /// The peer answered with this node's own nonce: it is this node, under some address. A learned or
+    /// saved address is dropped and never learned again. A named one rests instead, as long as a dropped
+    /// peer waits: a seed name may stand for several nodes, this one among them.
+    pub fn mark_self(&self, url: &str) {
+        let now = self.mono();
+        let mut g = self.g.lock().unwrap();
+        g.active.retain(|u| u != url);
+        let Some(p) = g.known.get_mut(url) else { return };
+        if p.named {
+            p.retry_at = now + self.lim.peer_retry_seconds;
+            p.resting = false;
+        } else {
+            let key = p.key.clone();
+            g.known.shift_remove(url);
+            g.me.shift_remove(&key);
+            g.me.insert(key, ());
+            while g.me.len() > SELF_MAX {
+                g.me.shift_remove_index(0);
+            }
+        }
+        g.fill(self.lim.peers_out);
+    }
+
+    /// Is this address one that turned out to be this node itself?
+    pub fn is_self(&self, url: &str) -> bool {
+        peer_key(url).is_some_and(|k| self.g.lock().unwrap().me.contains_key(&k))
     }
 
     pub fn mark_other_chain(&self, url: &str) {

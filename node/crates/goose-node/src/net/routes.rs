@@ -134,7 +134,7 @@ pub fn info_obj(n: &Node) -> Value {
         "ok": true, "proto": PROTO, "net_id": n.params.net_id, "chain_id": hex(&n.params.chain_id()),
         "versions": hex(&n.versions), "height": tip.height.to_string(), "tip": hex(&tip.id),
         "work": tip.work.to_decimal(), "time": n.clock.now().to_string(), "ready": n.ready_now(&v),
-        "agent": n.agent,
+        "agent": n.agent, "nonce": n.peers.nonce(),
     })
 }
 
