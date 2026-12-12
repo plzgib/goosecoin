@@ -1,4 +1,5 @@
-"""Tests of package_wallet.py's BOINC part (python3 -I node/tools/test_package_wallet.py).
+"""Tests of package_wallet.py: the names and release key in the download, and the BOINC part
+(python3 -I node/tools/test_package_wallet.py, or pytest).
 
 The pinned BOINC files are 7 MB and come from fetch_boinc.py, so these tests use stand-in files and a copy of the
 pins that names them; with the real files (BOINC_DIR=folder) they also make the Windows package twice and compare.
@@ -7,8 +8,10 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import zipfile
 
@@ -18,6 +21,48 @@ TOOL = os.path.join(HERE, "package_wallet.py")
 
 def run(*args, env=None):
     return subprocess.run([sys.executable, "-I", TOOL, *args], capture_output=True, text=True, env=env)
+
+
+def test_names_and_key():
+    """The download names the mainnet wallet: no "test network" left, and the README's release key is mainnet's."""
+    with tempfile.TemporaryDirectory() as d:
+        prog = os.path.join(d, "prog")
+        open(prog, "wb").write(b"\x7fELF" + bytes(range(256)) * 40)
+        check_names_and_key(d, prog)
+
+
+def check_names_and_key(d, prog):
+    spec = json.load(open(os.path.join(HERE, "..", "..", "spec", "launch-keys-mainnet.json"), encoding="utf-8"))
+    want = hashlib.sha256(bytes.fromhex(spec["release_pubkey"])).hexdigest()
+    lib = open(os.path.join(HERE, "..", "crates", "goose-update", "src", "lib.rs"), encoding="utf-8").read()
+    root = re.search(r'ROOT_KEY_HEX: &str = "([0-9a-f]+)"', lib).group(1)
+    assert hashlib.sha256(bytes.fromhex(root)).hexdigest() == want, "the wallet's release key is not the spec's"
+    spec_tool = importlib.util.spec_from_file_location("package_wallet", TOOL)
+    tool = importlib.util.module_from_spec(spec_tool)
+    spec_tool.loader.exec_module(tool)
+    assert tool.RELEASE_KEY_SHA256 == want, "README.txt names another release key"
+    for name in ("install.sh", "install.cmd"):
+        text = open(os.path.join(HERE, "install", name), encoding="utf-8").read()
+        # install.cmd still names the old shortcut, only to take it away
+        left = [l for l in text.splitlines() if "test network" in l.lower() and "OLDLNK" not in l and "taken away" not in l]
+        assert not left, (name, left)
+    assert "StartupWMClass=goosecoin-wallet" in open(os.path.join(HERE, "install", "install.sh"), encoding="utf-8").read()
+    base = ["--program", prog, "--version", "1.0.1", "--time", "1700000000"]
+    for os_name, updates in (("linux", "on"), ("windows", "on"), ("linux", "off")):
+        out = os.path.join(d, f"names-{os_name}-{updates}")
+        r = run(*base, "--os", os_name, "--updates", updates, "--out", out)
+        assert r.returncode == 0, r.stderr
+        if os_name == "linux":
+            with tarfile.open(os.path.join(out, "goosecoin-wallet-1.0.1-linux-x86_64.tar.gz")) as tf:
+                readme = tf.extractfile("goosecoin-wallet-1.0.1/README.txt").read().decode()
+        else:
+            with zipfile.ZipFile(os.path.join(out, "goosecoin-wallet-1.0.1-windows-x86_64.zip")) as z:
+                readme = z.read("README.txt").decode()
+        assert want in readme, readme
+        for stale in ("test network", "TEST network", "no value", "20 minutes", "4a49c3fa"):
+            assert stale not in readme, (stale, readme)
+        if updates == "on":
+            assert "a day" in readme, readme
 
 
 def main():
@@ -60,8 +105,13 @@ def main():
             for n, p in pins["files"].items():
                 assert hashlib.sha256(z.read("boinc/" + n)).hexdigest() == p["sha256"]
             assert b"BOINC 8.2.11" in z.read("README.txt")
-    print("ok")
+
+
+# pytest (the CI job "Release tool tests") runs the test_ functions; python3 -I runs them all too
+test_boinc_part = main
 
 
 if __name__ == "__main__":
+    test_names_and_key()
     main()
+    print("ok")

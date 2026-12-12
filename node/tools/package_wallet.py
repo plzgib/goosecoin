@@ -25,14 +25,18 @@ import sys
 import tarfile
 import zipfile
 
+# SHA-256 of the mainnet release key (release_pubkey in spec/launch-keys-mainnet.json, ROOT_KEY_HEX in goose-update);
+# test_package_wallet.py checks that all three agree
+RELEASE_KEY_SHA256 = "4bc5a28111458475841e010069df1c5f28669a205da5e35d3336126efe03716c"
+
 README = """Goose3 wallet {version} ({os} x86_64)
 
-One program: it mines, sends and receives on goosecoin-3's TEST network (test coins, no value).
+One program: it mines, sends and receives GOOSE on goosecoin-main, the Goosecoin network.
 It starts in light mode (the goose pool tells it the chain); Settings has "Run my own node".
 
 Check it before you run it
   1. SHA256SUMS.txt on the release page lists every file; SHA256SUMS.txt.sig is its signature by
-     the release key whose SHA-256 is 4a49c3fa9db8dfaacc46506596176dbc1022569d529c0168fcdaf8c0a47d1db9.
+     the release key whose SHA-256 is {release_key_sha256}.
   2. The release is a line of the public release log:
      https://github.com/plzgib/goosecoin/blob/release-log/goosecoin-wallet.log
   3. The program is built twice from the tagged source and both builds must be equal
@@ -41,14 +45,15 @@ Check it before you run it
 {run}
 
 {updates}
-Your wallet's files stay in its data folder. It talks only to the goose pool, the test
-network's nodes, {github}and, if you link Kessler@Home, the science fetchers.
+Your wallet's files stay in its data folder. It talks only to the goose pool, the network's
+nodes, {github}and, if you link Kessler@Home, the science fetchers.
 """
 
 UPDATES = {
-    "on": """Updates: the wallet installs a new version by itself 20 minutes after it first sees it in the
-public log ("Update now" skips the wait, never the checks), so within the hour. It restarts into the new
-version only when no send is on its way, and mining and science carry on as they were.""",
+    "on": """Updates: the wallet looks at the public log every hour and installs a new version by itself a day
+after it first sees it there, so anyone has a day to spot a bad release ("Update now" skips the wait, never
+the checks). It restarts into the new version only when no send is on its way, and mining and science carry on
+as they were.""",
     "off": """Updates: this build never updates itself and never checks for updates (internal test build).
 A new version is a new download.""",
 }
@@ -114,7 +119,7 @@ def main():
     bare = os.path.join(a.out, f"goosecoin-wallet-{a.os}-x86_64")
     shutil.copyfile(a.program, bare)
     os.chmod(bare, 0o755)
-    readme = README.format(version=a.version, os=a.os.capitalize(),
+    readme = README.format(version=a.version, os=a.os.capitalize(), release_key_sha256=RELEASE_KEY_SHA256,
                            run=RUN[a.os].format(version=a.version),
                            updates=UPDATES[a.updates], github="GitHub (the update check) " if a.updates == "on" else "").replace("\n", "\r\n" if a.os == "windows" else "\n")
     readme = readme.encode()
