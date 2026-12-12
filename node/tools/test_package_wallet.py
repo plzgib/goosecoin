@@ -31,6 +31,45 @@ def test_names_and_key():
         check_names_and_key(d, prog)
 
 
+def test_install_sh():
+    """install.sh writes an entry whose Exec= reads back as the program's path, and refuses what one cannot hold."""
+    sh = os.path.join(HERE, "install", "install.sh")
+    with tempfile.TemporaryDirectory() as d:
+        pkg = os.path.join(d, "pkg")
+        os.makedirs(pkg)
+        open(os.path.join(pkg, "goosecoin-wallet"), "wb").write(b"#!/bin/sh\n")
+        # missing program: the script stops before it writes a menu entry
+        home = os.path.join(d, "none")
+        os.makedirs(home)
+        r = subprocess.run(["sh", sh], capture_output=True, text=True, cwd=d,
+                           env={"HOME": home, "PATH": os.environ.get("PATH", "/usr/bin:/bin")})
+        assert r.returncode != 0 and not os.path.exists(os.path.join(home, ".local", "share", "applications", "goosecoin3-wallet.desktop")), r
+        import shutil
+        shutil.copy(sh, os.path.join(pkg, "install.sh"))
+        for name in ("plain", 'we"ird $HOME `x` back\\slash'):
+            home = os.path.join(d, name)
+            os.makedirs(home)
+            env = {"HOME": home, "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+            r = subprocess.run(["sh", os.path.join(pkg, "install.sh")], capture_output=True, text=True, env=env)
+            assert r.returncode == 0, r.stderr
+            entry = open(os.path.join(home, ".local", "share", "applications", "goosecoin3-wallet.desktop")).read()
+            lines = dict(l.split("=", 1) for l in entry.splitlines() if "=" in l)
+            assert lines["Name"] == "Goose3 wallet" and lines["StartupWMClass"] == "goosecoin-wallet", entry
+            # Desktop Entry spec: string escapes first (\\ -> \), then the quoted argument's \" \` \$ \\
+            exec_ = re.sub(r"\\(.)", lambda m: m.group(1) if m.group(1) == "\\" else m.group(0), lines["Exec"])
+            assert exec_.startswith('"') and exec_.endswith('"'), exec_
+            got = re.sub(r'\\([\\"`$])', r"\1", exec_[1:-1])
+            assert got == os.path.join(home, ".local", "bin", "goosecoin-wallet"), (got, lines["Exec"])
+            r = subprocess.run(["sh", os.path.join(pkg, "install.sh"), "--uninstall"], capture_output=True, text=True, env=env)
+            assert r.returncode == 0 and not any(files for _, _, files in os.walk(os.path.join(home, ".local"))), r
+        for name in ("tab\there", "fifty%"):
+            home = os.path.join(d, name)
+            os.makedirs(home)
+            r = subprocess.run(["sh", os.path.join(pkg, "install.sh")], capture_output=True, text=True,
+                               env={"HOME": home, "PATH": os.environ.get("PATH", "/usr/bin:/bin")})
+            assert r.returncode == 1 and not os.path.exists(os.path.join(home, ".local")), (name, r)
+
+
 def check_names_and_key(d, prog):
     spec = json.load(open(os.path.join(HERE, "..", "..", "spec", "launch-keys-mainnet.json"), encoding="utf-8"))
     want = hashlib.sha256(bytes.fromhex(spec["release_pubkey"])).hexdigest()
@@ -113,5 +152,6 @@ test_boinc_part = main
 
 if __name__ == "__main__":
     test_names_and_key()
+    test_install_sh()
     main()
     print("ok")

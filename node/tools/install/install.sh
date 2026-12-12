@@ -6,6 +6,7 @@
 #   ./install.sh --uninstall  remove the program and the menu entry (your wallet's data stays)
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
+[ -n "${HOME:-}" ] || { echo "HOME is not set, so there is no home folder to install into."; exit 1; }
 bin="$HOME/.local/bin/goosecoin-wallet"
 icon="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps/goosecoin3-wallet.png"
 desk="${XDG_DATA_HOME:-$HOME/.local/share}/applications/goosecoin3-wallet.desktop"
@@ -27,14 +28,17 @@ case "$bin$icon$desk" in
     exit 1 ;;
 esac
 mkdir -p "$(dirname "$bin")" "$(dirname "$icon")" "$(dirname "$desk")"
-cp "$here/goosecoin-wallet" "$bin.new" && chmod 755 "$bin.new" && mv -f "$bin.new" "$bin"
+# one step per line: under set -e a failure inside an && list would not stop the script
+cp "$here/goosecoin-wallet" "$bin.new"
+chmod 755 "$bin.new"
+mv -f "$bin.new" "$bin"
 # Exec= takes the path in double quotes: \ " ` $ get a backslash there, and the file's own escaping doubles
 # every backslash again
 exec_path=$(printf '%s' "$bin" | sed -e 's/\\/\\\\\\\\/g' -e 's/"/\\\\"/g' -e 's/`/\\\\`/g' -e 's/\$/\\\\$/g')
 # Icon= by full path, so the menu and the taskbar find it without an icon-theme cache
 icon_line="Icon=goosecoin3-wallet"
 if [ -f "$here/goosecoin-wallet.png" ]; then
-  cp "$here/goosecoin-wallet.png" "$icon"
+  cp "$here/goosecoin-wallet.png" "$icon" || exit 1
   icon_line="Icon=$(printf '%s' "$icon" | sed -e 's/\\/\\\\/g')"
 fi
 # StartupWMClass: the open window's class is the program's file name, goosecoin-wallet; with it GNOME and other

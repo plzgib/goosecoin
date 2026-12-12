@@ -51,7 +51,7 @@ nodes, {github}and, if you link Kessler@Home, the science fetchers.
 
 UPDATES = {
     "on": """Updates: the wallet looks at the public log every hour and installs a new version by itself a day
-after it first sees it there, so anyone has a day to spot a bad release ("Update now" skips the wait, never
+after it first sees it there, so anyone has a day to spot a bad release ("Update now" skips that wait, never
 the checks). It restarts into the new version only when no send is on its way, and mining and science carry on
 as they were.""",
     "off": """Updates: this build never updates itself and never checks for updates (internal test build).
