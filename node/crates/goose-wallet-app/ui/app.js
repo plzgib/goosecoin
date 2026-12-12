@@ -769,9 +769,12 @@
   IN.th = t => setThreads(+t.value);
   ACT['th-dn'] = () => S.mining && setThreads(S.mining.threads - 1);
   ACT['th-up'] = () => S.mining && setThreads(S.mining.threads + 1);
+  // Start / Stop on the Mine tab is grey while either switch waits for its answer. The answer is painted while S.mBusy
+  // still holds, so paint once more after it lets go: a switch in the bar, an error, or a tab drawn again while it waited (#71).
   ACT['mine-toggle'] = async t => { const m = S.mining; if (!m || t.dataset.busy || S.mBusy) return; const on = t.getAttribute('role') === 'switch' ? t.getAttribute('aria-checked') === 'true' : m.on;
     sendThreads.cancel(); S.thLock = 0; S.mBusy = true; hold(t);
-    try { setMining(await call('mining.set', { on: !on, threads: m.threads })); } catch (e) { oops(e); } S.mBusy = false; unhold(t); };
+    try { if (S.tab === 'mine') mineUpd(); setMining(await call('mining.set', { on: !on, threads: m.threads })); } catch (e) { oops(e); }
+    finally { S.mBusy = false; unhold(t); if (S.tab === 'mine') mineUpd(); } };
   WIRE.mine = () => {
     // one canvas and one scene for as long as the app runs: the campus keeps its bites and its eggs between visits
     if (!MINE.scene) {

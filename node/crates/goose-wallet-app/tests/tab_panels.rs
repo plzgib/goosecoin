@@ -12,6 +12,21 @@ fn the_big_mine_button_uses_the_same_action_as_the_bar_switch() {
     assert_eq!(APP.matches("ACT['mine-toggle'] =").count(), 1, "one mining action for both");
 }
 
+/// #71: the big button is painted grey while S.mBusy holds, and the answer is painted before it lets go. So the action
+/// must paint the Mine tab again after it lets go, on every path (an answer, an error), or the button stays grey until
+/// the next 5-second repaint after a switch in the bar.
+#[test]
+fn the_big_mine_button_comes_back_after_either_switch_is_answered() {
+    let start = APP.find("ACT['mine-toggle'] =").expect("mine-toggle");
+    let body = &APP[start..start + APP[start..].find("WIRE.mine =").expect("WIRE.mine after mine-toggle")];
+    let fin = body.find("finally {").expect("S.mBusy is let go in a finally, so an error lets go too");
+    let tail = &body[fin..];
+    let free = tail.find("S.mBusy = false").expect("the finally lets go of S.mBusy");
+    let paint = tail.find("mineUpd()").expect("the finally paints the Mine tab again");
+    assert!(free < paint, "the Mine tab is painted after S.mBusy is let go, not before");
+    assert_eq!(body.matches("S.mBusy = false").count(), 1, "S.mBusy is let go in one place only");
+}
+
 #[test]
 fn the_gpu_effort_slider_only_sends_gpu_pct() {
     let start = APP.find("function setGpu(").expect("setGpu");
