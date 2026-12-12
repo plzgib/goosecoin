@@ -445,7 +445,7 @@ fn check(n: &Arc<Node>, url: &str) {
         Ok(!ours.is_empty() && theirs.first() == ours.first())
     })();
     if matches!(passed, Err(Stop::Skip) | Err(Stop::Peer(PeerError { kind: "busy", .. }))) {
-        n.peers.with(url, |p| p.busy = false); // this node's core, or the peer, was busy: checked again later
+        n.peers.check_later(url); // this node's core, or the peer, was busy: to the back of the queue
     } else if matches!(passed, Ok(true)) && n.peers.vouch(url) {
         log::info(&format!("peer {} asked to be listed and passed the check", log::esc(url, 200)));
     } else if n.peers.with(url, |p| p.busy).unwrap_or(false) {

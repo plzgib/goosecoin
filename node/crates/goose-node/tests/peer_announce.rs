@@ -169,6 +169,40 @@ fn one_caller_or_one_machine_holds_few_listed_slots() {
 }
 
 #[test]
+fn a_busy_address_goes_to_the_back_and_cannot_hold_up_the_others() {
+    let peers = table();
+    let (a, b) = ("http://30.1.1.1:8470", "http://31.1.1.1:8470");
+    peers.announce(a, "c1", true);
+    peers.announce(b, "c2", true);
+    assert_eq!(peers.take_check().as_deref(), Some(a));
+    peers.check_later(a); // it answered 503
+    assert_eq!(peers.take_check().as_deref(), Some(b), "one busy address froze the queue");
+    peers.check_later(b);
+    // they take turns
+    for want in [a, b, a, b] {
+        assert_eq!(peers.take_check().as_deref(), Some(want));
+        peers.check_later(want);
+    }
+    assert!(peers.known_urls().is_empty(), "three busy answers count as a failed check");
+    assert!(peers.learn(a, "http://teacher.example"), "and leave no ban");
+}
+
+#[test]
+fn a_nodes_own_address_takes_the_place_of_a_name_a_stranger_listed_for_it() {
+    let peers = table();
+    let (alias, own) = ("http://victim-alias.example:8470", "http://60.1.1.1:8470");
+    peers.announce(alias, "stranger", true);
+    assert_eq!(peers.take_check().as_deref(), Some(alias));
+    peers.with(alias, |p| p.ip = Some("60.1.1.1".into()));
+    assert!(peers.vouch(alias));
+    assert_eq!(peers.announce(own, "60.1", true), "accepted");
+    assert_eq!(peers.take_check().as_deref(), Some(own));
+    peers.with(own, |p| p.ip = Some("60.1.1.1".into()));
+    assert!(peers.vouch(own));
+    assert_eq!(peers.addresses_for_answer(), vec![own.to_string()]);
+}
+
+#[test]
 fn a_slow_name_lookup_ends_in_its_time_and_few_run_at_once() {
     let t = Instant::now();
     assert_eq!(within(Duration::from_millis(200), || std::thread::sleep(Duration::from_secs(3))), None);

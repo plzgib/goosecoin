@@ -171,6 +171,8 @@ pub struct Peer {
     /// when it was last checked (an announced address), and how many checks in a row it failed since it passed
     pub checked_at: f64,
     pub check_fails: u32,
+    /// checks in a row that could not be done (it, or this node's core, was busy)
+    pub check_busy: u32,
 }
 
 impl Peer {
@@ -207,6 +209,7 @@ impl Peer {
             vouched: false,
             checked_at: 0.0,
             check_fails: 0,
+            check_busy: 0,
         }
     }
 
@@ -386,6 +389,20 @@ impl Inner {
         let v = &victims[rand_below(victims.len())];
         self.known.shift_remove(v);
         true
+    }
+
+    /// A failed check of an announced address: one never listed is forgotten, a listed one after a second
+    /// failure in a row (and checked again in a minute meanwhile). Never a ban.
+    fn strike(&mut self, url: &str, now: f64) {
+        let Some(p) = self.known.get_mut(url) else { return };
+        p.busy = false;
+        p.check_busy = 0;
+        p.check_fails += 1;
+        if !p.vouched || p.check_fails >= 2 {
+            self.forget(url);
+        } else {
+            p.checked_at = now - RECHECK_SECONDS + 60.0;
+        }
     }
 
     /// Forgets a peer without a ban: it is not written to `removed`, so it may come back at once.
@@ -636,7 +653,9 @@ impl Peers {
     /// says is trusted: the address waits, unproven, until this node checked it itself ([`Peers::take_check`]),
     /// and is neither asked nor handed out before. It need not be the caller's own address (a node behind a
     /// hosting proxy, NAT or on two IP versions calls from another). `caller` is the [`net_of`] of the caller:
-    /// one network has one address waiting at a time. `names_ok` is false when this node reaches peers through
+    /// one network has one address waiting at a time and ANNOUNCED_PER_CALLER listed (nodes behind one provider's
+    /// NAT or proxy share that). Listed addresses are not rotated: a newcomer could otherwise push honest ones
+    /// out, so about 8 hosts in 8 networks, calling from 8 networks, can hold the list. `names_ok` is false when this node reaches peers through
     /// a proxy: a name would be looked up here, past the proxy, so only addresses (and onion names) are taken.
     /// Returns "accepted", "known", "full" or "refused".
     pub fn announce(&self, url: &str, caller: &str, names_ok: bool) -> &'static str {
@@ -700,10 +719,26 @@ impl Peers {
         let now = self.mono();
         let mut g = self.g.lock().unwrap();
         let Some(p) = g.known.get(url) else { return false };
-        let (net, ip) = (p.net_key(), p.ip.clone());
+        let (net, ip, literal) = (p.net_key(), p.ip.clone(), p.host.parse::<IpAddr>().is_ok());
+        // another spelling of a machine already known (strict mode) would take a slot of its network from it. A
+        // node's own address takes the place of a name someone else listed for it; otherwise the first stays.
+        let mut twin = false;
+        if g.strict && ip.is_some() {
+            let twins: Vec<(String, bool)> = g
+                .known
+                .values()
+                .filter(|q| q.url != url && q.ip == ip)
+                .map(|q| (q.url.clone(), literal && q.announced.is_some() && q.host.parse::<IpAddr>().is_err()))
+                .collect();
+            for (t, alias) in twins {
+                if alias {
+                    g.forget(&t);
+                } else {
+                    twin = true;
+                }
+            }
+        }
         let crowd = g.known.values().filter(|q| q.url != url && q.vouched && q.net_key() == net).count();
-        // another name for a machine already known (in strict mode) would take a slot of its network from it
-        let twin = g.strict && ip.is_some() && g.known.values().any(|q| q.url != url && q.ip == ip);
         if crowd >= ANNOUNCED_PER_NET || twin {
             g.forget(url);
             return false;
@@ -713,6 +748,7 @@ impl Peers {
         p.vouched = true;
         p.checked_at = now;
         p.check_fails = 0;
+        p.check_busy = 0;
         p.last_ok = Some(now);
         g.fill(self.lim.peers_out);
         true
@@ -723,14 +759,22 @@ impl Peers {
     /// or a lot of dead ones, can neither keep that node out nor push real bans out of `removed`.
     pub fn check_failed(&self, url: &str) {
         let now = self.mono();
+        self.g.lock().unwrap().strike(url, now);
+    }
+
+    /// The check could not be done (the address, or this node's core, was busy): it goes to the back of the
+    /// queue (a listed one is tried again in a minute), so that one busy address cannot hold up the others.
+    /// Three times in a row count as a failed check.
+    pub fn check_later(&self, url: &str) {
+        let now = self.mono();
         let mut g = self.g.lock().unwrap();
         let Some(p) = g.known.get_mut(url) else { return };
         p.busy = false;
-        p.check_fails += 1;
-        if !p.vouched || p.check_fails >= 2 {
-            g.forget(url);
+        p.check_busy += 1;
+        if p.check_busy >= 3 {
+            g.strike(url, now);
         } else {
-            p.checked_at = now - RECHECK_SECONDS + 60.0;
+            p.checked_at = if p.vouched { now - RECHECK_SECONDS + 60.0 } else { now };
         }
     }
 
