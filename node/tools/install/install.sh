@@ -52,7 +52,7 @@ Exec="$exec_path"
 $icon_line
 StartupWMClass=goosecoin-wallet
 Terminal=false
-Categories=Finance;
+Categories=Office;Finance;
 DESK
 mv -f "$desk.new" "$desk"
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$(dirname "$desk")" || true
