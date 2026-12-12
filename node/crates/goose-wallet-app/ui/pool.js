@@ -72,7 +72,7 @@ const GOOSE_POOL = (() => {
     const th = sci && sci.tasks_hour, td = sci && sci.tasks_day, W = G ? G.workers : [];
     set('#pTasks', th == null || td == null ? 'This PC: –' : `This PC: ${x.num(th)} in the last hour · ${x.num(td)} in the last 24 h, from the tasks BOINC still lists`);
     set('#pWorkersK', G && G.count > 0 ? `SCIENCE WORKERS · ${x.num(G.count)} ON TEAM` : 'SCIENCE WORKERS');
-    set('#pWorkersH', W.length ? '<span class="ad">GPU</span><span>credit/h</span><span>total</span><span>seen</span>' : '');
+    set('#pWorkersH', W.length ? '<span class="ad">worker</span><span>credit/h</span><span>total</span><span>seen</span>' : '');
     set('#pWorkers', W.length ? W.slice(0, 100).map(w => gpuRow(w, G)).join('') : `<p class="pnote">${G ? 'No GPUs are listed for the team yet.' : P.gpuErr ? 'The goose pool is not answering.' : P.gpus && P.gpus.missing ? 'This goose pool does not list them.' : 'The goose pool has not read the team\'s GPUs yet.'}</p>`);
     set('#pGpu', `<div class="k">YOUR GPU NOW</div><div class="gn"><div><b>${run ? 'A Kessler task is running' : gpuWord === 'On' ? 'Waiting for a Kessler task' : 'GPU science is ' + gpuWord.toLowerCase() + ' on this PC'}</b><span class="sd">${sci && sci.temp_c != null ? x.num(sci.temp_c) + ' °C · ' : ''}${x.esc(sci && sci.note && sci.note !== sci.link_note ? sci.note : 'Science runs only while you keep it on.')}</span></div>${prog != null ? `<div class="pm g"><i style="width:${pct(prog)}"></i></div>` : ''}<div class="sd"><a class="link" href="#science">Science tab</a>: the switch, the pause and the GPU dial live there.</div></div>`);
     const bl = s && Array.isArray(s.recent_blocks) ? s.recent_blocks.slice(0, 10) : [];
@@ -89,7 +89,10 @@ const GOOSE_POOL = (() => {
   const gpuSeen = G => st('GPU WORKERS', G ? P.x.num(G.workers.filter(w => w.last_seen != null && gpuDay(G) - Math.floor(w.last_seen / 86400) <= 0).length) : '–', G && G.count > G.workers.length ? `seen today, of the fastest ${P.x.num(G.workers.length)}` : 'GPUs seen today', 'sci');
   function gpuRow(w, G) {
     const x = P.x, h = w.credit_hour, d = w.last_seen == null ? null : gpuDay(G) - Math.floor(w.last_seen / 86400);
-    return `<div class="lr gw"><span class="ad"><i>${w.gpu ? x.esc(w.gpu) : '–'}</i></span><span>${typeof h !== 'number' ? '–' : h >= 100 ? x.num(h) : (Math.round(h * 10) / 10).toFixed(1)}</span><span>${big(Number(w.credit) || 0)}</span><span>${d == null ? '–' : d <= 0 ? 'today' : d === 1 ? 'yesterday' : d + ' d ago'}</span></div>`;
+    // the person's public Kessler@Home name (text, never an identity), then the GPU and how long the pool has seen it on the team
+    const t = typeof w.first_seen === 'number' && w.first_seen > 0 ? Math.max(0, gpuDay(G) - Math.floor(w.first_seen / 86400)) : null;
+    const sub = [w.name && w.gpu ? x.esc(w.gpu) : '', t == null ? '' : t < 1 ? 'new on the team' : `${x.num(t)} day${t === 1 ? '' : 's'} on the team`].filter(Boolean).join(' · ');
+    return `<div class="lr gw"><span class="ad"><i>${w.name ? `<b class="gwn">${x.esc(w.name)}</b>` : w.gpu ? x.esc(w.gpu) : '–'}</i>${sub ? `<small class="gws">${sub}</small>` : ''}</span><span>${typeof h !== 'number' ? '–' : h >= 100 ? x.num(h) : (Math.round(h * 10) / 10).toFixed(1)}</span><span>${big(Number(w.credit) || 0)}</span><span>${d == null ? '–' : d <= 0 ? 'today' : d === 1 ? 'yesterday' : d + ' d ago'}</span></div>`;
   }
   // LUCK: blocks found against blocks expected in the last 24 hours; a dash until enough were expected to mean something
   function luck(s) { const l = s.luck_24h; return l && typeof l.expected === 'number' && l.expected >= 0.5 ? Math.round(l.blocks / l.expected * 100) + '%' : '–'; }

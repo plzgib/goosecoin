@@ -23,3 +23,12 @@ fn every_tab_has_the_bug_button() {
     assert!(APP.contains("${bugBtn('rail')}") && APP.contains("${bugBtn('fab')}"));
     assert!(APP.contains(r#"data-act="report" data-from="tab" title="Report a bug" aria-label="Report a bug""#));
 }
+
+#[test]
+fn science_workers_show_their_kessler_name_as_text() {
+    // issue 95: the pool's public names are text from another site; both lists escape them
+    const POOL: &str = include_str!("../ui/pool.js");
+    assert!(APP.contains("<span class=\"sx-gl-n\">${esc(r.name)}</span>"));
+    assert!(POOL.contains("<b class=\"gwn\">${x.esc(w.name)}</b>"));
+    assert!(APP.contains("<span>On team</span>") && APP.contains("<span>Total</span>"));
+}

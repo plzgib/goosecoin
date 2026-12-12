@@ -315,6 +315,8 @@ pub const POOL_LIST_MAX: usize = 200;
 /// `pool.science` hands on this many GPUs at most, each model name at most `POOL_GPU_CHARS` characters.
 pub const POOL_SCIENCE_MAX: usize = 100;
 pub const POOL_GPU_CHARS: usize = 64;
+/// A worker's public Kessler@Home name, as `pool.science` hands it on: at most this many characters.
+pub const POOL_NAME_CHARS: usize = 40;
 /// `pool.team` hands on this many of the newest daily samples.
 pub const POOL_DAYS_MAX: usize = 60;
 /// `pool.stats` hands on this many hourly rows (newest last) and this many recent pool blocks (newest first).
@@ -408,32 +410,63 @@ fn pool_science_page(o: &Value) -> Value {
         "count": count(&o["count"]).max(ws.len() as u64), "workers": ws})
 }
 
-/// One science GPU of the pool's list: numbers and a bounded model name, nothing else the pool says.
+/// A worker's public Kessler@Home name from the pool (PR #92): plain text, never an identity. Control, format and
+/// invisible characters (bidi overrides, zero-width spaces, tag characters) go, any run of spacing becomes one space,
+/// and it is cut to `POOL_NAME_CHARS`; nothing left reads null. The pool already took the `[goose:...]` link code out.
+fn pool_worker_name(v: &Value) -> Option<String> {
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c as u32, 0xAD | 0x34F | 0x61C | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F | 0x202A..=0x202E
+                | 0x2060..=0x206F | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFFB | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF)
+    };
+    let mut out = String::new();
+    for c in v.as_str()?.chars().take(400) {
+        if c.is_whitespace() {
+            if !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ');
+            }
+        } else if !hidden(c) {
+            out.push(c);
+        }
+    }
+    let name: String = out.trim().chars().take(POOL_NAME_CHARS).collect();
+    let name = name.trim_end();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// One science GPU of the pool's list: numbers, a bounded model name and a bounded public name, nothing else the pool says.
 fn pool_worker(w: &Value) -> Value {
     // a model name is plain text from a short allowlist (the same as the pool's), cut short; anything else reads null
     let gpu: String = w["gpu"].as_str().unwrap_or("").chars().take(POOL_GPU_CHARS).collect();
     let gpu = gpu.trim();
     let gpu = if gpu.chars().all(|c| c.is_ascii_alphanumeric() || " ._()+-/".contains(c)) { gpu } else { "" };
     let speed = w["credit_hour"].as_f64().filter(|x| x.is_finite() && *x >= 0.0).map_or(0.0, |x| (x.min(1e12) * 10.0).round() / 10.0);
-    json!({"gpu": (!gpu.is_empty()).then_some(gpu), "credit": count(&w["credit"]), "credit_hour": speed,
-        "last_seen": w["last_seen"].as_u64().filter(|t| *t > 0).map(|_| count(&w["last_seen"]))})   // 0 is "no time": unknown
+    // 0 is "no time": unknown, never 1 January 1970
+    let day = |k: &str| w[k].as_u64().filter(|t| *t > 0).map(|_| count(&w[k]));
+    json!({"name": pool_worker_name(&w["name"]), "gpu": (!gpu.is_empty()).then_some(gpu), "credit": count(&w["credit"]), "credit_hour": speed,
+        "last_seen": day("last_seen"), "first_seen": day("first_seen")})
 }
 
 #[cfg(test)]
 mod pool_science_tests {
-    use super::{pool_science_page, pool_worker, POOL_GPU_CHARS, POOL_SCIENCE_MAX};
+    use super::{pool_science_page, pool_worker, POOL_GPU_CHARS, POOL_NAME_CHARS, POOL_SCIENCE_MAX};
     use serde_json::json;
 
     #[test]
     fn a_science_gpu_is_numbers_and_a_short_name() {
-        let w = pool_worker(&json!({"gpu": "NVIDIA GeForce RTX 4070", "credit": 5120, "credit_hour": 812.349, "last_seen": 1796000000, "id": 7, "name": "x"}));
-        assert_eq!(w, json!({"gpu": "NVIDIA GeForce RTX 4070", "credit": 5120, "credit_hour": 812.3, "last_seen": 1796000000}));
+        let w = pool_worker(&json!({"gpu": "NVIDIA GeForce RTX 4070", "credit": 5120, "credit_hour": 812.349, "last_seen": 1796000000, "id": 7, "name": "x", "cpid": "ab"}));
+        assert_eq!(w, json!({"name": "x", "gpu": "NVIDIA GeForce RTX 4070", "credit": 5120, "credit_hour": 812.3, "last_seen": 1796000000, "first_seen": null}));
         let long = pool_worker(&json!({"gpu": format!("A B{}", "x".repeat(500)), "credit": -1, "credit_hour": -3, "last_seen": null}));
         assert_eq!(long["gpu"].as_str().unwrap().chars().count(), POOL_GPU_CHARS);
         assert!(long["gpu"].as_str().unwrap().starts_with("A Bx"));
         assert_eq!((long["credit"].clone(), long["credit_hour"].clone(), long["last_seen"].clone()), (json!(0), json!(0.0), json!(null)));
         // the pool sends 0 when it has no time for a GPU: that reads unknown, not 1 January 1970
         assert!(pool_worker(&json!({"gpu": "x", "last_seen": 0}))["last_seen"].is_null());
+        assert!(pool_worker(&json!({"gpu": "x", "first_seen": 0}))["first_seen"].is_null());
+        assert_eq!(pool_worker(&json!({"first_seen": 1795996800u64}))["first_seen"], json!(1795996800u64));
+        for bad in [json!(-5), json!("1795996800"), json!(1.5)] {
+            assert!(pool_worker(&json!({"first_seen": bad}))["first_seen"].is_null(), "{bad}");
+        }
         for bad in [json!({"gpu": null}), json!({"gpu": "  "}), json!({"gpu": 5})] {
             assert!(pool_worker(&bad)["gpu"].is_null(), "{bad}");
         }
@@ -442,6 +475,27 @@ mod pool_science_tests {
             assert!(pool_worker(&json!({"gpu": bad}))["gpu"].is_null(), "{bad:?}");
         }
         assert_eq!(pool_worker(&json!({"gpu": "AMD Radeon RX 7900 XTX (gfx1100)/x+y_z-1.0"}))["gpu"], "AMD Radeon RX 7900 XTX (gfx1100)/x+y_z-1.0");
+    }
+
+    #[test]
+    fn a_worker_name_is_short_plain_text() {
+        let n = |v: serde_json::Value| pool_worker(&json!({"name": v}))["name"].clone();
+        assert_eq!(n(json!("Goose Fan")), json!("Goose Fan"));
+        // names are any language: letters of every script pass, as text (the screens escape it)
+        assert_eq!(n(json!("Ganso Ñandú 鹅")), json!("Ganso Ñandú 鹅"));
+        assert_eq!(n(json!("<img src=x onerror=alert(1)>")), json!("<img src=x onerror=alert(1)>"), "kept as text: the screens escape it");
+        // bidi overrides, zero-width and tag characters, controls and soft hyphens go; spacing becomes one space
+        assert_eq!(n(json!("ab\u{202e}cd\u{200b}e\u{2066}f\u{e0041}g\u{ad}h\u{0}i\u{feff}j")), json!("abcdefghij"));
+        assert_eq!(n(json!("  a \t\n  b\u{2028}c\u{3000} ")), json!("a b c"));
+        let long = n(json!(format!("{} tail", "x".repeat(500))));
+        assert_eq!(long.as_str().unwrap().chars().count(), POOL_NAME_CHARS);
+        let multi = n(json!("é".repeat(100)));
+        assert_eq!(multi.as_str().unwrap().chars().count(), POOL_NAME_CHARS, "counted in characters, not bytes");
+        assert_eq!(n(json!(format!("{}  b", "a".repeat(POOL_NAME_CHARS - 1)))), json!("a".repeat(POOL_NAME_CHARS - 1)), "no space left at the cut");
+        for bad in [json!(null), json!(""), json!("   "), json!("\u{200b}\u{202e}"), json!(5), json!(["a"]), json!({"a": 1})] {
+            assert!(n(bad.clone()).is_null(), "{bad}");
+        }
+        assert!(pool_worker(&json!({"gpu": "x"}))["name"].is_null(), "an older pool sends no names");
     }
 
     #[test]
