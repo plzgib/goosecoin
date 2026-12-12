@@ -86,7 +86,7 @@ fn a_pool_without_the_science_call_reads_not_ready_and_missing() {
 fn a_ready_science_page_with_hostile_text_reaches_the_screen_as_numbers_and_safe_names() {
     let (url, pages) = fake_pool();
     let mut workers = vec![
-        json!({"gpu": "NVIDIA GeForce RTX 4070", "credit": 5120, "credit_hour": 812.349, "last_seen": 1796000000, "id": 7, "name": "secret"}),
+        json!({"gpu": "NVIDIA GeForce RTX 4070", "credit": 5120, "credit_hour": 812.349, "last_seen": 1796000000, "id": 7, "cpid": "ab", "name": "Goose\u{202e}Fan\u{200b} <b>x</b>", "first_seen": 1795996800}),
         json!({"gpu": "<img src=x onerror=alert(1)>", "credit": 1, "credit_hour": 5, "last_seen": 0}),
         json!({"gpu": "RTX\u{202e}4070", "credit": "lots", "credit_hour": -1, "last_seen": null}),
         json!("not an object"),
@@ -104,11 +104,13 @@ fn a_ready_science_page_with_hostile_text_reaches_the_screen_as_numbers_and_safe
     assert_eq!(ws.len(), POOL_SCIENCE_MAX, "cut to the most the wallet hands on");
     assert_eq!(ws[0]["gpu"], "NVIDIA GeForce RTX 4070");
     assert_eq!(ws[0]["credit_hour"], json!(812.3));
-    // only these four keys ever reach a screen: no id, no name, nothing else the pool said
+    // the public name comes through as plain text with its invisible characters gone (the screens escape it)
+    assert_eq!((ws[0]["name"].clone(), ws[0]["first_seen"].clone()), (json!("GooseFan <b>x</b>"), json!(1795996800u64)));
+    // only these six keys ever reach a screen: no id, nothing else the pool said
     for x in ws {
         let mut keys: Vec<&str> = x.as_object().unwrap().keys().map(String::as_str).collect();
         keys.sort();
-        assert_eq!(keys, ["credit", "credit_hour", "gpu", "last_seen"], "{x}");
+        assert_eq!(keys, ["credit", "credit_hour", "first_seen", "gpu", "last_seen", "name"], "{x}");
         let g = x["gpu"].as_str().unwrap_or("");
         assert!(g.chars().all(|c| c.is_ascii_alphanumeric() || " ._()+-/".contains(c)), "{x}");
     }

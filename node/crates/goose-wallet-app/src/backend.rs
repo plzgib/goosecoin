@@ -404,6 +404,17 @@ fn pool_extras(p: &Value, mine: Option<&str>) -> Value {
 /// The body of a ready `GET /pool/science`: at most `POOL_SCIENCE_MAX` GPUs, the fastest first, objects only.
 fn pool_science_page(o: &Value) -> Value {
     let mut ws: Vec<Value> = o["workers"].as_array().map(|a| a.iter().filter(|w| w.is_object()).map(pool_worker).collect()).unwrap_or_default();
+    // a day later than the pool's own clock (plus a day) is not a day it saw: it reads unknown
+    let latest = count(&o["time"]).max(count(&o["updated"]));
+    if latest > 0 {
+        for w in &mut ws {
+            for k in ["first_seen", "last_seen"] {
+                if w[k].as_u64().is_some_and(|t| t > latest.saturating_add(86_400)) {
+                    w[k] = Value::Null;
+                }
+            }
+        }
+    }
     ws.sort_by(|a, b| b["credit_hour"].as_f64().unwrap_or(0.0).total_cmp(&a["credit_hour"].as_f64().unwrap_or(0.0)));
     ws.truncate(POOL_SCIENCE_MAX);
     json!({"ready": true, "team": crate::kessler::TEAM, "time": count(&o["time"]), "updated": count(&o["updated"]),
@@ -417,17 +428,28 @@ fn pool_worker_name(v: &Value) -> Option<String> {
     let hidden = |c: char| {
         c.is_control()
             || matches!(c as u32, 0xAD | 0x34F | 0x61C | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F | 0x202A..=0x202E
-                | 0x2060..=0x206F | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFFB | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF)
+                | 0x2060..=0x206F | 0x2800 | 0x3164 | 0xE000..=0xF8FF | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFFF | 0x1D173..=0x1D17A
+                | 0xE0000..=0xE0FFF | 0xF0000..=0x10FFFF)
     };
+    // combining marks: two at most on one letter, so a stack of them cannot grow over the rows around it
+    let mark = |c: char| matches!(c as u32, 0x300..=0x36F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F);
+    let mut marks = 0;
     let mut out = String::new();
     for c in v.as_str()?.chars().take(400) {
         if c.is_whitespace() {
             if !out.is_empty() && !out.ends_with(' ') {
                 out.push(' ');
             }
+        } else if mark(c) {
+            marks += 1;
+            if marks <= 2 && !out.is_empty() && !out.ends_with(' ') {
+                out.push(c);
+            }
+            continue;
         } else if !hidden(c) {
             out.push(c);
         }
+        marks = 0;
     }
     let name: String = out.trim().chars().take(POOL_NAME_CHARS).collect();
     let name = name.trim_end();
@@ -496,6 +518,11 @@ mod pool_science_tests {
             assert!(n(bad.clone()).is_null(), "{bad}");
         }
         assert!(pool_worker(&json!({"gpu": "x"}))["name"].is_null(), "an older pool sends no names");
+        // blank-looking braille, private-use and specials go; marks stay at two a letter
+        assert!(n(json!("\u{2800}\u{2800}")).is_null());
+        assert_eq!(n(json!("a\u{e000}b\u{fffc}c\u{f0000}d")), json!("abcd"));
+        assert_eq!(n(json!(format!("e{}x", "\u{301}".repeat(30)))), json!("e\u{301}\u{301}x"));
+        assert!(n(json!("\u{301}\u{301}")).is_null(), "a mark with no letter goes");
     }
 
     #[test]
@@ -511,6 +538,12 @@ mod pool_science_tests {
         assert_eq!(p["count"], json!(100), "count is never less than the list");
         let big = pool_science_page(&json!({"ready": true, "count": 4000, "workers": [{"credit_hour": 1}]}));
         assert_eq!((big["count"].clone(), big["workers"].as_array().unwrap().len()), (json!(4000), 1));
+        // a day after the pool's own clock reads unknown; within a day it stays
+        let t = 1_796_000_000u64;
+        let p = pool_science_page(&json!({"ready": true, "time": t, "workers": [{"first_seen": u64::MAX >> 11, "last_seen": t + 86_400}, {"first_seen": t + 86_401}]}));
+        let l = p["workers"].as_array().unwrap();
+        assert!(l[0]["first_seen"].is_null() && l[1]["first_seen"].is_null());
+        assert_eq!(l[0]["last_seen"], json!(t + 86_400));
         let none = pool_science_page(&json!({"ready": true, "workers": "nope"}));
         assert_eq!((none["workers"].clone(), none["count"].clone()), (json!([]), json!(0)));
     }

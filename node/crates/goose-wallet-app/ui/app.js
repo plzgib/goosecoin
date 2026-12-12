@@ -1064,7 +1064,7 @@
       const p = S.gpus, txt = S.gpusErr ? 'The goose pool is not answering.' : !p ? 'The goose pool has not read the numbers yet.' : g ? `No GPUs on team ${S.sci ? S.sci.team : 79} yet.` : p.missing ? 'This goose pool does not list them.' : 'The goose pool has not read the numbers yet.';
       swap(box, `<p class="mut">${txt}</p>`); return;
     }
-    const day = Math.floor(Date.now() / 86400000), seen = t => { if (t == null || int(t) <= 0) return '–';   // 0 is the pool's "no time"
+    const day = Math.floor((int(g.time) > 0 ? int(g.time) * 1000 : Date.now()) / 86400000), seen = t => { if (t == null || int(t) <= 0) return '–';   // 0 is the pool's "no time"
       const d = day - Math.floor(int(t) / 86400); return d <= 0 ? 'today' : d === 1 ? 'yesterday' : d + ' d ago'; };
     // how long the pool has seen this worker on the team (first_seen, the UTC day it first saw it), with the day itself
     const onTeam = t => { if (t == null || int(t) <= 0) return '–'; const d = Math.max(0, day - Math.floor(int(t) / 86400)), f = new Date(int(t) * 1000);
@@ -1077,6 +1077,7 @@
     // the list holds 100 at most: say so when the pool counts more
     const allText = n > w.length ? `See the top ${num(w.length)} of ${num(n)}` : `See all ${num(w.length)}`;
     swap(box, `<div class="sx-gl-h" aria-hidden="true"><span>Credit an hour</span><span>Worker</span><span>Total</span><span>On team</span><span>Seen</span></div><ol class="sx-gl-l">${rows.map(r => `<li><b>${r.credit_hour == null ? '–' : r.credit_hour >= 100 ? num(r.credit_hour) : (Math.round(r.credit_hour * 10) / 10).toFixed(1)}<span class="vh"> credit an hour</span></b><span class="sx-gl-g">${who(r)}</span><span class="sx-gl-t"><span class="vh">total: </span>${r.credit == null ? '–' : num(r.credit)}</span><span class="sx-gl-d"><span class="vh">on team: </span>${onTeam(r.first_seen)}</span><span class="sx-gl-s"><span class="vh">seen </span>${seen(r.last_seen)}</span></li>`).join('')}</ol>`
+      + `<p class="mut sx-gl-note">Names are public Kessler@Home names as the pool read them: anyone can pick any name.</p>`
       + (w.length > GPU_ROWS ? `<button class="link sx-gl-more" type="button" data-act="sx-gl-all" aria-expanded="${all}">${all ? 'Show the top ' + GPU_ROWS : allText}</button>` : ''));
   }
   // "Finish setup": the setup steps live in Settings
