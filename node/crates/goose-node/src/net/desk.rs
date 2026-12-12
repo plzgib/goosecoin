@@ -3,9 +3,10 @@
 //! an hour for the rate limit only; it is never written or sent on: the message holds the text, the
 //! app version and the system, and what the wallet adds in `more` (issue #198: what the person was
 //! doing, a Discord name they chose to give, the edition, tab, uptime, mining and science state and a
-//! log tail the wallet scrubbed, which is scrubbed here again), nothing else. The webhook link is a
-//! secret: it is read once from `GOOSE_REPORT_WEBHOOK`, is never printed or logged, and a link that
-//! is not a Discord webhook closes the desk.
+//! log tail the wallet scrubbed, which is scrubbed here again), nothing else. The link is a secret:
+//! it is read once from `GOOSE_REPORT_RELAY` (an HTTPS relay whose path starts `/report-relay/`, used
+//! first) or `GOOSE_REPORT_WEBHOOK` (a Discord webhook), is never printed or logged, and a link that is
+//! neither closes the desk.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -101,13 +102,21 @@ impl Desk {
     /// (read once), sent over HTTPS.
     pub fn from_env(lim: super::limits::NetLimits) -> Desk {
         let var = |k: &str| std::env::var(k).ok().map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
-        // a relay link that does not parse is ignored, so it cannot close a desk that has a good webhook
-        let url = var("GOOSE_REPORT_RELAY")
-            .filter(|u| parse_relay(u).is_some())
-            .or_else(|| var("GOOSE_REPORT_WEBHOOK"));
+        // a relay link that does not parse is ignored, so it cannot close a desk that has a good webhook; the
+        // log says so (never the link), so a typo does not quietly bring back the webhook's 429s
+        let relay = var("GOOSE_REPORT_RELAY");
+        let bad_relay = relay.as_deref().is_some_and(|u| parse_relay(u).is_none());
+        if bad_relay {
+            log::warn("report desk: GOOSE_REPORT_RELAY is set but is not an HTTPS /report-relay/ link: not used");
+        }
+        let url = relay.filter(|u| parse_relay(u).is_some()).or_else(|| var("GOOSE_REPORT_WEBHOOK"));
+        let via = match url.as_deref() {
+            Some(u) if parse_relay(u).is_some() => "through the relay",
+            _ => "to the Discord webhook",
+        };
         let d = Desk::new(url, Arc::new(move |url, msg| post(url, msg, &lim)));
         if d.is_open() {
-            log::info("report desk open");
+            log::info(&format!("report desk open (posts {via})"));
         } else {
             log::info("report desk closed (link is not a Discord webhook or relay)");
         }
@@ -554,13 +563,14 @@ mod tests {
     fn a_relay_link_is_plain_https_and_a_webhook_is_still_discord_only() {
         assert!(parse_relay("https://reports.example.workers.dev/report-relay/abc_123-x").is_some());
         for bad in [
-            "http://r.example.dev/x",
+            "http://r.example.dev/report-relay/k",
             "https://r.example.dev",
             "https://r.example.dev/",
-            &format!("https://user{}r.example.dev/x", '@'),
-            "https://r.example.dev:8443/x",
-            "https://r.example.dev/x?y=1",
-            "https://localhost/x",
+            &format!("https://user{}r.example.dev/report-relay/k", '@'),
+            "https://r.example.dev:8443/report-relay/k",
+            "https://r.example.dev/report-relay/k?y=1",
+            "https://localhost/report-relay/k",
+            "https://r.example.dev/x",
             "https://r.example.dev/api/webhooks/1/a",
             "https://r.example.dev/report-relay/",
             "https://r.example.dev/report-relay/../x",

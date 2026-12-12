@@ -173,8 +173,10 @@ Only on a node started as a pool.
   trimmed, with no control character but the line break and the tab; `app` and `os` are at most 40 characters of
   letters, digits, space and `. _ + -`. A bad field is `bad_request`. A report needs `session`, a live session of this pool as `/pool/hello` gave it (none, or one that
   has ended: `no_session`, 401). One signed-in address may send 3 reports an
-  hour and the pool 60; a session that has handed in no accepted share yet may use 20 of those 60 (`too_many`, 429). The webhook link is read once from `GOOSE_REPORT_WEBHOOK`
-  and must be a Discord webhook link (host `discord.com` or `discordapp.com`, path of the form `/api/` + `webhooks/<id>/<token>`); with none the desk is
+  hour and the pool 60; a session that has handed in no accepted share yet may use 20 of those 60 (`too_many`, 429). The link is read once: from `GOOSE_REPORT_RELAY` if set and valid (HTTPS, a
+  public host name with no port, login or query, path starting `/report-relay/`; used first, for hosts whose shared address Discord refuses; an invalid one is
+  logged and skipped), else from `GOOSE_REPORT_WEBHOOK`, which
+  must be a Discord webhook link (host `discord.com` or `discordapp.com`, path of the form `/api/` + `webhooks/<id>/<token>`); with none the desk is
   closed and answers `not_ready` (503, "the report desk is closed"). The answer is `{"ok": true}` at
   once: the message is sent in the background (no mention can fire) as one embed. It holds the text, `app` and
   `os`, and from a newer wallet `more` (issue #198), an object with only these keys, each optional: `id` (four capital hex digits, the title's "Bug #"), `doing` (up to 500
