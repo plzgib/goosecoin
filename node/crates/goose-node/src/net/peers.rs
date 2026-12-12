@@ -679,10 +679,12 @@ impl Peers {
         }
         let p = Peer::new(&key, false, parsed, now);
         let listed: Vec<&Peer> = g.known.values().filter(|q| q.announced.is_some()).collect();
+        // names others listed for this very address do not count: the check puts the address in their place
+        let alias = |q: &Peer| q.host.parse::<IpAddr>().is_err() && q.ip.as_deref() == Some(p.host.as_str());
         if listed.len() >= ANNOUNCED_MAX
             || listed.iter().any(|q| !q.vouched && q.announced.as_deref() == Some(caller))
             || listed.iter().filter(|q| q.announced.as_deref() == Some(caller)).count() >= ANNOUNCED_PER_CALLER
-            || listed.iter().filter(|q| q.net_key() == p.net_key()).count() >= ANNOUNCED_PER_NET
+            || listed.iter().filter(|q| q.net_key() == p.net_key() && !alias(q)).count() >= ANNOUNCED_PER_NET
         {
             return "full";
         }
@@ -722,23 +724,23 @@ impl Peers {
         let (net, ip, literal) = (p.net_key(), p.ip.clone(), p.host.parse::<IpAddr>().is_ok());
         // another spelling of a machine already known (strict mode) would take a slot of its network from it. A
         // node's own address takes the place of a name someone else listed for it; otherwise the first stays.
-        let mut twin = false;
+        let (mut aliases, mut twin) = (Vec::new(), false);
         if g.strict && ip.is_some() {
-            let twins: Vec<(String, bool)> = g
-                .known
-                .values()
-                .filter(|q| q.url != url && q.ip == ip)
-                .map(|q| (q.url.clone(), literal && q.announced.is_some() && q.host.parse::<IpAddr>().is_err()))
-                .collect();
-            for (t, alias) in twins {
-                if alias {
-                    g.forget(&t);
+            for q in g.known.values().filter(|q| q.url != url && q.ip == ip) {
+                if literal && q.announced.is_some() && q.host.parse::<IpAddr>().is_err() {
+                    aliases.push(q.url.clone());
                 } else {
                     twin = true;
                 }
             }
         }
-        let crowd = g.known.values().filter(|q| q.url != url && q.vouched && q.net_key() == net).count();
+        let crowd =
+            g.known.values().filter(|q| q.url != url && q.vouched && q.net_key() == net && !aliases.contains(&q.url)).count();
+        for a in &aliases {
+            if !twin && crowd < ANNOUNCED_PER_NET {
+                g.forget(a);
+            }
+        }
         if crowd >= ANNOUNCED_PER_NET || twin {
             g.forget(url);
             return false;

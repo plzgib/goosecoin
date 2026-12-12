@@ -188,18 +188,27 @@ fn a_busy_address_goes_to_the_back_and_cannot_hold_up_the_others() {
 }
 
 #[test]
-fn a_nodes_own_address_takes_the_place_of_a_name_a_stranger_listed_for_it() {
+fn a_nodes_own_address_takes_the_place_of_names_strangers_listed_for_it() {
     let peers = table();
-    let (alias, own) = ("http://victim-alias.example:8470", "http://60.1.1.1:8470");
-    peers.announce(alias, "stranger", true);
-    assert_eq!(peers.take_check().as_deref(), Some(alias));
-    peers.with(alias, |p| p.ip = Some("60.1.1.1".into()));
-    assert!(peers.vouch(alias));
-    assert_eq!(peers.announce(own, "60.1", true), "accepted");
+    let own = "http://60.1.1.1:8470";
+    // two names for the victim's machine, which would fill its network
+    for (i, alias) in ["http://victim-alias.example:8470", "http://victim-alias2.example:8470"].iter().enumerate() {
+        peers.announce(alias, &format!("stranger-{i}"), true);
+        assert_eq!(peers.take_check().as_deref(), Some(*alias));
+        peers.with(alias, |p| p.ip = Some("60.1.1.1".into()));
+        // (the first name of a machine is listed; the second is a twin of it)
+        assert_eq!(peers.vouch(alias), i == 0);
+    }
+    peers.announce("http://victim-alias3.example:8470", "stranger-3", true);
+    peers.take_check();
+    peers.with("http://victim-alias3.example:8470", |p| p.ip = Some("60.1.2.2".into()));
+    assert!(peers.vouch("http://victim-alias3.example:8470"), "another machine of that network");
+    assert_eq!(peers.announce(own, "60.1", true), "accepted", "the names filled the victim's network");
     assert_eq!(peers.take_check().as_deref(), Some(own));
     peers.with(own, |p| p.ip = Some("60.1.1.1".into()));
     assert!(peers.vouch(own));
-    assert_eq!(peers.addresses_for_answer(), vec![own.to_string()]);
+    let listed = peers.addresses_for_answer();
+    assert!(listed.contains(&own.to_string()) && !listed.iter().any(|u| u.contains("victim-alias.")), "{listed:?}");
 }
 
 #[test]
