@@ -339,7 +339,7 @@
       let j = i; while (j < blocks.length && member(blocks[j])) j++;
       const part = blocks.slice(i, j); i = j;
       if (part.length < 2) { res.push(part[0]); continue; }
-      const hs = part.map(e => int(e.items ? e.h : e.a.height)), run = { run: true, key: 'r' + Math.min(...hs), part, hi: Math.max(...hs), lo: Math.min(...hs), base: 0n, time: 0, items: [] };
+      const hs = part.map(e => int(e.items ? e.h : e.a.height)), run = { run: true, key: 'r' + Math.min(...hs) + '-' + Math.max(...hs), part, hi: Math.max(...hs), lo: Math.min(...hs), base: 0n, time: 0, items: [] };
       for (const e of part) { run.base += e.items ? e.base : toBase(e.a.amount_goose); run.items.push(...(e.items || [e.a])); const t = int(e.items ? e.time : e.a.time); if (t > run.time) run.time = t; }
       res.push(run);
     }
@@ -347,8 +347,12 @@
   }
   const payLabel = a => a.kind === 'pool' ? 'Goose pool payout' : a.kind === 'vault' ? 'Science vault release' : a.kind === 'received' ? 'Received' : 'Block reward';
   const grpOpen = h => S.actOpen && S.actOpen.has(h);
-  const runHead = (g, cls, tail) => `<button type="button" class="${cls} grp${grpOpen(g.key) ? ' open' : ''}${g.items.some(x => x._new) ? ' new' : ''}" data-act="act-grp" data-h="${g.key}" aria-expanded="${grpOpen(g.key)}"><i${cls === 'row' ? ' class="dot"' : ''} style="--c:var(--clay)"></i><span class="l"><b>Mining payouts</b><span>${g.part.length} blocks · ${esc(num(g.lo))} to ${esc(num(g.hi))}</span></span>${tail(g)}</button>`;
-  const runSub = (g, cls) => grpOpen(g.key) ? `<div class="gsub">${g.part.map(e => { const a = e.items ? null : e.a, h = e.items ? e.h : int(a.height), b = e.items ? e.base : toBase(a.amount_goose), c = a ? kindC(a) : 'var(--clay)';
+  // a run is open while a height remembered at its click lies in it: new payouts and the oldest lines falling off the
+  // end of the list (the wallet keeps 200) move its ends, so its own key changes, but the remembered block stays inside
+  const runHits = (lo, hi) => S.actOpen ? [...S.actOpen].filter(k => typeof k === 'string' && /^r\d+$/.test(k) && +k.slice(1) >= lo && +k.slice(1) <= hi) : [];
+  const runOpen = g => runHits(g.lo, g.hi).length > 0;
+  const runHead = (g, cls, tail) => `<button type="button" class="${cls} grp${runOpen(g) ? ' open' : ''}${g.items.some(x => x._new) ? ' new' : ''}" data-act="act-grp" data-h="${g.key}" aria-expanded="${runOpen(g)}"><i${cls === 'row' ? ' class="dot"' : ''} style="--c:var(--clay)"></i><span class="l"><b>Mining payouts</b><span>${g.part.length} blocks · ${esc(num(g.lo))} to ${esc(num(g.hi))}</span></span>${tail(g)}</button>`;
+  const runSub = (g, cls) => runOpen(g) ? `<div class="gsub">${g.part.map(e => { const a = e.items ? null : e.a, h = e.items ? e.h : int(a.height), b = e.items ? e.base : toBase(a.amount_goose), c = a ? kindC(a) : 'var(--clay)';
     return `<div class="${cls}"><i${cls === 'row' ? ' class="dot"' : ''} style="--c:${c}"></i><div class="l"><b>${esc(a ? payLabel(a) : 'Block payouts')}</b><span style="margin-left:.6em">in block ${esc(num(h))}</span></div><div class="r">${cls === 'row' ? '+' + esc(amtW(b)) + '<span>GOOSE</span>' : `<span class="amt-s">+${esc(amtW(b))}</span><span class="when"></span>`}</div></div>`; }).join('')}</div>` : '';
   const grpHead = (g, cls, tail) => `<button type="button" class="${cls} grp${grpOpen(g.h) ? ' open' : ''}${g.items.some(x => x._new) ? ' new' : ''}" data-act="act-grp" data-h="${g.h}" aria-expanded="${grpOpen(g.h)}"><i${cls === 'row' ? ' class="dot"' : ''} style="--c:var(--clay)"></i><span class="l"><b>Block payouts</b><span>in block ${esc(num(g.h))} · ${g.items.length} payouts</span></span>${tail(g)}</button>`;
   const grpSub = (g, cls) => grpOpen(g.h) ? `<div class="gsub">${g.items.map(a => `<div class="${cls}"><i${cls === 'row' ? ' class="dot"' : ''} style="--c:${kindC(a)}"></i><div class="l"><b>${esc(payLabel(a))}</b></div><div class="r">${cls === 'row' ? actAmt(a) + '<span>GOOSE</span>' : `<span class="amt-s">${actAmt(a)}</span><span class="when"></span>`}</div></div>`).join('')}</div>` : '';
@@ -400,7 +404,9 @@
   const actRows = () => { const list = S.items.filter(actFits); return list.length ? actEntries(list, S.actF === 'all').map(e => e.run ? runHead(e, 'row', g => `<span class="r">+${esc(amtW(g.base))}<span>GOOSE · ${esc(ago(g.time))}</span></span>`) + runSub(e, 'row') : e.items ? grpHead(e, 'row', g => `<span class="r">+${esc(amtW(g.base))}<span>GOOSE · ${esc(ago(g.time))}</span></span>`) + grpSub(e, 'row') : (a => `<div class="row${actNo(a)}"><i class="dot" style="--c:${kindC(a)}"></i><div class="l"><b>${actTitle(a)}</b><span>${actStatus(a)} · ${actAgo(a)}</span></div><div class="r">${actAmt(a)}<span>GOOSE</span></div></div>`)(e.a)).join('') : S.items.length ? `<p>No ${esc(ACT_F.find(f => f[0] === S.actF)[1].toLowerCase())} lines yet.</p>` : '<p>Nothing yet. GOOSE you mine, receive or send shows up here.</p>'; };
   const ACT = Object.create(null), FORMS = Object.create(null), IN = Object.create(null), CH = Object.create(null);
   ACT.close = closeSheet;
-  ACT['act-grp'] = t => { const h = /^r/.test(t.dataset.h) ? t.dataset.h : int(t.dataset.h), o = S.actOpen || (S.actOpen = new Set()), box = t.closest('#act-rows, #w-feed'); if (!o.delete(h)) o.add(h);
+  ACT['act-grp'] = t => { const h = /^r/.test(t.dataset.h) ? t.dataset.h : int(t.dataset.h), o = S.actOpen || (S.actOpen = new Set()), box = t.closest('#act-rows, #w-feed');
+    if (typeof h === 'string') { const [lo, hi] = h.slice(1).split('-').map(Number), hit = runHits(lo, hi); if (hit.length) hit.forEach(k => o.delete(k)); else o.add('r' + hi); }
+    else if (!o.delete(h)) o.add(h);
     const fd = $('#w-feed'); if (fd) { const f = feedHTML(30); fd.dataset.h = f; fd.innerHTML = f; } const ar = $('#act-rows'); if (ar) { const f = actRows(); ar.dataset.h = f; ar.innerHTML = f; }
     const k = box && $(`[data-act="act-grp"][data-h="${h}"]`, box.id === 'act-rows' ? $('#act-rows') : $('#w-feed')); if (k) k.focus({ preventScroll: true }); };
   ACT['act-open'] = t => { closeSheet(true); location.hash = t.getAttribute('href').slice(1); };
