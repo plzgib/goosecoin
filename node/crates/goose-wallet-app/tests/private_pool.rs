@@ -53,6 +53,7 @@ fn start_pool(dir: &Path, genesis: i128, name: &str, port: u16) -> Pool {
         c.args(["--test-param", &t]);
     }
     c.env_remove("GOOSE_REPORT_WEBHOOK");
+    c.env_remove("GOOSE_REPORT_RELAY"); // the desk stays closed: the test never posts a real report
     c.stdout(Stdio::from(std::fs::File::create(dir.join("out.log")).unwrap()));
     c.stderr(Stdio::from(std::fs::File::create(dir.join("err.log")).unwrap()));
     let p = Pool(c.spawn().unwrap());

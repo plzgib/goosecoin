@@ -41,6 +41,7 @@ The image runs `node/deploy/start.sh`, which reads these variables:
 | `PEERS` | `https://seeds.plzgib.info https://seeds.gary.is` |
 | `TRUSTED_PROXY` | the address your proxy's requests come from, as the node sees it (`172.17.0.1`, Docker's bridge, for the command below) |
 | `GOOSE_REPORT_WEBHOOK` | optional: a Discord webhook link for your pool's report desk |
+| `GOOSE_REPORT_RELAY` | optional: an HTTPS relay link whose path starts `/report-relay/`; used instead of the webhook when set (for hosts whose shared address Discord refuses) |
 
 ```sh
 docker run -d --name goose-pool --restart always -v goose-pool:/data -p 127.0.0.1:8475:8475 \
@@ -48,6 +49,9 @@ docker run -d --name goose-pool --restart always -v goose-pool:/data -p 127.0.0.
   -e NODE_ROLE=pool -e POOL_NAME=pool.example.org -e POOL_OPERATOR=<64 hex digits> \
   -e PEERS="https://seeds.plzgib.info https://seeds.gary.is" -e TRUSTED_PROXY=172.17.0.1 goosenode
 ```
+
+Keep a webhook or relay link off the command line (shell history, `docker inspect`): put it in a file only you can
+read (`chmod 600 pool.env`, one `GOOSE_REPORT_WEBHOOK=...` line) and add `--env-file pool.env` to the command.
 
 Caddy, in `/etc/caddy/Caddyfile`:
 
@@ -94,7 +98,7 @@ so a pool cannot collect sign-ins meant for another pool.
 ## Tested
 
 11 December 2026, on a throwaway local test chain (never mainnet): `goosenode` run as its own program with
-`--pool-name localhost`, a light wallet started with `--pool`, a wallet with its own node switched over in Settings,
+`--pool-name localhost`, a light wallet started with `--pool`, a wallet with its own node switched over on the Mine tab,
 both paid and listed in the pool's stats, the report desk closed without a webhook, and a misnamed pool refused.
 The test is `node/crates/goose-wallet-app/tests/private_pool.rs`. HTTPS was not part of the local test; the wallet
 uses the same HTTPS code for every pool, the project's own included. `start.sh` with the variables above was also
