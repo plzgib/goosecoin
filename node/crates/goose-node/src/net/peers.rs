@@ -680,7 +680,10 @@ impl Peers {
         let p = Peer::new(&key, false, parsed, now);
         let listed: Vec<&Peer> = g.known.values().filter(|q| q.announced.is_some()).collect();
         // names others listed for this very address do not count: the check puts the address in their place
-        let alias = |q: &Peer| q.host.parse::<IpAddr>().is_err() && q.ip.as_deref() == Some(p.host.as_str());
+        let lit = p.host.parse::<IpAddr>().ok();
+        let alias = |q: &Peer| {
+            q.host.parse::<IpAddr>().is_err() && lit.is_some() && q.ip.as_deref().and_then(|i| i.parse::<IpAddr>().ok()) == lit
+        };
         if listed.len() >= ANNOUNCED_MAX
             || listed.iter().any(|q| !q.vouched && q.announced.as_deref() == Some(caller))
             || listed.iter().filter(|q| q.announced.as_deref() == Some(caller)).count() >= ANNOUNCED_PER_CALLER
