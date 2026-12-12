@@ -100,6 +100,9 @@
     wallet: O.wallet, protected: fresh ? false : O.protected, passphrase: false, password: 'goose', words: null, address: fresh ? null : fakeAddr(3),
     height: 48212, balance: fresh ? 0n : toBase('2173.2494'), held: fresh ? 0n : toBase('131.82'), drip: fresh ? 0n : toBase('204.37'), nonce: fresh ? 0 : 14,
     items: fresh ? [] : [
+      ...Array.from({ length: 14 }, (_, i) => ({ kind: 'pool', amount_goose: '0.00003', other: null, id: null, height: 48210 - i, time: now() - 30 - i * 30, status: 'in block ' + (48210 - i) })),
+      { kind: 'mined', amount_goose: '0.0017', other: null, id: null, height: 48205, time: now() - 180, status: 'in block 48205' },
+      { kind: 'received', amount_goose: '1', other: others[0], id: 'tx-aa11', height: 48195, time: now() - 500, status: 'in block 48195' },
       { kind: 'pool', amount_goose: '3.184', other: null, id: null, height: 48120, time: now() - 2760, status: 'in block 48120' },
       { kind: 'vault', amount_goose: '1.8125', other: null, id: null, height: 48120, time: now() - 2760, status: 'in block 48120' },
       { kind: 'received', amount_goose: '5', other: others[0], id: 'tx-7c1e', height: 47850, time: now() - 10800, status: 'in block 47850' },
@@ -301,7 +304,7 @@
     'pool.science': () => { const gq = q.get('gpus'); if (gq === '0') return { ready: false }; if (gq === 'missing') return { ready: false, missing: true }; if (gq === 'none') return { ok: true, team: 79, ready: true, time: now(), updated: now(), count: 0, workers: [] }; if (gq === 'err') throw err('the goose pool did not answer'); const d0 = Math.floor(now() / 86400) * 86400,
         w = [['NVIDIA GeForce RTX 4090', 1284000.4, 41200000, 0], ['NVIDIA GeForce RTX 4070 Ti SUPER', 912300, 18800000, 0], ['AMD Radeon RX 7900 XTX', 640250.7, 9210000, 1], ['NVIDIA GeForce RTX 3060', 218400, 12400000, 0], ['NVIDIA GeForce GTX 1660 SUPER', 96.4, 3120000, 3], [null, 41.9, 880000, null], ['Intel Arc A770', 12.3, 140000, 6]].map(([gpu, h, credit, d]) => ({ gpu, credit: Math.round(credit), credit_hour: h, last_seen: d == null ? null : d0 - d * 86400 }));
       return { ok: true, team: 79, ready: true, time: now(), updated: now() - 1260, count: 143, workers: w }; },
-    'mining.set': a => { if (typeof a.on !== 'boolean') throw err('mining.set needs on: true or false.'); st.mining.on = a.on; if (a.threads != null) st.mining.threads = Math.max(1, Math.min(st.mining.max_threads, a.threads | 0)); return mining(); },
+    'mining.set': a => { if (typeof a.on !== 'boolean') throw err('mining.set needs on: true or false.'); if (!a.on && st.mining.on && st.sci && st.sci.gpu === 'on') throw err('Mining stays on while GPU science is on: your science is paid only in blocks this wallet helps mine. Switch science off or pause it first.'); st.mining.on = a.on; if (a.threads != null) st.mining.threads = Math.max(1, Math.min(st.mining.max_threads, a.threads | 0)); return mining(); },
     'chain.status': () => ({ height: st.height, synced: !syncing(), peers: mini() ? null : syncing() ? 3 : 8, source: mini() ? POOL_URL : 'your node', block_seconds: 30, tip_time: st.tip }),
     // the Explorer's reads: made-up blocks, the same shapes as the real wallet (UI-CONTRACT.md "The chain")
     'chain.blocks': a => { const n = a.count == null ? 10 : a.count; if (a.before != null && !(Number.isInteger(a.before) && a.before >= 1)) throw err('before is a height above 0: the blocks under it are listed.'); const top = a.before != null ? a.before - 1 : st.height;
