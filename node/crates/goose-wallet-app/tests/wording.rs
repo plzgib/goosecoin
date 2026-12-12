@@ -23,3 +23,13 @@ fn every_tab_has_the_bug_button() {
     assert!(APP.contains("${bugBtn('rail')}") && APP.contains("${bugBtn('fab')}"));
     assert!(APP.contains(r#"data-act="report" data-from="tab" title="Report a bug" aria-label="Report a bug""#));
 }
+
+#[test]
+fn the_rail_tag_says_node_only_and_home_offers_a_waiting_update() {
+    // g, 12-12: no LIGHT tag; a wallet that runs its own node says NODE
+    assert!(APP.contains("const edLabel = () => mini() ? '' : 'NODE'"));
+    assert!(!APP.contains("'LIGHT'") && !APP.contains("'OWN NODE'"));
+    // the Home line: only while waiting with update_now, never during a key move or while installing
+    assert!(APP.contains("k.state === 'waiting' && k.update_now && k.latest && !k.withdrawn && !upInstalling(k)"));
+    assert!(APP.contains("' is ready'") && APP.contains("upBtn('up-now', 'link', 'Update now'"));
+}
