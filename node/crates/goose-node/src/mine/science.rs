@@ -170,9 +170,10 @@ fn hidden(c: char) -> bool {
 
 /// A user's public Kessler@Home name as served: XML read back, spacing made plain spaces, invisible
 /// characters dropped (so none can hide a code), then every link code taken out: anything that starts with
-/// `[goose` (any case, any separator) up to its `]` within 48 characters, or to the end of the name when no
-/// `]` comes; then runs of spaces made one, at most 40 characters. None when nothing is left. The name is
-/// not an identity: two users can have the same or look-alike names.
+/// `[goose` and a character that is no ASCII letter or digit (any case; `[GOOSECOIN]` stays) up to its `]`
+/// within 48 characters, or to the end of the name when no `]` comes; then runs of spaces made one, at most
+/// 40 characters. None when nothing is left. The name is not an identity: two users can have the same or
+/// look-alike names.
 pub fn clean_name(raw: &str) -> Option<String> {
     let raw = raw.strip_prefix("<![CDATA[").and_then(|r| r.strip_suffix("]]>")).unwrap_or(raw);
     let cut = raw.char_indices().nth(NAME_RAW).map_or(raw.len(), |(i, _)| i);
@@ -181,11 +182,19 @@ pub fn clean_name(raw: &str) -> Option<String> {
         .map(|c| if c.is_whitespace() { ' ' } else { c })
         .filter(|c| !hidden(*c))
         .collect();
-    while let Some(i) = s.to_ascii_lowercase().find("[goose") {
+    // a code starts with `[goose` and a character that is no ASCII letter or digit (`[GOOSECOIN]` stays)
+    let mut from = 0;
+    while let Some(k) = s[from..].to_ascii_lowercase().find("[goose") {
+        let i = from + k;
+        if s[i + 6..].chars().next().is_some_and(|c| c.is_ascii_alphanumeric()) {
+            from = i + 6;
+            continue;
+        }
         match s[i..].char_indices().take(48).find(|(_, c)| *c == ']') {
             Some((j, _)) => s.replace_range(i..i + j + 1, " "),
             None => s.replace_range(i.., ""),
         }
+        from = i;
     }
     let mut out = String::new();
     for c in s.chars() {
@@ -486,6 +495,10 @@ mod tests {
         assert_eq!(n("[go\tose:abcdefghijklmnop]").as_deref(), Some("[go ose:abcdefghijklmnop]"), "no code left");
         assert_eq!(n("x [goose\u{FF1A}abcdefghijklmnop] y").as_deref(), Some("x y"), "any separator");
         assert_eq!(n("goose\tlord").as_deref(), Some("goose lord"), "a tab is a space");
+        assert_eq!(n("[GOOSECOIN] Bob").as_deref(), Some("[GOOSECOIN] Bob"), "a team tag is no code");
+        assert_eq!(n("[Goosefan99").as_deref(), Some("[Goosefan99"));
+        assert_eq!(n("[goosey] [goose:abcdefghijklmnop]").as_deref(), Some("[goosey]"));
+        assert_eq!(n("[goose").as_deref(), None, "a bare start at the end is taken out");
         assert_eq!(n("a\nb\r\nc").as_deref(), Some("a b c"));
         assert_eq!(n("&#+65;&#x+41;&#;&#x;").as_deref(), Some("&#+65;&#x+41;&#;&#x;"), "no sign, no empty number");
         assert_eq!(n("ev\u{202E}il\u{200B} \u{FEFF}one\u{7}").as_deref(), Some("evil one"), "invisible characters go");

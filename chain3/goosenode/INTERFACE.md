@@ -296,7 +296,8 @@ answers how fast each worker (host) of team 79 does science: `{ok, team, ready, 
 `count` the number of hosts of team 79 whose owner shows hosts (at most 200,000 are counted), `time` the node's
 clock now (ready answers only) and `workers` the fastest 100, each `{name (the user's public Kessler@Home name:
 XML entities read back, spacing made plain spaces, control and invisible characters dropped, then every link code
-taken out (anything from `[goose`, any case, to its `]` within 48 characters, or to the end of the name when no `]`
+taken out (anything from `[goose` and a character that is no ASCII letter or digit, any case, so `[GOOSECOIN]`
+stays, to its `]` within 48 characters, or to the end of the name when no `]`
 comes), spaces collapsed, at most 40 characters; null when nothing is left), gpu (first card model, cleaned, or
 null), credit (whole), credit_hour (recent average per hour, 1 decimal), last_seen (the last contact rounded down
 to its UTC day start, or null), first_seen (the UTC day start of the first day this pool saw the host on team 79,
