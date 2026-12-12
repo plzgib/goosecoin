@@ -1211,7 +1211,10 @@ impl Backend {
         };
         // a restart into an update with mining on: mining carries on
         let start = start | self.restart_mining.swap(false, Ordering::SeqCst);
-        if start {
+        if start && matches!(self.schedule_now(), Some((crate::schedule::Level::Rest, _))) {
+            // the schedule's Rest is in force: mining waits, and is given back when Rest ends
+            lock(&self.inner).rest_stopped = true;
+        } else if start {
             let _ = self.apply_mining(true, None);
         }
     }
@@ -1712,6 +1715,7 @@ impl Backend {
             ),
         };
         self.apply_mining(on, threads)?;
+        lock(&self.inner).rest_stopped = false; // the person's own start or stop: the end of Rest gives nothing back
         self.mining_status()
     }
 
@@ -2152,7 +2156,14 @@ impl Backend {
                 .filter(|s| s.schedule_on)
                 .and_then(|s| crate::schedule::current(&s.schedule, now_l.w));
             match cur {
-                None if std::mem::take(&mut i.rest_stopped) => Act::Restore,
+                None if i.rest_stopped => {
+                    if i.schedule_retry > now() {
+                        return; // the give-back failed a moment ago: try again in a minute
+                    }
+                    i.rest_stopped = false;
+                    i.schedule_retry = 0;
+                    Act::Restore
+                }
                 None => return,
                 Some((start, level)) => {
                     let at = crate::schedule::began(start, now_l);
@@ -2163,7 +2174,9 @@ impl Backend {
                     let retry = retry && at == i.schedule_run && !i.mining_on;
                     i.schedule_retry = 0;
                     i.schedule_run = at;
-                    let fresh = at != i.settings.schedule_done;
+                    // later, not just other: when the clock goes back an hour for winter time, a change acted in
+                    // the hour that repeats does not act again
+                    let fresh = at > i.settings.schedule_done;
                     if fresh {
                         // kept first: a change that fails is not tried again at every tick
                         i.settings.schedule_done = at;
@@ -2202,7 +2215,16 @@ impl Backend {
                 (r, "rest")
             }
             Act::Rest => (Ok(()), "rest"),
-            Act::Restore if !on => (self.apply_mining(true, None), "off"),
+            Act::Restore if !on => {
+                let r = self.apply_mining(true, None);
+                if r.is_err() {
+                    // the pool may be back in a minute: Rest's stop is still to give back
+                    let mut i = lock(&self.inner);
+                    i.rest_stopped = true;
+                    i.schedule_retry = now() + 60;
+                }
+                (r, "off")
+            }
             Act::Restore => return,
         };
         if let Err(e) = r {
@@ -2297,6 +2319,7 @@ impl Backend {
         }
         // the schedule last, once everything else took: a refused or failed call has not changed it
         if schedule_on.is_some() || schedule.is_some() {
+            let before = self.schedule_now();
             {
                 let mut i = lock(&self.inner);
                 let s = &mut i.settings;
@@ -2304,7 +2327,13 @@ impl Backend {
                 if let Some(l) = schedule {
                     s.schedule = l;
                 }
-                s.schedule_done = 0; // the change in force acts now (below), as if its time had just come
+                let w = crate::schedule::local_week_minute();
+                let after = w.filter(|_| s.schedule_on).and_then(|w| crate::schedule::current(&s.schedule, w));
+                // a change in force that is new acts now (below), as if its time had just come; an edit that leaves
+                // the same change in force (a row added for another day) leaves what the person set by hand
+                if after.map(|(m, l)| (l, m)) != before {
+                    s.schedule_done = 0;
+                }
                 s.save(&self.cfg.data)?;
                 i.schedule_run = 0;
                 i.schedule_retry = 0;

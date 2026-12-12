@@ -121,7 +121,15 @@ fn times(list: &[Change]) -> Vec<(u32, Level)> {
         })
         .collect();
     t.sort_by_key(|x| x.0); // stable: of two changes at the same time, the one lower in the list wins
-    t
+    // keep only that one, so that `current` and `next` agree on it
+    let mut out: Vec<(u32, Level)> = Vec::with_capacity(t.len());
+    for x in t {
+        match out.last_mut() {
+            Some(l) if l.0 == x.0 => *l = x,
+            _ => out.push(x),
+        }
+    }
+    out
 }
 
 /// The change in force at week minute `w`: (the week minute it began, its level). The last one before `w`, or
@@ -264,6 +272,13 @@ mod tests {
             at: h * 60,
             level,
         }
+    }
+
+    #[test]
+    fn two_changes_at_the_same_time_the_lower_one_wins_now_and_next() {
+        let list = [ch(127, 23, Level::Quiet), ch(127, 23, Level::Flat)];
+        assert_eq!(current(&list, 23 * 60).map(|x| x.1), Some(Level::Flat));
+        assert_eq!(next(&list, 22 * 60).map(|x| x.1), Some(Level::Flat));
     }
 
     #[test]
