@@ -1935,8 +1935,8 @@
 
   /* ================= UPDATES: the card on Settings, and the bar when this version was withdrawn =================
      The wallet looks at the public release log by itself and tells the screens with the update event. update.check
-     also starts a look (the wallet allows one a minute), so the screens ask only when Settings opens and when the
-     person clicks "Check now". "Update now" is one command: the wallet does every check itself, and restarts into
+     also starts a look (the wallet allows one a minute), so the screens ask only when the wallet opens, when Settings
+     opens and when the person clicks "Check now". "Update now" is one command: the wallet does every check itself, and restarts into
      the new version by itself once no send is on its way. Words from the wallet (versions, note, errors) are escaped before they go into the page. */
   const UP = { busy: false, now: false, err: '', said: 0, since: 0 };   // now: the person clicked "Update now" and it is not over yet
   const tidyUpdate = u => ({ version: String(u.version == null ? '' : u.version).slice(0, 40), state: String(u.state || '').slice(0, 40), latest: typeof u.latest === 'string' && u.latest ? u.latest.slice(0, 40) : null,
@@ -1947,10 +1947,13 @@
   const upInstalling = k => UP.now || (!!k && k.state === 'installing');
   function setUpdate(u) {
     if (!u || typeof u !== 'object') return;
-    u = tidyUpdate(u);
+    u = tidyUpdate(u); const was = UP.now;
     if (u.state === 'checking') { if (!upLooking()) UP.since = Date.now(); UP.said = 0; }
     else { S.upKnown = u; if (u.state !== 'installing') UP.now = false; }
     S.up = u; upPaint();
+    // "Update now" clicked away from Settings (Home's line) and the install did not go through: say so there
+    if (was && !UP.now && !['installed', 'up to date'].includes(u.state) && S.mode === 'app' && S.tab !== 'settings')
+      toast('The update was not installed', u.note || 'Settings, Updates says more.', 9000, 'calm', 'up-now');
   }
   // each state in plain words: tone (the color behind the goose), title, lines of [text, class], and which buttons show.
   // "off" (a build from source) and "refused" (a check failed) offer nothing to click.
@@ -2013,14 +2016,19 @@
   }
   function upPaint() { upBar(); paintUpHome(); const box = $('#set-up'); if (box) { swap(box, upCard()); paintChecks(); } }
   // Home's one line while a newer version waits out its day before it installs by itself: "1.0.1 is ready · Update
-  // now". Only while "Update now" may install it (update_now: never during a release-key move), not while it installs,
-  // and not when this version was withdrawn (the bar above every tab already asks, with its own button).
-  const upHomeVer = () => { const k = upShown(); return k && k.state === 'waiting' && k.update_now && k.latest && !k.withdrawn && !upInstalling(k) ? k.latest : ''; };
-  const upHome = () => `<span class="pill up-rdy" id="w-up" style="--d:var(--yolk-d)"${upHomeVer() ? '' : ' hidden'}><i></i><span data-b="up-rdy">${esc(upHomeVer() ? upHomeVer() + ' is ready' : '')}</span><span class="sep" aria-hidden="true">·</span>${upBtn('up-now', 'link', 'Update now', UP.busy || upLooking())}</span>`;
+  // now". Only while "Update now" may install it (update_now: never during a release-key move), not when this version
+  // was withdrawn (the bar above every tab already asks, with its own button), and not while the wallet installs by
+  // itself. After a click on it the line stays, as "Installing 1.0.1…", until the wallet answers.
+  const upHomeState = () => { const k = upShown(); if (!k || !k.latest || k.withdrawn) return '';
+    return UP.now ? 'inst' : k.state === 'waiting' && k.update_now ? 'ready' : ''; };
+  const upHomeIn = st => { const v = esc((upShown() || {}).latest || ''); return st === 'inst' ? `<i></i><span>Installing ${v}…</span>`
+    : st ? `<i></i><span>${v} is ready</span><span class="sep" aria-hidden="true">·</span>${upBtn('up-now', 'link', 'Update now', UP.busy || upLooking())}` : ''; };
+  const upHome = () => { const st = upHomeState(); return `<span class="pill up-rdy${st === 'inst' ? ' wait' : ''}" id="w-up" role="status" tabindex="-1" style="--d:var(--yolk-d)"${st ? '' : ' hidden'}>${upHomeIn(st)}</span>`; };
   function paintUpHome() {
     const el = $('#w-up'); if (!el) return;
-    const v = upHomeVer(), b = $('[data-act="up-now"]', el); el.hidden = !v; put('up-rdy', v ? v + ' is ready' : '');
-    if (b) { if (UP.busy || upLooking()) b.setAttribute('aria-disabled', 'true'); else b.removeAttribute('aria-disabled'); }
+    const st = upHomeState(), had = el.contains(document.activeElement);
+    el.hidden = !st; el.classList.toggle('wait', st === 'inst'); swap(el, upHomeIn(st));
+    if (had && st && !el.contains(document.activeElement)) el.focus();   // the button went (installing): the keyboard stays on the line
   }
   // a refusal shows in the card, in the wallet's own words. Away from Settings it is a calm toast.
   function upFail(e) {
@@ -2040,8 +2048,6 @@
   ACT['up-check'] = () => upCheck(false);
   ACT['up-now'] = async () => {
     if (UP.busy || UP.now || upLooking()) return; UP.busy = UP.now = true; UP.err = ''; UP.said = 0; upPaint();
-    // away from Settings the button goes away with the click, so a calm toast says what happens now
-    if (S.mode === 'app' && S.tab !== 'settings') { const k = upShown(); toast(`Installing ${k && k.latest ? k.latest : 'the new version'}`, 'The download is checked first. The wallet restarts into it by itself when no send is on its way.', 7000, 'calm', 'up-now'); }
     try { setUpdate(await call('update.now')); } catch (e) { UP.now = false; upFail(e); }
     UP.busy = false; upPaint();
   };
@@ -2268,9 +2274,12 @@
     // the first close to the tray: the window stays a few seconds, and the wallet says it is still running
     if (G && G.on) G.on('tray', () => { const st = S.settings || {}; toast('Still running in the tray', (st.idle_lock && S.info && S.info.protected ? `Science carries on. Mining stops when the wallet locks after ${st.idle_lock_minutes} minutes. ` : 'Mining and science carry on. ') + 'To stop everything, choose Quit from the goose icon’s menu.', 5000, 'calm', 'tray'); });
     if (!G || !G.call) { root.innerHTML = `<div class="gate"><div class="gate-wrap"><div class="gate-art">${A.gateArt()}</div><main class="gate-in"><h1>The wallet is not here.</h1><p class="why">These screens only work inside the Goose3 wallet app. To try them in a browser, open ui/dev/index.html.</p></main></div></div>`; return; }
-    try { S.info = await call('app.info'); route(); if (!S.up) upCheck(true); }   // what the wallet knows already (an update event before this page listened is not lost)
+    try { S.info = await call('app.info'); route(); if (!S.up) bootUp(0); }
     catch (e) { root.innerHTML = `<div class="gate"><div class="gate-wrap"><div class="gate-art">${A.gateArt()}</div><main class="gate-in"><h1>The wallet did not answer.</h1><p class="why">${esc(dot(e.message))}</p><div><button class="btn go" data-act="reload">Try again</button></div></main></div></div>`; }
   }
+  // what the wallet knows about updates already (an update event sent before this page listened is not lost). While its
+  // look runs, ask again a few times: inside a look's first minute this never starts another. Quiet: no toast if it fails.
+  const bootUp = n => call('update.check').then(u => { setUpdate(u); if (S.up && S.up.state === 'checking' && n < 3) setTimeout(() => bootUp(n + 1), 8000); }, () => {});
   ACT.reload = () => location.reload();
   boot();
 })();
