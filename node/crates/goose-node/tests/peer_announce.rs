@@ -322,7 +322,8 @@ fn node_as(tag: &str, peers: Vec<String>, discovery: bool, public: bool, blocks:
         start_sync: true,
         clock_offset: (GENESIS + 30 * (blocks.len() as u64 + 1)) as i64 - real as i64,
     };
-    let n = Node::new(core, NetLimits { sync_every: 0.05, ..NetLimits::default() }, opts, Some(&dir)).unwrap();
+    let lim = NetLimits { sync_every: 0.05, announce_soon: 1.0, ..NetLimits::default() };
+    let n = Node::new(core, lim, opts, Some(&dir)).unwrap();
     (n, dir)
 }
 
@@ -433,12 +434,11 @@ fn three_seeds_hand_out_two_checked_community_nodes_and_a_wallet_dials_them() {
             let (code, out, _) = fetch("http", "127.0.0.1", s.port(), "POST", "/p2p/peers", Some(&json!({"url": me})), 4096, false, &lim).unwrap();
             assert_eq!((code, out["status"].as_str()), (200, Some("listed")));
         }
-        // the node keeps each answer (sync.rs `listing`; its first ones came before the check, so it asks again soon)
-        for s in &seed_urls {
-            m.listed_by.lock().unwrap().insert(s.clone(), "listed".into());
-        }
-        let st = m.listing_status(&me);
-        assert_eq!((st["asked"].as_u64(), st["listed"].as_u64()), (Some(3), Some(3)), "{st}");
+        // and the node's own listing loop hears it (its first answers came before the check: it asks again soon)
+        wait_secs(90, "the community node to hear that every seed lists it", || {
+            let st = m.listing_status(&me);
+            (st["asked"].as_u64(), st["listed"].as_u64()) == (Some(3), Some(3))
+        });
         community.push(m);
         dirs.push(d);
     }

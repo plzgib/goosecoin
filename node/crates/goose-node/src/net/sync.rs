@@ -102,9 +102,9 @@ const ANNOUNCE_EVERY: f64 = 1800.0;
 /// answer again in 10 minutes.
 const ANNOUNCE_UNKNOWN_WAIT: f64 = 24.0 * 3600.0;
 const ANNOUNCE_RETRY: f64 = 600.0;
-/// A peer that took the address, or is still to check it, is asked again this soon, so that the operator learns
-/// within minutes whether the node is listed (issue 108).
-const ANNOUNCE_SOON: f64 = 120.0;
+/// A peer that took the address, or is still to check it, is asked again soon (`NetLimits::announce_soon`) this many
+/// times in a row; after that (a node that keeps failing its check) every ANNOUNCE_RETRY.
+const ANNOUNCE_SOON_ROUNDS: u32 = 3;
 /// At most one check of an address that asked to be listed in this many seconds.
 const CHECK_EVERY: f64 = 2.0;
 /// The header a listed address must show is at least this far below both tips (a fork near the tip is no lie) ...
@@ -371,6 +371,7 @@ fn fetcher(n: &Arc<Node>) {
 fn listing(n: &Arc<Node>) {
     let s = n.sync.as_ref().unwrap();
     let mut told: HashMap<String, f64> = HashMap::new();
+    let mut soon: HashMap<String, u32> = HashMap::new();
     let mut last_check = f64::MIN;
     let mut summary = String::new();
     while !s.stopping() {
@@ -391,6 +392,7 @@ fn listing(n: &Arc<Node>) {
         if told.len() > MAP_MAX {
             told.retain(|_, t| *t > now);
             n.listed_by.lock().unwrap().retain(|u, _| told.contains_key(u));
+            soon.retain(|u, _| told.contains_key(u));
         }
         let due = n.peers.active_urls().into_iter().find(|u| {
             told.get(u).is_none_or(|t| now >= *t) && n.peers.with(u, |p| p.last_ok.is_some()).unwrap_or(false)
@@ -405,9 +407,16 @@ fn listing(n: &Arc<Node>) {
             let wait = match status.as_str() {
                 "listed" | "known" => ANNOUNCE_EVERY,
                 "unknown call" => ANNOUNCE_UNKNOWN_WAIT,
-                "accepted" | "waiting" => ANNOUNCE_SOON,
+                "accepted" | "waiting" => {
+                    let k = soon.entry(u.clone()).or_insert(0);
+                    *k += 1;
+                    if *k <= ANNOUNCE_SOON_ROUNDS { n.lim.announce_soon } else { ANNOUNCE_RETRY }
+                }
                 _ => ANNOUNCE_RETRY,
             };
+            if !matches!(status.as_str(), "accepted" | "waiting") {
+                soon.remove(&u);
+            }
             let old = n.listed_by.lock().unwrap().insert(u.clone(), status.clone());
             if old.as_deref() != Some(status.as_str()) {
                 log::info(&format!("asked peer {} to list this node: {}", log::esc(&u, 200), log::esc(&status, 40)));

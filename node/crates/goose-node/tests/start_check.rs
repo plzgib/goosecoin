@@ -263,6 +263,21 @@ fn goosenode_starts_with_the_checked_parameters_only() {
 }
 
 #[test]
+fn the_chain_id_probe_takes_extra_args_with_advertise() {
+    // node/deploy/start.sh asks for the chain id with EXTRA_ARGS but without --public; --advertise there must not
+    // stop the container (docs/PUBLIC-NODE.md, issue 108)
+    let d = data();
+    let args = ["--net", "goosecoin-main-rehearsal", "--data", &d, "--advertise", "http://203.0.113.7:8475"];
+    let (code, out, err) = goosenode(&[&args[..], &["--chain-id"]].concat());
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.trim().len(), 64, "{out}");
+    // a real start still wants --public
+    let (code, _, err) = goosenode(&args);
+    assert_eq!(code, 1);
+    assert!(err.contains("--advertise wants --public"), "{err}");
+}
+
+#[test]
 fn goosecoin_main_starts_only_once_pinned_and_its_rehearsal_takes_a_first_time() {
     let d = data();
     let (code, out, err) = goosenode(&["--net", "goosecoin-main", "--data", &d, "--chain-id"]);

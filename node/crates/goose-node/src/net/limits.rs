@@ -63,6 +63,9 @@ pub struct NetLimits {
     /// an "other chain" warning stays this long after a peer last showed it
     pub alarm_keep_seconds: f64,
     pub sync_every: f64,
+    /// a node with `--advertise` asks a peer that took its address, or is still to check it, again this soon, so that
+    /// the operator learns within minutes whether the node is listed (issue 108)
+    pub announce_soon: f64,
     pub silence_seconds: f64,
     pub client_head_seconds: f64,
     pub client_body_seconds: f64,
@@ -123,6 +126,7 @@ impl Default for NetLimits {
             claim_seconds: 60.0,
             alarm_keep_seconds: 3600.0,
             sync_every: 5.0,
+            announce_soon: 120.0,
             silence_seconds: 60.0,
             client_head_seconds: 5.0,
             client_body_seconds: 20.0,

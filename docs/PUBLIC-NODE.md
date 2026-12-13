@@ -56,15 +56,17 @@ which address to name if it is wrong (the same as for a pool, see [PRIVATE-POOL.
 Watch the node's log (`docker logs goose-node`, or the terminal):
 
 - `asked peer https://seeds.plzgib.info to list this node: accepted`: the seed took the address and will check it.
-- `... waiting`: the check is still to come. The node asks again in 2 minutes.
+- `... waiting`: the check is still to come. The node asks again in 2 minutes (three times, then every 10).
 - `... listed`: it passed; the seed hands your address out.
 - `this node is public and checked: listed by 2 of 3 asked peers`: the summary. It changes when a peer's answer does.
-- `... full`: that peer holds as many asked-for addresses as it takes (16, at most 2 per network). Asked again in
-  10 minutes; nothing is wrong with your node.
+- `... known`: the peer knows your address but does not hand it out now (or runs a build from before this
+  answer existed).
+- `... full`: that peer holds as many asked-for addresses as it takes (16, at most 2 per network), or your network
+  already has one address waiting or two listed there. Asked again in 10 minutes; nothing is wrong with your node.
 - `... refused`: the address is not one the peer takes (a private address, another port, or this peer itself).
 - `... unknown call`: that peer runs an older version without listing. Asked again once a day.
 
-If it stays at `accepted` or goes back to it, the check failed: from outside, open
+If it stays at `waiting`, or goes back to `accepted`, the check failed: from outside, open
 `http://203.0.113.7:8475/p2p/info` (or your HTTPS address). It must answer, and its `height` must be within 100
 blocks of the explorer's. A node still catching up passes once it has caught up.
 
@@ -82,6 +84,7 @@ node's data folder): the field `advertise` holds `asked`, `listed` and each peer
 
 13 December 2026, on a local test net (never mainnet): three seeds that name each other, two community nodes with
 `--advertise`, and a node set up as a wallet's own node (only the seeds named). Every seed checked and listed both
-community nodes, answered `listed` when asked again, and the wallet's node connected to both community nodes. The
+community nodes, each community node's own log loop heard `listed` from all three, and the wallet's node connected
+to both community nodes. `node/deploy/start.sh` with `--advertise` in `EXTRA_ARGS` started a rehearsal-net node (before this fix it stopped at the chain id step). The
 test is `three_seeds_hand_out_two_checked_community_nodes_and_a_wallet_dials_them` in
 `node/crates/goose-node/tests/peer_announce.rs`. Real DNS, HTTPS and the live seeds were not part of that test.

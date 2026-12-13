@@ -217,7 +217,8 @@ fn build(a: &Args) -> Result<Plan, Usage> {
     if !a.public && !is_loopback(&host) {
         return usage("without --public the node listens on the loopback address only");
     }
-    if let Some(u) = &a.advertise {
+    // not for `--chain-id`: start.sh asks for the chain id with EXTRA_ARGS (where --advertise goes) but without --public
+    if let Some(u) = a.advertise.as_ref().filter(|_| !a.chain_id) {
         if !a.public || a.no_discovery {
             return usage("--advertise wants --public, and peer discovery on (no --no-discovery)");
         }
