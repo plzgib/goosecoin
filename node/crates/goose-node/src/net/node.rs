@@ -110,6 +110,9 @@ pub struct Node {
     pub discovery: bool,
     /// this node's own public address, which it asks its peers to list (`--advertise`, issue 96)
     pub advertise: std::sync::OnceLock<String>,
+    /// what each asked peer last answered when asked to list this node ("listed", "waiting", ...), for the
+    /// operator (issue 108): the local status shows it
+    pub listed_by: Mutex<std::collections::HashMap<String, String>>,
     pub allow_private: bool,
     pub origins: Vec<String>,
     pub versions: [u8; 32],
@@ -290,6 +293,7 @@ impl Node {
             alone: opts.alone,
             discovery: opts.discovery,
             advertise: std::sync::OnceLock::new(),
+            listed_by: Mutex::new(std::collections::HashMap::new()),
             allow_private: opts.allow_private,
             origins: opts.origins.iter().map(|o| o.to_ascii_lowercase()).collect(),
             local_token,
@@ -607,6 +611,9 @@ impl Node {
         let va = v.alarms.iter().find(|a| a.kind == "version");
         self.mining_status(d);
         d.insert("peers".into(), Value::Array(self.peers.snapshot_list()));
+        if let Some(me) = self.advertise.get() {
+            d.insert("advertise".into(), self.listing_status(me));
+        }
         d.insert("log".into(), json!(log::lines()));
         d.insert(
             "version_alarm".into(),
@@ -615,6 +622,22 @@ impl Node {
                 Some(a) => json!(if a.blocking == Some(true) { "blocking" } else { "listed" }),
             },
         );
+    }
+
+    /// Whether the asked peers list this node (`--advertise`, issue 108): its address, how many asked peers were
+    /// asked and how many list it, and each one's last answer. Only peers still asked count.
+    pub fn listing_status(&self, me: &str) -> Value {
+        let active = self.peers.active_urls();
+        let heard = self.listed_by.lock().unwrap();
+        let mut each: Vec<(&String, &String)> = heard.iter().filter(|(u, _)| active.contains(u)).collect();
+        each.sort();
+        let listed = each.iter().filter(|(_, s)| s.as_str() == "listed").count();
+        json!({
+            "address": me,
+            "asked": each.len(),
+            "listed": listed,
+            "peers": each.iter().map(|(u, s)| json!({"address": u, "status": s})).collect::<Vec<_>>(),
+        })
     }
 
     pub fn waiting_tx(&self, txid: Id) -> Result<Option<Vec<u8>>, Refused> {

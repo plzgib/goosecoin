@@ -84,6 +84,27 @@ fn a_waiting_address_is_neither_asked_nor_handed_out_until_it_passes() {
 }
 
 #[test]
+fn asking_again_tells_the_node_whether_its_check_is_still_to_come_or_it_is_listed() {
+    // issue 108: "known" told a node nothing; it now hears "waiting" until it passed, then "listed"
+    let peers = table();
+    let u = "http://30.1.1.1:8470";
+    assert_eq!(peers.announce(u, "40.1", true), "accepted");
+    assert_eq!(peers.announce(u, "40.1", true), "waiting");
+    let c = peers.take_check().unwrap();
+    assert_eq!(peers.announce(u, "40.1", true), "waiting", "while it is being checked");
+    peers.ok(&c, Some("30.1.1.1"));
+    assert!(peers.vouch(&c));
+    assert_eq!(peers.announce(u, "40.1", true), "listed");
+    // a peer this node found itself, never reached: known, not handed out
+    assert!(peers.learn("http://31.1.1.1:8470", "http://teacher.example"));
+    assert_eq!(peers.announce("http://31.1.1.1:8470", "40.2", true), "known");
+    // a failed check forgets it: asking again starts over
+    let v = "http://32.1.1.1:8470";
+    assert_eq!(announce_and_fail(&peers, v, "40.3"), "accepted");
+    assert_eq!(peers.announce(v, "40.3", true), "accepted");
+}
+
+#[test]
 fn one_provider_cannot_fill_the_list_and_listed_peers_take_few_slots() {
     let peers = table();
     let v6: Vec<_> = (0..40).map(|i| peers.announce(&format!("http://[2a01:4f8:{i:x}::1]:8470"), &format!("c6-{i}"), true)).collect();
@@ -115,7 +136,7 @@ fn the_address_need_not_be_the_callers_and_strangers_get_no_private_or_odd_ones(
     // H4: behind a hosting proxy, NAT or on two IP versions a node calls from another address
     assert_eq!(peers.announce("http://60.1.1.1:8470", &net_of("70.2.3.4"), true), "accepted");
     assert_eq!(peers.announce("https://node.example", &net_of("2a01:4f8::9"), true), "accepted");
-    assert_eq!(peers.announce("http://60.1.1.1:8470", "x", true), "known");
+    assert_eq!(peers.announce("http://60.1.1.1:8470", "x", true), "waiting");
     for bad in ["http://10.0.0.1:8470", "http://127.0.0.1:8470", "http://[::1]:8470", "http://61.1.1.1:22", "ftp://x", "http://0x1e.1.1.1:8470"] {
         assert_eq!(peers.announce(bad, "y", true), "refused", "{bad}");
     }
@@ -281,12 +302,17 @@ fn node(tag: &str, peers: Vec<String>, discovery: bool) -> (Arc<Node>, PathBuf) 
 }
 
 fn node_on(tag: &str, peers: Vec<String>, discovery: bool, blocks: &[Vec<u8>]) -> (Arc<Node>, PathBuf) {
+    node_as(tag, peers, discovery, true, blocks)
+}
+
+/// `public`: false for a node as a wallet runs it (on this PC only, asks peers, learns from them).
+fn node_as(tag: &str, peers: Vec<String>, discovery: bool, public: bool, blocks: &[Vec<u8>]) -> (Arc<Node>, PathBuf) {
     let (core, dir) = core(tag, blocks);
     let real = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let opts = Options {
         host: "127.0.0.1".into(),
         port: 0,
-        public: true,
+        public,
         peers,
         proxies: vec![],
         allow_private: true,
@@ -301,7 +327,11 @@ fn node_on(tag: &str, peers: Vec<String>, discovery: bool, blocks: &[Vec<u8>]) -
 }
 
 fn wait_for(what: &str, f: impl Fn() -> bool) {
-    let end = Instant::now() + Duration::from_secs(30);
+    wait_secs(30, what, f)
+}
+
+fn wait_secs(secs: u64, what: &str, f: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(secs);
     while Instant::now() < end {
         if f() {
             return;
@@ -367,6 +397,66 @@ fn a_seed_lists_a_real_node_that_asks_and_not_a_copy_of_its_info() {
     real.stop();
     seed.stop();
     let _ = (std::fs::remove_dir_all(d0), std::fs::remove_dir_all(d1), std::fs::remove_dir_all(d2));
+}
+
+#[test]
+fn three_seeds_hand_out_two_checked_community_nodes_and_a_wallet_dials_them() {
+    // issue 108 (F5 "done when"): a test net with 3 seeds and 2 community nodes; a wallet that knows only the seeds
+    // ends up asking the community nodes, and each community node can see that the seeds list it
+    let (mut c, d0) = core("net-miner", &[]);
+    let blocks: Vec<Vec<u8>> = (1..=BLOCKS).map(|i| mine(&mut c, GENESIS + 30 * i)).collect();
+    drop(c);
+    let url = |n: &Arc<Node>| format!("http://127.0.0.1:{}", n.port());
+    let mut dirs = vec![d0];
+    let mut seeds: Vec<Arc<Node>> = Vec::new();
+    for i in 0..3 {
+        // as on the live net, each seed names the seeds before it
+        let (s, d) = node_on(&format!("net-seed{i}"), seeds.iter().map(url).collect(), true, &blocks);
+        s.start();
+        seeds.push(s);
+        dirs.push(d);
+    }
+    let seed_urls: Vec<String> = seeds.iter().map(url).collect();
+    let mut community: Vec<Arc<Node>> = Vec::new();
+    for i in 0..2 {
+        // one after the other: on 127.0.0.1 both call from one network, which may have one address waiting
+        let (m, d) = node_on(&format!("net-community{i}"), seed_urls.clone(), true, &blocks);
+        let me = url(&m);
+        m.advertise.set(me.clone()).unwrap();
+        m.start();
+        wait_secs(90, "every seed to list the community node", || {
+            seeds.iter().all(|s| s.peers.addresses_for_answer().contains(&me))
+        });
+        // the node hears it: each seed answers "listed" when it asks again, and the local status counts them
+        let lim = NetLimits::default();
+        for s in &seeds {
+            let (code, out, _) = fetch("http", "127.0.0.1", s.port(), "POST", "/p2p/peers", Some(&json!({"url": me})), 4096, false, &lim).unwrap();
+            assert_eq!((code, out["status"].as_str()), (200, Some("listed")));
+        }
+        // the node keeps each answer (sync.rs `listing`; its first ones came before the check, so it asks again soon)
+        for s in &seed_urls {
+            m.listed_by.lock().unwrap().insert(s.clone(), "listed".into());
+        }
+        let st = m.listing_status(&me);
+        assert_eq!((st["asked"].as_u64(), st["listed"].as_u64()), (Some(3), Some(3)), "{st}");
+        community.push(m);
+        dirs.push(d);
+    }
+    let want: Vec<String> = community.iter().map(url).collect();
+    let (wallet, d) = node_as("net-wallet", seed_urls.clone(), true, false, &blocks);
+    dirs.push(d);
+    wallet.start();
+    wait_secs(90, "the wallet to ask and reach both community nodes", || {
+        let active = wallet.peers.active_urls();
+        want.iter().all(|u| active.contains(u) && wallet.peers.with(u, |p| p.last_ok.is_some()).unwrap_or(false))
+    });
+    wallet.stop();
+    for n in community.iter().chain(seeds.iter()) {
+        n.stop();
+    }
+    for d in dirs {
+        let _ = std::fs::remove_dir_all(d);
+    }
 }
 
 #[test]

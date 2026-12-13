@@ -657,7 +657,8 @@ impl Peers {
     /// NAT or proxy share that). Listed addresses are not rotated: a newcomer could otherwise push honest ones
     /// out, so about 8 hosts in 8 networks, calling from 8 networks, can hold the list. `names_ok` is false when this node reaches peers through
     /// a proxy: a name would be looked up here, past the proxy, so only addresses (and onion names) are taken.
-    /// Returns "accepted", "known", "full" or "refused".
+    /// Returns "accepted" (it waits for its check), "waiting" (asked before, the check is still to come),
+    /// "listed" (known and handed out to others), "known" (known, not handed out now), "full" or "refused".
     pub fn announce(&self, url: &str, caller: &str, names_ok: bool) -> &'static str {
         let Some((key, parsed)) = wire::peer_address(url).and_then(canonical) else { return "refused" };
         match parsed.1.parse::<IpAddr>() {
@@ -674,8 +675,16 @@ impl Peers {
         if g.me.contains_key(&key) || g.removed.get(&key).is_some_and(|until| now < *until) {
             return "refused";
         }
-        if g.known.values().any(|q| q.key == key) {
-            return "known";
+        if let Some(q) = g.known.values().find(|q| q.key == key) {
+            // what the asker may learn of its own address: whether the check is still to come, or whether it is
+            // handed out now (issue 108); anyone can see the latter in the answers anyway
+            return if q.announced.is_some() && !q.vouched {
+                "waiting"
+            } else if self.handed_out(q, now) {
+                "listed"
+            } else {
+                "known"
+            };
         }
         let p = Peer::new(&key, false, parsed, now);
         let listed: Vec<&Peer> = g.known.values().filter(|q| q.announced.is_some()).collect();
@@ -910,15 +919,7 @@ impl Peers {
         let now = self.mono();
         let g = self.g.lock().unwrap();
         let mut all: Vec<(&str, String)> = Vec::new();
-        for p in g.known.values() {
-            let Some(ok) = p.last_ok else { continue };
-            if now - ok > DAY || p.other_chain || (p.announced.is_some() && !p.vouched) {
-                continue;
-            }
-            let Some(ip) = &p.ip else { continue };
-            if !(self.allow_private || is_public_str(ip)) {
-                continue;
-            }
+        for p in g.known.values().filter(|p| self.handed_out(p, now)) {
             all.push((&p.url, p.net_key()));
         }
         shuffle(&mut all);
@@ -941,6 +942,15 @@ impl Peers {
         // room left (a young network on few providers): the others, so the answer does not shrink
         out.extend(rest.into_iter().take(max - out.len()).map(str::to_string));
         out
+    }
+
+    /// Whether a peer may be in the answers ([`Peers::addresses_for_answer`]): a node on this chain, reached in the
+    /// last day at a public address, and, if it asked to be listed, one that passed its check.
+    fn handed_out(&self, p: &Peer, now: f64) -> bool {
+        let fresh = p.last_ok.is_some_and(|ok| now - ok <= DAY);
+        let checked = p.announced.is_none() || p.vouched;
+        let public = p.ip.as_deref().is_some_and(|ip| self.allow_private || is_public_str(ip));
+        fresh && checked && public && !p.other_chain
     }
 
     /// The URL of an asked peer at that address.
