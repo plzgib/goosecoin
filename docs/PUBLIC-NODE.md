@@ -59,7 +59,7 @@ Watch the node's log (`docker logs goose-node`, or the terminal):
 - `... waiting`: the check is still to come. The node asks again in 2 minutes (three times, then every 10).
 - `... listed`: it passed; the seed hands your address out.
 - `this node is public and checked: listed by 2 of 3 asked peers`: the summary. It changes when a peer's answer does.
-- `... known`: the peer knows your address but does not hand it out now (or runs a build from before this
+- `... known`: the peer knows your address but does not hand it out now, for example it has not reached it yet (or runs a build from before this
   answer existed).
 - `... full`: that peer holds as many asked-for addresses as it takes (16, at most 2 per network), or your network
   already has one address waiting or two listed there. Asked again in 10 minutes; nothing is wrong with your node.
