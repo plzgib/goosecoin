@@ -21,8 +21,9 @@ use zeroize::Zeroizing;
 use crate::kessler::{self, Web};
 use crate::science::{Boinc, Watch};
 
-/// The most the bundled client gets to start and answer.
-const CLIENT_WAIT: Duration = Duration::from_secs(150);
+/// The most the bundled client gets to start and answer: a little more than the watch itself gives a client that
+/// has not answered yet (`science::FIRST_WAIT`; BOINC can take minutes to start on a PC with many WSL distros, #85).
+const CLIENT_WAIT: Duration = Duration::from_secs(crate::science::FIRST_WAIT.as_secs() + 10);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())

@@ -5,7 +5,7 @@
 //!   (`/usr/bin/boinc`), used as a program in a folder of its own and never as the service. The wallet starts it
 //!   only while science is on or paused (or the person signs in or out),
 //!   and stops it when science is turned off and when the wallet quits; if the wallet dies it ends too. The
-//!   wallet talks to it directly on its own control port (BOINC's GUI RPC, 127.0.0.1:31428) with the password it
+//!   wallet talks to it directly on its own control port (BOINC's GUI RPC, 127.0.0.1:31428, mainnet 31429) with the password it
 //!   gave this start of the client (held in memory, never read from a file). A client the wallet cannot talk to
 //!   is ended: science the wallet cannot pause must not run;
 //! - else (Linux without a distribution client, or without `setpriv` to tie it to the wallet; a build without
@@ -69,8 +69,13 @@ const STOP_WAIT: Duration = Duration::from_millis(500);
 /// A hold for battery or heat lasts this long in BOINC and is renewed at every look. If the wallet is
 /// killed, BOINC lets go of the hold by itself; the person's own stops (off, pause, quit) are "until changed".
 const HOLD_SECONDS: u64 = 90;
-/// How long the bundled client may stay silent (just started, or stopped answering) before the wallet ends it.
+/// How long the bundled client may stay silent before the wallet ends it, once it has answered (it stopped
+/// answering), and at any time while science is paused or held: science the wallet cannot pause must not run.
 pub const START_WAIT: Duration = Duration::from_secs(60);
+/// How long a client just started may take to answer for the first time while science is on (or a sign-in needs
+/// it), as long as its process runs (#85). BOINC 8.2.11 looks into every WSL distro before it answers: 65 seconds
+/// were measured with 7 distros, and a 60-second limit ended such a client again and again.
+pub const FIRST_WAIT: Duration = Duration::from_secs(300);
 /// After the wallet had to end its client (it never answered, or closed at once), it is not started again by
 /// itself for this long; the person turning science on (or a sign-in) tries again at once.
 const RETRY_AFTER: Duration = Duration::from_secs(300);
@@ -931,10 +936,43 @@ pub fn want(
     Want::Run
 }
 
+/// What is on the client's port answered but refused the wallet's password (`Boinc::rpc`'s words).
+fn refused(err: &str) -> bool {
+    err.contains("refused the wallet's password")
+}
+
+/// The screen's words when the wallet ends its own client for not answering.
+fn silent_words(err: &str) -> String {
+    if refused(err) {
+        "the science client refused the wallet's password, so the wallet stopped it".into()
+    } else {
+        "the science client did not answer, so the wallet stopped it".into()
+    }
+}
+
+/// How long the wallet's own client may stay silent before it is ended. A client that has not answered once since
+/// it started (`fresh`; its process still runs, or it would have been given up on already) gets `first` while
+/// science is meant to run (`wanted`: science is on, or a sign-in or sign-out needs the client), unless what is on
+/// its port refused the wallet's password (that is an answer, not a slow start). Every other silence gets `start`:
+/// a client that answered before and went quiet, and any client while science is paused or held, because science
+/// the wallet cannot pause must not run.
+///
+/// A sign-in or sign-out with science off gets `first` too (else it could never finish on a PC whose client takes
+/// over a minute to start). That is safe: BOINC opens its control port at the end of its own start
+/// (`CLIENT_STATE::init`, after the WSL look), before it runs any task, so a client that has not answered yet
+/// computes nothing; the first answer gets CPU and GPU "never" at once (`first_answer`).
+fn silent_limit(fresh: bool, wanted: bool, err: &str, start: Duration, first: Duration) -> Duration {
+    if fresh && wanted && !refused(err) {
+        first.max(start)
+    } else {
+        start
+    }
+}
+
 /// What the wallet last saw and did.
 #[derive(Default)]
 pub struct Watch {
-    /// BOINC's control port; None is its own (`PORT`, or `bundle::PORT` for the bundled client). Tests point
+    /// BOINC's control port; None is its own (`PORT`, or the bundle's `port` for the bundled client). Tests point
     /// it at a port nothing answers on, so that a test run never changes the GPU mode of a real BOINC on the
     /// PC that runs it.
     pub port: Option<u16>,
@@ -946,6 +984,8 @@ pub struct Watch {
     pub bundle: Option<Bundle>,
     /// How long the bundled client may stay silent before it is ended (None: `START_WAIT`; tests set less).
     pub start_wait: Option<Duration>,
+    /// How long a client just started may take to answer for the first time (None: `FIRST_WAIT`; tests set less).
+    pub first_wait: Option<Duration>,
     /// How often the wallet looks (None: `EVERY`; tests set less).
     pub every: Option<Duration>,
     /// The weekly schedule says Rest now: science that would run is held instead (`Want::Rest`). Only ever a
@@ -1041,14 +1081,26 @@ impl Watch {
         self.resume_pending
     }
 
-    fn start_wait(&self) -> Duration {
-        self.start_wait.unwrap_or(START_WAIT)
+    /// How long the wallet's own client may stay silent before it is ended (`silent_limit`).
+    fn silent_limit(&self, w: Want, err: &str) -> Duration {
+        silent_limit(
+            self.fresh,
+            w == Want::Run || self.setup_hold,
+            err,
+            self.start_wait.unwrap_or(START_WAIT),
+            self.first_wait.unwrap_or(FIRST_WAIT),
+        )
     }
 
     /// The bundled client this wallet started, on its port with its password (None when it is not running).
     fn own_rpc(&self) -> Option<Boinc> {
         let p = self.proc.as_ref()?;
-        Some(Boinc::bundled(self.port.unwrap_or(bundle::PORT), p.password()).watched(&self.abort))
+        Some(Boinc::bundled(self.bundled_port(), p.password()).watched(&self.abort))
+    }
+
+    /// The bundled client's control port (a test's `port`, else the bundle's own).
+    fn bundled_port(&self) -> u16 {
+        self.port.or(self.bundle.as_ref().map(|b| b.port)).unwrap_or(bundle::PORT)
     }
 
     /// What the wallet sets as it quits, before it waits for this watch (see `abort`).
@@ -1240,20 +1292,16 @@ impl Watch {
                     return w;
                 }
                 // The wallet's own client does not answer. Science the wallet cannot stop must not run: with
-                // science off it is ended now, otherwise after `start_wait` of silence (a client just started
-                // takes a few seconds before it answers).
+                // science off it is ended now, otherwise after `silent_limit` of silence (a client just started
+                // may take minutes before it first answers, #85).
                 if w == Want::Off && !self.setup_hold {
                     self.end_client(&rpc);
                     self.boinc = "stopped: science is off".into();
                     return w;
                 }
                 let silent = *self.silent_since.get_or_insert_with(Instant::now);
-                if silent.elapsed() >= self.start_wait() {
-                    self.give_up(if e.contains("refused") {
-                        "the science client refused the wallet's password, so the wallet stopped it".into()
-                    } else {
-                        "the science client did not answer, so the wallet stopped it".into()
-                    });
+                if silent.elapsed() >= self.silent_limit(w, &e) {
+                    self.give_up(silent_words(&e));
                 } else {
                     self.boinc = if self.fresh { "starting".into() } else { e };
                 }
@@ -1353,12 +1401,13 @@ impl Watch {
         if let Some(p) = self.proc.take() {
             // it ended without being asked to: right after its start (its port taken, a crash) is given up on
             if p.quit_asked.is_none() && self.fresh {
+                let port = self.bundled_port();
                 let why = if self.bundle.as_ref().is_some_and(|b| b.guarded()) {
-                    "the science client or its guard (setpriv --pdeathsig) ended right after it started (is its port 31428 in use?)"
+                    format!("the science client or its guard (setpriv --pdeathsig) ended right after it started (is its port {port} in use?)")
                 } else {
-                    "the science client closed right after it started (is its port 31428 in use?)"
+                    format!("the science client closed right after it started (is its port {port} in use?)")
                 };
-                self.give_up(why.into());
+                self.give_up(why);
             }
             self.fresh = false;
             self.silent_since = None;
@@ -1373,8 +1422,10 @@ impl Watch {
             self.boinc = "the wallet is closing".into();
             return Ok(None);
         }
-        if self.gave_up.is_some_and(|t| t.elapsed() < RETRY_AFTER) {
-            // `boinc` and `start_err` still say why; the person turning science on tries again
+        // `boinc` and `start_err` still say why; the person turning science on (or a sign-in) tries again. While
+        // science is paused or held nothing is tried again by itself: no science would run, and on a PC where the
+        // client is slow to start every try would only look into every WSL distro again (#85).
+        if self.gave_up.is_some_and(|t| t.elapsed() < RETRY_AFTER || (w != Want::Run && !self.setup_hold)) {
             return Ok(None);
         }
         match b.start() {
@@ -1413,13 +1464,16 @@ impl Watch {
                 None => Ok(None),
             };
         };
-        let Ok(mut cc) = rpc.cc() else {
-            let silent = *self.silent_since.get_or_insert_with(Instant::now);
-            if silent.elapsed() >= self.start_wait() {
-                self.give_up("the science client did not answer, so the wallet stopped it".into());
-                return Err(self.boinc.clone());
+        let mut cc = match rpc.cc() {
+            Ok(cc) => cc,
+            Err(e) => {
+                let silent = *self.silent_since.get_or_insert_with(Instant::now);
+                if silent.elapsed() >= self.silent_limit(Want::Run, &e) {
+                    self.give_up(silent_words(&e));
+                    return Err(self.boinc.clone());
+                }
+                return Ok(None);
             }
-            return Ok(None);
         };
         self.silent_since = None;
         if self.fresh {
@@ -1492,7 +1546,7 @@ impl Watch {
         self.abort.store(true, Ordering::SeqCst);
         if self.bundle.is_some() {
             if let Some(mut p) = self.proc.take() {
-                let rpc = Boinc::bundled(self.port.unwrap_or(bundle::PORT), p.password()).for_stop();
+                let rpc = Boinc::bundled(self.bundled_port(), p.password()).for_stop();
                 // The client is ended below whatever it answers, so the stop is always ours: the next start
                 // reads "off" and tells the new client "never" (a client too slow to answer here would
                 // otherwise come back on its saved "auto").
@@ -1611,6 +1665,38 @@ mod tests {
         for l in uses {
             assert!(!l.contains("read") && !l.contains("File::open"), "the password file is read: {l}");
         }
+    }
+
+    #[test]
+    fn the_wallet_talks_to_its_own_client_on_the_bundles_port() {
+        let b = |port| {
+            let mut b = Bundle::at(PathBuf::from("/x/boinc"), PathBuf::from("/x/boinccmd"), PathBuf::from("/x/data"));
+            b.port = port;
+            b
+        };
+        assert_eq!(Watch::with_bundle(Some(b(bundle::MAIN_PORT))).bundled_port(), bundle::MAIN_PORT);
+        assert_eq!(Watch::with_bundle(Some(b(bundle::PORT))).bundled_port(), bundle::PORT);
+        let mut w = Watch::with_bundle(Some(b(bundle::MAIN_PORT)));
+        w.port = Some(31999);
+        assert_eq!(w.bundled_port(), 31999, "a test's port comes first");
+    }
+
+    #[test]
+    fn a_client_just_started_gets_minutes_to_answer_only_while_science_is_wanted() {
+        let (start, first) = (START_WAIT, FIRST_WAIT);
+        // #85: a client that answers only after 2 minutes is kept
+        assert!(FIRST_WAIT >= Duration::from_secs(120) && START_WAIT == Duration::from_secs(60));
+        assert_eq!(silent_limit(true, true, "the science client did not answer", start, first), first);
+        assert_eq!(silent_limit(true, true, "the science client is not running", start, first), first);
+        // it answered before and went quiet
+        assert_eq!(silent_limit(false, true, "the science client did not answer", start, first), start);
+        // paused, on battery, hot or resting: science the wallet cannot pause must not run
+        assert_eq!(silent_limit(true, false, "the science client did not answer", start, first), start);
+        // something on its port refused the wallet's password: that is an answer, not a slow start
+        let refused = "the program on the science port refused the wallet's password";
+        assert_eq!(silent_limit(true, true, refused, start, first), start);
+        // a test's shorter first wait never goes under the short one
+        assert_eq!(silent_limit(true, true, "x", start, Duration::from_secs(5)), start);
     }
 
     #[test]

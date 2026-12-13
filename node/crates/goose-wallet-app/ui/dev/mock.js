@@ -10,7 +10,7 @@
    "locked" or "no_wallet"; gooseMock.refuse() refuses the oldest send on its way; gooseMock.opened lists opened links.
    Settings has "Run my own node": settings.set {own_node} takes about 2.5 s here, flips app.info's edition, and a node
    that was just switched on is "catching up" for 9 s. &nodefail=1 makes that switch fail with words.
-   &temp=<degrees>|none (the GPU's temperature; none = unknown) &boinc=down (BOINC is not running, so no task runs) or deaf (the installed BOINC runs but does not take the wallet's stop).
+   &temp=<degrees>|none (the GPU's temperature; none = unknown) &boinc=down (BOINC is not running, so no task runs), starting (the wallet's own client is still starting) or deaf (the installed BOINC runs but does not take the wallet's stop).
    The Kessler@Home link: &link=none|waiting|linked|move|switch (switch = user 4242 pays this wallet and user 777 was asked
    for by an older wallet: the wallet forgets 777 at its first look and nothing is sent for it) &fetchers=0 (no fetchers on this network, so a link waits for ever). science.link {user_id} goes to
    "waiting for the code"; after 5 s the fetchers answer "code not seen yet" and after 20 s the chain shows the link.
@@ -52,7 +52,7 @@
   const O = { edition: pick('edition', ['mini', 'full'], 'full'), wallet: pick('wallet', ['none', 'locked', 'open'], 'open'), protected: q.get('protected') !== '0',
     mode: pick('mode', ['pool', 'alone'], 'pool'), gpu: pick('gpu', ['on', 'off', 'paused'], 'on'), battery: q.get('battery') === '1', linked: q.get('linked') === '1',
     mstate: q.get('mstate'), fast: q.get('fast') === '1', slow: q.get('slow') === '1', bar: q.get('bar') !== '0',
-    fee: pick('fee', ['high'], 'normal'), refuse: q.get('refuse') === '1', pending: q.get('pending') === '16', nodefail: q.get('nodefail') === '1', temp: q.get('temp'), boinc: pick('boinc', ['down'], 'ok'), client: pick('client', ['bundled', 'installed', 'none'], 'bundled'), kessler: pick('kessler', ['none', 'in', 'nogroup'], 'none'), installed: q.get('installed') === '1', link: pick('link', ['none', 'waiting', 'linked', 'move', 'switch'], q.get('linked') === '1' ? 'linked' : 'none'), fetchers: q.get('fetchers') !== '0',
+    fee: pick('fee', ['high'], 'normal'), refuse: q.get('refuse') === '1', pending: q.get('pending') === '16', nodefail: q.get('nodefail') === '1', temp: q.get('temp'), boinc: pick('boinc', ['down', 'starting'], 'ok'), client: pick('client', ['bundled', 'installed', 'none'], 'bundled'), kessler: pick('kessler', ['none', 'in', 'nogroup'], 'none'), installed: q.get('installed') === '1', link: pick('link', ['none', 'waiting', 'linked', 'move', 'switch'], q.get('linked') === '1' ? 'linked' : 'none'), fetchers: q.get('fetchers') !== '0',
     update: pick('update', ['off', 'uptodate', 'waiting', 'keymove', 'installing', 'installed', 'offline', 'failed', 'refused', 'withdrawn'], 'uptodate'), withdrawn: q.get('withdrawn') === '1', tip: Math.max(0, Math.min(3600, parseInt(q.get('tip'), 10) || 0)) };
   const fullMode = O.mode, mini = () => O.edition === 'mini'; if (mini()) O.mode = 'pool';   // one app: the edition can flip while it runs
   const now = () => Math.floor(Date.now() / 1000);
@@ -144,12 +144,14 @@
     const s = st.sci; if (s.gpu === 'paused' && s.paused_until && s.paused_until <= now()) { s.gpu = 'off'; s.paused_until = null; }   // a pause that runs out reads "off" (UI-CONTRACT.md): science never starts again by itself
     // ?boinc=deaf: the installed BOINC runs but does not answer the wallet, so a stop cannot be made
     const deaf = O.client === 'installed' && O.boinc === 'deaf';
-    const down = O.client === 'none' || O.boinc === 'down' || deaf, boinc = O.client === 'none' ? 'BOINC was not found on this PC' : deaf ? 'BOINC would not let this account control it' : down ? 'BOINC is not running' : 'connected';
+    const starting = O.client === 'bundled' && O.boinc === 'starting' && s.gpu === 'on';
+    const down = O.client === 'none' || O.boinc === 'down' || deaf, boinc = O.client === 'none' ? 'BOINC was not found on this PC' : deaf ? 'BOINC would not let this account control it' : down ? 'BOINC is not running' : starting ? 'starting' : 'connected';
     const stop_unsure = deaf && s.gpu !== 'on';
-    const battery = s.gpu === 'on' && s.pause_on_battery && s.on_battery, resting = down || s.gpu !== 'on' || battery;
+    const battery = s.gpu === 'on' && s.pause_on_battery && s.on_battery, resting = down || starting || s.gpu !== 'on' || battery;
     const temp_c = O.temp === 'none' ? null : /^[0-9]+$/.test(O.temp || '') ? +O.temp : resting ? 41 : 66 + Math.floor(Date.now() / 5000) % 5;
     const hot = s.gpu === 'on' && temp_c != null && temp_c > s.temp_limit_c, running = !resting && !hot;
     const why = stop_unsure ? `The wallet could not stop BOINC's GPU work: ${boinc}. BOINC may still be using the GPU: stop it in BOINC Manager.`
+      : starting ? 'Science is starting. This can take a few minutes; the wallet waits for it.'
       : s.gpu === 'off' ? 'You switched it off.' : s.gpu === 'paused' ? 'You paused it.' : deaf ? `GPU science runs through BOINC, and the wallet cannot reach it: ${boinc}.` : down ? 'BOINC is not running, so no science task can start. Open BOINC and it picks up again.' : battery ? 'The laptop is on battery, so the lab is resting.' : hot ? `The GPU is at ${temp_c} degrees, over your limit of ${s.temp_limit_c}. Science waits until it cools.` : '';
     const [link, user, code, link_note] = linkWords();
     return { gpu: s.gpu, paused_until: s.paused_until, pause_on_battery: s.pause_on_battery, temp_limit_c: s.temp_limit_c, gpu_pct: s.gpu_pct, gpu_pct_live: true, on_battery: s.on_battery, tasks_hour: 2, tasks_day: 31, temp_c, boinc, stop_unsure, running, progress: running ? Math.round(((Date.now() / 60000) % 1) * 1000) / 1000 : null, linked: link === 'linked' || link === 'move waiting', user, link, code, link_note, allow_move_to: s.allow || null, team: 79, note: why || link_note,

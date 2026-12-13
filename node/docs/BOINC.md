@@ -25,7 +25,8 @@ and refuses a folder that does not match. The wallet itself checks both programs
 ## How the wallet runs it
 
 - **Own folder, own port, own client.** Data in `%LOCALAPPDATA%\GOOSECOIN-3\science` (Linux:
-  `$XDG_DATA_HOME/GOOSECOIN-3/science`, else `~/.local/share/GOOSECOIN-3/science`), control port 31428.
+  `$XDG_DATA_HOME/GOOSECOIN-3/science`, else `~/.local/share/GOOSECOIN-3/science`), control port 31428. A mainnet
+  wallet uses `GOOSECOIN-MAIN` and port 31429, so a testnet and a mainnet wallet's clients can run side by side.
   It never touches `C:\Program Files\BOINC` or `C:\ProgramData\BOINC` (Linux: the BOINC service and
   `/var/lib/boinc*`), nor a BOINC the person runs.
 - **Only while science is on.** The wallet starts it when GPU science is turned on (and for a Kessler sign-in
@@ -48,13 +49,17 @@ and refuses a folder that does not match. The wallet itself checks both programs
 - **Its own password, never read from a file.** Before every start the wallet makes a new control password
   (32 hex characters, 128 random bits), writes it into the client's own folder as `gui_rpc_auth.cfg` (mode
   0600 on Linux: this account only) for the client to load, and keeps it in memory. It then talks to the client directly on
-  127.0.0.1:31428 (BOINC's GUI RPC, the way BOINC Manager does), logging in with that password. It never reads
+  127.0.0.1:31428 (mainnet 31429; BOINC's GUI RPC, the way BOINC Manager does), logging in with that password. It never reads
   a BOINC password file, its own client's or any other BOINC's. (Until 2026-12-03 it used `boinccmd`, which on
   Windows took the password of a BOINC named in the registry, such as a leftover `C:\ProgramData\BOINC`, and
   so every call failed.) The Kessler account key goes to the client over the port, not on a command line.
-- **A client it cannot talk to does not run.** If the client does not answer (a minute after its start, or at
-  once when science is off or the wallet quits), the wallet ends it and says why on the Science screen; it is
-  not started again by itself for five minutes.
+- **A client it cannot talk to does not run.** If the client does not answer (a minute after it last answered,
+  or at once when science is off or the wallet quits), the wallet ends it and says why on the Science screen; it
+  is not started again by itself for five minutes. A client just started gets five minutes to answer for the
+  first time while science is on or a sign-in needs it (BOINC 8.2.11 looks into every WSL distro before it
+  answers; 65 seconds were measured with 7 distros, #85), and the screen says "Science is starting". While
+  science is paused or held (and no sign-in needs the client), the wait stays one minute, and a client the wallet
+  had to end is not started again until science may run.
 
 ## Linux: the distribution's client
 
@@ -69,7 +74,7 @@ its own folder and on its own port).
   its group nor anyone else can write, and checks that again before every start. Whoever can replace such a
   file is root already. A file that fails the check is not run, and the Science screen says so in words; the
   wallet then does not fall back to driving a BOINC the person runs.
-- **Same as Windows.** Own folder, port 31428, a fresh 128-bit control password written as `gui_rpc_auth.cfg`
+- **Same as Windows.** Own folder, port 31428 (mainnet 31429), a fresh 128-bit control password written as `gui_rpc_auth.cfg`
   (mode 0600, in a folder of mode 0700) and never read back, the same flags (`--suppress_net_info`,
   `--no_info_fetch`, the 15 GB disk cap and the GPU-only CPU guard from the settings the wallet writes), and
   the same rules: started only while science is on or paused (or for a Kessler sign-in or sign-out), stopped

@@ -71,6 +71,10 @@ button:disabled{cursor:default;opacity:.5}
 .pill{display:inline-flex;align-items:center;gap:8px;font-size:13.5px;font-weight:500;line-height:1.2;padding:7px 13px;border-radius:999px;background:var(--line);white-space:nowrap;font-variant-numeric:tabular-nums}
 .pill i{width:8px;height:8px;border-radius:50%;background:var(--d,var(--mint-d));flex:none}
 .pill.wait i{animation:tw 1.2s ease-in-out infinite}
+/* Home: a newer version waits out its day ("1.0.1 is ready · Update now"), in the row of pills */
+.pill.up-rdy{background:var(--paper2);box-shadow:inset 0 0 0 2px var(--line)}
+.pill.up-rdy .sep{color:var(--mute)}
+.pill.up-rdy .link{font-size:inherit;text-underline-offset:3px}
 .card{position:relative;background:var(--paper2);border-radius:24px;padding:16px;min-width:0}
 .card.key{box-shadow:var(--shadow)}
 .card>h3,.card>h2{margin:0 0 6px;display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:26px;font:700 21px/1.15 var(--display);letter-spacing:-.025em}

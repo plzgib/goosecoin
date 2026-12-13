@@ -46,7 +46,9 @@
   // one app, two ways to run it: light ("mini", the goose pool reports the balance) or with its own node ("full").
   // The edition can change while the app is open (Settings, "Run my own node"), so it is read each time, never kept.
   const mini = () => !!S.info && S.info.edition === 'mini';
-  const edLabel = () => mini() ? 'LIGHT' : 'OWN NODE', edWords = () => mini() ? 'light mode' : 'own node';
+  // the rail's tag says only that this wallet hosts its own node ("NODE"); a light wallet shows no tag at all (g, 12-12)
+  const edLabel = () => mini() ? '' : 'NODE', edWords = () => mini() ? 'light mode' : 'own node';
+  const paintEd = () => $$('[data-b="edition"]').forEach(e => { const t = edLabel(); if (e.textContent !== t) e.textContent = t; e.hidden = !t; });
   const src = () => !S.bal ? '' : S.bal.source === 'your node' ? 'from your node' : String(S.bal.source || '');
 
   /* ---------- timers of the tab on show, toasts ---------- */
@@ -125,7 +127,7 @@
     document.body.classList.add('in-app');
     const nav = TABS.map(([t, n]) => `<a class="nav" href="#${t}" data-tab="${t}"><svg viewBox="0 0 24 24" aria-hidden="true">${A.ICON[t]}</svg><span>${n}</span></a>`).join('');
     root.innerHTML = `<div class="app"><nav class="rail" id="rail" aria-label="Tabs"><div class="mark">${A.mark(46)}</div>${nav}
-      <div class="rail-foot">${bugBtn('rail')}${testnet() ? '<span class="rtag">TESTNET</span>' : ''}<span class="rtag" data-b="edition">${edLabel()}</span></div></nav>
+      <div class="rail-foot">${bugBtn('rail')}${testnet() ? '<span class="rtag">TESTNET</span>' : ''}<span class="rtag" data-b="edition"${edLabel() ? '' : ' hidden'}>${edLabel()}</span></div></nav>
       <main class="stage" id="stage"></main></div>
       <nav class="tabbar" id="tabbar" aria-label="Tabs">${nav}</nav>${bugBtn('fab')}`;
   }
@@ -284,7 +286,7 @@
   const balParts = () => { const m = /^(\d+)(?:\.(\d+))?$/.exec(String(S.bal ? S.bal.balance_goose : '0').trim()); return m ? [grp(m[1]), '.' + ((m[2] || '') + '0000').slice(0, 4)] : ['?', '']; };
   // where the numbers come from. In light mode every balance says "reported by the pool", also before the first answer.
   const srcWords = () => S.bal ? src() : mini() ? 'reported by the pool' : '';
-  V.wallet = () => head('Wallet', 'Everything he has brought back so far.') + `<div class="page home">
+  V.wallet = () => head('Wallet', 'Everything he has brought back so far.', upHome()) + `<div class="page home">
       <div class="hero">
         <section class="bal" aria-label="Your balance">
           <div class="amtbox"><p class="eyebrow">Available<span class="src" data-b="src"></span></p>
@@ -395,7 +397,7 @@
     const ar = $('#act-rows'); if (ar) { const f = actRows(); if (ar.dataset.h !== f) { ar.dataset.h = f; ar.innerHTML = f; } }
     paintRun();
   }
-  WIRE.wallet = () => { paintWallet(); pullWallet(); pullScience(); if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitBal); every(() => { if (!wPulling) paintWallet(); }, 20000); every(pullScience, 30000); };
+  WIRE.wallet = () => { paintUpHome(); paintWallet(); pullWallet(); pullScience(); if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitBal); every(() => { if (!wPulling) paintWallet(); }, 20000); every(pullScience, 30000); };
 
   // the filter on the "See all" sheet: one pick at a time; a line that came in while the wallet was closed counts as received
   const ACT_F = [['all', 'All'], ['received', 'Received'], ['sent', 'Sent'], ['mined', 'Mined'], ['pool', 'Pool'], ['vault', 'Vault']];
@@ -1166,7 +1168,8 @@
     catch (e) { if (f.isConnected) { if (!coded(e)) err.textContent = dot(cap(e && e.message)) + ' Type the password again.'; btn.disabled = false; btn.textContent = 'Sign in'; pw.focus(); } }
     SX.signing = false;
   };
-  // the sign-in runs in the wallet for a few seconds to a minute: ask every 2 seconds until it is over, then say how it ended
+  // the sign-in runs in the wallet for a few seconds to a few minutes (a client slow to start gets about 5, #85): ask
+  // every 2 seconds until it is over, then say how it ended
   let sxTimer = 0, sxOut = false;   // sxOut: watching a sign-out
   function sxWatch(out) {
     sxOut = !!out;
@@ -1174,7 +1177,7 @@
     let n = 0;
     sxTimer = setInterval(async () => {
       if (S.mode === 'app') await pullScience();
-      const s = S.sci; if (S.mode === 'app' && s && s.account === 'working' && ++n < 90) return;   // three minutes at most
+      const s = S.sci; if (S.mode === 'app' && s && s.account === 'working' && ++n < 170) return;   // about six minutes at most
       const was = sxOut; sxOut = false;
       clearInterval(sxTimer); sxTimer = 0; if (S.mode !== 'app' || !s) return;
       if (was) { if (s.account === 'working') toast('Still signing out', 'Look here again in a minute.', 9000, 'calm'); else if (s.account === 'none') toast('Signed out of Kessler@Home', 'GPU science is off.', 6000, 'calm'); else sxOutFailed(s.setup_note); }
@@ -1823,7 +1826,7 @@
     NODE.busy = false;
     if (gone) { if (S.mode === 'app') route(); return; }
     if (S.mode !== 'app') return;
-    put('edition', edLabel()); paintChain();
+    paintEd(); paintChain();
     if (S.tab === 'settings') setUpd(); else if (!$('.sheet')) show();   // Settings patches itself, so the switch keeps its place
   };
   CH['st-start'] = t => setSet({ start_mining: t.checked });
@@ -1944,8 +1947,8 @@
 
   /* ================= UPDATES: the card on Settings, and the bar when this version was withdrawn =================
      The wallet looks at the public release log by itself and tells the screens with the update event. update.check
-     also starts a look (the wallet allows one a minute), so the screens ask only when Settings opens and when the
-     person clicks "Check now". "Update now" is one command: the wallet does every check itself, and restarts into
+     also starts a look (the wallet allows one a minute), so the screens ask only when the wallet opens, when Settings
+     opens and when the person clicks "Check now". "Update now" is one command: the wallet does every check itself, and restarts into
      the new version by itself once no send is on its way. Words from the wallet (versions, note, errors) are escaped before they go into the page. */
   const UP = { busy: false, now: false, err: '', said: 0, since: 0 };   // now: the person clicked "Update now" and it is not over yet
   const tidyUpdate = u => ({ version: String(u.version == null ? '' : u.version).slice(0, 40), state: String(u.state || '').slice(0, 40), latest: typeof u.latest === 'string' && u.latest ? u.latest.slice(0, 40) : null,
@@ -1956,10 +1959,13 @@
   const upInstalling = k => UP.now || (!!k && k.state === 'installing');
   function setUpdate(u) {
     if (!u || typeof u !== 'object') return;
-    u = tidyUpdate(u);
+    u = tidyUpdate(u); const was = UP.now;
     if (u.state === 'checking') { if (!upLooking()) UP.since = Date.now(); UP.said = 0; }
     else { S.upKnown = u; if (u.state !== 'installing') UP.now = false; }
     S.up = u; upPaint();
+    // "Update now" clicked away from Settings (Home's line) and the install did not go through: say so there
+    if (was && !UP.now && !['installed', 'up to date'].includes(u.state) && S.mode === 'app' && S.tab !== 'settings')
+      toast('The update was not installed', u.note || 'Settings, Updates says more.', 9000, 'calm', 'up-now');
   }
   // each state in plain words: tone (the color behind the goose), title, lines of [text, class], and which buttons show.
   // "off" (a build from source) and "refused" (a check failed) offer nothing to click.
@@ -2020,7 +2026,22 @@
       + (S.mode === 'app' && S.tab !== 'settings' ? '<a class="link" href="#settings" data-act="see-up">See Updates</a>' : '')
       + (k.update_now && !inst ? upBtn('up-now', 'btn sm ink', 'Update now', UP.busy || upLooking()) : ''));
   }
-  function upPaint() { upBar(); const box = $('#set-up'); if (box) { swap(box, upCard()); paintChecks(); } }
+  function upPaint() { upBar(); paintUpHome(); const box = $('#set-up'); if (box) { swap(box, upCard()); paintChecks(); } }
+  // Home's one line while a newer version waits out its day before it installs by itself: "1.0.1 is ready · Update
+  // now". Only while "Update now" may install it (update_now: never during a release-key move), not when this version
+  // was withdrawn (the bar above every tab already asks, with its own button), and not while the wallet installs by
+  // itself. After a click on it the line stays, as "Installing 1.0.1…", until the wallet answers.
+  const upHomeState = () => { const k = upShown(); if (!k || !k.latest || k.withdrawn) return '';
+    return UP.now ? 'inst' : k.state === 'waiting' && k.update_now ? 'ready' : ''; };
+  const upHomeIn = st => { const v = esc((upShown() || {}).latest || ''); return st === 'inst' ? `<i></i><span>Installing ${v}…</span>`
+    : st ? `<i></i><span>${v} is ready</span><span class="sep" aria-hidden="true">·</span>${upBtn('up-now', 'link', 'Update now', UP.busy || upLooking())}` : ''; };
+  const upHome = () => { const st = upHomeState(); return `<span class="pill up-rdy${st === 'inst' ? ' wait' : ''}" id="w-up" role="status" tabindex="-1" style="--d:var(--yolk-d)"${st ? '' : ' hidden'}>${upHomeIn(st)}</span>`; };
+  function paintUpHome() {
+    const el = $('#w-up'); if (!el) return;
+    const st = upHomeState(), had = el.contains(document.activeElement);
+    el.hidden = !st; el.classList.toggle('wait', st === 'inst'); swap(el, upHomeIn(st));
+    if (had && st && !el.contains(document.activeElement)) el.focus();   // the button went (installing): the keyboard stays on the line
+  }
   // a refusal shows in the card, in the wallet's own words. Away from Settings it is a calm toast.
   function upFail(e) {
     const m = e && e.message ? String(e.message).slice(0, 300) : 'That did not work. Try again in a moment.'; UP.err = m.charAt(0).toUpperCase() + m.slice(1);
@@ -2265,9 +2286,12 @@
     // the first close to the tray: the window stays a few seconds, and the wallet says it is still running
     if (G && G.on) G.on('tray', () => { const st = S.settings || {}; toast('Still running in the tray', (st.idle_lock && S.info && S.info.protected ? `Science carries on. Mining stops when the wallet locks after ${st.idle_lock_minutes} minutes. ` : 'Mining and science carry on. ') + 'To stop everything, choose Quit from the goose icon’s menu.', 5000, 'calm', 'tray'); });
     if (!G || !G.call) { root.innerHTML = `<div class="gate"><div class="gate-wrap"><div class="gate-art">${A.gateArt()}</div><main class="gate-in"><h1>The wallet is not here.</h1><p class="why">These screens only work inside the Goose3 wallet app. To try them in a browser, open ui/dev/index.html.</p></main></div></div>`; return; }
-    try { S.info = await call('app.info'); route(); }
+    try { S.info = await call('app.info'); route(); if (!S.up) bootUp(0); }
     catch (e) { root.innerHTML = `<div class="gate"><div class="gate-wrap"><div class="gate-art">${A.gateArt()}</div><main class="gate-in"><h1>The wallet did not answer.</h1><p class="why">${esc(dot(e.message))}</p><div><button class="btn go" data-act="reload">Try again</button></div></main></div></div>`; }
   }
+  // what the wallet knows about updates already (an update event sent before this page listened is not lost). While its
+  // look runs, ask again a few times: inside a look's first minute this never starts another. Quiet: no toast if it fails.
+  const bootUp = n => call('update.check').then(u => { setUpdate(u); if (S.up && S.up.state === 'checking' && n < 3) setTimeout(() => bootUp(n + 1), 8000); }, () => {});
   ACT.reload = () => location.reload();
   boot();
 })();

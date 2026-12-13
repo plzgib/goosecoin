@@ -20,7 +20,7 @@
 //!   for why that is correct). Without `setpriv` the wallet has no client of its own on Linux, because it could
 //!   not promise that, and `Bundle::find` says "none" (the BOINC already on the PC is then driven as before).
 //!
-//! - The wallet talks to it over its control port (BOINC's GUI RPC on 127.0.0.1:31428) with a password the
+//! - The wallet talks to it over its control port (BOINC's GUI RPC on 127.0.0.1:31428, mainnet 31429) with a password the
 //!   wallet makes itself, fresh before every start, and writes into the client's own folder for the client to
 //!   load. The wallet never reads a BOINC password file (its own or any other BOINC's): it already holds the
 //!   one it wrote, in memory only. So a BOINC installed on the PC, or one left over in `C:\ProgramData\BOINC`
@@ -32,8 +32,22 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
-/// The bundled client's control port (the goosecoin-2 wallet's bundled BOINC uses 31418; BOINC's own is 31416).
+/// The bundled client's control port on the goosecoin-3 networks (the goosecoin-2 wallet's bundled BOINC uses 31418;
+/// BOINC's own is 31416).
 pub const PORT: u16 = 31428;
+/// The bundled client's control port on goosecoin-main and its rehearsal network: one of its own, so that a testnet
+/// wallet's client and a mainnet wallet's client can run on one PC at the same time. The port is given to the client
+/// at every start (`--gui_rpc_port`) and saved nowhere, so an existing install simply uses it from its next start.
+pub const MAIN_PORT: u16 = 31429;
+
+/// The bundled client's control port for a network (the same split as `science_root`).
+pub fn port_for(net: &str) -> u16 {
+    if net.starts_with("goosecoin-main") {
+        MAIN_PORT
+    } else {
+        PORT
+    }
+}
 
 /// SHA-256 of the pinned official BOINC 8.2.11 files; the same numbers as `node/tools/boinc-pins.json`
 /// (a test compares them).
@@ -129,6 +143,8 @@ pub struct Bundle {
     /// Linux: the `setpriv` that starts the client so that it ends with the wallet (None: started directly, as
     /// the stand-ins of tests are).
     guard: Option<PathBuf>,
+    /// The client's control port (`port_for` the wallet's network; `PORT` for the stand-ins of tests).
+    pub port: u16,
 }
 
 #[cfg(windows)]
@@ -249,7 +265,7 @@ impl Bundle {
     #[cfg(windows)]
     fn find_here(net: &str) -> Option<Bundle> {
         let dir = std::env::current_exe().ok()?.parent()?.join("boinc");
-        let b = Bundle { boinc: dir.join("boinc.exe"), boinccmd: dir.join("boinccmd.exe"), data: data_dir(net)?, check: true, guard: None };
+        let b = Bundle { boinc: dir.join("boinc.exe"), boinccmd: dir.join("boinccmd.exe"), data: data_dir(net)?, check: true, guard: None, port: port_for(net) };
         // a folder that is there but wrong is still the bundle (its start refuses it with words): the wallet must
         // never fall back to driving a BOINC the person installed
         dir.is_dir().then_some(b)
@@ -264,7 +280,7 @@ impl Bundle {
         // run (and check) the real files, not links to them: nothing in between can be swapped after the check
         let real = |p: PathBuf| std::fs::canonicalize(&p).unwrap_or(p);
         let (guard, boinc) = (real(guard), real(boinc));
-        Some(Bundle { boinc, boinccmd, data: data_dir(net)?, check: true, guard: Some(guard) })
+        Some(Bundle { boinc, boinccmd, data: data_dir(net)?, check: true, guard: Some(guard), port: port_for(net) })
     }
 
     #[cfg(not(any(windows, target_os = "linux")))]
@@ -274,12 +290,12 @@ impl Bundle {
 
     /// Stand-ins for the real programs (tests): not checked, and started directly.
     pub fn at(boinc: PathBuf, boinccmd: PathBuf, data: PathBuf) -> Bundle {
-        Bundle { boinc, boinccmd, data, check: false, guard: None }
+        Bundle { boinc, boinccmd, data, check: false, guard: None, port: PORT }
     }
 
     /// A bundle of these programs that IS checked as a real one is (a test of the check itself).
     pub fn find_checked_for_test(boinc: PathBuf, boinccmd: PathBuf, data: PathBuf) -> Bundle {
-        Bundle { boinc, boinccmd, data, check: true, guard: None }
+        Bundle { boinc, boinccmd, data, check: true, guard: None, port: PORT }
     }
 
     /// The program(s) are what the wallet will run (always true for a test bundle). Windows: both are the pinned
@@ -337,7 +353,7 @@ impl Bundle {
         cmd.arg("--dir")
             .arg(&self.data)
             .arg("--gui_rpc_port")
-            .arg(PORT.to_string())
+            .arg(self.port.to_string())
             // another BOINC on this PC (its own service) must not stop this one from starting
             .arg("--allow_multiple_clients")
             // this PC's name and local address stay off the project's server; no project list or version fetch
@@ -888,6 +904,20 @@ mod tests {
         let missing = Bundle { boinc: dir.join("none.exe"), ..b.clone() };
         assert!(missing.verify().unwrap_err().contains("cannot be read"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mainnet_and_testnet_clients_have_ports_of_their_own() {
+        assert_eq!(port_for("goosecoin-3"), PORT);
+        assert_eq!(port_for("goosecoin-3-test"), PORT, "testnet wallets keep the port they always had");
+        for net in ["goosecoin-main", "goosecoin-main-rehearsal"] {
+            assert_eq!(port_for(net), MAIN_PORT);
+        }
+        assert_ne!(PORT, MAIN_PORT);
+        // neither is BOINC's own (31416) nor the goosecoin-2 wallet's (31418)
+        for p in [PORT, MAIN_PORT] {
+            assert!(p != 31416 && p != 31418);
+        }
     }
 
     #[test]

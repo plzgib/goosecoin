@@ -26,6 +26,9 @@ pub const HOLD_SECONDS: u64 = 40; // past the 35 seconds that a pool's call on a
 pub const INFLIGHT_SECONDS: u64 = 30;
 pub const SHARES_PER_SECOND: u32 = 8; // below the 10 a second that the pool checks (PS-2)
 pub const QUEUE_MAX: usize = 64;
+/// A share that wins a block is handed in up to this many times after `busy`, no answer or `too_many`
+/// (a plain share up to twice): the pool answers `duplicate` for one it already judged.
+pub const BLOCK_TRIES: u8 = 3;
 pub const AHEAD_SECONDS: u64 = 20; // work on a parent the node does not know is mined for this long
 pub const BEHIND_SECONDS: u64 = 120; // a pool whose work is behind our tip for this long is reported
 pub const LOW_SHARES_ALARM: u32 = 3; // the pool called this many valid shares low in a row
@@ -120,6 +123,10 @@ pub struct PoolMember {
     resent: Vec<(String, u64)>,
     /// shares the pool did not answer, held until its call on them is surely over
     held: Vec<(u64, String, u64)>,
+    /// shares of the current job that meet the block target, and how often each was handed in
+    /// again: they go ahead of plain shares and are never dropped for a full queue while a plain
+    /// share holds a place (idea by SidGrip, community PR 74)
+    wins: Vec<(String, u64, u8)>,
     sent_sec: u64,
     sent_n: u32,
     behind_since: Option<u64>,
@@ -155,6 +162,7 @@ impl PoolMember {
             queue: Vec::new(),
             resent: Vec::new(),
             held: Vec::new(),
+            wins: Vec::new(),
             sent_sec: u64::MAX,
             sent_n: 0,
             behind_since: None,
@@ -250,6 +258,7 @@ impl PoolMember {
             }
             self.queue.clear();
             self.held.clear();
+            self.wins.clear();
             return Ok(out);
         }
         self.check_ahead(core, now)?;
@@ -274,8 +283,8 @@ impl PoolMember {
         }
         while let Some(i) = self.held.iter().position(|h| h.0 <= now) {
             let (_, job, nonce) = self.held.remove(i);
-            if self.queue.len() < QUEUE_MAX {
-                self.queue.push((job, nonce));
+            if !self.enqueue(job.clone(), nonce) {
+                self.settled(&Action::Share(String::new(), job, nonce));
             }
         }
         while !self.queue.is_empty() && self.sent_n < SHARES_PER_SECOND {
@@ -340,11 +349,67 @@ impl PoolMember {
     }
 
     fn collect(&mut self) {
-        for (job, nonce, _h, _b) in self.miner.poll() {
-            if self.queue.len() < QUEUE_MAX {
-                self.queue.push((job, nonce));
+        for (job, nonce, _h, block) in self.miner.poll() {
+            self.found(job, nonce, block);
+        }
+    }
+
+    /// A share the miner found; `block`: it also meets the block target.
+    fn found(&mut self, job: String, nonce: u64, block: bool) {
+        // bounded like the queue; a block past that waits as a plain share (one job never finds so many)
+        if block && Some(&job) == self.job.as_ref() && !self.is_win(&job, nonce) && self.wins.len() < QUEUE_MAX {
+            self.wins.push((job.clone(), nonce, 0));
+        }
+        if !self.enqueue(job.clone(), nonce) {
+            self.settled(&Action::Share(String::new(), job, nonce)); // no place: not waiting either
+        }
+    }
+
+    /// The pool has given its last word on a share: it is no longer a block waiting to be handed in.
+    fn settled(&mut self, action: &Action) {
+        if let Action::Share(_, job, nonce) = action {
+            self.wins.retain(|w| !(w.0 == *job && w.1 == *nonce));
+        }
+    }
+
+    fn is_win(&self, job: &str, nonce: u64) -> bool {
+        self.wins.iter().any(|w| w.0 == job && w.1 == nonce)
+    }
+
+    /// Puts a share in the queue: a winning block ahead of every plain share (after the winning
+    /// blocks already waiting), a plain share at the end. In a full queue a plain share is dropped
+    /// and a winning block takes the place of the newest plain share. False when it found no place.
+    fn enqueue(&mut self, job: String, nonce: u64) -> bool {
+        let win = self.is_win(&job, nonce);
+        if self.queue.len() >= QUEUE_MAX && !(win && self.drop_a_share(false)) {
+            return false;
+        }
+        let at = if win {
+            self.queue
+                .iter()
+                .position(|q| !self.is_win(&q.0, q.1))
+                .unwrap_or(self.queue.len())
+        } else {
+            self.queue.len()
+        };
+        self.queue.insert(at, (job, nonce));
+        true
+    }
+
+    /// Makes a place for a winning block: drops the newest plain share in the queue, else (with
+    /// `held_too`) the newest plain share held. False when every place holds a winning block.
+    fn drop_a_share(&mut self, held_too: bool) -> bool {
+        if let Some(i) = self.queue.iter().rposition(|q| !self.is_win(&q.0, q.1)) {
+            self.queue.remove(i);
+            return true;
+        }
+        if held_too {
+            if let Some(i) = self.held.iter().rposition(|h| !self.is_win(&h.1, h.2)) {
+                self.held.remove(i);
+                return true;
             }
         }
+        false
     }
 
     // ------------------------------------------------------------------ what came back
@@ -392,6 +457,7 @@ impl PoolMember {
                 }
             }
             ("share", Reply::Share { block }) => {
+                self.settled(action);
                 self.low_run = 0;
                 self.shares_ok += 1;
                 if block {
@@ -399,9 +465,16 @@ impl PoolMember {
                 }
             }
             ("share", Reply::Refused(err)) => match err.as_str() {
-                "old_job" => self.want_work = true,
-                "no_session" => self.session = None,
+                "old_job" => {
+                    self.settled(action);
+                    self.want_work = true;
+                }
+                "no_session" => {
+                    self.settled(action);
+                    self.session = None;
+                }
                 "low_share" => {
+                    self.settled(action);
                     self.low_run += 1; // the miner checked it against the share target it was given
                     if self.low_run >= LOW_SHARES_ALARM {
                         self.alarm(
@@ -411,23 +484,65 @@ impl PoolMember {
                         );
                     }
                 }
-                "too_many" => self.retry_at = self.retry_at.max(now + 1),
+                "too_many" => {
+                    self.retry_at = self.retry_at.max(now + 1);
+                    // refused before it was judged (PS-2): a plain share is let go, a block is
+                    // handed in again from the next second on (the pool counts a second at a time)
+                    if let Action::Share(_, job, nonce) = action {
+                        if self.is_win(job, *nonce) {
+                            self.again(action, Some(now + 1));
+                        }
+                    }
+                }
                 "busy" => self.again(action, None),
-                _ => {}
+                _ => self.settled(action),
             },
-            _ => self.retry_at = now + RETRY_SECONDS,
+            _ => {
+                self.settled(action);
+                self.retry_at = now + RETRY_SECONDS;
+            }
         }
         Ok(())
     }
 
     /// A share the pool answered `busy`, never got, or did not answer (then `hold` until), is handed
-    /// in once more: the pool gives back the nonce of a share it did not judge (and answers
-    /// `duplicate` for one it did).
+    /// in once more (a winning block up to BLOCK_TRIES times in all, also after `too_many`): the
+    /// pool gives back the nonce of a share it did not judge (and answers `duplicate` for one it did).
     fn again(&mut self, action: &Action, hold: Option<u64>) {
         let Action::Share(_, job, nonce) = action else {
             return;
         };
         let key = (job.clone(), *nonce);
+        if let Some(w) = self.wins.iter_mut().find(|w| w.0 == key.0 && w.1 == key.1) {
+            // a winning block: handed in up to BLOCK_TRIES times, and a plain share makes way for it
+            if w.2 + 1 >= BLOCK_TRIES || Some(job) != self.job.as_ref() {
+                self.resent.retain(|k| *k != key);
+                self.settled(action);
+                return;
+            }
+            w.2 += 1;
+            let room = self.queue.len() + self.held.len() < QUEUE_MAX || self.drop_a_share(true);
+            let placed = room
+                && match hold {
+                    Some(at) => {
+                        self.held.push((at, key.0.clone(), key.1));
+                        true
+                    }
+                    None => self.enqueue(key.0.clone(), key.1),
+                };
+            if !placed {
+                self.resent.retain(|k| *k != key);
+                self.settled(action);
+                return;
+            }
+            if !self.resent.contains(&key) {
+                self.resent.push(key);
+                if self.resent.len() > QUEUE_MAX {
+                    self.resent.remove(0);
+                }
+            }
+            return;
+        }
         if self.resent.contains(&key) {
             self.resent.retain(|k| *k != key);
             return;
@@ -507,6 +622,7 @@ impl PoolMember {
         self.tip_seen = Some(core.tip.id);
         self.queue.retain(|q| q.0 == job);
         self.held.retain(|q| q.1 == job);
+        self.wins.retain(|w| w.0 == job);
         self.miner.set_job(job, &h, r.target.unwrap(), r.share_target);
         Ok(())
     }
@@ -576,5 +692,202 @@ impl PoolMember {
             accepted: self.shares_ok,
             blocks: self.blocks,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::limits::Limits;
+    use crate::testnet::test_values;
+
+    const NOW: u64 = 1_800_000_030;
+
+    /// A member signed in to a pool with job "j", and its node (the folder is removed on drop).
+    struct Fixture {
+        m: PoolMember,
+        core: Core,
+        dir: std::path::PathBuf,
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn member(name: &str) -> Fixture {
+        let dir = std::env::temp_dir().join(format!("goose-member-unit-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = Arc::new(Params::new(test_values("goosecoin-3-test", &[], Some((NOW - 30) as i128)).unwrap()).unwrap());
+        let core = Core::open(p.clone(), &dir, None, &[], U512::ZERO, Limits::default()).unwrap();
+        let mut m = PoolMember::new(p.clone(), Arc::new(Miner::new(p)), false);
+        let signin = Signin {
+            addr: [1; 32],
+            pk: vec![2; 32],
+            expiry: NOW + 7200,
+            sig: vec![3; 64],
+        };
+        m.set_signin(signin.clone());
+        let hello = Some(Reply::Hello {
+            session: "s".into(),
+            until: NOW + 3600,
+        });
+        m.answer(&core, &Action::Hello(signin), hello, NOW).unwrap();
+        m.job = Some("j".into());
+        Fixture { m, core, dir }
+    }
+
+    impl Fixture {
+        /// The shares handed in now, in order.
+        fn sent(&mut self, now: u64) -> Vec<u64> {
+            let acts = self.m.actions(&self.core, now, true).unwrap();
+            acts.into_iter()
+                .filter_map(|a| match a {
+                    Action::Share(_, _, n) => Some(n),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn answer(&mut self, nonce: u64, reply: Option<Reply>, now: u64) {
+            let share = Action::Share("s".into(), "j".into(), nonce);
+            self.m.answer(&self.core, &share, reply, now).unwrap();
+        }
+
+        fn fill(&mut self, from: u64) {
+            for n in from..from + QUEUE_MAX as u64 {
+                self.m.found("j".into(), n, false);
+            }
+        }
+
+        fn waiting(&self) -> Vec<u64> {
+            self.m.queue.iter().map(|q| q.1).collect()
+        }
+    }
+
+    fn refused(err: &str) -> Option<Reply> {
+        Some(Reply::Refused(err.into()))
+    }
+
+    #[test]
+    fn a_winning_block_takes_the_place_of_the_newest_share_in_a_full_queue() {
+        let mut f = member("full");
+        f.fill(1);
+        f.m.found("j".into(), 65, false); // a plain share finds no place: dropped, as before
+        f.m.found("old".into(), 700, true); // a block of an old job takes no place
+        assert_eq!(f.waiting(), (1..=64).collect::<Vec<_>>());
+        f.m.found("j".into(), 900, true);
+        f.m.found("j".into(), 901, true);
+        let w = f.waiting();
+        assert_eq!(w.len(), QUEUE_MAX, "the queue stays bounded");
+        assert_eq!(&w[..3], &[900, 901, 1], "blocks first, in the order found");
+        assert!(
+            !w.contains(&64) && !w.contains(&63),
+            "the two newest plain shares made way"
+        );
+        assert_eq!(&f.sent(NOW)[..3], &[900, 901, 1]);
+    }
+
+    #[test]
+    fn a_queue_of_only_winning_blocks_stays_bounded() {
+        let mut f = member("blocks");
+        for n in 0..QUEUE_MAX as u64 + 5 {
+            f.m.found("j".into(), 1000 + n, true);
+        }
+        assert_eq!(f.m.queue.len(), QUEUE_MAX);
+        assert!(f.m.wins.len() <= QUEUE_MAX);
+        assert_eq!(f.m.queue[0].1, 1000, "the first blocks found keep their places");
+    }
+
+    #[test]
+    fn a_winning_block_is_handed_in_three_times_even_when_shares_fill_the_queue() {
+        let mut f = member("retry");
+        f.m.found("j".into(), 500, true);
+        assert_eq!(f.sent(NOW), vec![500]);
+        f.fill(1);
+
+        // 1: `busy` puts it back at once, ahead of a full queue of plain shares
+        f.answer(500, refused("busy"), NOW);
+        assert_eq!(f.m.queue.len(), QUEUE_MAX);
+        assert_eq!(f.sent(NOW + 1)[0], 500);
+
+        // 2: no answer holds it past the pool's call; a plain share makes way, and it comes back
+        // first though the queue filled up again meanwhile
+        f.m.queue.clear();
+        f.fill(100);
+        f.answer(500, None, NOW + 1);
+        assert_eq!((f.m.queue.len(), f.m.held.len()), (QUEUE_MAX - 1, 1));
+        assert!(!f.waiting().contains(&163), "the newest plain share made way");
+        f.m.found("j".into(), 9_999, false);
+        assert_eq!(f.m.queue.len(), QUEUE_MAX);
+        let t = NOW + 1 + HOLD_SECONDS;
+        assert_eq!(f.sent(t)[0], 500);
+
+        // 3: the third time it is let go, like a plain share the second time
+        f.answer(500, Some(Reply::Unsent), t);
+        assert!(!f.waiting().contains(&500) && f.m.held.is_empty());
+        assert!(f.m.wins.is_empty());
+        // 8 a second: the block once, plus the 7 plain shares sent beside it the second and third time
+        assert_eq!(f.m.shares_sent, 1 + 7 + 7, "a block handed in again is counted once");
+    }
+
+    #[test]
+    fn too_many_puts_a_winning_block_back_and_lets_a_plain_share_go() {
+        let mut f = member("too-many");
+        f.m.found("j".into(), 7, false);
+        f.m.found("j".into(), 8, true);
+        assert_eq!(f.sent(NOW), vec![8, 7]);
+        f.answer(7, refused("too_many"), NOW);
+        f.answer(8, refused("too_many"), NOW);
+        assert!(f.sent(NOW).is_empty(), "not again in the second the pool called full");
+        assert_eq!(f.sent(NOW + 1), vec![8]);
+    }
+
+    #[test]
+    fn a_pool_that_never_takes_a_block_gets_it_three_times_at_most() {
+        for (name, reply) in [
+            ("busy", refused("busy")),
+            ("too_many", refused("too_many")),
+            ("silent", None),
+        ] {
+            let mut f = member(name);
+            f.m.found("j".into(), 8, true);
+            let (mut t, mut handed) = (NOW, 0);
+            while t < NOW + 10 * HOLD_SECONDS {
+                for n in f.sent(t) {
+                    assert_eq!(n, 8);
+                    handed += 1;
+                    f.answer(n, reply.clone(), t);
+                }
+                t += 1;
+            }
+            assert_eq!(handed, BLOCK_TRIES as usize, "{name}");
+            assert!(f.m.wins.is_empty() && f.m.queue.is_empty() && f.m.held.is_empty() && f.m.resent.is_empty());
+            assert_eq!(f.m.shares_sent, 1, "{name}: counted once");
+        }
+    }
+
+    #[test]
+    fn a_block_the_pool_has_judged_is_no_longer_waiting() {
+        let mut f = member("settled");
+        f.m.found("j".into(), 8, true);
+        f.m.found("j".into(), 9, true);
+        assert_eq!(f.sent(NOW), vec![8, 9]);
+        f.answer(8, Some(Reply::Share { block: true }), NOW);
+        f.answer(9, refused("duplicate"), NOW);
+        assert!(f.m.wins.is_empty());
+        assert_eq!(f.m.blocks, 1);
+    }
+
+    #[test]
+    fn a_node_out_of_step_forgets_its_waiting_blocks() {
+        let mut f = member("new-job");
+        f.m.found("j".into(), 8, true);
+        assert_eq!(f.m.wins.len(), 1);
+        let ready = f.m.actions(&f.core, NOW, false).unwrap(); // the node fell out of step
+        assert!(ready.is_empty());
+        assert!(f.m.wins.is_empty() && f.m.queue.is_empty());
     }
 }

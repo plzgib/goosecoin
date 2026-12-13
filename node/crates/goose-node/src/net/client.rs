@@ -85,11 +85,48 @@ pub fn is_public_str(ip: &str) -> bool {
     ip.parse::<IpAddr>().map(|a| is_public(&a)).unwrap_or(false)
 }
 
+/// A name lookup may take this long (issue 96): the system's resolver has no time limit of its own that
+/// holds everywhere, and a name a stranger gave must not hold a thread of the node for minutes.
+const LOOKUP_SECONDS: f64 = 10.0;
+/// At most this many lookups at once; the threads of ones past their time end when the resolver gives up.
+const LOOKUPS_MAX: usize = 8;
+static LOOKUPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// `f` on a thread of its own, waited for at most `wait`; None when it is late or LOOKUPS_MAX are running.
+pub fn within<T: Send + 'static>(wait: Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    use std::sync::atomic::Ordering::SeqCst;
+    if LOOKUPS.fetch_add(1, SeqCst) >= LOOKUPS_MAX {
+        LOOKUPS.fetch_sub(1, SeqCst);
+        return None;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new().name("lookup".into()).spawn(move || {
+        let _ = tx.send(f());
+        LOOKUPS.fetch_sub(1, SeqCst);
+    });
+    if spawned.is_err() {
+        LOOKUPS.fetch_sub(1, SeqCst);
+        return None;
+    }
+    rx.recv_timeout(wait).ok()
+}
+
 /// Resolve once; return the address to connect to (checked when `public_only`).
 fn resolve(host: &str, port: u16, public_only: bool) -> P<SocketAddr> {
-    let addrs: Vec<SocketAddr> = match (host, port).to_socket_addrs() {
-        Ok(a) => a.collect(),
-        Err(_) => return Err(PeerError::new("connect", "the name does not resolve")),
+    let found = match host.parse::<IpAddr>() {
+        Ok(ip) => Some(Ok(vec![SocketAddr::new(ip, port)])),
+        Err(_) => {
+            let h = host.to_string();
+            within(Duration::from_secs_f64(LOOKUP_SECONDS), move || {
+                (h.as_str(), port).to_socket_addrs().map(|a| a.collect::<Vec<_>>())
+            })
+        }
+    };
+    let addrs: Vec<SocketAddr> = match found {
+        Some(Ok(a)) => a,
+        Some(Err(_)) => return Err(PeerError::new("connect", "the name does not resolve")),
+        // as a name that does not resolve (no points): it may be this machine's own DNS that is slow
+        None => return Err(PeerError::new("connect", "the name lookup took too long")),
     };
     for sa in &addrs {
         if public_only && !is_public(&sa.ip()) {

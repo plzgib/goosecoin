@@ -2580,6 +2580,10 @@ impl Backend {
             _ => "paused",
         };
         let note = match w {
+            // the wallet's own client was just started and has not answered yet (#85: it may take minutes)
+            Want::Run if sc.boinc == "starting" => {
+                "Science is starting. This can take a few minutes; the wallet waits for it.".to_string()
+            }
             Want::Run if sc.boinc != "connected" => format!(
                 "GPU science runs through BOINC, and the wallet cannot reach it: {}.",
                 sc.boinc.trim_end_matches('.')
@@ -3665,6 +3669,11 @@ impl Backend {
     /// How long the bundled client may stay silent before the wallet ends it (tests: less than a minute).
     pub fn set_science_start_wait(&self, t: std::time::Duration) {
         lock(&self.science).start_wait = Some(t);
+    }
+
+    /// How long a bundled client just started may take to answer for the first time (tests: less than 5 minutes).
+    pub fn set_science_first_wait(&self, t: std::time::Duration) {
+        lock(&self.science).first_wait = Some(t);
     }
 
     /// Looks for an installed BOINC's Kessler account file in these folders only. For tests: a test run must

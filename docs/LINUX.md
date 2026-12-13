@@ -79,7 +79,7 @@ instead.
 
 ## GPU science
 
-The wallet runs `/usr/bin/boinc` as a client of its own, in its own folder and on its own port (31428). You do
+The wallet runs `/usr/bin/boinc` as a client of its own, in its own folder and on its own port (31428; a mainnet wallet 31429). You do
 not need to enable or start the distribution's BOINC service, and the wallet never touches it. Details are in
 [BOINC.md](../node/docs/BOINC.md).
 

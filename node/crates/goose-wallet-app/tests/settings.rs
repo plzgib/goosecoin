@@ -1045,7 +1045,13 @@ fn a_bug_report_goes_to_the_pool_with_the_text_the_version_and_the_system_only()
             .as_str()
             .unwrap()
             .contains(" INFO test line for [address] at [ip]"));
-        assert!(!g[7].1["more"]["log"].as_str().unwrap().starts_with("17"), "UNIX times read as a UTC clock");
+        // a log line starts with a UTC clock, HH:MM:SS (not "17" from a UNIX time read as one; the old check failed
+        // every day from 17:00 to 17:59 UTC). Fix from community PR #74.
+        let head = g[7].1["more"]["log"].as_str().unwrap().split_whitespace().next().unwrap_or("");
+        assert!(
+            head.len() == 8 && head.as_bytes()[2] == b':' && head.as_bytes()[5] == b':',
+            "UNIX times read as a UTC clock (got {head:?})"
+        );
         assert!(
             g[8].1.get("more").is_none() && g[8].1.get("session").is_none(),
             "the plain report after an old pool's refusal"

@@ -124,6 +124,58 @@ pub struct Dataset {
     flags: u32,
 }
 
+/// Runs `work(start, count)` on `threads` threads, one slice of `0..items` each (the slices do not
+/// overlap and cover every item; the last one takes the remainder). Every thread that started is
+/// joined before this returns, on every path: when a thread cannot be started (no memory, a thread
+/// limit) the rest are not started, and a thread that panics does not stop the others from being
+/// joined. Either is `Err(Error::Dataset)`, so the caller falls back to light mode. Idea and first
+/// fix by SidGrip (community PR 74).
+fn in_slices(items: u64, threads: u64, work: &(dyn Fn(u64, u64) + Sync)) -> Result<(), Error> {
+    in_slices_or_fail_at(items, threads, None, work)
+}
+
+/// [`in_slices`], where tests can make thread `fail_at` fail to start.
+fn in_slices_or_fail_at(
+    items: u64,
+    threads: u64,
+    fail_at: Option<u64>,
+    work: &(dyn Fn(u64, u64) + Sync),
+) -> Result<(), Error> {
+    let threads = threads.clamp(1, items.max(1));
+    let per = items / threads;
+    std::thread::scope(|s| {
+        let mut started = Vec::new();
+        let mut ok = true;
+        for i in 0..threads {
+            let start = i * per;
+            let count = if i + 1 == threads { items - start } else { per };
+            let spawned = if fail_at == Some(i) {
+                Err(std::io::Error::other("thread not started (test)"))
+            } else {
+                std::thread::Builder::new()
+                    .name(format!("rx-dataset-{i}"))
+                    .spawn_scoped(s, move || work(start, count))
+            };
+            match spawned {
+                Ok(h) => started.push(h),
+                Err(_) => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        // joined here one by one, so a panic is seen as `Err` and never re-raised by `scope`
+        for h in started {
+            ok &= h.join().is_ok();
+        }
+        if ok {
+            Ok(())
+        } else {
+            Err(Error::Dataset)
+        }
+    })
+}
+
 impl Dataset {
     /// Build the dataset for the key of `cache`, using `threads` threads (a few seconds with all of
     /// a PC's cores). `Err(Error::Dataset)` when the memory is not there: the caller falls back to
@@ -138,33 +190,25 @@ impl Dataset {
         let raw = RawDataset(p); // from here on Drop releases it
                                  // SAFETY: takes no arguments.
         let items = unsafe { sys::randomx_dataset_item_count() } as u64;
-        let threads = (threads.max(1) as u64).min(items);
-        let per = items / threads;
+        let threads = threads as u64;
         let cache_ptr = cache.raw.0 as usize;
         let data_ptr = p as usize;
-        let mut handles = Vec::new();
-        for i in 0..threads {
-            let start = i * per;
-            let count = if i + 1 == threads { items - start } else { per };
-            handles.push(std::thread::spawn(move || {
-                // SAFETY: the cache is live and read-only for the whole build (the caller's `cache`
-                // is borrowed until every thread is joined below); the dataset is live; the item
-                // ranges of the threads do not overlap, which RandomX allows.
-                unsafe {
-                    sys::randomx_init_dataset(
-                        data_ptr as *mut c_void,
-                        cache_ptr as *mut c_void,
-                        start as std::os::raw::c_ulong,
-                        count as std::os::raw::c_ulong,
-                    )
-                }
-            }));
-        }
-        for h in handles {
-            if h.join().is_err() {
-                return Err(Error::Dataset);
+        // On every way out of `in_slices` (a thread that cannot start, one that panics) all started
+        // threads are joined first, so `raw` is never released while a thread still writes into it.
+        in_slices(items, threads, &|start, count| {
+            // SAFETY: the cache is live and read-only for the whole build (the caller's `cache` is
+            // borrowed until `in_slices` has joined every thread); the dataset is live (`raw` is
+            // dropped only after `in_slices` returns); the item ranges of the threads do not
+            // overlap, which RandomX allows.
+            unsafe {
+                sys::randomx_init_dataset(
+                    data_ptr as *mut c_void,
+                    cache_ptr as *mut c_void,
+                    start as std::os::raw::c_ulong,
+                    count as std::os::raw::c_ulong,
+                )
             }
-        }
+        })?;
         Ok(Dataset {
             raw: Arc::new(raw),
             flags,
@@ -239,5 +283,89 @@ impl Drop for Vm {
         // SAFETY: non-null, from `randomx_create_vm`, destroyed once. The cache outlives it
         // because `_keep` is dropped after this runs.
         unsafe { sys::randomx_destroy_vm(self.raw) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    fn slices(items: u64, threads: u64) -> Vec<(u64, u64)> {
+        let got = Mutex::new(Vec::new());
+        in_slices(items, threads, &|start, count| got.lock().unwrap().push((start, count))).unwrap();
+        let mut got = got.into_inner().unwrap();
+        got.sort();
+        got
+    }
+
+    #[test]
+    fn the_slices_cover_every_item_once() {
+        assert_eq!(slices(10, 3), vec![(0, 3), (3, 3), (6, 4)]);
+        assert_eq!(slices(10, 1), vec![(0, 10)]);
+        assert_eq!(slices(10, 0), vec![(0, 10)], "no threads asked: one");
+        assert_eq!(
+            slices(3, 8),
+            vec![(0, 1), (1, 1), (2, 1)],
+            "never more threads than items"
+        );
+        for (items, threads) in [(34_078_719u64, 32u64), (1_000, 7), (5, 5)] {
+            let mut next = 0;
+            for (start, count) in slices(items, threads) {
+                assert_eq!(start, next, "no gap and no overlap");
+                next += count;
+            }
+            assert_eq!(next, items);
+        }
+    }
+
+    /// `work` for the tests below: waits a little, so a thread still runs when a build that does not
+    /// wait for it would already have returned, then counts itself done.
+    fn slow(done: &AtomicUsize) -> impl Fn(u64, u64) + Sync + '_ {
+        move |_, _| {
+            std::thread::sleep(Duration::from_millis(60));
+            done.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn a_thread_that_cannot_start_waits_for_the_started_ones() {
+        let done = AtomicUsize::new(0);
+        let r = in_slices_or_fail_at(100, 4, Some(2), &slow(&done));
+        assert_eq!(r, Err(Error::Dataset));
+        assert_eq!(
+            done.load(Ordering::SeqCst),
+            2,
+            "threads 0 and 1 finished before the return; 2 and 3 never ran"
+        );
+        let done = AtomicUsize::new(0);
+        assert_eq!(in_slices_or_fail_at(100, 4, Some(0), &slow(&done)), Err(Error::Dataset));
+        assert_eq!(done.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_thread_that_panics_waits_for_the_others() {
+        let done = AtomicUsize::new(0);
+        let work = |start: u64, count: u64| {
+            if start == 0 {
+                panic!("a dataset thread fails (test)");
+            }
+            slow(&done)(start, count)
+        };
+        assert_eq!(in_slices(100, 4, &work), Err(Error::Dataset));
+        assert_eq!(
+            done.load(Ordering::SeqCst),
+            3,
+            "the other three finished before the return"
+        );
+    }
+
+    #[test]
+    fn all_threads_finish_before_a_good_build_returns() {
+        let done = AtomicUsize::new(0);
+        assert_eq!(in_slices(100, 4, &slow(&done)), Ok(()));
+        assert_eq!(done.load(Ordering::SeqCst), 4);
     }
 }

@@ -19,7 +19,7 @@ use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{json, Value};
 
-use super::client::is_public_str;
+use super::client::{is_public, is_public_str};
 use super::limits::NetLimits;
 use super::wire;
 
@@ -29,6 +29,17 @@ const DAY: f64 = 24.0 * 3600.0;
 const ANSWER_PER_NET: usize = 2;
 /// Addresses found to be this node itself, kept so that they are never learned or dialed again.
 const SELF_MAX: usize = 64;
+/// At most this many addresses that asked to be listed ([`Peers::announce`]) are known at once, checked or
+/// not, so that they never crowd out the peers a node found itself (issue 96; 06 §1 policy, not a chain rule).
+pub const ANNOUNCED_MAX: usize = 16;
+/// ... and of them at most this many in one network ([`net_of`]: an IPv4 /16, an IPv6 /32).
+pub const ANNOUNCED_PER_NET: usize = 2;
+/// One calling network has at most this many addresses listed, and one of them waiting for its check.
+pub const ANNOUNCED_PER_CALLER: usize = 2;
+/// At most this many asked peers came in by asking to be listed: the other slots stay for named and learned peers.
+pub const ANNOUNCED_OUT: usize = 2;
+/// A listed address is checked again after this long, so that one that went away leaves the answers.
+pub const RECHECK_SECONDS: f64 = 1200.0;
 /// The port a node of a goosecoin-3 network listens on, and expects its peers on: always allowed for a
 /// learned address (06 §1 policy constants: node policy, not a chain rule).
 pub const TEST_PORT: u16 = 8470;
@@ -93,6 +104,19 @@ fn key_of(scheme: &str, host: &str, port: u16) -> String {
     }
 }
 
+/// The network of an address ([`Peer::net_key`]): the /16 of an IPv4 address, the /32 of an IPv6 one, else
+/// the text itself (a host name).
+pub fn net_of(addr: &str) -> String {
+    match addr.parse::<IpAddr>() {
+        Ok(IpAddr::V4(a)) => format!("{}.{}", a.octets()[0], a.octets()[1]),
+        Ok(IpAddr::V6(a)) => match a.to_ipv4_mapped() {
+            Some(v4) => format!("{}.{}", v4.octets()[0], v4.octets()[1]),
+            None => a.segments()[..2].iter().map(|x| format!("{x:x}")).collect::<Vec<_>>().join(":"),
+        },
+        Err(_) => addr.to_string(),
+    }
+}
+
 #[derive(Clone)]
 pub struct News {
     pub kind: &'static str,
@@ -140,6 +164,15 @@ pub struct Peer {
     pub picked_at: f64,
     /// resting after failures and not asked since
     pub resting: bool,
+    /// it asked to be listed ([`Peers::announce`]), from this network ([`net_of`] of the caller)
+    pub announced: Option<String>,
+    /// an address that asked to be listed and passed this node's own check: only then is it asked or handed out
+    pub vouched: bool,
+    /// when it was last checked (an announced address), and how many checks in a row it failed since it passed
+    pub checked_at: f64,
+    pub check_fails: u32,
+    /// checks in a row that could not be done (it, or this node's core, was busy)
+    pub check_busy: u32,
 }
 
 impl Peer {
@@ -172,6 +205,11 @@ impl Peer {
             picked_unproven: false,
             picked_at: 0.0,
             resting: false,
+            announced: None,
+            vouched: false,
+            checked_at: 0.0,
+            check_fails: 0,
+            check_busy: 0,
         }
     }
 
@@ -189,14 +227,7 @@ impl Peer {
     /// about what one provider holds, as a /16 is for IPv4 (Bitcoin Core groups the same way); with
     /// /64 or /48 groups one cheap block, or free tunnel-broker /48s, would count as thousands of networks.
     fn net_key(&self) -> String {
-        match self.ip_key().parse::<IpAddr>() {
-            Ok(IpAddr::V4(a)) => format!("{}.{}", a.octets()[0], a.octets()[1]),
-            Ok(IpAddr::V6(a)) => match a.to_ipv4_mapped() {
-                Some(v4) => format!("{}.{}", v4.octets()[0], v4.octets()[1]),
-                None => a.segments()[..2].iter().map(|x| format!("{x:x}")).collect::<Vec<_>>().join(":"),
-            },
-            Err(_) => self.host.clone(),
-        }
+        net_of(self.ip_key())
     }
 
 
@@ -264,6 +295,8 @@ impl Inner {
         let now = self.t0.elapsed().as_secs_f64();
         while self.active.len() < want {
             let asked: Vec<&Peer> = self.active.iter().filter_map(|u| self.known.get(u)).collect();
+            // an address that asked to be listed is asked only once it passed the check, and only a few of them
+            let listed_room = asked.iter().filter(|q| q.announced.is_some()).count() < ANNOUNCED_OUT;
             // best first: operator-named, then ones that answered, then those whose network holds the
             // fewest asked peers, then the fewest points and failures, then the oldest
             let best = self
@@ -271,6 +304,7 @@ impl Inner {
                 .values()
                 .filter(|p| !self.active.contains(&p.url) && !p.other_chain && p.retry_at <= now)
                 .filter(|p| p.named || !self.strict || !asked.iter().any(|q| q.ip_key() == p.ip_key()))
+                .filter(|p| p.announced.is_none() || (p.vouched && listed_room))
                 .min_by(|a, b| {
                     let crowd = |p: &Peer| asked.iter().filter(|q| q.net_key() == p.net_key()).count();
                     (!a.named, !a.proven(), crowd(a), a.points, a.fails)
@@ -300,7 +334,7 @@ impl Inner {
             .known
             .values()
             .filter(|p| p.resting && p.retry_at <= now && !self.active.contains(&p.url))
-            .filter(|p| !p.named && !p.other_chain && p.last_ok.is_some_and(|t| now - t <= DAY))
+            .filter(|p| !p.named && !p.other_chain && p.announced.is_none() && p.last_ok.is_some_and(|t| now - t <= DAY))
             .collect();
         back.sort_by(|a, b| {
             (a.points, a.fails)
@@ -334,6 +368,49 @@ impl Inner {
             p.picked_at = now;
             self.known.get_mut(&victim).unwrap().picked_unproven = false;
             self.evicted.push(victim);
+        }
+    }
+
+    /// Room for one more known peer: when the table is full, a victim goes (not named, not asked, and not one
+    /// that answered lately). False if there is none.
+    fn room(&mut self, now: f64, max: usize) -> bool {
+        if self.known.len() < max {
+            return true;
+        }
+        let victims: Vec<String> = self
+            .known
+            .values()
+            .filter(|q| !q.named && !self.active.contains(&q.url) && q.last_ok.is_none_or(|t| now - t > DAY))
+            .map(|q| q.url.clone())
+            .collect();
+        if victims.is_empty() {
+            return false;
+        }
+        let v = &victims[rand_below(victims.len())];
+        self.known.shift_remove(v);
+        true
+    }
+
+    /// A failed check of an announced address: one never listed is forgotten, a listed one after a second
+    /// failure in a row (and checked again in a minute meanwhile). Never a ban.
+    fn strike(&mut self, url: &str, now: f64) {
+        let Some(p) = self.known.get_mut(url) else { return };
+        p.busy = false;
+        p.check_busy = 0;
+        p.check_fails += 1;
+        if !p.vouched || p.check_fails >= 2 {
+            self.forget(url);
+        } else {
+            p.checked_at = now - RECHECK_SECONDS + 60.0;
+        }
+    }
+
+    /// Forgets a peer without a ban: it is not written to `removed`, so it may come back at once.
+    fn forget(&mut self, url: &str) {
+        self.known.shift_remove(url);
+        if self.active.iter().any(|u| u == url) {
+            self.active.retain(|u| u != url);
+            self.evicted.push(url.to_string()); // the sync lets the core know
         }
     }
 
@@ -561,19 +638,8 @@ impl Peers {
                 return false;
             }
         }
-        if g.known.len() >= self.lim.peers_known {
-            // a victim: not named, not asked, and not one that answered lately
-            let victims: Vec<String> = g
-                .known
-                .values()
-                .filter(|q| !q.named && !g.active.contains(&q.url) && q.last_ok.is_none_or(|t| now - t > DAY))
-                .map(|q| q.url.clone())
-                .collect();
-            if victims.is_empty() {
-                return false;
-            }
-            let v = &victims[rand_below(victims.len())];
-            g.known.shift_remove(v);
+        if !g.room(now, self.lim.peers_known) {
+            return false;
         }
         g.removed.shift_remove(url);
         let mut p = Peer::new(url, false, parsed, now);
@@ -581,6 +647,140 @@ impl Peers {
         g.known.insert(url.to_string(), p);
         g.fill(self.lim.peers_out);
         true
+    }
+
+    /// A public node asks to be listed (`POST /p2p/peers`, issue 96; idea from SidGrip's PR 76). Nothing it
+    /// says is trusted: the address waits, unproven, until this node checked it itself ([`Peers::take_check`]),
+    /// and is neither asked nor handed out before. It need not be the caller's own address (a node behind a
+    /// hosting proxy, NAT or on two IP versions calls from another). `caller` is the [`net_of`] of the caller:
+    /// one network has one address waiting at a time and ANNOUNCED_PER_CALLER listed (nodes behind one provider's
+    /// NAT or proxy share that). Listed addresses are not rotated: a newcomer could otherwise push honest ones
+    /// out, so about 8 hosts in 8 networks, calling from 8 networks, can hold the list. `names_ok` is false when this node reaches peers through
+    /// a proxy: a name would be looked up here, past the proxy, so only addresses (and onion names) are taken.
+    /// Returns "accepted", "known", "full" or "refused".
+    pub fn announce(&self, url: &str, caller: &str, names_ok: bool) -> &'static str {
+        let Some((key, parsed)) = wire::peer_address(url).and_then(canonical) else { return "refused" };
+        match parsed.1.parse::<IpAddr>() {
+            Ok(ip) if !(self.allow_private || is_public(&ip)) => return "refused",
+            Err(_) if !names_ok && !parsed.1.ends_with(".onion") => return "refused",
+            _ => {}
+        }
+        // the network's own port, or the web's: one host cannot stand in for many
+        if !self.allow_private && ![self.default_port, 443, 80].contains(&parsed.2) {
+            return "refused";
+        }
+        let now = self.mono();
+        let mut g = self.g.lock().unwrap();
+        if g.me.contains_key(&key) || g.removed.get(&key).is_some_and(|until| now < *until) {
+            return "refused";
+        }
+        if g.known.values().any(|q| q.key == key) {
+            return "known";
+        }
+        let p = Peer::new(&key, false, parsed, now);
+        let listed: Vec<&Peer> = g.known.values().filter(|q| q.announced.is_some()).collect();
+        // names others listed for this very address do not count: the check puts the address in their place
+        let lit = p.host.parse::<IpAddr>().ok();
+        let alias = |q: &Peer| {
+            q.host.parse::<IpAddr>().is_err() && lit.is_some() && q.ip.as_deref().and_then(|i| i.parse::<IpAddr>().ok()) == lit
+        };
+        if listed.len() >= ANNOUNCED_MAX
+            || listed.iter().any(|q| !q.vouched && q.announced.as_deref() == Some(caller))
+            || listed.iter().filter(|q| q.announced.as_deref() == Some(caller)).count() >= ANNOUNCED_PER_CALLER
+            || listed.iter().filter(|q| q.net_key() == p.net_key() && !alias(q)).count() >= ANNOUNCED_PER_NET
+        {
+            return "full";
+        }
+        if !g.room(now, self.lim.peers_known) {
+            return "full";
+        }
+        let mut p = p;
+        p.source = Some("announce".to_string());
+        p.announced = Some(caller.to_string());
+        g.known.insert(key, p);
+        "accepted"
+    }
+
+    /// The next address that asked to be listed and is due for a check (listed ones whose check is
+    /// RECHECK_SECONDS old first, then those never checked, oldest first). It is marked busy.
+    pub fn take_check(&self) -> Option<String> {
+        let now = self.mono();
+        let mut g = self.g.lock().unwrap();
+        let url = g
+            .known
+            .values()
+            .filter(|p| p.announced.is_some() && !p.busy && (!p.vouched || now - p.checked_at >= RECHECK_SECONDS))
+            // a due check again first: newcomers, however many, cannot keep the listed ones from being checked
+            .min_by(|a, b| (!a.vouched, a.checked_at, a.first_seen).partial_cmp(&(!b.vouched, b.checked_at, b.first_seen)).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|p| p.url.clone())?;
+        g.known.get_mut(&url).unwrap().busy = true;
+        Some(url)
+    }
+
+    /// The address passed the check: it may now be asked and handed out, like a peer that answered. Not if
+    /// ANNOUNCED_PER_NET listed ones are already in its network (a name may turn out to be anywhere), or another
+    /// known peer is at its address: it is then forgotten. Returns true if it is listed.
+    pub fn vouch(&self, url: &str) -> bool {
+        let now = self.mono();
+        let mut g = self.g.lock().unwrap();
+        let Some(p) = g.known.get(url) else { return false };
+        let (net, ip, literal) = (p.net_key(), p.ip.clone(), p.host.parse::<IpAddr>().is_ok());
+        // another spelling of a machine already known (strict mode) would take a slot of its network from it. A
+        // node's own address takes the place of a name someone else listed for it; otherwise the first stays.
+        let (mut aliases, mut twin) = (Vec::new(), false);
+        if g.strict && ip.is_some() {
+            for q in g.known.values().filter(|q| q.url != url && q.ip == ip) {
+                if literal && q.announced.is_some() && q.host.parse::<IpAddr>().is_err() {
+                    aliases.push(q.url.clone());
+                } else {
+                    twin = true;
+                }
+            }
+        }
+        let crowd =
+            g.known.values().filter(|q| q.url != url && q.vouched && q.net_key() == net && !aliases.contains(&q.url)).count();
+        for a in &aliases {
+            if !twin && crowd < ANNOUNCED_PER_NET {
+                g.forget(a);
+            }
+        }
+        if crowd >= ANNOUNCED_PER_NET || twin {
+            g.forget(url);
+            return false;
+        }
+        let p = g.known.get_mut(url).unwrap();
+        p.busy = false;
+        p.vouched = true;
+        p.checked_at = now;
+        p.check_fails = 0;
+        p.check_busy = 0;
+        p.last_ok = Some(now);
+        g.fill(self.lim.peers_out);
+        true
+    }
+
+    /// The address failed the check. One never listed is forgotten, a listed one after a second failure in a
+    /// row (and checked again in a minute meanwhile). Never a ban: a stranger who names someone else's node,
+    /// or a lot of dead ones, can neither keep that node out nor push real bans out of `removed`.
+    pub fn check_failed(&self, url: &str) {
+        let now = self.mono();
+        self.g.lock().unwrap().strike(url, now);
+    }
+
+    /// The check could not be done (the address, or this node's core, was busy): it goes to the back of the
+    /// queue (a listed one is tried again in a minute), so that one busy address cannot hold up the others.
+    /// Three times in a row count as a failed check.
+    pub fn check_later(&self, url: &str) {
+        let now = self.mono();
+        let mut g = self.g.lock().unwrap();
+        let Some(p) = g.known.get_mut(url) else { return };
+        p.busy = false;
+        p.check_busy += 1;
+        if p.check_busy >= 3 {
+            g.strike(url, now);
+        } else {
+            p.checked_at = if p.vouched { now - RECHECK_SECONDS + 60.0 } else { now };
+        }
     }
 
     // ------------------------------------------------------------ reading
@@ -712,7 +912,7 @@ impl Peers {
         let mut all: Vec<(&str, String)> = Vec::new();
         for p in g.known.values() {
             let Some(ok) = p.last_ok else { continue };
-            if now - ok > DAY || p.other_chain {
+            if now - ok > DAY || p.other_chain || (p.announced.is_some() && !p.vouched) {
                 continue;
             }
             let Some(ip) = &p.ip else { continue };

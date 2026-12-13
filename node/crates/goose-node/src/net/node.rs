@@ -108,6 +108,8 @@ pub struct Node {
     pub public: bool,
     pub alone: bool,
     pub discovery: bool,
+    /// this node's own public address, which it asks its peers to list (`--advertise`, issue 96)
+    pub advertise: std::sync::OnceLock<String>,
     pub allow_private: bool,
     pub origins: Vec<String>,
     pub versions: [u8; 32],
@@ -287,6 +289,7 @@ impl Node {
             public: opts.public,
             alone: opts.alone,
             discovery: opts.discovery,
+            advertise: std::sync::OnceLock::new(),
             allow_private: opts.allow_private,
             origins: opts.origins.iter().map(|o| o.to_ascii_lowercase()).collect(),
             local_token,
