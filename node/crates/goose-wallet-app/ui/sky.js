@@ -45,7 +45,7 @@ function createSky(canvas) {
   const COL = { ...FALLBACK, ...SCENE_ONLY };
   let raf = 0, shown = false, onScreen = true, level = "full", last = 0, T = 0, TO = 0;
   let W = 2, H = 2, K = 1, KC = 1, VW = REF_W, VH = REF_H, OY = 0, grain = null, seed = 23;
-  let data = { running: false, progress: 0, paused: "" };
+  let data = { running: false, progress: 0, paused: "", on: false };
   let first = true, want = 0, freshAt = -1, nextCatch = 0.9, C = null, aim = -0.55;
   const rnd = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
 
@@ -206,6 +206,7 @@ function createSky(canvas) {
     const pct = Math.round(clamp(data.progress || 0, 0, 1) * 100);
     if (data.running) return [`KESSLER TASK · ${pct}% EATEN`, "one piece of debris every 5%"];
     if (data.paused) return [`PAUSED UNTIL ${String(data.paused).toUpperCase()}`, "stays off until you turn it on"];
+    if (data.on) return ["SCIENCE IS ON", "no science task on the GPU now"];   // on, but no task has come (#103)
     return ["SCIENCE IS OFF", "he waits for your click"];
   }
   function drawSign() {
@@ -323,7 +324,7 @@ function createSky(canvas) {
   if (document.fonts && document.fonts.load) document.fonts.load('500 11px "DM Mono"').then(() => { if (shown && !raf) still(); });
 
   return {
-    /** d: { running, progress 0..1, paused: "" or the time the pause ends } */
+    /** d: { running, progress 0..1, paused: "" or the time the pause ends, on: science is switched on (a task or not) } */
     setData(d) {
       data = { ...data, ...d };
       sync(first || !moving() || !shown || !raf); first = false;

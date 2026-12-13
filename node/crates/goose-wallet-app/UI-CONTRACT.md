@@ -122,7 +122,7 @@ on battery and above a GPU temperature. **Science starts off**: a new wallet rea
 the person turns it on.
 
 The wallet never reads a BOINC password file. It talks to its own bundled client directly on that
-client's control port (127.0.0.1:31428, mainnet 31429), with a password it makes fresh for every start of the client and
+client's control port (127.0.0.1:31428, mainnet 31429; a Linux wallet inside WSL adds 10, #107), with a password it makes fresh for every start of the client and
 writes into the client's own folder before starting it; it drives a BOINC already on the PC only through
 BOINC's own command-line tool (`boinccmd`, which finds that BOINC's password itself). Which BOINC (`client`):
 
@@ -169,7 +169,8 @@ sends), asks kesslerathome.org for the account key (through the proxy setting), 
 BOINC client, and joins team 79. The password is used once and dropped: it is never saved, never logged,
 never put in a command line and never sent anywhere but, as BOINC's own hash, to kesslerathome.org. The
 account key lives only in the bundled client's own data folder, as in any BOINC. Signing in does not
-turn science on. The wallet never makes or changes a Kessler account. A person who has the account key (from their
+turn science on. The wallet never makes a Kessler account; a sign-in of a wallet that is not linked yet puts its code in the
+account's Kessler name (linking by itself, below), and the sign-in sheet says so before the person signs in (#105). A person who has the account key (from their
 Kessler@Home account page, like `570_` and 32 hex digits) can paste it instead (`science.sign_in_key`, in the same sign-in
 sheet, so on the Science tab's setup and in Settings alike); it is checked by format, used once and kept nowhere, as with the
 key read from a BOINC account file.
@@ -182,7 +183,7 @@ key read from a BOINC account file.
 | `science.join_team` | | what `science.status` gives. Tries team 79 again for a signed-in account that is not on it (`team_state` "not joined"). The wallet also tries by itself right after sign-in |
 | `science.sign_in_key` | `key` (the Kessler@Home account key the person pasted, e.g. `570_` and 32 hex digits, or 32 hex digits; whitespace around it is dropped) | what `science.status` gives, with `account` "working": the same job as `science.sign_in` after the key is known (starts the bundled client, hands over the key, joins team 79, links the wallet as `science.sign_in` does). Errors at once (`ok` false): not the bundled client, an empty key, a key in the wrong format, a sign-in already running. The key is checked by format only, goes straight into the job and is kept nowhere: not in a file, an answer, an error, a log or a command line. A key Kessler does not accept ends as `account` "failed" with words. |
 | `science.use_installed_account` | | what `science.status` gives, with the account job running (`account` "working"), like `science.sign_in` but with no typing: the person has said yes to "use the Kessler account from your BOINC?" (offered once, only while `science.status` says `installed_account` true: the wallet has its own client, is not signed in, and a BOINC installed on this PC has a Kessler@Home account file this wallet may open; that file is not read until the yes). The wallet reads the account key from the account file of the BOINC installed on this PC for this one job and keeps no copy; it hands the key to the wallet's own client, joins team 79 and links the wallet to the account as a sign-in does. A missing or unreadable file, or one the wallet does not understand, ends as `account` "failed" with words in `setup_note`, and the person signs in as before. Their BOINC's file is only read, never changed. Refused at once when the wallet has no client of its own or a sign-in or sign-out is running. |
-| `science.sign_out` | | what `science.status` gives. Detaches this PC from Kessler@Home and removes the account key from the bundled client's folder; science is turned off, also when the sign-out cannot start (refused in words: one is running). It answers at once with `account` "working": how it ended is `account` and `setup_note` of `science.status` once that is no longer "working". The Kessler account itself is untouched |
+| `science.sign_out` | | what `science.status` gives. Detaches this PC from Kessler@Home and removes the account key from the bundled client's folder; science is turned off, also when the sign-out cannot start (refused in words: one is running). A link still "waiting for the code" stops with it (`user` null, `link` "none": the wallet no longer asks for an account it is not signed in to; signing in again or typing the user ID asks again), and a user ID that linking by itself found during the sign-out is dropped; a link the chain shows is not touched (#106). It answers at once with `account` "working": how it ended is `account` and `setup_note` of `science.status` once that is no longer "working". The Kessler account itself is untouched |
 | `science.set` | any of `gpu` ("on" or "off"), `pause_hours` (1 to 24; 0 ends a pause), `pause_on_battery` (bool), `temp_limit_c` (60 to 95), `gpu_pct` (30 to 100; never turns science on or ends a pause) | what `science.status` gives |
 
 ### Updates (the public release log, node/docs/RELEASES.md)

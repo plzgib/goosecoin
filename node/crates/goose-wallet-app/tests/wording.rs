@@ -43,3 +43,17 @@ fn the_rail_tag_says_node_only_and_home_offers_a_waiting_update() {
     assert!(APP.contains("k.state === 'waiting' && k.update_now ? 'ready'"));
     assert!(APP.contains("is ready</span>") && APP.contains("upBtn('up-now', 'link', 'Update now'"));
 }
+
+#[test]
+fn the_science_sign_and_the_kessler_sheets_say_what_happens() {
+    // #103: science on with no task is not "off" on the picture's sign
+    const SKY: &str = include_str!("../ui/sky.js");
+    assert!(SKY.contains(r#"if (data.on) return ["SCIENCE IS ON", "no science task on the GPU now"];"#));
+    assert!(APP.contains("on: st === 'run' || st === 'idle' });"));
+    // #105: the sign-in sheets say the code goes in the Kessler name, and no longer that the account is never changed
+    assert!(APP.contains("adds this wallet\\'s code to your Kessler@Home user name"));
+    assert_eq!(APP.matches("${sxName()}").count(), 3, "email, account key and the installed BOINC's account");
+    assert!(!APP.contains("never makes or changes a Kessler account"));
+    // #106: the sign-out sheet says a waiting link stops
+    assert!(APP.contains("This wallet also stops asking to be linked to"));
+}

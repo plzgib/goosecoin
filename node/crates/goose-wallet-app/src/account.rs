@@ -132,6 +132,8 @@ pub struct Account {
     linked_as: Mutex<Option<u32>>,
     /// Linking by itself replaced an older code in the name this run ([`auto_link`]).
     replaced: AtomicBool,
+    /// A sign-out job runs: a user ID found meanwhile is never handed to the backend (#106).
+    signing_out: AtomicBool,
 }
 
 impl Account {
@@ -144,6 +146,7 @@ impl Account {
             found: Mutex::new(None),
             linked_as: Mutex::new(None),
             replaced: AtomicBool::new(false),
+            signing_out: AtomicBool::new(false),
         })
     }
 
@@ -158,7 +161,8 @@ impl Account {
 
     /// The user ID a linking found since the last call (the backend turns it into the link request).
     pub fn take_found(&self) -> Option<u32> {
-        lock(&self.found).take()
+        let found = lock(&self.found).take();
+        found.filter(|_| !self.signing_out.load(Ordering::SeqCst))
     }
 
     /// The user ID whose name linking by itself last put this wallet's code in (or found it in), this run.
@@ -169,6 +173,13 @@ impl Account {
     fn found_user(&self, id: u32) {
         *lock(&self.found) = Some(id);
         *lock(&self.linked_as) = Some(id);
+    }
+
+    /// After a sign-out: no user ID found by linking is waiting, and none is known to hold this wallet's code.
+    fn forget_link(&self) {
+        *lock(&self.found) = None;
+        *lock(&self.linked_as) = None;
+        lock(&self.state).link_note.clear();
     }
 
     pub fn busy(&self) -> bool {
@@ -229,9 +240,15 @@ impl Account {
         }
         // from now on the client is not asked to leave (not even by a science switch turned off at the same moment)
         lock(&watch).hold_client();
+        let out = matches!(job, Job::SignOut);
+        self.signing_out.store(out, Ordering::SeqCst);
         let me = self.clone();
         std::thread::spawn(move || {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| me.run(&watch, job)));
+            if out {
+                me.forget_link(); // also after a sign-out that failed half way: nothing found before it is linked
+                me.signing_out.store(false, Ordering::SeqCst);
+            }
             // the hold ends before the phase does: a job that starts right after must not lose its hold to this one
             lock(&watch).release_client();
             match r {
@@ -280,6 +297,9 @@ impl Account {
                 Ok(())
             }
             Job::SignOut => {
+                // a linking that runs in the background ends first, and what it found is forgotten: a user ID it
+                // found must not become a link request after the sign-out (#106)
+                self.wait_for(|| !self.linking.load(Ordering::SeqCst), 60);
                 self.say("Starting the science client...");
                 let rpc = self.client(watch)?;
                 self.say("Signing out of Kessler@Home...");

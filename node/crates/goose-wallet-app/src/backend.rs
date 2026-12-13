@@ -2717,14 +2717,28 @@ impl Backend {
         self.start_account_job(crate::account::Job::SignInKey { key, link })
     }
 
-    /// `science.sign_out`: science off, then the bundled client lets go of the account.
+    /// `science.sign_out`: science off, then the bundled client lets go of the account. A link that is still
+    /// waiting for the code stops too (#106): the wallet no longer asks for an account it is not signed in to, so a
+    /// sign-in with the wrong account is undone by signing out. A link the chain already shows is not touched.
     fn science_sign_out(&self) -> R {
         // the job first (it holds the client up until it is over), then the switch. The switch goes off even when
         // the job cannot start (one is running, the wallet is closing): the person asked for science off.
         let job = self.start_account_job(crate::account::Job::SignOut);
         let off = self.science_set(&json!({"gpu": "off"}));
         job?;
-        off
+        if self.link_waiting() {
+            self.set_sci_user(0)?;
+        }
+        let _ = self.account.take_found();
+        off.and_then(|_| self.science_status())
+    }
+
+    /// The wallet asks for a Kessler user that the chain does not show paying it yet ("waiting for the code"), as far
+    /// as the chain has been read.
+    fn link_waiting(&self) -> bool {
+        let want = lock(&self.inner).settings.sci_user;
+        let l = lock(&self.link);
+        want != 0 && l.viewed && l.seen.as_ref().is_none_or(|s| s["user_id"].is_null())
     }
 
     /// `science.use_installed_account`: the person said yes to "use the Kessler account from your BOINC?". The

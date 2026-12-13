@@ -1034,7 +1034,7 @@
     const st = sciState(s), p = sciProg();
     if (st === 'run' && SKY.last != null && SKY.last >= 0.9 && (p == null || p < 0.2)) sc.taskDone(null);   // the task started over: it finished
     if (p != null) SKY.last = p; else if (st !== 'run') SKY.last = null;
-    sc.setData({ running: st === 'run', progress: p != null ? p : SKY.last || 0, paused: st === 'paused' ? (s.paused_until ? clock(s.paused_until) : 'later') : '' });
+    sc.setData({ running: st === 'run', progress: p != null ? p : SKY.last || 0, paused: st === 'paused' ? (s.paused_until ? clock(s.paused_until) : 'later') : '', on: st === 'run' || st === 'idle' });
   }
   function sxFull(on) {
     const f = $('#sky'); if (!f || f.classList.contains('full') === on) return;
@@ -1119,24 +1119,31 @@
   ACT['sx-setup'] = () => { openSheet('Kessler@Home', `<div class="sheet-body" id="sx-sheet">${sxSheetHTML()}</div>`); $('.sheet').classList.add('sh-sx'); };
   ACT['sx-golink'] = () => { closeSheet(); const r = $('#sx-kessler'); if (!r) { SX.goLink = true; location.hash = 'science'; return; } r.scrollIntoView({ block: 'center', behavior: RM ? 'auto' : 'smooth' }); const i = $('#lk-id'); if (i) i.focus({ preventScroll: true }); };
   ACT['sx-join'] = async t => { if (SX.joining) return; SX.joining = true; await sciCmd('science.join_team', {}, t); SX.joining = false; };
+  // #105: a sign-in of a wallet that is not linked yet puts this wallet's code in the account's Kessler name (account.rs,
+  // auto_link): the sheet says so before the person signs in, so that someone with two accounts picks the right one
+  const SX_NAME = 'Signing in also adds this wallet\'s code to your Kessler@Home user name, so that this account pays this wallet for its science. Sign in with the account you want paid here.';
+  const sxName = () => lkState(S.sci) === 'none' ? `<p>${SX_NAME}</p>` : '';
+  const SX_HINT = 'Signing in does not turn science on. The wallet never makes a Kessler account.';
   ACT['sx-signin'] = () => { if (SX.signing) return toast('Signing in to Kessler@Home', 'One moment. The wallet is still at it.', 4000, 'calm'); openSheet('Sign in to Kessler@Home', `<form data-form="sx-signin" novalidate>
     <p>Use the email and the password of your own Kessler@Home account. The wallet uses the password once to sign in, then drops it: it is never saved and never logged.</p>
+    ${sxName()}
     <label class="lab" for="k-email">Email</label><input class="field" id="k-email" type="email" autocomplete="off" autocapitalize="none" spellcheck="false">
     <label class="lab" for="k-pw">Password</label><input class="field" id="k-pw" type="password" autocomplete="off">
     <p class="err" id="k-err" role="alert"></p>
     <button class="btn go big" id="k-go">Sign in</button>
     <p class="hint" style="margin:0"><button class="btn sm" type="button" data-act="sx-signinkey">I have an account key instead</button></p>
-    <p class="hint" style="margin:0">Signing in does not turn science on. The wallet never makes or changes a Kessler account.</p></form>`,
+    <p class="hint" style="margin:0">${SX_HINT}</p></form>`,
     () => { $$('#k-email,#k-pw').forEach(i => { i.value = ''; }); }); };
   /* Signing in with the account key (like 570_ and 32 hex digits) that the person copied from their Kessler@Home account page.
      It goes to science.sign_in_key once and nowhere else: never kept in the screens' state, storage, the URL or the console;
      the field is a password field and is wiped when the sheet closes. */
   ACT['sx-signinkey'] = () => { if (SX.signing) return toast('Signing in to Kessler@Home', 'One moment. The wallet is still at it.', 4000, 'calm'); openSheet('Sign in with an account key', `<form data-form="sx-signinkey" novalidate>
     <p>Paste the account key from your Kessler@Home account page. It looks like 570_ followed by 32 letters and digits. The wallet uses it once to sign in, then drops it: it is never saved and never logged.</p>
+    ${sxName()}
     <label class="lab" for="k-key">Account key</label><input class="field" id="k-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false">
     <p class="err" id="k-kerr" role="alert"></p>
     <button class="btn go big" id="k-kgo">Sign in</button>
-    <p class="hint" style="margin:0">Signing in does not turn science on. The wallet never makes or changes a Kessler account.</p></form>`,
+    <p class="hint" style="margin:0">${SX_HINT}</p></form>`,
     () => { const i = $('#k-key'); if (i) i.value = ''; }); };
   IN['k-key'] = () => { const e = $('#k-kerr'); if (e) e.textContent = ''; };
   FORMS['sx-signinkey'] = async f => {
@@ -1151,6 +1158,7 @@
   /* The question about the Kessler account the person's own BOINC already has. Only a yes reads it: the wallet then
      takes the account key from that BOINC's file for this one job and keeps no copy; that BOINC is not changed. */
   ACT['sx-useinstalled'] = () => { if (SX.signing) return toast('Signing in to Kessler@Home', 'One moment. The wallet is still at it.', 4000, 'calm'); openSheet('Use the Kessler account from your BOINC?', `<p>The BOINC on this PC is signed in to Kessler@Home. The wallet can read that account's key once, give it to the science client that comes with the wallet, and join team 79. It keeps no copy, and your BOINC is not changed.</p>
+    ${sxName()}
     <p class="err" id="ui-err" role="alert"></p>
     <div class="btns"><button class="btn" data-act="sx-signin">No, I'll sign in</button><button class="btn ink big grow" id="ui-go" data-act="sx-useinstalled-now" data-focus>Yes, use it</button></div>`); };
   ACT['sx-useinstalled-now'] = async t => { if (SX.signing) return; SX.signing = true; t.disabled = true;
@@ -1185,7 +1193,9 @@
       else if (s.account === 'failed') toast('The sign-in did not work', s.setup_note || 'Try again in a moment.', 9000, 'calm');
     }, 2000);
   }
-  ACT['sx-signout'] = () => openSheet('Sign out of Kessler@Home?', `<p>This PC is detached from Kessler@Home and GPU science is turned off. Your Kessler account itself is not touched.</p>
+  // #106: a link still waiting for the code stops with the sign-out (backend science_sign_out); a link the chain shows stays
+  const sxOutLink = () => lkState(S.sci) === 'waiting for the code' ? `<p>This wallet also stops asking to be linked to ${lkUser(S.sci) ? 'Kessler@Home user ' + esc(lkUser(S.sci)) : 'that account'}. To ask again, sign in again or enter the user ID in the link card.</p>` : '';
+  ACT['sx-signout'] = () => openSheet('Sign out of Kessler@Home?', `<p>This PC is detached from Kessler@Home and GPU science is turned off. Your Kessler account itself is not touched.</p>${sxOutLink()}
     <div class="btns"><button class="btn" data-act="close">Stay signed in</button><button class="btn ink big grow" data-act="sx-signout-now" data-focus>Sign out</button></div>`);
   const sxOutFailed = why => toast('The sign-out did not finish', dot(cap(why || 'try again in a moment')) + ' GPU science is off.', 12000, 'calm');
   // the dialog always closes (answer, words, or 15 s without one); how the sign-out ended is said once it is over

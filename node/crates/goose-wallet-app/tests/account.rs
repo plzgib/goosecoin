@@ -475,3 +475,43 @@ fn a_pasted_account_key_signs_in_and_is_kept_nowhere() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// #106: a link still waiting for the code stops with the sign-out, so the wallet does not keep asking for an account it
+/// is no longer signed in to (a sign-in with the wrong account is undone by signing out). A link the chain shows stays.
+#[test]
+fn signing_out_stops_a_waiting_link_and_leaves_a_shown_one() {
+    let dir = std::env::temp_dir().join(format!("goose-account-unlink-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let f = Fake::new("unlink", Kind::Good, 31978);
+    let b = wallet(&dir, &f, site(true), 31978);
+    assert_eq!(b.call("wallet.create", &json!({"password": null}))["ok"], true);
+    b.set_science_seen(Value::Null); // the chain is read: nobody pays this wallet
+    b.call("science.sign_in", &json!({"email": EMAIL, "password": PASSWORD}));
+    assert_eq!(finish(&b)["account"], "signed in");
+    let s = b.call("science.link", &json!({"user_id": 4242}));
+    assert_eq!((s["link"].as_str(), s["user"].as_str()), (Some("waiting for the code"), Some("4242")), "{s}");
+
+    let r = b.call("science.sign_out", &json!({}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!((r["link"].as_str(), r["user"].is_null()), (Some("none"), true), "the answer already says it: {r}");
+    let s = finish(&b);
+    assert_eq!((s["account"].as_str(), s["link"].as_str(), s["user"].is_null()), (Some("none"), Some("none"), true), "{s}");
+    let v: Value = serde_json::from_slice(&std::fs::read(dir.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(v["sci_user"], 0, "nothing is asked for after the sign-out: {v}");
+    // the tick does not bring it back while the wallet is signed out
+    b.set_science_seen(Value::Null);
+    assert_eq!(b.call("science.status", &json!({}))["link"], "none");
+
+    // a link the chain shows is not touched by a sign-out
+    b.call("science.sign_in", &json!({"email": EMAIL, "password": PASSWORD}));
+    assert_eq!(finish(&b)["account"], "signed in");
+    b.set_science_seen(json!({"user_id": "4242", "move_to": null}));
+    assert_eq!(b.call("science.link", &json!({"user_id": 4242}))["link"], "linked");
+    assert_eq!(b.call("science.sign_out", &json!({}))["ok"], true);
+    let s = finish(&b);
+    assert_eq!((s["account"].as_str(), s["link"].as_str(), s["user"].as_str()), (Some("none"), Some("linked"), Some("4242")), "{s}");
+    let v: Value = serde_json::from_slice(&std::fs::read(dir.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(v["sci_user"], 4242, "{v}");
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
