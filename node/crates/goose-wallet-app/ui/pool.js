@@ -87,11 +87,15 @@ const GOOSE_POOL = (() => {
     return st('CREDIT / HOUR', h.length ? big(Math.round(h.reduce((n, w) => n + w.credit_hour, 0))) : '–', h.length && G.count > G.workers.length ? `the fastest ${P.x.num(G.workers.length)} GPUs, recent average` : 'whole team, recent average', 'sci'); };
   const gpuDay = G => Math.floor((G && Number(G.time) > 0 ? Number(G.time) : Date.now() / 1000) / 86400);
   const gpuSeen = G => st('GPU WORKERS', G ? P.x.num(G.workers.filter(w => w.last_seen != null && gpuDay(G) - Math.floor(w.last_seen / 86400) <= 0).length) : '–', G && G.count > G.workers.length ? `seen today, of the fastest ${P.x.num(G.workers.length)}` : 'GPUs seen today', 'sci');
+  const firstDay = G => Math.min(...G.workers.map(w => typeof w.first_seen === 'number' && w.first_seen > 0 ? w.first_seen : Infinity));
   function gpuRow(w, G) {
     const x = P.x, h = w.credit_hour, d = w.last_seen == null ? null : gpuDay(G) - Math.floor(w.last_seen / 86400);
     // the person's public Kessler@Home name (text, never an identity), then the GPU and how long the pool has seen it on the team
-    const t = typeof w.first_seen === 'number' && w.first_seen > 0 ? Math.max(0, gpuDay(G) - Math.floor(w.first_seen / 86400)) : null;
-    const sub = [w.name && w.gpu ? x.esc(w.gpu) : '', t == null ? '' : t < 1 ? 'new on the team' : `${x.num(t)} day${t === 1 ? '' : 's'} on the team`].filter(Boolean).join(' · ');
+    // the pool's first day of records is the earliest first_seen: a worker first seen then was there before ("3+ days");
+    // one last seen before the pool first saw it was never watched, so it says nothing about its time on the team
+    const ok = typeof w.first_seen === 'number' && w.first_seen > 0 && !(typeof w.last_seen === 'number' && w.last_seen > 0 && w.last_seen < w.first_seen);
+    const t = ok ? Math.max(0, gpuDay(G) - Math.floor(w.first_seen / 86400)) : null, more = ok && w.first_seen <= firstDay(G) ? '+' : '';
+    const sub = [w.name && w.gpu ? x.esc(w.gpu) : '', t == null || (more && t < 1) ? '' : t < 1 ? 'new on the team' : `${x.num(t)}${more} day${t === 1 && !more ? '' : 's'} on the team`].filter(Boolean).join(' · ');
     return `<div class="lr gw"><span class="ad"><i>${w.name ? `<b class="gwn">${x.esc(w.name)}</b>` : w.gpu ? x.esc(w.gpu) : '–'}</i>${sub ? `<small class="gws">${sub}</small>` : ''}</span><span>${typeof h !== 'number' ? '–' : h >= 100 ? x.num(h) : (Math.round(h * 10) / 10).toFixed(1)}</span><span>${big(Number(w.credit) || 0)}</span><span>${d == null ? '–' : d <= 0 ? 'today' : d === 1 ? 'yesterday' : d + ' d ago'}</span></div>`;
   }
   // LUCK: blocks found against blocks expected in the last 24 hours; a dash until enough were expected to mean something

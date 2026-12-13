@@ -1066,9 +1066,13 @@
     }
     const day = Math.floor((int(g.time) > 0 ? int(g.time) * 1000 : Date.now()) / 86400000), seen = t => { if (t == null || int(t) <= 0) return '–';   // 0 is the pool's "no time"
       const d = day - Math.floor(int(t) / 86400); return d <= 0 ? 'today' : d === 1 ? 'yesterday' : d + ' d ago'; };
-    // how long the pool has seen this worker on the team (first_seen, the UTC day it first saw it), with the day itself
-    const onTeam = t => { if (t == null || int(t) <= 0) return '–'; const d = Math.max(0, day - Math.floor(int(t) / 86400)), f = new Date(int(t) * 1000);
-      return `<span title="On team since ${f.getUTCDate()} ${MONTHS[f.getUTCMonth()]} ${f.getUTCFullYear()}">${d < 1 ? 'new' : d === 1 ? '1 day' : num(d) + ' days'}</span>`; };
+    // how long the pool has seen this worker on the team (first_seen, the UTC day it first saw it), with the day itself.
+    // The pool's first day of records is the earliest first_seen: a worker first seen then was there before, so it reads
+    // "3+ days" (at least). A worker last seen before the pool first saw it was not watched at all: a dash.
+    const t0 = Math.min(...w.map(r => int(r.first_seen) > 0 ? int(r.first_seen) : Infinity));
+    const onTeam = r => { const t = r.first_seen; if (t == null || int(t) <= 0 || (r.last_seen != null && int(r.last_seen) > 0 && int(r.last_seen) < int(t))) return '–';
+      const d = Math.max(0, day - Math.floor(int(t) / 86400)), f = new Date(int(t) * 1000), more = int(t) <= t0 ? '+' : '';
+      return `<span title="${more ? 'On team since at least' : 'On team since'} ${f.getUTCDate()} ${MONTHS[f.getUTCMonth()]} ${f.getUTCFullYear()}">${d < 1 ? (more ? '–' : 'new') : d === 1 && !more ? '1 day' : num(d) + more + ' days'}</span>`; };
     // the name is the person's public Kessler@Home name as the pool read it (its link code taken out): text, never an
     // identity. A worker without one shows its GPU in its place.
     const who = r => r.name ? `<span class="sx-gl-n">${esc(r.name)}</span>${r.gpu ? `<span class="sx-gl-gpu">${esc(r.gpu)}</span>` : ''}` : r.gpu ? esc(r.gpu) : '–';
@@ -1076,7 +1080,7 @@
     const h = $('#sx-gl-h'); if (h) h.textContent = `GPUs on team ${int(g.team) || 79}`;
     // the list holds 100 at most: say so when the pool counts more
     const allText = n > w.length ? `See the top ${num(w.length)} of ${num(n)}` : `See all ${num(w.length)}`;
-    swap(box, `<div class="sx-gl-h" aria-hidden="true"><span>Credit an hour</span><span>Worker</span><span>Total</span><span>On team</span><span>Seen</span></div><ol class="sx-gl-l">${rows.map(r => `<li><b>${r.credit_hour == null ? '–' : r.credit_hour >= 100 ? num(r.credit_hour) : (Math.round(r.credit_hour * 10) / 10).toFixed(1)}<span class="vh"> credit an hour</span></b><span class="sx-gl-g">${who(r)}</span><span class="sx-gl-t"><span class="vh">total: </span>${r.credit == null ? '–' : num(r.credit)}</span><span class="sx-gl-d"><span class="vh">on team: </span>${onTeam(r.first_seen)}</span><span class="sx-gl-s"><span class="vh">seen </span>${seen(r.last_seen)}</span></li>`).join('')}</ol>`
+    swap(box, `<div class="sx-gl-h" aria-hidden="true"><span>Credit an hour</span><span>Worker</span><span>Total</span><span>On team</span><span>Seen</span></div><ol class="sx-gl-l">${rows.map(r => `<li><b>${r.credit_hour == null ? '–' : r.credit_hour >= 100 ? num(r.credit_hour) : (Math.round(r.credit_hour * 10) / 10).toFixed(1)}<span class="vh"> credit an hour</span></b><span class="sx-gl-g">${who(r)}</span><span class="sx-gl-t"><span class="vh">total: </span>${r.credit == null ? '–' : num(r.credit)}</span><span class="sx-gl-d"><span class="vh">on team: </span>${onTeam(r)}</span><span class="sx-gl-s"><span class="vh">seen </span>${seen(r.last_seen)}</span></li>`).join('')}</ol>`
       + `<p class="mut sx-gl-note">Names are public Kessler@Home names as the pool read them: anyone can pick any name.</p>`
       + (w.length > GPU_ROWS ? `<button class="link sx-gl-more" type="button" data-act="sx-gl-all" aria-expanded="${all}">${all ? 'Show the top ' + GPU_ROWS : allText}</button>` : ''));
   }
