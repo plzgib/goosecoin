@@ -5,7 +5,7 @@
 //!   (`/usr/bin/boinc`), used as a program in a folder of its own and never as the service. The wallet starts it
 //!   only while science is on or paused (or the person signs in or out),
 //!   and stops it when science is turned off and when the wallet quits; if the wallet dies it ends too. The
-//!   wallet talks to it directly on its own control port (BOINC's GUI RPC, 127.0.0.1:31428, mainnet 31429) with the password it
+//!   wallet talks to it directly on its own control port (BOINC's GUI RPC, 127.0.0.1:31428, mainnet 31429, +10 inside WSL) with the password it
 //!   gave this start of the client (held in memory, never read from a file). A client the wallet cannot talk to
 //!   is ended: science the wallet cannot pause must not run;
 //! - else (Linux without a distribution client, or without `setpriv` to tie it to the wallet; a build without

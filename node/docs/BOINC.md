@@ -100,7 +100,7 @@ its own folder and on its own port).
   "No usable GPUs found", with it the GPU is found). Native Linux is not touched.
 - **Test.** `cargo test -p goose-wallet-app --test distro_client -- --ignored --nocapture` runs the real client
   without a window: no client before science is on, one while it is on, gone within 10 seconds of switching
-  science off, of the wallet closing and of the wallet being killed. It needs the package and port 31428.
+  science off, of the wallet closing and of the wallet being killed. It needs the package and port 31428 (31438 inside WSL).
 
 ## Traffic and the proxy setting
 

@@ -1,7 +1,7 @@
 //! The Linux distribution's own BOINC client, run as the wallet's own (no stand-in, no window): it exists only
 //! while science is on, is gone within 10 seconds of turning science off or of the wallet closing, and is gone
 //! too within 10 seconds of the wallet being killed (`kill -9`). Needs the distribution's BOINC package
-//! (`boinc-client`) and util-linux's `setpriv`, and port 31428: run by hand with
+//! (`boinc-client`) and util-linux's `setpriv`, and port 31428 (31438 inside WSL, #107): run by hand with
 //! `cargo test -p goose-wallet-app --test distro_client -- --ignored --nocapture`.
 #![cfg(target_os = "linux")]
 
@@ -73,7 +73,7 @@ fn status(b: &Backend) -> serde_json::Value {
 }
 
 #[test]
-#[ignore = "runs the distribution's real BOINC client on port 31428"]
+#[ignore = "runs the distribution's real BOINC client on port 31428 (31438 inside WSL)"]
 fn the_distro_client_runs_as_the_wallets_own_and_ends_with_it() {
     // the child half of the kill test: a wallet with science on, waiting to be killed
     if let Some(marker) = std::env::var_os("GOOSE_DISTRO_CLIENT_MARKER") {
@@ -121,7 +121,7 @@ fn the_distro_client_runs_as_the_wallets_own_and_ends_with_it() {
     let mode = |p: PathBuf| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(data.join("gui_rpc_auth.cfg")), 0o600);
     assert_eq!(mode(data.clone()), 0o700);
-    assert!(std::net::TcpStream::connect(("127.0.0.1", 31428)).is_ok());
+    assert!(std::net::TcpStream::connect(("127.0.0.1", found.port)).is_ok());
     if Path::new("/usr/lib/wsl/lib/libcuda.so").exists() {
         // WSL with an NVIDIA driver: the client finds the GPU (it needs the WSL library folder in its path)
         let log = std::fs::read_to_string(data.join("stdoutdae.txt")).unwrap_or_default();

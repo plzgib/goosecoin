@@ -13,7 +13,8 @@
 //! edit form, so that the wallet can put its link code in the name (`account.rs`).
 //!
 //! Every answer the project gives is turned into fixed words: nothing the server printed is passed on.
-//! All traffic goes through the wallet's proxy setting. The wallet never makes or changes an account.
+//! All traffic goes through the wallet's proxy setting. The wallet never makes an account, and changes nothing in one
+//! but the user name, where it puts its link code.
 
 use zeroize::Zeroizing;
 

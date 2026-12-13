@@ -485,7 +485,7 @@ fn signing_out_stops_a_waiting_link_and_leaves_a_shown_one() {
     let f = Fake::new("unlink", Kind::Good, 31978);
     let b = wallet(&dir, &f, site(true), 31978);
     assert_eq!(b.call("wallet.create", &json!({"password": null}))["ok"], true);
-    b.set_science_seen(Value::Null); // the chain is read: nobody pays this wallet
+    // the chain is not read yet (the node not reached): the sign-out still stops the waiting link
     b.call("science.sign_in", &json!({"email": EMAIL, "password": PASSWORD}));
     assert_eq!(finish(&b)["account"], "signed in");
     let s = b.call("science.link", &json!({"user_id": 4242}));
@@ -493,7 +493,6 @@ fn signing_out_stops_a_waiting_link_and_leaves_a_shown_one() {
 
     let r = b.call("science.sign_out", &json!({}));
     assert_eq!(r["ok"], true, "{r}");
-    assert_eq!((r["link"].as_str(), r["user"].is_null()), (Some("none"), true), "the answer already says it: {r}");
     let s = finish(&b);
     assert_eq!((s["account"].as_str(), s["link"].as_str(), s["user"].is_null()), (Some("none"), Some("none"), true), "{s}");
     let v: Value = serde_json::from_slice(&std::fs::read(dir.join("settings.json")).unwrap()).unwrap();

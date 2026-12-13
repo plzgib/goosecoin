@@ -276,6 +276,8 @@ struct Link {
     auto_at: u64,
     /// The chain's view of this wallet has been read at least once this run (`seen` means something).
     viewed: bool,
+    /// A sign-out was started: once it is over, a link still waiting for the code stops (`settle_sign_out`, #106).
+    unlink_after_out: bool,
 }
 
 /// Linking by itself is tried again this often while it has not worked (Kessler@Home down, say).
@@ -2557,6 +2559,7 @@ impl Backend {
     }
 
     fn science_status(&self) -> R {
+        self.settle_sign_out();
         use crate::science::Want;
         let w = self.science_step(false);
         let (paused_until, pause_on_battery, temp_limit_c, gpu_pct, held) = {
@@ -2726,19 +2729,29 @@ impl Backend {
         let job = self.start_account_job(crate::account::Job::SignOut);
         let off = self.science_set(&json!({"gpu": "off"}));
         job?;
-        if self.link_waiting() {
-            self.set_sci_user(0)?;
-        }
-        let _ = self.account.take_found();
-        off.and_then(|_| self.science_status())
+        lock(&self.link).unlink_after_out = true;
+        off
     }
 
-    /// The wallet asks for a Kessler user that the chain does not show paying it yet ("waiting for the code"), as far
-    /// as the chain has been read.
-    fn link_waiting(&self) -> bool {
-        let want = lock(&self.inner).settings.sci_user;
-        let l = lock(&self.link);
-        want != 0 && l.viewed && l.seen.as_ref().is_none_or(|s| s["user_id"].is_null())
+    /// After a sign-out that is over (#106): if it worked (the client has no account now), a link still waiting for
+    /// the code stops, so the wallet no longer asks for an account it is not signed in to. A sign-out that failed
+    /// leaves the link alone (the wallet is still signed in), and so does a link the chain shows. Run from the tick and
+    /// from `science.status`, so the screens see it as soon as the job ends.
+    fn settle_sign_out(&self) {
+        if !lock(&self.link).unlink_after_out || self.account.snapshot().phase == "working" {
+            return;
+        }
+        let out = !self.signed_in();
+        let waiting = {
+            let mut l = lock(&self.link);
+            if !std::mem::take(&mut l.unlink_after_out) {
+                return;
+            }
+            l.seen.as_ref().is_none_or(|s| s["user_id"].is_null())
+        };
+        if out && waiting && lock(&self.inner).settings.sci_user != 0 {
+            let _ = self.set_sci_user(0);
+        }
     }
 
     /// `science.use_installed_account`: the person said yes to "use the Kessler account from your BOINC?". The
@@ -2990,7 +3003,8 @@ impl Backend {
     fn auto_link_step(&self, paid_by: Option<u32>) {
         let want = lock(&self.inner).settings.sci_user;
         if let Some(id) = self.account.take_found() {
-            if want == 0 && paid_by.is_none() {
+            // only for the account the client is signed in to now: never one it was signed out of (#106)
+            if want == 0 && paid_by.is_none() && self.signed_in() {
                 let _ = self.set_sci_user(id);
             }
             return;
@@ -3046,6 +3060,7 @@ impl Backend {
     /// shows the link (signed again when it is half its life old); while the chain shows a move of
     /// this wallet's account that it did not ask for, a new keep record goes out every 5 minutes.
     fn link_step(&self, keys: &Keys, height: Option<u64>, acc: &goose_wallet::node::Account) {
+        self.settle_sign_out();
         use goose_wallet::link;
         let seen = acc.raw.get("science").cloned();
         let (want, fetchers, allowed) = {

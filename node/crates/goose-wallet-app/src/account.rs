@@ -12,7 +12,7 @@
 //! replaced only when the person typed the account's user ID. Every step can be done again: a crash at any
 //! point is put right by the next try.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -134,6 +134,8 @@ pub struct Account {
     replaced: AtomicBool,
     /// A sign-out job runs: a user ID found meanwhile is never handed to the backend (#106).
     signing_out: AtomicBool,
+    /// Counts sign-outs: a linking that began before one keeps nothing it finds after it (#106).
+    outs: AtomicU64,
 }
 
 impl Account {
@@ -147,6 +149,7 @@ impl Account {
             linked_as: Mutex::new(None),
             replaced: AtomicBool::new(false),
             signing_out: AtomicBool::new(false),
+            outs: AtomicU64::new(0),
         })
     }
 
@@ -197,11 +200,16 @@ impl Account {
             }
         }
         let me = self.clone();
+        let outs = self.outs.load(Ordering::SeqCst);
         std::thread::spawn(move || {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
                 let key = me.key_of_this_client(&watch)?;
                 let web = lock(&me.web).clone();
-                me.found_user(auto_link(&*web, &key, &code, want, &me.replaced)?);
+                let id = auto_link(&*web, &key, &code, want, &me.replaced)?;
+                // a sign-out since this began (it may have outwaited the sign-out's wait): what it found is not kept
+                if me.outs.load(Ordering::SeqCst) == outs && !me.signing_out.load(Ordering::SeqCst) {
+                    me.found_user(id);
+                }
                 Ok(())
             }));
             lock(&me.state).link_note = match r {
@@ -242,6 +250,9 @@ impl Account {
         lock(&watch).hold_client();
         let out = matches!(job, Job::SignOut);
         self.signing_out.store(out, Ordering::SeqCst);
+        if out {
+            self.outs.fetch_add(1, Ordering::SeqCst);
+        }
         let me = self.clone();
         std::thread::spawn(move || {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| me.run(&watch, job)));

@@ -1119,10 +1119,11 @@
   ACT['sx-setup'] = () => { openSheet('Kessler@Home', `<div class="sheet-body" id="sx-sheet">${sxSheetHTML()}</div>`); $('.sheet').classList.add('sh-sx'); };
   ACT['sx-golink'] = () => { closeSheet(); const r = $('#sx-kessler'); if (!r) { SX.goLink = true; location.hash = 'science'; return; } r.scrollIntoView({ block: 'center', behavior: RM ? 'auto' : 'smooth' }); const i = $('#lk-id'); if (i) i.focus({ preventScroll: true }); };
   ACT['sx-join'] = async t => { if (SX.joining) return; SX.joining = true; await sciCmd('science.join_team', {}, t); SX.joining = false; };
-  // #105: a sign-in of a wallet that is not linked yet puts this wallet's code in the account's Kessler name (account.rs,
-  // auto_link): the sheet says so before the person signs in, so that someone with two accounts picks the right one
+  // #105: a sign-in of a wallet that is not linked yet (or that asks for the user signed in) puts this wallet's code in the
+  // account's Kessler name (account.rs, auto_link): the sheet says so first, so that someone with two accounts picks the right one
   const SX_NAME = 'Signing in also adds this wallet\'s code to your Kessler@Home user name, so that this account pays this wallet for its science. Sign in with the account you want paid here.';
-  const sxName = () => lkState(S.sci) === 'none' ? `<p>${SX_NAME}</p>` : '';
+  const sxName = () => { const st = lkState(S.sci), u = lkUser(S.sci);
+    return st === 'none' ? `<p>${SX_NAME}</p>` : st === 'waiting for the code' && u ? `<p>If you sign in as Kessler@Home user ${esc(u)}, the one this wallet asks for, the wallet also adds its code to that user name, so that it pays this wallet for its science.</p>` : ''; };
   const SX_HINT = 'Signing in does not turn science on. The wallet never makes a Kessler account.';
   ACT['sx-signin'] = () => { if (SX.signing) return toast('Signing in to Kessler@Home', 'One moment. The wallet is still at it.', 4000, 'calm'); openSheet('Sign in to Kessler@Home', `<form data-form="sx-signin" novalidate>
     <p>Use the email and the password of your own Kessler@Home account. The wallet uses the password once to sign in, then drops it: it is never saved and never logged.</p>

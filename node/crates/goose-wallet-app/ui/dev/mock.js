@@ -372,7 +372,9 @@
       setTimeout(() => { s.acct = 'signed in'; s.acctName = 'goose-fan'; s.team = 'joined'; s.setup = ''; }, 2500);
       return science(); },
     'science.join_team': () => { const s = st.sci; if (O.client !== 'bundled' || s.acct !== 'signed in') throw err('Sign in to Kessler@Home first.'); s.team = 'joined'; return science(); },
-    'science.sign_out': () => { const s = st.sci; if (O.client !== 'bundled') throw err('This wallet has no BOINC of its own on this PC.'); s.acct = 'none'; s.acctName = null; s.team = 'not joined'; s.setup = ''; s.gpu = 'off'; s.paused_until = null; return science(); },
+    'science.sign_out': () => { const s = st.sci; if (O.client !== 'bundled') throw err('This wallet has no BOINC of its own on this PC.'); s.acct = 'none'; s.acctName = null; s.team = 'not joined'; s.setup = ''; s.gpu = 'off'; s.paused_until = null;
+      if (s.want && s.seen == null) { s.want = 0; s.timers.forEach(clearTimeout); s.timers = []; s.heard = ''; }   // #106: a link still waiting stops; a shown one stays
+      return science(); },
     'science.allow_move': a => { st.sci.allow = a.to == null ? '' : check(a.to); return science(); },
     'science.set': a => { const s = st.sci;
       if (a.gpu != null) { if (a.gpu !== 'on' && a.gpu !== 'off') throw err('GPU science is either on or off.'); s.gpu = a.gpu; s.paused_until = null; }
