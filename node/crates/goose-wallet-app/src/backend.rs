@@ -2559,7 +2559,6 @@ impl Backend {
     }
 
     fn science_status(&self) -> R {
-        self.settle_sign_out();
         use crate::science::Want;
         let w = self.science_step(false);
         let (paused_until, pause_on_battery, temp_limit_c, gpu_pct, held) = {
@@ -2615,9 +2614,12 @@ impl Backend {
             w => w.words().to_string(),
         };
         drop(sc);
+        // the account first, then the sign-out's end (#106), then the link: one answer never says "signed out" with a
+        // link that the sign-out already stopped
+        let acct = self.account_view();
+        self.settle_sign_out();
         let (link, user, code, link_note) = self.link_words();
         let note = if note.is_empty() { link_note.clone() } else { note };
-        let acct = self.account_view();
         // looked up before the science lock is held again: nothing that touches the disk waits inside it
         let installed_account = {
             let (offer, dirs) = {
@@ -2778,6 +2780,7 @@ impl Backend {
     }
 
     fn start_account_job(&self, job: crate::account::Job) -> R {
+        self.settle_sign_out(); // the last sign-out's end is settled before the next job can sign in again
         if self.closed.load(Ordering::SeqCst) {
             return Err("the wallet is closing".into());
         }
@@ -2940,6 +2943,7 @@ impl Backend {
     /// signed and sent from the tick, every 5 minutes, until the chain shows the link.
     fn science_link(&self, a: &Value) -> R {
         self.keys()?;
+        self.settle_sign_out(); // a sign-out that is over stops its waiting link first, never the ID typed now
         let u = match a.get("user_id") {
             None | Some(Value::Null) => 0,
             Some(v) => v
