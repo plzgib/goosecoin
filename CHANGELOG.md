@@ -5,15 +5,15 @@
 A plain update: no chain rule changes. Wallets install it by themselves about a day after they first see it in the release log, or right
 away with "Update now".
 
-**Please note:** after this update installs, mining stays off until you click "Open my wallet". GPU science starts
-again by itself.
+**Please note:** after this update installs, mining starts again only once you open your wallet ("Open my wallet",
+or "Unlock" if it has a password). GPU science carries on by itself only if it was on and not paused.
 
 Noted: a request to take over the Goosecoin Kessler team was declined; the team is secure. Hardening of how science
 payouts depend on the team is planned for a later update.
 
 Wallet
 - Mining is faster when the computer allows huge pages (about +40% on one thread on a Windows test PC); it falls back
-  to normal memory by itself and never asks for admin rights. See node/docs/HUGE-PAGES.md. (#111, #112)
+  to normal memory by itself and never asks for admin rights. See docs/HUGE-PAGES.md. (#111, #112)
 - A weekly schedule that switches mining presets at set times. (#81, #82)
 - The Science and Pool lists show each science worker by their Kessler name, total credit and days on the team. (#95, #101)
 - Home shows "1.0.x is ready · Update now" when an update is waiting; no LIGHT tag, and NODE when you run your own
@@ -30,7 +30,7 @@ Wallet
 
 Node and pool
 - A public node can ask to be listed; the seeds check it before handing it out, and tell it whether it is listed.
-  See node/docs/PUBLIC-NODE.md. (#80, #93, #96, #102, #108, #110)
+  See docs/PUBLIC-NODE.md. (#96, #102, #108, #110)
 - A fair peer list: one spelling per node, grouped by provider, answers shuffled. (#80, #93)
 - Mining start-up waits for every thread, and the pool never drops a winning block. (#97, #99)
 - The pool shows each science worker's Kessler name and first day on the team. (#88, #92)
