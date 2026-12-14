@@ -151,7 +151,7 @@ fn timing() {
 // Fast mode gives the same hashes as light mode (RandomX's own known answers for key 000), and the
 // VMs of one dataset work on several threads at once. With huge pages asked for too: whatever memory
 // the dataset gets (huge pages, transparent ones or normal), the hashes are the same. One dataset at a
-// time, so the test needs 2 GiB, not 4.
+// time, and the only test that builds one, so the tests need 2 GiB, not 4.
 #[test]
 fn fast_mode_matches_light_mode() {
     for asked in [0, flag::LARGE_PAGES] {
@@ -170,6 +170,9 @@ fn fast_mode_matches_light_mode_with(flags: u32) {
     if flags & flag::LARGE_PAGES == 0 {
         assert_eq!(ds.pages(), Pages::Normal, "huge pages only when asked for");
     }
+    // a dataset says how many hold its memory, and a watch sees the memory go with the last holder
+    let watch = ds.watch();
+    assert_eq!(ds.holders(), 1);
     let known = [
         (
             "This is a test",
@@ -197,22 +200,7 @@ fn fast_mode_matches_light_mode_with(flags: u32) {
             hex::encode(light.hash(format!("thread {i}").as_bytes()))
         );
     }
-}
-
-// A dataset says how many hold its memory, and a watch sees the memory go when the last holder does.
-#[test]
-fn a_watch_sees_the_dataset_let_go() {
-    let flags = recommended_flags();
-    let cache = Cache::new(flags, b"watch").expect("cache");
-    let ds = match Dataset::new(&cache, flags, 4) {
-        Ok(d) => d,
-        Err(Error::Dataset) => return, // no 2 GiB here
-        Err(e) => panic!("{e:?}"),
-    };
-    let watch = ds.watch();
-    assert_eq!(ds.holders(), 1);
-    let vm = Vm::new_fast(&ds).expect("fast vm");
-    assert_eq!(ds.holders(), 2, "a VM holds the dataset");
+    assert_eq!(ds.holders(), 2, "the first VM still holds the dataset");
     drop(ds);
     assert!(watch.in_use(), "the VM still holds it");
     drop(vm);

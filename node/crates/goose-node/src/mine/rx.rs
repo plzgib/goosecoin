@@ -4,7 +4,7 @@
 //! A miner hashes in fast mode (a 2 GiB dataset, built once for the key and shared by all its
 //! threads) and falls back to light mode (256 MiB cache) when the memory is not there or when the
 //! environment variable GOOSE_RANDOMX is `light`. Both give the same hashes. The dataset tries huge
-//! pages first (about half again the hash rate where the computer allows them) and uses normal memory
+//! pages first (a fifth to a third more hashes where the computer allows them) and uses normal memory
 //! when it does not; GOOSE_RANDOMX_LARGE_PAGES=off skips them. The pool's share checks
 //! stay in light mode. The core's own checks use `goose_rules::pow`, which keeps caches of its own, as
 //! the Python reference does (two caches of 256 MiB for the tip's key while the node mines).
@@ -147,7 +147,7 @@ fn pages_note(pages: Pages, asked: bool) -> &'static str {
         Pages::Large => "huge pages on",
         Pages::Transparent => "transparent huge pages asked of the kernel (vm.nr_hugepages >= 1100 for full huge pages, see docs/HUGE-PAGES.md)",
         Pages::Normal if !asked => "huge pages off (GOOSE_RANDOMX_LARGE_PAGES=off)",
-        Pages::Normal if cfg!(windows) => "huge pages off: give this account \"Lock pages in memory\" to mine faster (see docs/HUGE-PAGES.md)",
+        Pages::Normal if cfg!(windows) => "huge pages off: Windows refused large pages (this account needs \"Lock pages in memory\", or memory is fragmented; see docs/HUGE-PAGES.md)",
         Pages::Normal => "huge pages off (see docs/HUGE-PAGES.md to mine faster)",
     }
 }
@@ -215,9 +215,11 @@ impl FastStore {
     /// builds it again. A dataset still being built, or still used by a VM, is kept.
     fn release_unused(&self) {
         let mut g = self.cur.lock().unwrap();
-        let unused = g
-            .as_ref()
-            .is_some_and(|d| matches!(d.got.lock().unwrap().as_ref(), Some(Some(ds)) if ds.holders() == 1));
+        // only this store holds the entry (no thread is between taking it and cloning its dataset)
+        // and only the entry holds the dataset (no clone, no VM)
+        let unused = g.as_ref().is_some_and(|d| {
+            Arc::strong_count(d) == 1 && matches!(d.got.lock().unwrap().as_ref(), Some(Some(ds)) if ds.holders() == 1)
+        });
         if unused {
             g.take();
         }

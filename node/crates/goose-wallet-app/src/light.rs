@@ -115,6 +115,7 @@ fn run(p: Arc<Params>, miner: Arc<Miner>, want: Arc<Mutex<Want>>, seen: Arc<Mute
         };
         let Some(signin) = signin.filter(|_| on && threads > 0) else {
             miner.clear_job();
+            miner.set_threads(0); // idle threads would keep the 2 GiB dataset (maybe in huge pages)
             set("stopped", None);
             session = None;
             std::thread::sleep(Duration::from_millis(400));

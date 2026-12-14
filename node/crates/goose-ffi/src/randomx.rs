@@ -142,9 +142,8 @@ impl Drop for RawDataset {
 #[derive(Clone)]
 pub struct Dataset {
     raw: Arc<RawDataset>,
-    flags: u32,  // without LARGE_PAGES and FULL_MEM
-    large: bool, // LARGE_PAGES was asked for: VMs try it for their scratchpads too
-    pages: Pages,
+    flags: u32,   // without LARGE_PAGES and FULL_MEM
+    pages: Pages, // Large: VMs try huge pages for their scratchpads too
 }
 
 /// Tells whether the memory of a [`Dataset`] is still held (by a clone or a VM) without holding it.
@@ -178,6 +177,38 @@ fn ask_transparent_huge_pages(p: *mut c_void, len: usize) -> bool {
 #[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
 fn ask_transparent_huge_pages(_p: *mut c_void, _len: usize) -> bool {
     false
+}
+
+/// Linux: whether RandomX's explicit huge pages (`MAP_HUGETLB | MAP_POPULATE`) are safe to ask for. Not
+/// when the default huge page is not 2 MiB (RandomX would free with the wrong length and leak), and not
+/// when this process's cgroup v2 caps huge pages below what is needed (the first write past the cap
+/// would kill the process with SIGBUS instead of failing the allocation). Other systems: always.
+#[cfg(target_os = "linux")]
+fn explicit_huge_pages_fit() -> bool {
+    let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    if !meminfo
+        .lines()
+        .any(|l| l.split_whitespace().eq(["Hugepagesize:", "2048", "kB"]))
+    {
+        return false;
+    }
+    let cgroup = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    let Some(path) = cgroup.lines().find_map(|l| l.strip_prefix("0::")) else {
+        return true; // no cgroup v2 here
+    };
+    match std::fs::read_to_string(format!("/sys/fs/cgroup{}/hugetlb.2MB.max", path.trim_end())) {
+        Ok(cap) => {
+            let cap = cap.trim();
+            // the dataset (2,181,038,016 bytes: 1,040 pages) plus a few scratchpads
+            cap == "max" || cap.parse::<u64>().is_ok_and(|b| b >= 1_100 * (2 << 20))
+        }
+        Err(_) => true, // no hugetlb controller for this cgroup
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn explicit_huge_pages_fit() -> bool {
+    true
 }
 
 /// Runs `work(start, count)` on `threads` threads, one slice of `0..items` each (the slices do not
@@ -244,7 +275,7 @@ impl Dataset {
         let items = unsafe { sys::randomx_dataset_item_count() } as u64;
         let mut pages = Pages::Large;
         // SAFETY: plain allocation; null (huge pages refused or not enough of them) is checked below.
-        let mut p = if large {
+        let mut p = if large && explicit_huge_pages_fit() {
             unsafe { sys::randomx_alloc_dataset((flags | flag::FULL_MEM | flag::LARGE_PAGES) as c_int) }
         } else {
             std::ptr::null_mut()
@@ -287,7 +318,6 @@ impl Dataset {
         Ok(Dataset {
             raw: Arc::new(raw),
             flags,
-            large,
             pages,
         })
     }
@@ -350,7 +380,8 @@ impl Vm {
             // SAFETY: the dataset pointer is live (we hold an Arc) and filled; fast mode takes no cache.
             unsafe { sys::randomx_create_vm(flags as c_int, std::ptr::null_mut(), dataset.raw.0) }
         };
-        let mut vm = if dataset.large {
+        // only when the dataset got them: a refused large-page VM makes RandomX free a null scratchpad
+        let mut vm = if dataset.pages == Pages::Large {
             create(flags | flag::LARGE_PAGES)
         } else {
             std::ptr::null_mut()
