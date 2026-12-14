@@ -1,6 +1,10 @@
 //! RandomX v1.2.1, light mode (256 MiB cache) as `chain/randomx.py` uses it for block verification, and
 //! fast mode (a 2 GiB [`Dataset`]) for mining. Both give the same hashes.
 //!
+//! Huge pages ("large pages" on Windows) are for mining only: a [`Dataset`] asked for with
+//! [`flag::LARGE_PAGES`] tries them first and falls back to normal memory; [`Dataset::pages`] says which
+//! it got. They change only how the memory is held, never a hash. Block checks never use them.
+//!
 //! Thread-safety, as RandomX documents it:
 //! * a [`Cache`] is read-only once built, so it can be shared between threads (`Send + Sync`);
 //! * a [`Vm`] holds a mutable scratchpad and must be used by one thread at a time: it is `Send`
@@ -30,8 +34,12 @@ mod sys {
             item_count: std::os::raw::c_ulong,
         );
         pub fn randomx_release_dataset(dataset: *mut c_void);
+        pub fn randomx_get_dataset_memory(dataset: *mut c_void) -> *mut c_void;
     }
 }
+
+/// The size of one dataset item (`RANDOMX_DATASET_ITEM_SIZE`).
+const DATASET_ITEM_SIZE: u64 = 64;
 
 /// RandomX flag bits (`randomx_flags` in `randomx.h`).
 pub mod flag {
@@ -59,6 +67,19 @@ pub enum Error {
     FullMemUnsupported,
     /// `randomx_alloc_dataset` returned null (not enough memory for the 2 GiB dataset).
     Dataset,
+}
+
+/// How the memory of a [`Dataset`] is held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pages {
+    /// Huge pages, asked for and given (Windows: the account holds "Lock pages in memory"; Linux:
+    /// enough `vm.nr_hugepages`; macOS on Intel: superpages).
+    Large,
+    /// Linux: normal memory, with transparent huge pages asked of the kernel (`madvise`). The kernel
+    /// gives them when its setting is `madvise` or `always` and it has free 2 MiB blocks.
+    Transparent,
+    /// Normal pages.
+    Normal,
 }
 
 struct RawCache(*mut c_void);
@@ -121,7 +142,42 @@ impl Drop for RawDataset {
 #[derive(Clone)]
 pub struct Dataset {
     raw: Arc<RawDataset>,
-    flags: u32,
+    flags: u32,  // without LARGE_PAGES and FULL_MEM
+    large: bool, // LARGE_PAGES was asked for: VMs try it for their scratchpads too
+    pages: Pages,
+}
+
+/// Tells whether the memory of a [`Dataset`] is still held (by a clone or a VM) without holding it.
+pub struct DatasetWatch(std::sync::Weak<RawDataset>);
+
+impl DatasetWatch {
+    pub fn in_use(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+}
+
+/// Asks the kernel for transparent huge pages on the 2 MiB blocks inside `len` bytes at `p`, before
+/// they are first written. Advice only: nothing changes when the kernel says no.
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+fn ask_transparent_huge_pages(p: *mut c_void, len: usize) -> bool {
+    extern "C" {
+        fn madvise(addr: *mut c_void, len: usize, advice: c_int) -> c_int;
+    }
+    const MADV_HUGEPAGE: c_int = 14;
+    const HUGE: usize = 2 << 20;
+    let start = (p as usize).next_multiple_of(HUGE);
+    let end = (p as usize + len) / HUGE * HUGE;
+    if end <= start {
+        return false;
+    }
+    // SAFETY: [start, end) lies inside the live allocation of `len` bytes at `p`, and both ends are
+    // page aligned; MADV_HUGEPAGE only changes how the kernel backs the pages, never their contents.
+    unsafe { madvise(start as *mut c_void, end - start, MADV_HUGEPAGE) == 0 }
+}
+
+#[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+fn ask_transparent_huge_pages(_p: *mut c_void, _len: usize) -> bool {
+    false
 }
 
 /// Runs `work(start, count)` on `threads` threads, one slice of `0..items` each (the slices do not
@@ -179,17 +235,36 @@ fn in_slices_or_fail_at(
 impl Dataset {
     /// Build the dataset for the key of `cache`, using `threads` threads (a few seconds with all of
     /// a PC's cores). `Err(Error::Dataset)` when the memory is not there: the caller falls back to
-    /// light mode. `flags` as for [`Cache::new`].
+    /// light mode. `flags` as for [`Cache::new`], plus [`flag::LARGE_PAGES`] to try huge pages first
+    /// (normal memory when they cannot be had; see [`Dataset::pages`]).
     pub fn new(cache: &Cache, flags: u32, threads: usize) -> Result<Dataset, Error> {
+        let large = flags & flag::LARGE_PAGES != 0;
         let flags = (flags & !flag::LARGE_PAGES) & !flag::FULL_MEM;
-        // SAFETY: plain allocation; null is checked below.
-        let p = unsafe { sys::randomx_alloc_dataset((flags | flag::FULL_MEM) as c_int) };
+        // SAFETY: takes no arguments.
+        let items = unsafe { sys::randomx_dataset_item_count() } as u64;
+        let mut pages = Pages::Large;
+        // SAFETY: plain allocation; null (huge pages refused or not enough of them) is checked below.
+        let mut p = if large {
+            unsafe { sys::randomx_alloc_dataset((flags | flag::FULL_MEM | flag::LARGE_PAGES) as c_int) }
+        } else {
+            std::ptr::null_mut()
+        };
         if p.is_null() {
-            return Err(Error::Dataset);
+            // SAFETY: plain allocation; null is checked below.
+            p = unsafe { sys::randomx_alloc_dataset((flags | flag::FULL_MEM) as c_int) };
+            if p.is_null() {
+                return Err(Error::Dataset);
+            }
+            pages = Pages::Normal;
+            if large {
+                // SAFETY: `p` is a live dataset; its memory is `items` items long and not yet written.
+                let mem = unsafe { sys::randomx_get_dataset_memory(p) };
+                if ask_transparent_huge_pages(mem, (items * DATASET_ITEM_SIZE) as usize) {
+                    pages = Pages::Transparent;
+                }
+            }
         }
         let raw = RawDataset(p); // from here on Drop releases it
-                                 // SAFETY: takes no arguments.
-        let items = unsafe { sys::randomx_dataset_item_count() } as u64;
         let threads = threads as u64;
         let cache_ptr = cache.raw.0 as usize;
         let data_ptr = p as usize;
@@ -212,7 +287,24 @@ impl Dataset {
         Ok(Dataset {
             raw: Arc::new(raw),
             flags,
+            large,
+            pages,
         })
+    }
+
+    /// How the dataset's memory is held.
+    pub fn pages(&self) -> Pages {
+        self.pages
+    }
+
+    /// How many clones and VMs hold this dataset's memory (this one included).
+    pub fn holders(&self) -> usize {
+        Arc::strong_count(&self.raw)
+    }
+
+    /// A [`DatasetWatch`] on this dataset's memory.
+    pub fn watch(&self) -> DatasetWatch {
+        DatasetWatch(Arc::downgrade(&self.raw))
     }
 }
 
@@ -250,10 +342,22 @@ impl Vm {
     }
 
     /// A fast-mode VM over a [`Dataset`]: the same hashes as a light-mode VM of the same key, much faster.
+    /// When the dataset was asked for with huge pages, its 2 MiB scratchpad tries them too (normal
+    /// memory when they cannot be had).
     pub fn new_fast(dataset: &Dataset) -> Result<Vm, Error> {
-        let flags = (dataset.flags & !flag::LARGE_PAGES) | flag::FULL_MEM;
-        // SAFETY: the dataset pointer is live (we hold an Arc) and filled; fast mode takes no cache.
-        let vm = unsafe { sys::randomx_create_vm(flags as c_int, std::ptr::null_mut(), dataset.raw.0) };
+        let flags = dataset.flags | flag::FULL_MEM;
+        let create = |flags: u32| {
+            // SAFETY: the dataset pointer is live (we hold an Arc) and filled; fast mode takes no cache.
+            unsafe { sys::randomx_create_vm(flags as c_int, std::ptr::null_mut(), dataset.raw.0) }
+        };
+        let mut vm = if dataset.large {
+            create(flags | flag::LARGE_PAGES)
+        } else {
+            std::ptr::null_mut()
+        };
+        if vm.is_null() {
+            vm = create(flags);
+        }
         if vm.is_null() {
             return Err(Error::Vm);
         }

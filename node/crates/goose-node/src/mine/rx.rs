@@ -3,13 +3,16 @@
 //!
 //! A miner hashes in fast mode (a 2 GiB dataset, built once for the key and shared by all its
 //! threads) and falls back to light mode (256 MiB cache) when the memory is not there or when the
-//! environment variable GOOSE_RANDOMX is `light`. Both give the same hashes. The pool's share checks
+//! environment variable GOOSE_RANDOMX is `light`. Both give the same hashes. The dataset tries huge
+//! pages first (about half again the hash rate where the computer allows them) and uses normal memory
+//! when it does not; GOOSE_RANDOMX_LARGE_PAGES=off skips them. The pool's share checks
 //! stay in light mode. The core's own checks use `goose_rules::pow`, which keeps caches of its own, as
 //! the Python reference does (two caches of 256 MiB for the tip's key while the node mines).
 
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
-use goose_ffi::randomx::{self, Cache, Dataset, Vm};
+use goose_ffi::randomx::{self, Cache, Dataset, DatasetWatch, Pages, Vm};
 use goose_rules::hash::Hash;
 use goose_rules::params::{Params, POW_TEST};
 use goose_rules::pow;
@@ -129,34 +132,60 @@ fn fast_wanted() -> bool {
     std::env::var("GOOSE_RANDOMX").map_or(true, |v| v != "light")
 }
 
+/// Huge pages are tried unless GOOSE_RANDOMX_LARGE_PAGES=off.
+fn large_pages_wanted() -> bool {
+    std::env::var("GOOSE_RANDOMX_LARGE_PAGES").map_or(true, |v| v != "off")
+}
+
+/// How long a new dataset waits for the old one's memory to be let go (huge pages are few, and two
+/// datasets rarely fit in them). The mining threads drop their old VMs within one hash of a new job.
+const OLD_DATASET_WAIT: Duration = Duration::from_secs(5);
+
+/// The log line for a dataset's memory, with how to turn huge pages on when they are off.
+fn pages_note(pages: Pages, asked: bool) -> &'static str {
+    match pages {
+        Pages::Large => "huge pages on",
+        Pages::Transparent => "transparent huge pages asked of the kernel (vm.nr_hugepages >= 1100 for full huge pages, see docs/HUGE-PAGES.md)",
+        Pages::Normal if !asked => "huge pages off (GOOSE_RANDOMX_LARGE_PAGES=off)",
+        Pages::Normal if cfg!(windows) => "huge pages off: give this account \"Lock pages in memory\" to mine faster (see docs/HUGE-PAGES.md)",
+        Pages::Normal => "huge pages off (see docs/HUGE-PAGES.md to mine faster)",
+    }
+}
+
 impl FastStore {
     /// The dataset of `key`: the first caller builds it (every core, a few seconds) while the others
     /// wait; `None` when it cannot be had.
     fn dataset(&self, key: &Hash) -> Option<Dataset> {
-        let (d, builder) = {
+        let (d, old) = {
             let mut g = self.cur.lock().unwrap();
             match g.as_ref() {
-                Some(d) if &d.key == key => (d.clone(), false),
+                Some(d) if &d.key == key => (d.clone(), None),
                 _ => {
                     let d = Arc::new(FastData {
                         key: *key,
                         got: Mutex::new(None),
                         cv: Condvar::new(),
                     });
-                    *g = Some(d.clone());
-                    (d, true)
+                    let old = g.replace(d.clone());
+                    (d, Some(old.and_then(|o| o.watch())))
                 }
             }
         };
-        if builder {
+        if let Some(old) = old {
             let built = STORE.cache(key).and_then(|c| {
                 let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-                let t = std::time::Instant::now();
-                match std::panic::catch_unwind(|| Dataset::new(&c, randomx::recommended_flags(), threads)) {
+                let large = large_pages_wanted();
+                if large {
+                    wait_until_let_go(old, OLD_DATASET_WAIT);
+                }
+                let flags = randomx::recommended_flags() | if large { randomx::flag::LARGE_PAGES } else { 0 };
+                let t = Instant::now();
+                match std::panic::catch_unwind(|| Dataset::new(&c, flags, threads)) {
                     Ok(Ok(ds)) => {
                         log::info(&format!(
-                            "RandomX fast mode: dataset built in {:.1} s",
-                            t.elapsed().as_secs_f64()
+                            "RandomX fast mode: dataset built in {:.1} s, {}",
+                            t.elapsed().as_secs_f64(),
+                            pages_note(ds.pages(), large)
                         ));
                         Some(ds)
                     }
@@ -181,6 +210,40 @@ impl FastStore {
         }
         g.as_ref().unwrap().clone()
     }
+
+    /// Let go of the dataset when no VM uses it any more (it is freed at once). The next mining VM
+    /// builds it again. A dataset still being built, or still used by a VM, is kept.
+    fn release_unused(&self) {
+        let mut g = self.cur.lock().unwrap();
+        let unused = g
+            .as_ref()
+            .is_some_and(|d| matches!(d.got.lock().unwrap().as_ref(), Some(Some(ds)) if ds.holders() == 1));
+        if unused {
+            g.take();
+        }
+    }
+}
+
+impl FastData {
+    /// A watch on this entry's dataset, when it has one.
+    fn watch(&self) -> Option<DatasetWatch> {
+        self.got.lock().unwrap().as_ref()?.as_ref().map(Dataset::watch)
+    }
+}
+
+/// Waits, at most `limit`, until the memory `old` watches is freed. Nothing to wait for when `None`.
+fn wait_until_let_go(old: Option<DatasetWatch>, limit: Duration) {
+    let Some(old) = old else { return };
+    let t = Instant::now();
+    while old.in_use() && t.elapsed() < limit {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Called when a mining thread ends: once no mining VM is left, let go of the 2 GiB dataset instead of
+/// keeping it until mining starts again (in huge pages it is memory the system cannot page out).
+pub fn release_unused_dataset() {
+    FAST.release_unused();
 }
 
 impl KeyStore {

@@ -27,7 +27,9 @@ can be called safely from Rust:
 
 - **RandomX** (proof of work), v1.2.1: `goose_ffi::randomx` (`Cache`, `Vm`, `hash`; `Dataset` and `Vm::new_fast`
   for mining). Block and share checks use light mode (256 MiB); the miner uses fast mode (a 2 GiB dataset built
-  once per key) and falls back to light mode when the memory is not there or `GOOSE_RANDOMX=light`.
+  once per key) and falls back to light mode when the memory is not there or `GOOSE_RANDOMX=light`. The dataset
+  tries huge pages first and falls back to normal memory (`GOOSE_RANDOMX_LARGE_PAGES=off` skips them); see
+  `docs/HUGE-PAGES.md`.
 - **ML-DSA-44** (post-quantum signatures) from mldsa-native: `goose_ffi::mldsa44`
   (`keypair_from_seed`, `sign`, `verify`).
 

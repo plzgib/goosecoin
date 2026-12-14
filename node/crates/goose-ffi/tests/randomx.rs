@@ -1,4 +1,4 @@
-use goose_ffi::randomx::{flag, recommended_flags, Cache, Dataset, Error, Vm};
+use goose_ffi::randomx::{flag, recommended_flags, Cache, Dataset, Error, Pages, Vm};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -149,16 +149,27 @@ fn timing() {
 }
 
 // Fast mode gives the same hashes as light mode (RandomX's own known answers for key 000), and the
-// VMs of one dataset work on several threads at once.
+// VMs of one dataset work on several threads at once. With huge pages asked for too: whatever memory
+// the dataset gets (huge pages, transparent ones or normal), the hashes are the same. One dataset at a
+// time, so the test needs 2 GiB, not 4.
 #[test]
 fn fast_mode_matches_light_mode() {
-    let flags = recommended_flags();
+    for asked in [0, flag::LARGE_PAGES] {
+        fast_mode_matches_light_mode_with(recommended_flags() | asked);
+    }
+}
+
+fn fast_mode_matches_light_mode_with(flags: u32) {
     let cache = Cache::new(flags, b"test key 000").expect("cache");
     let ds = match Dataset::new(&cache, flags, 4) {
         Ok(d) => d,
         Err(Error::Dataset) => return, // no 2 GiB here: nothing to compare
         Err(e) => panic!("{e:?}"),
     };
+    eprintln!("flags {flags:#x}: dataset memory {:?}", ds.pages());
+    if flags & flag::LARGE_PAGES == 0 {
+        assert_eq!(ds.pages(), Pages::Normal, "huge pages only when asked for");
+    }
     let known = [
         (
             "This is a test",
@@ -184,6 +195,78 @@ fn fast_mode_matches_light_mode() {
         assert_eq!(
             h.join().unwrap(),
             hex::encode(light.hash(format!("thread {i}").as_bytes()))
+        );
+    }
+}
+
+// A dataset says how many hold its memory, and a watch sees the memory go when the last holder does.
+#[test]
+fn a_watch_sees_the_dataset_let_go() {
+    let flags = recommended_flags();
+    let cache = Cache::new(flags, b"watch").expect("cache");
+    let ds = match Dataset::new(&cache, flags, 4) {
+        Ok(d) => d,
+        Err(Error::Dataset) => return, // no 2 GiB here
+        Err(e) => panic!("{e:?}"),
+    };
+    let watch = ds.watch();
+    assert_eq!(ds.holders(), 1);
+    let vm = Vm::new_fast(&ds).expect("fast vm");
+    assert_eq!(ds.holders(), 2, "a VM holds the dataset");
+    drop(ds);
+    assert!(watch.in_use(), "the VM still holds it");
+    drop(vm);
+    assert!(!watch.in_use(), "freed with the last holder");
+}
+
+// Not a test of correctness: fast-mode hash rate with normal memory and with huge pages asked for.
+// `GOOSE_BENCH_THREADS` threads (default 1) for `GOOSE_BENCH_SECS` seconds (default 20) each. Run with
+// `cargo test --release -p goose-ffi --test randomx fast_timing -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn fast_timing() {
+    use std::time::{Duration, Instant};
+    let env = |k: &str, d: u64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    let threads = env("GOOSE_BENCH_THREADS", 1) as usize;
+    let secs = Duration::from_secs(env("GOOSE_BENCH_SECS", 20));
+    for asked in [0, flag::LARGE_PAGES] {
+        let flags = recommended_flags() | asked;
+        let cache = Cache::new(flags, b"timing key").unwrap();
+        let t = Instant::now();
+        let ds = Dataset::new(
+            &cache,
+            flags,
+            std::thread::available_parallelism().map_or(1, |n| n.get()),
+        )
+        .expect("2 GiB for the dataset");
+        let build = t.elapsed();
+        let total: u64 = std::thread::scope(|s| {
+            let hs: Vec<_> = (0..threads)
+                .map(|i| {
+                    let mut vm = Vm::new_fast(&ds).expect("fast vm");
+                    s.spawn(move || {
+                        let mut buf = [i as u8; 76];
+                        for n in 0u32..200 {
+                            buf[..4].copy_from_slice(&n.to_le_bytes());
+                            vm.hash(&buf); // warm up
+                        }
+                        let (t, mut n) = (Instant::now(), 0u64);
+                        while t.elapsed() < secs {
+                            buf[..8].copy_from_slice(&n.to_le_bytes());
+                            vm.hash(&buf);
+                            n += 1;
+                        }
+                        n
+                    })
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).sum()
+        });
+        eprintln!(
+            "asked for huge pages: {:5}  got {:11}  dataset built in {build:.1?}  {threads} thread(s): {:.1} H/s",
+            asked != 0,
+            format!("{:?}", ds.pages()),
+            total as f64 / secs.as_secs_f64()
         );
     }
 }

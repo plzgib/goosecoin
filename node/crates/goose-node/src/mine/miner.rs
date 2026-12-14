@@ -291,6 +291,7 @@ impl Miner {
                         }
                     }
                 }
+                rx::release_unused_dataset(); // this thread's VM is gone; the last one out frees the dataset
             });
             match handle {
                 Ok(h) => ws.push(Worker {
