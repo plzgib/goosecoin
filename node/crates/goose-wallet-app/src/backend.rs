@@ -692,7 +692,8 @@ pub fn max_threads() -> usize {
         .max(1)
 }
 
-/// This PC's mining profile, read once: the CPU, its cache and the memory (goose_node::mine::rx::profile).
+/// This PC's mining profile, read once (goose_node::mine::rx::profile). Only its CPU part is used here: the
+/// memory is read again by the miner each time it builds a dataset.
 fn mining_profile() -> &'static goose_node::mine::rx::Profile {
     static P: std::sync::OnceLock<goose_node::mine::rx::Profile> = std::sync::OnceLock::new();
     P.get_or_init(|| goose_node::mine::rx::profile(max_threads()))
@@ -2201,10 +2202,8 @@ impl Backend {
         let chain = format!("{}{height}{node}", self.cfg.net);
         put("chain", field40(&chain));
         put("cpu", {
-            let p = mining_profile();
-            let l3 = p.cpu.l3_bytes.map(|b| format!(", {} MB cache", b >> 20)).unwrap_or_default();
-            let mode = if p.fast { "" } else { ", low memory" };
-            format!("{} threads{l3}, best {}{mode}", max_threads() + 1, best_threads())
+            let l3 = mining_profile().cpu.l3_bytes.map(|b| format!(" {}MB", b >> 20)).unwrap_or_default();
+            field40(&format!("{} threads{l3} best {}", max_threads() + 1, best_threads()))
         });
         if with_log {
             // the newest lines that fit, scrubbed before they leave the PC

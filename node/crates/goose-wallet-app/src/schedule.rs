@@ -122,7 +122,7 @@ fn times(list: &[Change]) -> Vec<(u32, Level)> {
         })
         .collect();
     t.sort_by_key(|x| x.0); // stable: of two changes at the same time, the one lower in the list wins
-                            // keep only that one, so that `current` and `next` agree on it
+    // keep only that one, so that `current` and `next` agree on it
     let mut out: Vec<(u32, Level)> = Vec::with_capacity(t.len());
     for x in t {
         match out.last_mut() {

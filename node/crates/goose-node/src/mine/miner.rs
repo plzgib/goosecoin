@@ -133,6 +133,7 @@ impl Hasher {
 
 fn work(m: &Inner, retire: &AtomicBool, marks: &Mutex<VecDeque<(f64, u64)>>) {
     let mut hasher: Option<Hasher> = None;
+    let mut light_at: Option<Instant> = None; // the VM is light mode, made then: fast mode is tried again later
     let mut hashes: u64 = 0;
     let mut last_mark = 0.0f64;
     while !m.stop.load(Ordering::Relaxed) && !retire.load(Ordering::Relaxed) {
@@ -148,18 +149,24 @@ fn work(m: &Inner, retire: &AtomicBool, marks: &Mutex<VecDeque<(f64, u64)>>) {
         };
         let fresh = match (&hasher, &job.key) {
             (Some(Hasher::Test(..)), None) => false,
-            (Some(Hasher::Rx(k, _)), Some(j)) => k != j,
+            (Some(Hasher::Rx(k, _)), Some(j)) => k != j || light_at.is_some_and(|t| t.elapsed() >= rx::LIGHT_RETRY),
             _ => true,
         };
         if fresh {
             hasher = None;
+            light_at = None;
             hasher = Some(match &job.key {
                 None => Hasher::Test(
                     prefix(&m.params.net_id, "pow-test").expect("the pow-test tag"),
                     Vec::new(),
                 ),
                 Some(k) => match rx::STORE.mining_vm(k) {
-                    Ok(vm) => Hasher::Rx(*k, vm),
+                    Ok(vm) => {
+                        if !vm.is_fast() {
+                            light_at = Some(Instant::now());
+                        }
+                        Hasher::Rx(*k, vm)
+                    }
                     Err(e) => {
                         m.fault(e);
                         std::thread::sleep(Duration::from_secs(1));

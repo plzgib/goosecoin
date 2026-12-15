@@ -8,8 +8,9 @@
 
 /// The 2 MiB scratchpad each RandomX thread keeps hot in the CPU's last-level cache.
 pub const SCRATCHPAD: u64 = 2 << 20;
-/// What fast mode needs: the 2 GiB dataset (2,181,038,016 bytes) plus the 256 MiB cache it is built from.
-pub const FAST_MODE_BYTES: u64 = 2_181_038_016 + (256 << 20);
+/// The 2 GiB dataset of fast mode (2,181,038,016 bytes). The 256 MiB cache it is built from is already
+/// held when the memory is checked.
+pub const DATASET_BYTES: u64 = 2_181_038_016;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Cpu {
@@ -66,7 +67,7 @@ pub fn best_threads(cpu: &Cpu, cap: usize) -> Option<usize> {
 /// the dataset at random, so a dataset partly on disk mines far slower than light mode. Unknown: yes.
 pub fn fast_mode_fits(mem: &Memory) -> bool {
     match mem.available {
-        Some(a) => a >= FAST_MODE_BYTES + (512 << 20),
+        Some(a) => a >= DATASET_BYTES + (512 << 20),
         None => true,
     }
 }
@@ -177,9 +178,14 @@ mod os {
                 .and_then(|v| v.parse::<u64>().ok())
                 .map(|v| v * 1024)
         };
+        // free reserved huge pages (vm.nr_hugepages) are not in MemAvailable, but the dataset can use them
+        let huge_free = match (kib("HugePages_Free:"), kib("Hugepagesize:")) {
+            (Some(n), Some(size)) => n / 1024 * size, // HugePages_Free is a count, not kB
+            _ => 0,
+        };
         Memory {
             total: kib("MemTotal:"),
-            available: kib("MemAvailable:"),
+            available: kib("MemAvailable:").map(|a| a + huge_free),
         }
     }
 

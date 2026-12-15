@@ -119,6 +119,7 @@ pub static STORE: KeyStore = KeyStore::new();
 /// The dataset of one key (fast mode), or why there is none; `None` while it is being built.
 struct FastData {
     key: Hash,
+    at: Instant,                         // when the build was asked for
     got: Mutex<Option<Option<Dataset>>>, // Some(None): could not be built, use light mode
     cv: Condvar,
 }
@@ -213,10 +214,12 @@ impl FastStore {
         let (d, old) = {
             let mut g = self.cur.lock().unwrap();
             match g.as_ref() {
-                Some(d) if &d.key == key => (d.clone(), None),
+                // a key that ended in light mode is tried again after a while: memory may have come free
+                Some(d) if &d.key == key && !(d.is_light() && d.at.elapsed() >= LIGHT_RETRY) => (d.clone(), None),
                 _ => {
                     let d = Arc::new(FastData {
                         key: *key,
+                        at: Instant::now(),
                         got: Mutex::new(None),
                         cv: Condvar::new(),
                     });
@@ -282,6 +285,11 @@ impl FastStore {
 }
 
 impl FastData {
+    /// Built, and ended in light mode (no dataset).
+    fn is_light(&self) -> bool {
+        matches!(*self.got.lock().unwrap(), Some(None))
+    }
+
     /// A watch on this entry's dataset, when it has one.
     fn watch(&self) -> Option<DatasetWatch> {
         self.got.lock().unwrap().as_ref()?.as_ref().map(Dataset::watch)
@@ -302,17 +310,30 @@ fn wait_until_let_go(old: Option<DatasetWatch>, limit: Duration) {
 /// on an older CPU; after this long it is let go.
 const KEEP_UNUSED: Duration = Duration::from_secs(180);
 
+/// How often a miner that fell back to light mode tries fast mode again (memory may have come free).
+pub const LIGHT_RETRY: Duration = Duration::from_secs(300);
+
 static RELEASE_PENDING: AtomicBool = AtomicBool::new(false);
+/// When the last mining thread ended (`None` before any did).
+static LAST_END: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// Called when a mining thread ends: once no mining VM has been left for [`KEEP_UNUSED`], let go of the
 /// 2 GiB dataset instead of keeping it until mining starts again (in huge pages it is memory the system
 /// cannot page out). Mining that starts again within that time uses the same dataset.
 pub fn release_unused_dataset() {
+    *LAST_END.lock().unwrap() = Some(Instant::now());
     if RELEASE_PENDING.swap(true, Ordering::SeqCst) {
-        return; // a check is already waiting
+        return; // a check is already waiting: it waits on from this end
     }
     let spawned = std::thread::Builder::new().name("rx-release".into()).spawn(|| {
-        std::thread::sleep(KEEP_UNUSED);
+        // sleep until KEEP_UNUSED has passed since the latest end (a later end moves it on)
+        loop {
+            let since = LAST_END.lock().unwrap().map_or(KEEP_UNUSED, |t| t.elapsed());
+            if since >= KEEP_UNUSED {
+                break;
+            }
+            std::thread::sleep(KEEP_UNUSED - since);
+        }
         RELEASE_PENDING.store(false, Ordering::SeqCst);
         FAST.release_unused();
     });

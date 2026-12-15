@@ -404,6 +404,11 @@ impl Vm {
         })
     }
 
+    /// A fast-mode VM (over a [`Dataset`]), not a light-mode one.
+    pub fn is_fast(&self) -> bool {
+        matches!(self._keep, Keep::Dataset(_))
+    }
+
     /// Same flags the cache was made with.
     pub fn from_cache(cache: &Cache) -> Result<Vm, Error> {
         Vm::new(cache, cache.flags)
