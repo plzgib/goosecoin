@@ -308,7 +308,7 @@ fn copies(dir: &Path) -> Vec<(std::time::SystemTime, String)> {
                 .collect()
         })
         .unwrap_or_default();
-    v.sort_by(|a, b| (b.0, copy_order(&b.1)).cmp(&(a.0, copy_order(&a.1))));
+    v.sort_by_key(|(t, f)| std::cmp::Reverse((*t, copy_order(f))));
     v
 }
 
