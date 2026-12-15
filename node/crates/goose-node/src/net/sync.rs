@@ -27,6 +27,8 @@ use super::node::{Node, BEHIND_BLOCKS};
 use super::wire;
 
 const HEADER_BATCH: u64 = 3000;
+/// Rounds of `locate` inside one gap (each makes it about 64 times smaller; four cover any chain)
+const LOCATE_ROUNDS: usize = 4;
 const BODY_RUN_BYTES: usize = 4_000_000;
 const INFO_MAX: usize = 8192;
 const LISTING_MAX: usize = 6008 * 70 + 4096;
@@ -785,8 +787,46 @@ fn locate_ids(n: &Arc<Node>) -> S<Vec<(u64, Id)>> {
 }
 
 /// Ask the peer where our chain and its chain part. Returns the height after the answer.
+///
+/// The answer is the highest offered block the peer holds, so the part lies between it and the next offered
+/// block above it. Offered blocks thin out going down (1, 2, 4, ... apart), so after a fork more than a page
+/// of headers deep that gap is wider than a page: the first page would be blocks both hold, and the peer's
+/// branch would never be seen. So blocks spread through the gap are offered again until the gap fits in one
+/// page (each round makes it about 64 times smaller). Found by SidGrip (community PR #74).
 fn locate(n: &Arc<Node>, url: &str) -> S<u64> {
     let pairs = locate_ids(n)?;
+    let mut lh = ask_locate(n, url, &pairs)?;
+    let mut hi = pairs.iter().map(|p| p.0).filter(|&h| h > lh).min();
+    for _ in 0..LOCATE_ROUNDS {
+        let Some(top) = hi.filter(|&t| t - lh > page(n)) else { break };
+        let pairs = gap_ids(n, lh, top)?;
+        let got = ask_locate(n, url, &pairs)?;
+        hi = Some(pairs.iter().map(|p| p.0).filter(|&h| h > got).min().unwrap_or(top));
+        lh = got;
+    }
+    Ok(lh + 1)
+}
+
+/// Headers asked for in one page: HEADER_BATCH, or fewer where this node's limits say so (tests).
+fn page(n: &Arc<Node>) -> u64 {
+    (n.lim.headers_max as u64).clamp(1, HEADER_BATCH)
+}
+
+/// Blocks of our chain spread evenly between heights `lo` and `hi` (both left out), highest first, then `lo`
+/// itself, so that the answer is never below `lo`.
+fn gap_ids(n: &Arc<Node>, lo: u64, hi: u64) -> S<Vec<(u64, Id)>> {
+    let k = n.lim.locate_ids_max.saturating_sub(1).max(1) as u64;
+    let step = (hi - lo).div_ceil(k + 1).max(1);
+    let mut hs: Vec<u64> = (1..=k).map(|i| lo + i * step).filter(|&h| h < hi).collect();
+    hs.reverse();
+    hs.push(lo);
+    let hs2 = hs.clone();
+    let got = job(n, Class::Reads, move |c| hs2.iter().map(|&x| c.id_at(x)).collect::<Result<Vec<_>, _>>())?;
+    Ok(hs.into_iter().zip(got).filter_map(|(x, i)| i.map(|i| (x, i))).collect())
+}
+
+/// One `locate` call: the height of the answer, which must be one of the blocks offered.
+fn ask_locate(n: &Arc<Node>, url: &str, pairs: &[(u64, Id)]) -> S<u64> {
     let ids: Vec<String> = pairs.iter().map(|(_, i)| crate::hex(i)).collect();
     let out = post(n, url, "/p2p/locate", json!({"ids": ids}), INFO_MAX)?;
     let g = |k: &str| out.get(k).cloned().unwrap_or(Value::Null);
@@ -795,7 +835,7 @@ fn locate(n: &Arc<Node>, url: &str) -> S<u64> {
     if !pairs.iter().any(|(h, i)| *h == lh && i[..] == lid[..]) {
         return Err(bad_answer("locate answers with a block that was not offered"));
     }
-    Ok(lh + 1)
+    Ok(lh)
 }
 
 /// The list of this key of an answer, as bytes (its bounds were given when the answer was parsed).
@@ -814,18 +854,24 @@ fn leading_known(res: &Res) -> u64 {
 fn catch_up(n: &Arc<Node>, url: &str) -> S<()> {
     let s = n.sync.as_ref().unwrap();
     let deadline = n.clock.mono() + 40.0;
+    let batch = page(n);
     let mut frm = locate(n, url)?;
     let mut refetched = false;
+    // a page of this call already backed the peer's claim (new headers, or bodies still to come)
+    let mut backed = false;
     while !s.stopping() && n.clock.mono() < deadline {
-        let mut spec = ListSpec::new("headers", HEADER_BATCH as usize);
+        let mut spec = ListSpec::new("headers", batch as usize);
         spec.exact = Some(HEADER_LEN);
-        let mut out = get_lists(n, url, &format!("/p2p/headers?from={frm}&count={HEADER_BATCH}"), HEADERS_ANSWER_MAX, &[spec])?;
+        let mut out = get_lists(n, url, &format!("/p2p/headers?from={frm}&count={batch}"), HEADERS_ANSWER_MAX, &[spec])?;
         let hbs = hexlist_of(&mut out, "headers", "a header that is not hex")?;
         if hbs.is_empty() {
             // a peer that states more work than ours and has no headers to show for it: points, and
-            // it is asked less often (a named peer is never dropped for it, INTERFACE §2)
-            n.peers.with(url, |p| p.empty += 1);
-            penalise(n, url, 20);
+            // it is asked less often (a named peer is never dropped for it, INTERFACE §2). Not after a
+            // full page this call took: its branch simply ended at a page's end.
+            if !backed {
+                n.peers.with(url, |p| p.empty += 1);
+                penalise(n, url, 20);
+            }
             return Ok(());
         }
         let now = n.clock.now();
@@ -841,6 +887,7 @@ fn catch_up(n: &Arc<Node>, url: &str) -> S<()> {
         // Issue 209: a peer's stated work holds this node back (`in_step`) only while the peer backs it. New
         // headers back it. Headers the node already holds back it only while bodies are still to come.
         if res.status == "accepted" {
+            backed = true;
             n.peers.with(url, |p| p.empty = 0);
             gave(n, url, (hbs.len() as u64).saturating_sub(leading_known(&res)), 0);
         } else if res.status == "known" {
@@ -852,28 +899,33 @@ fn catch_up(n: &Arc<Node>, url: &str) -> S<()> {
                 }))
             })?;
             if !pending {
-                n.peers.with(url, |p| p.empty += 1);
+                if !backed {
+                    n.peers.with(url, |p| p.empty += 1);
+                }
                 return Ok(());
             }
+            backed = true;
             n.peers.with(url, |p| p.empty = 0);
         }
         if !matches!(res.status, "accepted" | "known") {
             // `dropped`: what of the branch is in this batch has no more work than the tip. If the
             // batch was full and began with headers the node holds, the branch starts later: ask once
-            // more from the first new header, so that the sequence is the branch's first 3,000.
+            // more from the first new header, so that the sequence is the branch's first page.
             let known = leading_known(&res);
-            if res.status == "dropped" && hbs.len() as u64 == HEADER_BATCH && known > 0 && !refetched {
+            if res.status == "dropped" && hbs.len() as u64 == batch && known > 0 && !refetched {
                 refetched = true;
                 frm += known;
                 continue;
             }
             // headers that carry no more work than the tip back no claim of more
-            n.peers.with(url, |p| p.empty += 1);
+            if !backed {
+                n.peers.with(url, |p| p.empty += 1);
+            }
             return Ok(());
         }
         bodies(n, url)?;
         frm += hbs.len() as u64;
-        if (hbs.len() as u64) < HEADER_BATCH {
+        if (hbs.len() as u64) < batch {
             return Ok(());
         }
     }
@@ -965,13 +1017,7 @@ fn bodies(n: &Arc<Node>, url: &str) -> S<()> {
         let peer = Some(url.to_string());
         let now = n.clock.now();
         let want: Vec<(u64, Id)> = job(n, Class::Blocks, move |c| {
-            let mine: Vec<Id> = c
-                .wanted(now)
-                .into_iter()
-                .filter(|(_, who)| who.contains(&peer))
-                .map(|(b, _)| b)
-                .take(128)
-                .collect();
+            let mine: Vec<Id> = c.wanted_for(&peer, now).into_iter().take(128).collect();
             let mut out = Vec::new();
             for bid in mine {
                 if let Some(hb) = c.header(&bid)? {
