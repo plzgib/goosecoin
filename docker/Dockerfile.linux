@@ -1,0 +1,33 @@
+# The Linux builder: docker/build-linux.sh builds this image and runs build.sh inside it, so you need only
+# Docker (no Rust, CMake or web view libraries on your PC).
+# Everything that comes from the internet is pinned: the Ubuntu image by digest, rustup-init by version and
+# SHA-256, the compiler by the release's version. The apt packages come from Ubuntu's signed archive.
+# Based on SidGrip's community build scripts (PR #75).
+#
+# Ubuntu 22.04 by default (glibc 2.35: the program then runs on most current distros).
+ARG BASE=ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
+FROM ${BASE}
+
+ARG RUST_VERSION
+ARG RUSTUP_VERSION=1.29.3
+ARG RUSTUP_SHA256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+ENV DEBIAN_FRONTEND=noninteractive \
+    RUSTUP_HOME=/opt/rustup \
+    PATH=/opt/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates cmake curl git libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN set -eu; \
+    test -n "${RUST_VERSION}" || { echo "RUST_VERSION is not set (docker/build-linux.sh sets it)"; exit 1; }; \
+    curl -fsSLo /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"; \
+    echo "${RUSTUP_SHA256}  /tmp/rustup-init" | sha256sum -c -; \
+    chmod +x /tmp/rustup-init; \
+    CARGO_HOME=/opt/cargo /tmp/rustup-init -y --profile minimal --default-toolchain "${RUST_VERSION}" --no-modify-path; \
+    rm /tmp/rustup-init; \
+    chmod -R a+rX /opt/rustup /opt/cargo; \
+    rustc -V
+
+# the build runs as your own user (docker/build-linux.sh passes --user), never as root
+WORKDIR /src
