@@ -5,6 +5,11 @@ GOOSE_I18N.pack('zh-CN', {
   sample: '鹅钱',
   font_help: '这台电脑缺少中文字体，文字可能显示为方框。Linux：请安装 fonts-noto-cjk（例如 sudo apt install fonts-noto-cjk），然后重新打开钱包。 This PC has no Chinese font: on Linux install fonts-noto-cjk.',
   t: {
+    "Version # did not start on this computer, so the wallet put version # back. It will not install # again.": "版本 {1} 无法在这台电脑上启动，钱包已恢复到版本 {2}。它不会再安装 {3}。",
+    "Version # did not start on this computer, so the wallet put version # back. It tries # again at a later look.": "版本 {1} 无法在这台电脑上启动，钱包已恢复到版本 {2}。之后检查更新时会再试一次 {3}。",
+    "the new version did not start ({*}): the previous version is back": "新版本无法启动（{1}）：已恢复到上一个版本",
+    "the previous version did not start either ({*}): open the wallet again": "上一个版本也无法启动（{1}）：请重新打开钱包",
+    "the new version did not start ({*}): open the wallet again": "新版本无法启动（{1}）：请重新打开钱包",
     "Full mining speed for this CPU.": "这颗 CPU 的全速挖矿。",
     "Classic mining, as in #. Try it if mining got slower after an update.": "经典挖矿，与 {1} 版相同。如果更新后挖矿变慢，可以试试。",
     "in {*}, the": "用时 {1}，是",
