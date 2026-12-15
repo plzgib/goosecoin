@@ -252,12 +252,31 @@ function derive(password, salt, m, t, p) {
 
 /** The key file's text, sealed with `password` (Argon2id, then XChaCha20-Poly1305), as the desktop writes it. */
 export function sealKeyfile(keys, net, password) {
+  const s = sealStart(keys, password);
+  return sealEnd(s, keys, net, derive(password, s.salt, M_KIB, T_COST, P_COST));
+}
+
+/**
+ * sealKeyfile with the Argon2id step done by `kdf(password, salt, m_kib, t, p)` (a promise of the 32-byte key), so a
+ * page can run it off its main thread.
+ */
+export async function sealKeyfileWith(kdf, keys, net, password) {
+  const s = sealStart(keys, password);
+  let k;
+  try { k = await kdf(password, s.salt, M_KIB, T_COST, P_COST); } catch (e) { wipe(s.plain); throw e; }
+  return sealEnd(s, keys, net, k);
+}
+
+function sealStart(keys, password) {
   if (!password) throw new Error('the web wallet always uses a password');
   const plain = keys.passphrase ? concat(keys.secret, keys.words) : Uint8Array.from(keys.secret);
-  const salt = random(16), nonce = random(24);
-  let k, sealed;
+  return { plain, salt: random(16), nonce: random(24) };
+}
+
+function sealEnd({ plain, salt, nonce }, keys, net, k) {
+  let sealed;
   try {
-    k = derive(password, salt, M_KIB, T_COST, P_COST);
+    bytes32(k, 'the Argon2 key');
     sealed = xchacha20poly1305(k, nonce, aad(net, keys.address, M_KIB, T_COST, P_COST, salt, keys.passphrase))
       .encrypt(plain);
   } finally {
@@ -290,43 +309,62 @@ export function readHead(text) {
 
 /**
  * Opens a desktop or web key file. Returns { head, keys }. A file without a password opens too.
- * The Argon2 bounds are the desktop's (up to 256 MiB, 8 passes): the page runs this off its main thread.
+ * The Argon2 bounds are the desktop's (up to 256 MiB, 8 passes): the page uses openKeyfileWith, off its main thread.
  */
 export function openKeyfile(text, password) {
+  const o = openStart(text, password);
+  return openEnd(o, o.kdf ? derive(password, o.kdf.salt, o.kdf.m, o.kdf.t, o.kdf.p) : null);
+}
+
+/** openKeyfile with the Argon2id step done by `kdf(password, salt, m_kib, t, p)`, as in sealKeyfileWith. */
+export async function openKeyfileWith(kdf, text, password) {
+  const o = openStart(text, password);
+  return openEnd(o, o.kdf ? await kdf(password, o.kdf.salt, o.kdf.m, o.kdf.t, o.kdf.p) : null);
+}
+
+function openStart(text, password) {
   const h = readHead(text);
   const o = JSON.parse(text); // kept here only: a file without a password holds the secret in plain sight
   const n = h.passphrase ? 64 : 32;
-  let secret, words;
-  if (h.protected) {
-    if (!password) throw new Error('this key file is protected by a password');
-    const kdf = o.kdf;
-    if (!kdf || typeof kdf !== 'object' || Array.isArray(kdf)) throw new Error('the key file has no Argon2 settings');
-    if (kdf.name !== 'argon2id' || o.cipher !== 'xchacha20poly1305') {
-      throw new Error('the key file uses a seal this wallet does not know');
-    }
-    const num = (k, max) => {
-      const x = kdf[k];
-      if (!Number.isInteger(x) || x < 1 || x > max) throw new Error(`the key file's Argon2 setting ${k} is out of bounds`);
-      return x;
-    };
-    const m = num('m_kib', M_MAX), t = num('t', T_MAX), p = num('p', P_MAX);
-    const salt = unhexField(kdf.salt, 16, 'salt'), nonce = unhexField(o.nonce, 24, 'nonce');
-    const sealed = unhexField(o.sealed, n + 16, 'sealed secret');
-    const k = derive(password, salt, m, t, p);
+  if (!h.protected) {
+    const secret = unhexField(o.secret, 32, 'secret');
+    const words = h.passphrase ? unhexField(o.words, 32, 'words') : Uint8Array.from(secret);
+    return { h, secret, words };
+  }
+  if (!password) throw new Error('this key file is protected by a password');
+  const kdf = o.kdf;
+  if (!kdf || typeof kdf !== 'object' || Array.isArray(kdf)) throw new Error('the key file has no Argon2 settings');
+  if (kdf.name !== 'argon2id' || o.cipher !== 'xchacha20poly1305') {
+    throw new Error('the key file uses a seal this wallet does not know');
+  }
+  const num = (k, max) => {
+    const x = kdf[k];
+    if (!Number.isInteger(x) || x < 1 || x > max) throw new Error(`the key file's Argon2 setting ${k} is out of bounds`);
+    return x;
+  };
+  const m = num('m_kib', M_MAX), t = num('t', T_MAX), p = num('p', P_MAX);
+  const salt = unhexField(kdf.salt, 16, 'salt'), nonce = unhexField(o.nonce, 24, 'nonce');
+  const sealed = unhexField(o.sealed, n + 16, 'sealed secret');
+  return { h, n, nonce, sealed, kdf: { m, t, p, salt } };
+}
+
+function openEnd(o, k) {
+  const { h } = o;
+  let { secret, words } = o;
+  if (o.kdf) {
+    const { m, t, p, salt } = o.kdf;
     let opened;
     try {
-      opened = xchacha20poly1305(k, nonce, aad(h.net, h.addr, m, t, p, salt, h.passphrase)).decrypt(sealed);
+      bytes32(k, 'the Argon2 key');
+      opened = xchacha20poly1305(k, o.nonce, aad(h.net, h.addr, m, t, p, salt, h.passphrase)).decrypt(o.sealed);
     } catch {
       throw new Error('wrong password, or the key file was changed');
     } finally {
       wipe(k);
     }
     secret = opened.slice(0, 32);
-    words = opened.slice(n - 32, n);
+    words = opened.slice(o.n - 32, o.n);
     wipe(opened);
-  } else {
-    secret = unhexField(o.secret, 32, 'secret');
-    words = h.passphrase ? unhexField(o.words, 32, 'words') : Uint8Array.from(secret);
   }
   const keys = keysFromSecret(secret, words, h.passphrase);
   wipe(secret, words);

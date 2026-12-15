@@ -1,0 +1,29 @@
+/* web.css: the desktop wallet's screens as the web wallet shows them. Only what the web wallet does stays: holding,
+   receiving and sending GOOSE. What runs on the PC in the desktop wallet (mining, science, its own node, updates, bug
+   reports, quitting) is hidden here; ui/ itself is not changed. The rules key on the screens' commands (data-act) and
+   ids, which stay put when the desktop's look changes. goose-web.js puts the class "web" on <html>. */
+
+/* tabs: Wallet and Settings for now (Pool and Explorer come with the next step) */
+.web .nav[data-tab="mine"], .web .nav[data-tab="science"],
+.web .nav[data-tab="pool"], .web .nav[data-tab="explorer"] { display: none !important; }
+
+/* the bar of Mining and Science switches at the foot of every tab, and the bug buttons */
+.web #runbar, .web .bug-rail, .web .bug-fab, .web [data-act="report"] { display: none !important; }
+
+/* the Wallet tab: the "mining and science now" card and the miner tile */
+.web #w-run, .web #w-min { display: none !important; }
+.web .page.home .hero { grid-template-columns: 1fr !important; }
+
+/* setup and unlock: a web wallet always has a password, and there is nothing to quit */
+.web [data-act="g-skip"], .web #g-skip-box, .web [data-act="quit"] { display: none !important; }
+
+/* Settings: Kessler@Home, mining intensity, the PC's own checks, updates, quitting, start-up, the proxy, the node */
+.web .st-kes, .web .st-hero, .web .st-auto, .web .st-side, .web #st-node-cell,
+.web .st-box:has([data-act="quit"]), .web .st-box:has([data-act="report"]),
+.web .st-blk:has(#st-start), .web .st-blk:has(#st-proxy), .web .kv:has(#st-idle), .web .st-about-cols { display: none !important; }
+/* signed messages come with the next step */
+.web .st-link:has([data-act="msg-sign"]), .web .st-link:has([data-act="msg-check"]) { display: none !important; }
+.web .st-sec { grid-template-columns: 1fr !important; }
+
+@media (min-width: 761px) { .web .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; } }
+.web .card.st-tiles { grid-template-columns: minmax(0, 1fr) !important; }

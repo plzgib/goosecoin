@@ -4,16 +4,21 @@ The goosecoin wallet as a web page: the desktop wallet's own screens (`node/crat
 browser `window.goose` (see `UI-CONTRACT.md`) in place of the app's backend. Keys are made, kept and used only in
 the browser; only the sealed key file is stored, and nothing secret is ever sent anywhere.
 
-It is being built in small steps. This folder has the first one so far:
+It is being built in small steps:
 
 | Step | What | State |
 |---|---|---|
 | 1 | Key code: keys, 24 words (and the optional passphrase), addresses, the key file, signed sends | here |
-| 2 | The page: screens, `window.goose`, talking to the seeds and the goose pool, Content-Security-Policy | next |
+| 2 | The page: the screens, a browser `window.goose`, the build, the Content-Security-Policy | here |
+| 2b | Pool and Explorer tabs, signed messages | next |
 | 3 | Activity (history) | later |
 
 ```
 web/
+  build.py                 builds the page into web/dist (Python 3, no npm, no network)
+  src/goose-web.js         the browser window.goose: the wallet commands of UI-CONTRACT.md
+  src/kdf-worker.js        Argon2id for the key file, off the page's thread
+  src/web.css              hides what only the desktop does (mining, science, its own node, updates, reports, quit)
   src/wallet-core.js       the key code; the same bytes as node/crates/goose-wallet and goose-rules
   vendor/                  the outside JavaScript it uses, unchanged, with VENDOR.json (versions, SHA-256 of every file)
   tools/vendor.mjs         copies those files from an npm install, or checks them (--check)
@@ -21,6 +26,61 @@ web/
   tests/vectors/wallet.jsonl   that output: cargo run -q -p goose-wallet --example web_vectors (in node/)
   tests/vectors/web-keyfiles.json   key files this code wrote, opened by node/crates/goose-wallet/tests/web_keyfile.rs
   tests/run.sh             runs the checks with Node 20 or newer
+  tests/browser.mjs        the page in Chromium against a local rehearsal node (make, mine, send, lock, unlock)
+```
+
+## The page
+
+```
+python3 web/build.py            goosecoin-main through the goose pool's node: web/dist, ready for a static host
+```
+
+`web/dist` is the desktop's `ui/` (without `dev/`) plus `goose-web.js`, the vendored files, `net.js` (the network,
+its CHAIN_ID and the node, written by the build) and an `index.html` with a Content-Security-Policy: scripts and
+workers only from the page's own site (and the hash of its import map), connections only to the one node, no
+frames, forms or base changes. `HEADERS.txt` has the same policy for the host to send as a header, with
+`frame-ancestors 'none'`, which a page cannot set for itself.
+
+What the page keeps, in this browser's localStorage only: the sealed key file (the same file as the desktop's), the
+address book, and the wallet's own sends (signed bytes and status). The key is opened into memory on unlock and
+dropped on lock, after 15 minutes without use (always on), and when the tab closes. A password of at least 10
+characters is required: there is no wallet without one on the web.
+
+It talks to one node (the goose pool's, as the desktop's light mode does) and checks its CHAIN_ID before trusting
+an answer: `/api/status`, `/api/account`, `/api/quote`, `/api/tx`. The fee is the rules' MIN_FEE, pinned by the build,
+never a node's word. A send is written down before it goes out and is offered again every minute until the node
+shows it. The node gives no CORS answer to `POST /api/tx`, so the page cannot read the node's yes or no to a send. It
+asks `GET /api/tx` where the send is instead, and so:
+
+- a new send goes out only behind sends the node has already shown (never behind one it may have refused);
+- a send the node has not shown after ten minutes of offers is marked refused (`not_taken`) and its bytes dropped;
+- a send whose number the account has passed is refused (`nonce_used_elsewhere`) only after a second look.
+
+Sends and their list are changed under one Web Lock shared by every tab of the wallet, so two tabs never sign the same
+number. Adding CORS to `POST /api/tx` on the node would let the page show the node's refusal at once (a node change,
+for the maintainer).
+
+Hosting (for the maintainer to decide):
+
+- Give the page an origin of its own (its own host name). localStorage, and so the sealed key file, is shared by
+  every page of an origin: other pages on the same site could read the sealed file and try passwords offline.
+- The host must send `HEADERS.txt`: a page cannot forbid framing itself (the page also refuses to run in a frame).
+- Browsers may clear a site's storage (Safari after some weeks without a visit). The page asks to keep it, but the
+  24 words and a key file copy are the way back: the screens already ask for both.
+
+Not on the web yet: Activity shows this browser's own sends only (receipts and payouts come with step 3); the Pool
+and Explorer tabs and signed messages come with step 2b. Mining, science, updates and bug reports stay in the
+desktop wallet.
+
+To test a build in a browser (never against goosecoin-main):
+
+```
+T=$(( $(date +%s) - 3600 ))
+CID=$(goosenode --net goosecoin-main-rehearsal --genesis-time $T --data /tmp/n --chain-id)
+python3 web/build.py --net rehearsal --chain-id $CID --node http://127.0.0.1:18475 --out /tmp/w
+python3 -m http.server 18081 --bind 127.0.0.1 -d /tmp/w &
+node web/tests/browser.mjs http://127.0.0.1:18081/ http://127.0.0.1:18475 goosenode --net goosecoin-main-rehearsal \
+  --genesis-time $T --data /tmp/n --listen 127.0.0.1:18475 --public --alone --mine {MINE} --threads 3
 ```
 
 ## The key code
