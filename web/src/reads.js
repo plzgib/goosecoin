@@ -1,15 +1,20 @@
 // What the Explorer, Pool and Leaderboard tabs read, checked and cut down in the browser as the desktop wallet does it
 // (goose-wallet-app explorer.rs and the pool_* functions of backend.rs). Read only: nothing here signs or sends.
 //
-// A block from the node is believed only when its id is the hash of its own header, and its sends only when the
-// header's body root is the hash of the body: a node can hide a block, never change one. From the goose pool only
-// numbers, addresses that read and short cleaned names reach a screen.
+// A block from the node is shown only when its id is the hash of its own header, its body is the one the header's body
+// root names, and it is the block asked for. That ties every send shown to the block id the node gives; it does not
+// prove the block is on the real chain (no proof of work, parent or signature is checked, as in the desktop's light
+// mode): the one node the page talks to is trusted for that, as for balances. From the goose pool only numbers,
+// addresses that read and short cleaned names reach a screen.
 import * as W from './wallet-core.js';
 
 // ------------------------------------------------------------------ blocks (01 §5, §6, §7; format-1 headers only)
 export const HEADER_LEN = 194;
 const PK_LEN = 1312, SIG_LEN = 2420, TX_SEND = 0x01, TX_ORACLE_SET = 0x04;
 const MIN_SPLIT = 36, MIN_SNAPSHOT = 60, MIN_CONFIRM = 37, MIN_ENTRY = 16, MIN_TX = 2431;
+const MAX_MILLI = 2n ** 63n - 1n, ORACLE_COUNT = 3, ORACLE_SET_K = 2;
+/** The content limits of 06 §1 that check_content uses: the same on goosecoin-main and its rehearsal network. */
+export const MAIN_LIMITS = { maxSplit: 1024, maxTxs: 80, maxWeight: 1000000000, maxSnapConfirms: 2048, maxSnapEntries: 2048, projects: [1] };
 
 class Reader {
   constructor(b) { this.b = b; this.pos = 0; this.v = new DataView(b.buffer, b.byteOffset, b.byteLength); }
@@ -30,16 +35,20 @@ function header(b) {
 // 01 §8 stage 1: where each section and entry starts and ends (the desktop's frame_body)
 function frame(data) {
   const r = new Reader(data);
-  for (let n = r.count(MIN_SPLIT); n > 0; n--) r.take(36);
+  const split = [];
+  for (let n = r.count(MIN_SPLIT); n > 0; n--) split.push({ addr: r.take(32), weight: r.u32() });
   const splitEnd = r.pos;
   if (r.u8() !== 1) throw new Error('sci_version is not a known value');
+  const snapshots = [];
   for (let n = r.count(MIN_SNAPSHOT); n > 0; n--) {
-    r.take(51);
-    for (let c = r.count(MIN_CONFIRM); c > 0; c--) r.take(37);
-    for (let e = r.count(MIN_ENTRY); e > 0; e--) r.take(16);
+    const sn = { ver: r.u8(), kind: r.u8(), project: r.u8(), confirms: [], entries: [] };
+    r.take(48);   // export_time, base_height, file_hash
+    for (let c = r.count(MIN_CONFIRM); c > 0; c--) sn.confirms.push({ user: r.u32(), how: (r.take(32), r.u8()) });
+    for (let e = r.count(MIN_ENTRY); e > 0; e--) sn.entries.push({ user: r.u32(), milli: r.u64(), team: r.u32() });
     let signers = r.u8(), k = 0;
     for (; signers; signers >>= 1) k += signers & 1;
     r.take(k * SIG_LEN);
+    snapshots.push(sn);
   }
   const sciEnd = r.pos;
   const txs = [];
@@ -53,11 +62,12 @@ function frame(data) {
       r.take(SIG_LEN);
       tx = { kind: 'send', from, to, amount, fee, core: data.subarray(t0, coreEnd) };
     } else if (type === TX_ORACLE_SET) {
-      r.take(9);
-      const keys = r.u8();
-      if (keys * PK_LEN > r.left()) throw new Error('a count needs more bytes than remain');
-      r.take(keys * PK_LEN);
-      tx = { kind: 'admin', core: data.subarray(t0, r.pos) };
+      r.take(8);
+      const k = r.u8(), count = r.u8();
+      if (count * PK_LEN > r.left()) throw new Error('a count needs more bytes than remain');
+      const keys = [];
+      for (let i = 0; i < count; i++) keys.push(r.take(PK_LEN));
+      tx = { kind: 'admin', k, keys, core: data.subarray(t0, r.pos) };
       r.take(SIG_LEN);
     } else {
       throw new Error('a transaction of a type the rules do not know');
@@ -66,7 +76,35 @@ function frame(data) {
     txs.push(tx);
   }
   if (r.left() !== 0) throw new Error('bytes left over after the last transaction');
-  return { split: data.subarray(0, splitEnd), science: data.subarray(splitEnd, sciEnd), txs };
+  return { split, snapshots, splitBytes: data.subarray(0, splitEnd), science: data.subarray(splitEnd, sciEnd), txs };
+}
+
+// byte strings in order, as Rust compares them
+function cmpBytes(a, b) {
+  for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return a[i] - b[i];
+  return a.length - b.length;
+}
+const ascending = (list, cmp) => list.every((x, i) => i === 0 || cmp(list[i - 1], x) < 0);
+
+// 01 §8 stage 2 (the desktop's check_content): counts, order and ranges
+function checkContent(L, f) {
+  if (f.split.length > L.maxSplit || f.snapshots.length > 1 || f.txs.length > L.maxTxs) throw new Error('count over its maximum');
+  if (!ascending(f.split, (a, b) => cmpBytes(a.addr, b.addr))) throw new Error('split not strictly ascending');
+  if (f.split.some((e) => e.weight < 1 || e.weight > L.maxWeight)) throw new Error('weight out of range');
+  for (const sn of f.snapshots) {
+    if (sn.confirms.length > L.maxSnapConfirms || sn.entries.length > L.maxSnapEntries) throw new Error('count over its maximum');
+    if (sn.ver !== 1 || sn.kind !== 1 || !L.projects.includes(sn.project)) throw new Error('snapshot ver, kind or project out of range');
+    if (!ascending(sn.confirms, (a, b) => a.user - b.user)) throw new Error('confirms not strictly ascending');
+    if (sn.confirms.some((c) => c.user < 1 || c.how > 2)) throw new Error('confirm user_id or how out of range');
+    if (!ascending(sn.entries, (a, b) => a.user - b.user)) throw new Error('entries not strictly ascending');
+    if (sn.entries.some((e) => e.milli > MAX_MILLI)) throw new Error('milli over 2^63 - 1');
+  }
+  for (const t of f.txs) {
+    if (t.kind !== 'admin') continue;
+    if (t.keys.length !== ORACLE_COUNT) throw new Error('oracle set count is not 3');
+    if (t.k !== ORACLE_SET_K) throw new Error('oracle set k is not 2');
+    if (!ascending(t.keys, cmpBytes)) throw new Error('oracle keys not strictly ascending');
+  }
 }
 
 // 01 §6.4: body_root = H("body", H("split") || H("science") || H("txs", u32(n) || H("tx", raw)...))
@@ -74,7 +112,7 @@ function bodyRoot(netId, f) {
   const u32 = new Uint8Array(4);
   new DataView(u32.buffer).setUint32(0, f.txs.length, true);
   const txs = W.taggedHash(netId, 'txs', W.concat(u32, ...f.txs.map((t) => W.taggedHash(netId, 'tx', t.raw))));
-  return W.taggedHash(netId, 'body', W.concat(W.taggedHash(netId, 'split', f.split), W.taggedHash(netId, 'science', f.science), txs));
+  return W.taggedHash(netId, 'body', W.concat(W.taggedHash(netId, 'split', f.splitBytes), W.taggedHash(netId, 'science', f.science), txs));
 }
 
 export const blockId = (netId, headerBytes) => W.hex(W.taggedHash(netId, 'block', headerBytes));
@@ -82,13 +120,15 @@ const sameBytes = (a, b) => a.length === b.length && a.every((x, i) => x === b[i
 
 /**
  * A whole block from its bytes: its id (the hash of its header), the header's numbers and its sends. Throws when the
- * bytes do not read or the body is not the one the header names.
+ * bytes do not read (frame_body and check_content, as the desktop's decode_block) or the body is not the one the
+ * header names.
  */
-export function readBlock(netId, bytes) {
+export function readBlock(netId, bytes, limits = MAIN_LIMITS) {
   if (!(bytes instanceof Uint8Array) || bytes.length < HEADER_LEN) throw new Error('the block is shorter than a header');
   const hb = bytes.subarray(0, HEADER_LEN);
   const h = header(hb);
   const f = frame(bytes.subarray(HEADER_LEN));
+  checkContent(limits, f);
   if (!sameBytes(bodyRoot(netId, f), h.bodyRoot)) throw new Error('the block\'s sends are not the ones its header names');
   return { id: blockId(netId, hb), height: h.height, time: h.time, prev: W.hex(h.prev), miner: h.miner, size: bytes.length,
     txs: f.txs.map((t) => ({ ...t, id: W.hex(W.taggedHash(netId, 'txid', t.core)) })) };
@@ -109,12 +149,112 @@ export function genesis(net, full) {
   return full ? { ...g, prev: null, confirmations: null, size_bytes: 0, txs: [] } : g;
 }
 
+// ------------------------------------------------------------------ the Explorer's commands (backend.rs chain_*)
+/**
+ * chain.blocks, chain.block and chain.tx for one node. `io`: net (NET_ID), chainId (hex), genesisTime, show (base units
+ * to GOOSE text), tip() (the node's height, its CHAIN_ID checked), get(path) (the node's JSON answer, or throws) and
+ * getOrNone(path) (the same, null for 404 not_found).
+ */
+export function explorer(io) {
+  // a count of confirmations as Rust's num_text reads it: text that parses as a u64 ("+5" and leading zeros too), or a
+  // whole number; anything else 0
+  const numText = (v) => {
+    if (typeof v === 'string') { if (!/^\+?\d+$/.test(v) || v.length > 100) return 0; const n = BigInt(v.replace('+', '')); return n < 2n ** 64n ? Number(n) : 0; }
+    return Number.isSafeInteger(v) && v >= 0 ? v : 0;
+  };
+  function hexId(v) {
+    const s = typeof v === 'string' ? W.rustTrim(v).toLowerCase() : null;
+    if (s === null) throw new Error('an id is 64 letters and digits');
+    if (!/^[0-9a-f]{64}$/.test(s)) throw new Error('an id is 64 letters and digits (0 to 9, a to f)');
+    return s;
+  }
+  // One block from the node (query height=N or id=hex), believed only when its id is the hash of its own header, its
+  // body is the one the header names, and it is the block asked for. null when the node has no such block.
+  async function nodeBlock(query, height = null, want = null) {
+    const o = await io.getOrNone('/api/block?' + query);
+    if (!o) return null;
+    if (typeof o.id !== 'string') throw new Error("the node's answer has no block id");
+    if (typeof o.block !== 'string') throw new Error("the node's answer has no block");
+    if (!/^(?:[0-9a-f]{2})+$/.test(o.block)) throw new Error("the node's block is not hex");
+    let b;
+    try { b = readBlock(io.net, W.unhex(o.block)); } catch { throw new Error("the node's block does not read"); }
+    if (b.id !== o.id.toLowerCase() || (height !== null && b.height !== BigInt(height)) || (want !== null && want !== b.id)) {
+      throw new Error('the node gave a block that is not the one asked for');
+    }
+    return { b, conf: numText(o.confirmations) };
+  }
+  async function chainBlocks(a) {
+    let n = 10;
+    if (a.count !== undefined && a.count !== null) {
+      if (!(Number.isSafeInteger(a.count) && a.count >= 1 && a.count <= 20)) throw new Error('count is a whole number from 1 to 20');
+      n = a.count;
+    }
+    let top;
+    if (a.before === undefined || a.before === null) top = await io.tip();
+    else if (Number.isSafeInteger(a.before) && a.before >= 1) top = a.before - 1;
+    else throw new Error('before is a height above 0: the blocks under it are listed');
+    const hs = [];
+    for (let h = top; h >= Math.max(0, top - (n - 1)); h--) hs.push(h);
+    // asked four at a time, read in order: the list ends at the first block the node does not have, as the desktop's does
+    const blocks = [];
+    for (let i = 0; i < hs.length; i += 4) {
+      const part = hs.slice(i, i + 4);
+      const got = await Promise.allSettled(part.map((h) => (h === 0 ? null : nodeBlock(`height=${h}`, h))));
+      for (let j = 0; j < part.length; j++) {
+        if (part[j] === 0) { blocks.push(genesis(io, false)); return done(blocks); }
+        if (got[j].status === 'rejected') throw got[j].reason;
+        if (!got[j].value) return done(blocks);
+        blocks.push(summary(got[j].value.b));
+      }
+    }
+    return done(blocks);
+  }
+  function done(blocks) {
+    const last = blocks.length ? blocks[blocks.length - 1].height : 0;
+    return { blocks, next_before: last > 0 ? last : null };
+  }
+  async function chainBlock(a) {
+    const h = a.height ?? null, i = a.id ?? null;
+    let q, height = null, want = null;
+    if (h !== null && i === null) {
+      if (!(Number.isSafeInteger(h) && h >= 0)) throw new Error('height is a whole number');
+      q = `height=${h}`; height = h;
+    } else if (h === null && a.id !== undefined) {
+      want = hexId(a.id); q = `id=${want}`;
+    } else {
+      throw new Error('give the height or the id of the block');
+    }
+    if (height === 0 || want === io.chainId) return genesis(io, true);
+    const r = await nodeBlock(q, height, want);
+    if (!r) throw new Error('No such block on the chain.');
+    return detail(r.b, r.conf, io.show);
+  }
+  async function chainTx(a) {
+    if (a.id === undefined) throw new Error('id is missing');
+    const id = hexId(a.id);
+    const o = await io.get('/api/tx?id=' + id);
+    if (o.status === 'mined') {
+      if (typeof o.block !== 'string') throw new Error("the node's answer has no block");
+      const bid = hexId(o.block);
+      const r = await nodeBlock('id=' + bid, null, bid);
+      if (!r) throw new Error('the block of this send is no longer on the chain');
+      const t = r.b.txs.find((x) => x.id === id);
+      if (!t) throw new Error('the block the node named does not hold this send');
+      return { ...txView(t, r.b.height, r.b.id, io.show), time: Number(r.b.time), confirmations: numText(o.confirmations), status: 'mined' };
+    }
+    return { id, status: o.status === 'waiting' ? 'waiting' : 'unknown' };
+  }
+  return { blocks: chainBlocks, block: chainBlock, tx: chainTx };
+}
+
 // ------------------------------------------------------------------ the goose pool's numbers (backend.rs pool_*)
 export const POOL_LIST_MAX = 200, POOL_SCIENCE_MAX = 100, POOL_GPU_CHARS = 64, POOL_NAME_CHARS = 40, POOL_DAYS_MAX = 60,
   POOL_LADDER_MAX = 30, POOL_HOURS_MAX = 25, POOL_BLOCKS_MAX = 10;
 const BIG = 2 ** 53 - 1;
 // a whole number that is there (null for missing, a fraction, a negative or text), no larger than a screen shows exactly
-const whole = (v) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v < 2 ** 64 ? Math.min(v, BIG) : null);
+// (JSON.parse cannot tell 5 from 5.0, so a whole number written with a point reads as whole here and 0 on the desktop;
+// a 1e999 reads Infinity, so one field reads null where the desktop refuses the whole page. Neither shows a wrong number.)
+const whole = (v) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 && !Object.is(v, -0) && v <= 2 ** 64 ? Math.min(v, BIG) : null);
 const count = (v) => whole(v) ?? 0;
 const f64 = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const amount = (v) => { const x = f64(v); return x !== null && x >= 0 && x <= 9.0e15 ? x : null; };

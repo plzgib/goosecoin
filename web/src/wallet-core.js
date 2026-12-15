@@ -441,6 +441,16 @@ export function rustTrim(s) {
   return a.slice(i, j).join('');
 }
 
+// no lone surrogate half (a loop, not a lookbehind, which older Safari cannot read)
+function wellFormed(s) {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) { const d = s.charCodeAt(i + 1); if (!(d >= 0xdc00 && d <= 0xdfff)) return false; i++; }
+    else if (c >= 0xdc00 && c <= 0xdfff) return false;
+  }
+  return true;
+}
+
 export const MSG_CONTEXT = enc.encode('goosecoin|msg');
 const MSG_PREFIX = enc.encode('goosecoin|signed-message|');
 export const MSG_MAX_BYTES = 1024;
@@ -451,7 +461,7 @@ const PK_BYTES = 1312, SIG_BYTES = 2420;
  * at either end, not starting with `-----` (message.rs text_ok). */
 export function messageTextOk(text) {
   if (typeof text !== 'string' || text === '') throw new Error('the message is empty');
-  if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text)) throw new Error('the message is not plain text');
+  if (!wellFormed(text)) throw new Error('the message is not plain text');
   if (enc.encode(text).length > MSG_MAX_BYTES) throw new Error(`the message is longer than ${MSG_MAX_BYTES} bytes`);
   if (rustTrim(text) !== text) throw new Error('the message starts or ends with a blank');
   if (text.startsWith('-----')) throw new Error('the message starts with -----');
@@ -506,7 +516,10 @@ export function signMessage(keys, text, rnd) {
 /** Checks a proof: `{address, addr, message}`, or throws in words. Text around it (a chat message) is ignored, and so
  * are `\r`, blanks at the ends of lines and blank lines in the signature part; the rest is exactly as armorMessage writes. */
 export function verifyMessage(proof) {
-  const lines = String(proof).split('\n').map(rustTrim);
+  // as Rust's str::lines: a last line break ends the last line, it does not start an empty one
+  const all = String(proof).split('\n');
+  if (all.length > 1 && all[all.length - 1] === '') all.pop();
+  const lines = all.map(rustTrim);
   const start = lines.indexOf(BEGIN);
   if (start < 0) throw new Error(`no ${BEGIN} line`);
   const text = lines[start + 1];

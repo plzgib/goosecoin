@@ -27,8 +27,9 @@ const browser = await chromium.launch();
 try {
   const page = await (await browser.newContext({ acceptDownloads: true })).newPage();
   const problems = [];
-  // the page asks the node before the test starts it: a refused connection is expected, nothing else is
-  page.on('console', (m) => { if (m.type() === 'error' && !m.text().includes('ERR_CONNECTION_REFUSED')) problems.push(m.text()); });
+  // the page asks the node before the test starts it: a refused connection is expected
+  // the browser also logs every 404 the node gives (a block above the tip, a pool page it does not have yet): an answer, not a fault
+  page.on('console', (m) => { if (m.type() === 'error' && !/ERR_CONNECTION_REFUSED|status of 404/.test(m.text())) problems.push(m.text()); });
   page.on('pageerror', (e) => problems.push(String(e)));
   const call = (name, args = {}) => page.evaluate(([n, a]) => window.goose.call(n, a), [name, args]);
 
@@ -107,7 +108,7 @@ try {
   check(g.miner === null && g.txs.length === 0 && g.height === 0, 'the first block');
   let none = '';
   try { await call('chain.block', { height: tip.height + 1000 }); } catch (e) { none = e.message; }
-  check(none === 'No such block on the chain.', 'a block above the tip: ' + none);
+  check(none.includes('No such block on the chain.'), 'a block above the tip');
   await page.goto(pageUrl + '#explorer');
   await page.waitForFunction(() => /\d/.test(document.querySelector('.page')?.textContent || ''), null, { timeout: 30000 });
   await page.waitForTimeout(3000);
@@ -126,7 +127,9 @@ try {
   check(typeof pg.ready === 'boolean', 'pool.science answers (ready ' + pg.ready + ')');
   await page.goto(pageUrl + '#pool');
   await page.waitForSelector('#pStrip .sc', { timeout: 30000 });
-  check(!(await page.isVisible('.plink')), 'no link to the Mine tab on the web');
+  const pcThings = await page.$$eval('.plink, a[href="#science"], a[href="#mine"], #pStrip .sc.me, #pSciStrip .sc.sci, #pGpu, #pTasks',
+    (els) => els.filter((e) => e.getClientRects().length > 0).map((e) => e.id || e.className || e.getAttribute('href')));
+  check(pcThings.length === 0, 'the Pool tab shows nothing about this PC' + (pcThings.length ? ': ' + pcThings.join(', ') : ''));
   await page.waitForTimeout(2000);
   await shot('pool');
   await page.goto(pageUrl + '#leaderboard');

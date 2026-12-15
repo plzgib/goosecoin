@@ -6,8 +6,10 @@
 /* tabs: Wallet, Pool, Leaderboard, Explorer and Settings (Mine and Science run on the PC) */
 .web .nav[data-tab="mine"], .web .nav[data-tab="science"] { display: none !important; }
 
-/* the Pool tab: its link to this PC's Mine tab, and the line about this PC's GPU (the web wallet runs no science) */
-.web .plink[href="#mine"], .web #pSci .ps, .web #pSci .pm { display: none !important; }
+/* the Pool tab: what it says about this PC (its miner, its GPU, its tasks) and its links to the PC's own tabs; the pool's
+   numbers, the miners list (with this wallet's own line) and team 79 stay */
+.web .plink[href="#mine"], .web a[href="#science"], .web a[href="#mine"], .web #pSci .ps, .web #pSci .pm,
+.web #pStrip .sc.me, .web #pSciStrip .sc.sci, .web #pGpu, .web .card:has(#pTasks) { display: none !important; }
 
 /* the bar of Mining and Science switches at the foot of every tab, and the bug buttons */
 .web #runbar, .web .bug-rail, .web .bug-fab, .web [data-act="report"] { display: none !important; }

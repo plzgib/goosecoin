@@ -1,5 +1,6 @@
-//! Signed messages the web wallet made (web/, issue #116) check here, and the web wallet's text rules agree with
-//! this wallet's on every case in web/tests/vectors/web-messages.json (written by web/tests/test_reads.mjs).
+//! Signed messages the web wallet made (web/, issue #116) check here, and the web wallet agrees with this wallet on
+//! every case in web/tests/vectors/web-messages.json (written by web/tests/test_reads.mjs): the text rules, good
+//! and changed proofs, and which characters are white space or control characters (what trims and what is refused).
 
 use goose_wallet::{keys::Keys, message};
 use serde_json::Value;
@@ -28,4 +29,14 @@ fn web_signed_messages_check_here() {
         let text = t["text"].as_str().unwrap();
         assert_eq!(message::text_ok(text).is_ok(), t["ok"].as_bool().unwrap(), "{text:?}");
     }
+    let cases = v["proof_cases"].as_array().unwrap();
+    assert!(cases.len() >= 20);
+    for c in cases {
+        let proof = c["proof"].as_str().unwrap();
+        assert_eq!(message::verify(proof).is_ok(), c["ok"].as_bool().unwrap(), "{proof:?}");
+    }
+    let table = |k: &str| -> Vec<u32> { v[k].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u32).collect() };
+    let all = || (0..=0x10ffffu32).filter_map(char::from_u32);
+    assert_eq!(table("spaces"), all().filter(|c| c.is_whitespace()).map(|c| c as u32).collect::<Vec<_>>());
+    assert_eq!(table("controls"), all().filter(|c| c.is_control()).map(|c| c as u32).collect::<Vec<_>>());
 }

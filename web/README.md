@@ -72,10 +72,18 @@ Hosting (for the maintainer to decide):
 - Browsers may clear a site's storage (Safari after some weeks without a visit). The page asks to keep it, but the
   24 words and a key file copy are the way back: the screens already ask for both.
 
-The Explorer believes a block only when its id is the hash of its own header, its body is the one the header's body
-root names (a check the desktop's light mode does not make), and it is the block asked for: a node can hide a block or
-a send, never change one. From the pool's pages only numbers, addresses that read and short cleaned team and worker
-names reach the screens, cut down exactly as the desktop wallet does (`reads.js`, ported from `backend.rs`).
+The Explorer shows a block only when its id is the hash of its own header, its body is the one the header's body
+root names (a check the desktop's light mode does not make), its content is in range (as the desktop's `decode_block`)
+and it is the block asked for. That ties what it shows to the block id the node gives; it does not prove the block is
+on the real chain (no proof of work, parent or signature is checked, as in the desktop's light mode), so the Explorer,
+like the balance, is what the goose pool's node says. From the pool's pages only numbers, addresses that read and
+short cleaned team and worker names reach the screens, cut down as the desktop wallet does (`reads.js`, ported from
+`backend.rs`). Two small differences come from the browser's JSON reader: a whole number written as `5.0` reads 5
+(the desktop reads 0), and a number too big for a double reads as missing (the desktop refuses the whole page).
+
+The node sends CORS headers only on a page's own answers. When it refuses before the page (too busy, or a node with no
+pool pages), the browser hides the answer, so the web wallet says "did not answer" where the desktop names the refusal.
+CORS on those refusals, and on `POST /api/tx`, would be a node change for the maintainer.
 
 Signed messages (Settings) are made and checked in the page, in the desktop's format (`node/docs/SIGNED-MESSAGES.md`):
 the same proof, byte for byte, from the same key and random bytes. Nothing is sent anywhere.

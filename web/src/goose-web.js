@@ -14,7 +14,8 @@ const COIN = 100000000;
 const LOCK_MINUTES = 15;
 const ON_ITS_WAY_MAX = 16, RESEND_MS = 60000, GIVE_UP_MS = 10 * 60000, KEEP_ITEMS = 200, NONCE_BELIEVABLE = 2 ** 48;
 const FETCH_MS = 15000;
-const READ_MAX = 4 << 20;   // the longest answer read: a whole block in hex is at most about 1 MiB
+// the longest answers read: a node's (a whole block in hex is at most about 1 MiB) and the pool's pages (the desktop's cap)
+const NODE_MAX = 2 << 20, POOL_MAX = 1 << 20;
 const FEE_HIGH_TIMES = 100n;
 const MIN_FEE = BigInt(NET.minFee);   // pinned by the build, as the desktop's own rules: never a node's word
 const LINKS = {
@@ -99,12 +100,27 @@ function newPassword(a, k = 'password', what = 'password') {
 }
 
 // ------------------------------------------------------------------ the node (one, NET.node: the goose pool's)
-async function ask(path, who) {
+// The answer's bytes as text, read only up to `max` bytes (a longer answer is stopped there and reads as null).
+async function capped(r, max) {
+  if (Number(r.headers.get('content-length')) > max) { r.body?.cancel().catch(() => {}); return null; }
+  if (!r.body) { const t = await r.text(); return t.length <= max ? t : null; }
+  const reader = r.body.getReader(), parts = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.length;
+    if (n > max) { reader.cancel().catch(() => {}); return null; }
+    parts.push(value);
+  }
+  return new TextDecoder().decode(W.concat(...parts));
+}
+async function ask(path, who, max = NODE_MAX) {
   let r;
   try { r = await fetch(NET.node + path, { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(FETCH_MS) }); }
   catch { throw fail(`${who} did not answer`); }
   let o = null;
-  try { const t = await r.text(); if (t.length <= READ_MAX) o = JSON.parse(t); } catch { /* not JSON, cut off or too long */ }
+  try { const t = await capped(r, max); if (t !== null) o = JSON.parse(t); } catch { /* not JSON, cut off or too long */ }
   return { status: r.status, o: o && typeof o === 'object' && !Array.isArray(o) ? o : null };
 }
 const word = (o) => String((o && o.error) || '?').replace(/[^A-Za-z0-9_]/g, '').slice(0, 32) || '?';
@@ -315,90 +331,14 @@ function contactsSave(a) {
 }
 
 // ------------------------------------------------------------------ the explorer (read only, explorer.rs)
-const GENESIS = { chainId: NET.chainId, genesisTime: Number(NET.genesisTime) || 0 };
-const numText = (v) => (typeof v === 'string' && /^\d{1,20}$/.test(v) && BigInt(v) < 2n ** 64n ? Number(v)
-  : Number.isInteger(v) && v >= 0 ? v : 0);
-function hexId(v) {
-  const s = typeof v === 'string' ? W.rustTrim(v).toLowerCase() : null;
-  if (s === null) throw fail('an id is 64 letters and digits');
-  if (!/^[0-9a-f]{64}$/.test(s)) throw fail('an id is 64 letters and digits (0 to 9, a to f)');
-  return s;
-}
-// One block from the node (query height=N or id=hex), believed only when its id is the hash of its own header, its
-// body is the one the header names, and it is the block asked for. null when the node has no such block.
-async function nodeBlock(query, height = null, want = null) {
-  const o = await getOrNone('/api/block?' + query);
-  if (!o) return null;
-  if (typeof o.id !== 'string') throw fail("the node's answer has no block id");
-  if (typeof o.block !== 'string') throw fail("the node's answer has no block");
-  if (!/^(?:[0-9a-f]{2})+$/.test(o.block)) throw fail("the node's block is not hex");
-  let b;
-  try { b = R.readBlock(NET.net, W.unhex(o.block)); } catch { throw fail("the node's block does not read"); }
-  if (b.id !== o.id.toLowerCase() || (height !== null && b.height !== BigInt(height)) || (want !== null && want !== b.id)) {
-    throw fail('the node gave a block that is not the one asked for');
-  }
-  return { b, conf: numText(o.confirmations) };
-}
-async function chainBlocks(a) {
-  let n = 10;
-  if (a.count !== undefined && a.count !== null) {
-    if (!(Number.isInteger(a.count) && a.count >= 1 && a.count <= 20)) throw fail('count is a whole number from 1 to 20');
-    n = a.count;
-  }
-  let top;
-  if (a.before === undefined || a.before === null) top = (await status()).height;
-  else if (Number.isInteger(a.before) && a.before >= 1) top = a.before - 1;
-  else throw fail('before is a height above 0: the blocks under it are listed');
-  const hs = [];
-  for (let h = top; h >= Math.max(0, top - (n - 1)); h--) hs.push(h);
-  // asked together, read in order: the list ends at the first block the node does not have, as the desktop's does
-  const got = await Promise.allSettled(hs.map((h) => (h === 0 ? null : nodeBlock(`height=${h}`, h))));
-  const blocks = [];
-  for (let i = 0; i < hs.length; i++) {
-    if (hs[i] === 0) { blocks.push(R.genesis(GENESIS, false)); break; }
-    if (got[i].status === 'rejected') throw got[i].reason;
-    if (!got[i].value) break;
-    blocks.push(R.summary(got[i].value.b));
-  }
-  const last = blocks.length ? blocks[blocks.length - 1].height : 0;
-  return { blocks, next_before: last > 0 ? last : null };
-}
-async function chainBlock(a) {
-  const h = a.height ?? null, i = a.id ?? null;
-  let q, height = null, want = null;
-  if (h !== null && i === null) {
-    if (!(Number.isInteger(h) && h >= 0)) throw fail('height is a whole number');
-    q = `height=${h}`; height = h;
-  } else if (h === null && a.id !== undefined) {
-    want = hexId(a.id); q = `id=${want}`;
-  } else {
-    throw fail('give the height or the id of the block');
-  }
-  if (height === 0 || want === NET.chainId) return R.genesis(GENESIS, true);
-  const r = await nodeBlock(q, height, want);
-  if (!r) throw fail('No such block on the chain.');
-  return R.detail(r.b, r.conf, show);
-}
-async function chainTx(a) {
-  if (a.id === undefined) throw fail('id is missing');
-  const id = hexId(a.id);
-  const o = await get('/api/tx?id=' + id);
-  if (o.status === 'mined') {
-    if (typeof o.block !== 'string') throw fail("the node's answer has no block");
-    const bid = hexId(o.block);
-    const r = await nodeBlock('id=' + bid, null, bid);
-    if (!r) throw fail('the block of this send is no longer on the chain');
-    const t = r.b.txs.find((x) => x.id === id);
-    if (!t) throw fail('the block the node named does not hold this send');
-    return { ...R.txView(t, r.b.height, r.b.id, show), time: Number(r.b.time), confirmations: numText(o.confirmations), status: 'mined' };
-  }
-  return { id, status: o.status === 'waiting' ? 'waiting' : 'unknown' };
-}
+const explorer = R.explorer({ net: NET.net, chainId: NET.chainId, genesisTime: Number(NET.genesisTime) || 0, get, getOrNone,
+  tip: async () => (await status()).height, show });
 
 // ------------------------------------------------------------------ the goose pool's numbers (read only)
-// The pool's read-only pages, on the same node: numbers, addresses and short cleaned names only reach a screen.
+// The pool's read-only pages, on the same node: numbers, addresses and short cleaned names only reach a screen. (The node
+// sends CORS only on a page's own answers: a refusal before the page (busy, no such page) reads "did not answer".)
 async function poolPage(path) {
-  const { status: st, o } = await ask(path, 'the goose pool');
+  const { status: st, o } = await ask(path, 'the goose pool', POOL_MAX);
   if (st === 200 && o) return o;
   if (st === 404) return null;
   throw fail("the goose pool's answer does not read");
@@ -648,9 +588,9 @@ const COMMANDS = {
   'contacts.delete': (a) => { const ad = str(a, 'address'); const list = contacts().filter((c) => c.address !== ad); store.set('contacts', JSON.stringify(list)); return { contacts: list }; },
   'message.sign': messageSign,
   'message.verify': messageVerify,
-  'chain.blocks': chainBlocks,
-  'chain.block': chainBlock,
-  'chain.tx': chainTx,
+  'chain.blocks': explorer.blocks,
+  'chain.block': explorer.block,
+  'chain.tx': explorer.tx,
   'pool.stats': async () => {
     const o = await poolPage('/pool/stats');
     if (!o) throw fail('this goose pool does not serve its numbers');

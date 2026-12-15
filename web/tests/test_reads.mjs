@@ -17,11 +17,14 @@ const throws = (f, what) => { try { f(); check(false, what + ' (no error)'); } c
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 // ---- blocks: every block vector of spec/vectors/cases. Each block's id is the hash of its header; a block the rules
-// accept reads whole, its body matches the header's root, and its send ids are H("txid", core).
+// accept reads whole (its body matches the header's root, its content is in range); a block refused for its framing
+// (E_BODY), its body root or its content (E_CANON) does not; one refused later, for its sends or state, reads.
+const limitsOf = (net) => ({ maxSplit: +net.params.MAX_SPLIT, maxTxs: +net.params.MAX_TXS, maxWeight: +net.params.MAX_WEIGHT,
+  maxSnapConfirms: +net.params.MAX_SNAP_CONFIRMS, maxSnapEntries: +net.params.MAX_SNAP_ENTRIES, projects: [1] });
 {
   const nets = {};
   for (const f of readdirSync(join(VEC, 'nets'))) { const n = JSON.parse(readFileSync(join(VEC, 'nets', f), 'utf8')); nets[f.replace(/\.json$/, '')] = n; }
-  let accepted = 0, read = 0, refusedBody = 0, sends = 0;
+  let accepted = 0, read = 0, refusedBody = 0, sends = 0, canon = 0, later = 0;
   for (const f of readdirSync(join(VEC, 'cases'))) {
     for (const line of readFileSync(join(VEC, 'cases', f), 'utf8').trim().split('\n')) {
       const v = JSON.parse(line);
@@ -31,18 +34,22 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       const bytes = W.unhex(v.in.block);
       if (bytes.length >= R.HEADER_LEN) check(R.blockId(net.net_id, bytes.subarray(0, R.HEADER_LEN)) === v.out.block_id, `${v.id}: block id`);
       let b = null;
-      try { b = R.readBlock(net.net_id, bytes); read++; } catch (e) { check(e instanceof Error, `${v.id}: a plain error`); }
+      try { b = R.readBlock(net.net_id, bytes, limitsOf(net)); read++; } catch (e) { check(e instanceof Error, `${v.id}: a plain error`); }
       if (v.out.code === undefined) {
         accepted++;
         check(b && b.id === v.out.block_id, `${v.id}: an accepted block reads whole`);
         if (b) for (const t of b.txs) { sends++; check(/^[0-9a-f]{64}$/.test(t.id) && (t.kind === 'send' || t.kind === 'admin'), `${v.id}: tx`); }
-      } else if (v.out.code === 'E_BODY_ROOT' && b === null) {
-        refusedBody++;
+      } else if (['E_BODY', 'E_BODY_ROOT', 'E_CANON'].includes(v.out.code)) {
+        check(b === null, `${v.id}: refused (${v.out.code})`);
+        if (v.out.code === 'E_CANON') canon++; else refusedBody++;
+      } else if (/^E_(TX_|SNAP_|STATE_ROOT|ADMIN_|NEW_MEMBERS)/.test(v.out.code)) {
+        later++;
+        check(b !== null, `${v.id}: refused later (${v.out.code}), so it reads`);
       }
     }
   }
-  check(accepted > 500 && sends > 50, `enough accepted blocks and sends (${accepted}, ${sends})`);
-  console.log(`blocks: ${accepted} accepted vectors read whole (${sends} transactions), ${read} read in all, ${refusedBody} refused for their body root`);
+  check(accepted > 500 && sends > 50 && canon > 100 && later > 100, `enough blocks of each kind (${accepted}, ${sends}, ${canon}, ${later})`);
+  console.log(`blocks: ${accepted} accepted read whole (${sends} transactions); ${canon} refused for content and ${refusedBody} for framing or body root; ${later} refused later read`);
 }
 // a block cut short, with bytes left over, or with its body changed does not read
 {
@@ -61,6 +68,65 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   throws(() => R.readBlock('goosecoin-main', b), 'another network');
   throws(() => R.readBlock(net, b.subarray(0, 100)), 'shorter than a header');
   check(same(R.genesis({ chainId: 'ab', genesisTime: 5 }, false), { id: 'ab', height: 0, time: 5, miner: null, tx_count: 0 }), 'the first block');
+}
+
+// ---- the Explorer's commands against a made-up node: what it answers, and how it is caught when it lies
+{
+  const v = readFileSync(join(VEC, 'cases', 'tx.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+    .find((x) => x.out && x.out.code === undefined && x.in.block.length > 2 * 3000);
+  const netId = JSON.parse(readFileSync(join(VEC, 'nets', v.in.net + '.json'), 'utf8')).net_id;
+  const real = R.readBlock(netId, W.unhex(v.in.block));
+  const H = Number(real.height), send = real.txs[0].id;
+  const run = async (f) => { try { return await f(); } catch (e) { return 'error: ' + e.message; } };
+  const node = (o = {}) => {
+    const asked = [];
+    const blockAt = (h) => (h === H ? { id: real.id, block: v.in.block, confirmations: '3' } : null);
+    const io = { net: netId, chainId: 'cd'.repeat(32), genesisTime: 7, show: (u) => W.showAmount(u, 100000000), tip: async () => o.tip ?? H,
+      get: async (p) => { asked.push(p); if (p.startsWith('/api/tx')) return o.tx ?? { status: 'mined', block: real.id, height: String(H), confirmations: '+004' }; throw new Error('no'); },
+      getOrNone: async (p) => {
+        asked.push(p);
+        const q = new URLSearchParams(p.split('?')[1]);
+        if (o.block) return o.block(q);
+        if (q.has('height')) return blockAt(+q.get('height'));
+        return q.get('id') === real.id ? blockAt(H) : null;
+      } };
+    return { ex: R.explorer(io), asked };
+  };
+  const { ex } = node();
+  const one = await ex.block({ height: H });
+  check(one.id === real.id && one.confirmations === 3 && one.txs[0].id === send, 'chain.block by height');
+  check((await ex.block({ id: real.id.toUpperCase() })).height === H, 'chain.block by id (any case)');
+  check(same(await ex.block({ height: 0 }), R.genesis({ chainId: 'cd'.repeat(32), genesisTime: 7 }, true)), 'chain.block 0 is the first block');
+  check((await run(() => ex.block({ height: H + 1 }))) === 'error: No such block on the chain.', 'a block the node does not have');
+  for (const [a, want] of [[{}, 'give the height or the id'], [{ height: 1, id: 'ab' }, 'give the height or the id'], [{ height: -1 }, 'whole number'],
+    [{ height: 2 ** 60 }, 'whole number'], [{ height: 1e21 }, 'whole number'], [{ id: null }, '64 letters'], [{ id: 'xyz' }, '64 letters']]) {
+    check((await run(() => ex.block(a))).includes(want), 'chain.block refuses ' + JSON.stringify(a));
+  }
+  const tx = await ex.tx({ id: send });
+  check(tx.status === 'mined' && tx.block === real.id && tx.confirmations === 4 && tx.time === Number(real.time), 'chain.tx: mined ("+004" confirmations read as 4)');
+  check(same(await node({ tx: { status: 'waiting' } }).ex.tx({ id: send }), { id: send, status: 'waiting' }), 'chain.tx: waiting');
+  check(same(await node({ tx: { status: 'what' } }).ex.tx({ id: send }), { id: send, status: 'unknown' }), 'chain.tx: unknown');
+  check((await run(() => ex.tx({ id: 'ab'.repeat(32) }))).includes('does not hold this send'), 'chain.tx: a block without the send');
+  check((await run(() => node({ tx: { status: 'mined', block: 'ef'.repeat(32) } }).ex.tx({ id: send }))).includes('no longer on the chain'), 'chain.tx: a block that is gone');
+  // lies: another id, another height, not hex, a changed byte
+  const lie = (f) => node({ block: (q) => f(q) }).ex;
+  check((await run(() => lie(() => ({ id: 'ab'.repeat(32), block: v.in.block })).block({ height: H }))).includes('not the one asked for'), 'a wrong id is caught');
+  check((await run(() => lie(() => ({ id: real.id, block: v.in.block })).block({ height: H + 5 }))).includes('not the one asked for'), 'a wrong height is caught');
+  check((await run(() => lie(() => ({ id: real.id, block: v.in.block })).block({ id: 'ab'.repeat(32) }))).includes('not the one asked for'), 'a block other than the one named is caught');
+  check((await run(() => lie(() => ({ id: real.id, block: v.in.block.toUpperCase() })).block({ height: H }))).includes('not hex'), 'upper-case hex is refused');
+  const flipped = v.in.block.slice(0, -2) + (v.in.block.endsWith('00') ? '01' : '00');
+  check((await run(() => lie(() => ({ id: real.id, block: flipped })).block({ height: H }))).includes('does not read'), 'a changed send is caught');
+  check((await run(() => lie(() => ({ id: 5, block: v.in.block })).block({ height: H }))).includes('no block id'), 'no id');
+  // the list: newest first, it ends at the first block the node lacks, four asked at a time
+  const lst = node({ tip: H + 2 });
+  const l = await lst.ex.blocks({ count: 5 });
+  check(l.blocks.length === 0 && l.next_before === null, 'a list ends at the first block the node lacks');
+  const l2 = await node({ tip: H }).ex.blocks({ count: 1 });
+  check(l2.blocks.length === 1 && l2.blocks[0].id === real.id && l2.next_before === H, 'a list of one');
+  check((await run(() => node({ tip: H + 1, block: () => { throw new Error('the node refused: busy'); } }).ex.blocks({ count: 2 }))).includes('busy'), 'a refusal inside the list is an error');
+  const g = await node({ tip: 2, block: (q) => ({ id: 'x', block: '00' }) }).ex.blocks({ before: 1 });
+  check(g.blocks.length === 1 && g.blocks[0].height === 0 && g.next_before === null, 'the list reaches the first block');
+  for (const a of [{ count: 0 }, { count: 21 }, { count: 2.5 }, { before: 0 }, { before: 2 ** 60 }]) check((await run(() => node().ex.blocks(a))).startsWith('error'), 'chain.blocks refuses ' + JSON.stringify(a));
 }
 
 // ---- signed messages: the desktop's fixed proof (secret 1, the 32 random bytes zero) comes out byte for byte
@@ -101,6 +167,22 @@ const VECTOR_TEXT = 'GOOSECOIN Discord check: server 1576794895727992945, user 4
 const TEXTS = ['GOOSECOIN Discord check 7f3a', 'héllo 🪿', 'a'.repeat(1024), 'é'.repeat(512), '鹅'.repeat(341), '', ' x', 'x ', 'a\nb',
   'a\tb', 'a\u2028b', 'a\u202eb', '\ufeffx', 'x\ufeff', '-----BEGIN', 'a'.repeat(1025), 'é'.repeat(513), 'x\u3000', '\u00a0x', 'x\u0085',
   'a\u0085b', 'a\u180eb', 'a\u200bb', 'a\u2066b', 'a\u061cb', 'a\u007fb', 'a\u009fb', 'a\u00a0b', 'x\u205f', '\u1680x', 'a b', 'a--b', '-x', '----x'];
+// A good proof changed in the ways a paste can change it: the desktop must give the same yes or no (web_message.rs)
+function proofCases(p) {
+  const line = (s) => p.split('\n').find((l) => l.startsWith(s));
+  const addr = line('address: ').slice(9), key = line('key: '), sig = line('sig: ');
+  const swap = (a, b) => p.replace(a, b);
+  const cases = [p, p.replace(/\n/g, '\r\n'), 'chat\n\n' + p + 'more chat', p.replace(/\n/g, '  \n'), swap(sig, '\n' + sig), p.trimEnd(),
+    swap(addr, addr.toUpperCase()), swap(addr, W.hex(W.decodeAddress(addr))), swap(sig, sig + '\n' + sig), swap(sig, sig + '\nnet: x'),
+    swap(sig, sig.slice(0, -2) + '=='), swap(key, key.replace('key: ', 'key:   ')), swap(key, 'key: ' + key.slice(5, 20) + ' ' + key.slice(20)),
+    swap(line('address: '), 'address: '), swap(line('address: '), 'address:'), p.replace('-----END', '-----end'), 'x\n-----BEGIN GOOSECOIN SIGNED MESSAGE-----\n',
+    '-----BEGIN GOOSECOIN SIGNED MESSAGE-----\n' + p, swap('-----BEGIN SIGNATURE-----', '-----BEGIN SIGNATURE----- '), swap(sig, 'sig : ' + sig.slice(5)),
+    swap(sig, 'Sig: ' + sig.slice(5)), swap(sig, sig + '\u3000'), swap(sig, sig + '\ufeff'), swap(key, key.replace(/A/, 'B'))];
+  return cases.map((c) => { try { W.verifyMessage(c); return { proof: c, ok: true }; } catch { return { proof: c, ok: false }; } });
+}
+// every code point Rust counts as white space, and as a control character
+const spaces = () => { const out = []; for (let c = 0; c <= 0x10ffff; c++) if (W.isRustSpace(c)) out.push(c); return out; };
+const controls = () => { const out = []; for (let c = 0; c <= 0x10ffff; c++) if (!(c >= 0xd800 && c <= 0xdfff) && /\p{Cc}/u.test(String.fromCodePoint(c))) out.push(c); return out; };
 const textOk = (t) => { try { W.messageTextOk(t); return true; } catch { return false; } };
 check(textOk(TEXTS[0]) && textOk('a'.repeat(1024)) && !textOk('a'.repeat(1025)) && !textOk('x\u3000') && textOk('a\u00a0b') && !textOk('x\ufeff'), 'text rules');
 throws(() => W.messageTextOk('a\ud800b'), 'a lone surrogate half');
@@ -112,12 +194,15 @@ throws(() => W.signMessage(W.keysFromSecret(secret(2)), 'two\nlines'), 'sign ref
       const k = W.keysFromSecret(secret(n));
       return { secret: n, address: k.address, text: t, proof: W.signMessage(k, t) };
     });
-    writeFileSync(path, JSON.stringify({ proofs, texts: TEXTS.map((t) => ({ text: t, ok: textOk(t) })) }, null, 1) + '\n');
+    writeFileSync(path, JSON.stringify({ proofs, texts: TEXTS.map((t) => ({ text: t, ok: textOk(t) })), proof_cases: proofCases(proofs[0].proof),
+      spaces: spaces(), controls: controls() }, null, 1) + '\n');
   }
   const saved = JSON.parse(readFileSync(path, 'utf8'));
   check(saved.proofs.length >= 3 && saved.proofs.every((p) => W.verifyMessage(p.proof).address === p.address
     && W.keysFromSecret(secret(p.secret)).address === p.address), 'the saved web proofs check');
   check(same(saved.texts, TEXTS.map((t) => ({ text: t, ok: textOk(t) }))), 'the saved text cases are this code\'s verdicts');
+  check(same(saved.proof_cases, proofCases(saved.proofs[0].proof)) && saved.proof_cases.filter((c) => c.ok).length >= 4, 'the saved proof cases are this code\'s verdicts');
+  check(same(saved.spaces, spaces()) && same(saved.controls, controls()), 'the saved space and control tables are this code\'s');
 }
 
 // ---- the goose pool's numbers (backend.rs pool_* and its tests)
