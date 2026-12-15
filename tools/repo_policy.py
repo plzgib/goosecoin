@@ -60,6 +60,12 @@ EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.){1,8}[A-Za
 EMAIL_OK = re.compile(r"@(([a-z0-9-]+\.)*example(\.(com|org|net))?|users\.noreply\.github\.com|anthropic\.com)$", re.I)
 # Places a rule may name what it forbids, with the reason.
 ALLOW: set = set()
+# E-mail addresses that may stand in one file, with the reason: (file, address).
+ALLOW_EMAIL = {
+    # The web wallet's vendored copy of @noble/ciphers (issue #116): its MIT licence names an author by
+    # address, and the licence must be kept word for word with the code (web/vendor/VENDOR.json pins its hash).
+    ("web/vendor/@noble/ciphers/LICENSE", "pornin@bolet.org"),
+}
 
 
 def files():
@@ -100,7 +106,7 @@ def main():
                     bad.append((path, n, what))
             if "@" in line:
                 for m in EMAIL.finditer(line):
-                    if not EMAIL_OK.search(m.group(0)):
+                    if not EMAIL_OK.search(m.group(0)) and (path, m.group(0)) not in ALLOW_EMAIL:
                         bad.append((path, n, "an e-mail address"))
     for path, n, what in bad:
         print(f"{path}:{n}: {what}" if n else f"{path}: {what}")
