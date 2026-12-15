@@ -1,7 +1,8 @@
 # Goose3 on Linux
 
-How to build and run the wallet on Linux, with GPU science through the distribution's BOINC client. There is no
-Linux download yet: you build it from this repository.
+How to build and run the wallet on Linux, with GPU science through the distribution's BOINC client. Most people
+should use the Linux download on the release page ([check it first](VERIFY.md)); this page is for building it
+from this repository.
 
 Tested on 7 December 2026 on Ubuntu 24.04, Debian 13, Fedora 42, Arch Linux and openSUSE Tumbleweed, all under
 WSL2 with an NVIDIA card. A PC with Linux installed directly has not been tried.
@@ -54,7 +55,9 @@ The wallet needs webkit2gtk 4.1 (`webkit2gtk-4.1`). On openSUSE the line above a
 `webkit2gtk3-devel` can be the older 4.0 series there. `zypper search --provides 'pkgconfig(webkit2gtk-4.1)'` shows the
 package it picks.
 
-You also need Rust stable (the tests ran with 1.100; this repository does not pin a toolchain): see <https://rustup.rs>.
+You also need Rust (<https://rustup.rs>). Releases are built with the version on the `RUST:` line of
+`.github/workflows/goosecoin-wallet-release.yml` (1.100.1 now): `rustup toolchain install 1.100.1`, then build with
+`cargo +1.100.1`.
 
 ## 2. Build
 
