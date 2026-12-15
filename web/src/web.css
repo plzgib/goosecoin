@@ -3,9 +3,9 @@
    reports, quitting) is hidden here; ui/ itself is not changed. The rules key on the screens' commands (data-act) and
    ids, which stay put when the desktop's look changes. goose-web.js puts the class "web" on <html>. */
 
-/* tabs: Wallet and Settings for now (Pool and Explorer come with the next step) */
+/* tabs: Wallet and Settings for now (Pool, Leaderboard and Explorer come with the next step: they read the goose pool) */
 .web .nav[data-tab="mine"], .web .nav[data-tab="science"],
-.web .nav[data-tab="pool"], .web .nav[data-tab="explorer"] { display: none !important; }
+.web .nav[data-tab="pool"], .web .nav[data-tab="leaderboard"], .web .nav[data-tab="explorer"] { display: none !important; }
 
 /* the bar of Mining and Science switches at the foot of every tab, and the bug buttons */
 .web #runbar, .web .bug-rail, .web .bug-fab, .web [data-act="report"] { display: none !important; }
