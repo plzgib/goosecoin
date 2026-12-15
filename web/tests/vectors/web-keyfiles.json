@@ -1,0 +1,16 @@
+[
+ {
+  "password": "web password 123",
+  "passphrase": null,
+  "addr": "goose15w0c6a799aez0dnzvvadpaew5xcjhkjvs2gtg4ya0dj2el3wz0lsared0k",
+  "words": "absurd document sheriff demise dress october topic angry exact priority boat stay bleak divert boss raw option best history hunt unable toy exhaust face",
+  "file": "{\n  \"file\": \"goosecoin-3 key\",\n  \"version\": 1,\n  \"net\": \"goosecoin-main\",\n  \"addr\": \"goose15w0c6a799aez0dnzvvadpaew5xcjhkjvs2gtg4ya0dj2el3wz0lsared0k\",\n  \"protected\": true,\n  \"kdf\": {\n    \"name\": \"argon2id\",\n    \"m_kib\": 65536,\n    \"t\": 3,\n    \"p\": 1,\n    \"salt\": \"c79a9609e62126580aa2151349455b60\"\n  },\n  \"cipher\": \"xchacha20poly1305\",\n  \"nonce\": \"550ecb5ae2e18312b8778e0b28170bb0d85663bdbb08ec81\",\n  \"sealed\": \"b16468e9376443c4cb97953d013cc6aa6d812a54c42ebff5aef1de5873ff84219704974884eb9d44e4d13375f429863a\"\n}\n"
+ },
+ {
+  "password": "web password 123",
+  "passphrase": "goose passphrase ü",
+  "addr": "goose1zl9p8l54ayyjkkwru9xkjurcvpvljh6cdlcvzzq7jyqj46kp5vfqgahzd3",
+  "words": "adapt explain ecology dinner glare old unfair empty expect road off suggest dash dolphin captain version oval census uncover inform arrest trash first nice",
+  "file": "{\n  \"file\": \"goosecoin-3 key\",\n  \"version\": 1,\n  \"net\": \"goosecoin-main\",\n  \"addr\": \"goose1zl9p8l54ayyjkkwru9xkjurcvpvljh6cdlcvzzq7jyqj46kp5vfqgahzd3\",\n  \"protected\": true,\n  \"kdf\": {\n    \"name\": \"argon2id\",\n    \"m_kib\": 65536,\n    \"t\": 3,\n    \"p\": 1,\n    \"salt\": \"0eaccd23b2016c866a455c0f8d7f5eb3\"\n  },\n  \"cipher\": \"xchacha20poly1305\",\n  \"nonce\": \"5d11b449076f418598e8619b8945a76fb091c01d9737ba81\",\n  \"sealed\": \"27620184f5a04dbca43da81a3338d6cbdc8aff8b6f2866e7f92d4dfd9705838de38b7184cee4075e41531a34ef50812485431e43836d087e3227930407552dcac638dfaefafd02701ad47551f6bd72d4\",\n  \"passphrase\": true\n}\n"
+ }
+]

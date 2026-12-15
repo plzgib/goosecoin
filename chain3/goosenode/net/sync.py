@@ -22,6 +22,7 @@ from .wire import Refused
 log = logging.getLogger("goosenode.net")
 
 HEADER_BATCH = 3000
+LOCATE_ROUNDS = 4                  # rounds of locate inside one gap (each makes it ~64 times smaller)
 BODY_RUN_BYTES = 4_000_000
 INFO_MAX = 8192
 LISTING_MAX = 6008 * 70 + 4096
@@ -259,8 +260,37 @@ class Sync:
         return out
 
     def _locate(self, p):
-        """Ask the peer where our chain and its chain part. Returns the height after the answer."""
+        """Ask the peer where our chain and its chain part. Returns the height after the answer.
+
+        The answer is the highest offered block the peer holds, so the part lies between it and the
+        next offered block above. After a fork more than a page deep that gap is wider than a page and
+        the first page would be blocks both hold: offer blocks spread through the gap until it fits
+        (as the Rust node; found by SidGrip, community PR #74)."""
         pairs = self._locate_ids(self.node.core.tip)
+        lh = self._ask_locate(p, pairs)
+        above = [h for h, _ in pairs if h > lh]
+        hi = min(above) if above else None
+        for _ in range(LOCATE_ROUNDS):
+            if hi is None or hi - lh <= HEADER_BATCH:
+                break
+            pairs = self._gap_ids(lh, hi)
+            if not any(h == lh for h, _ in pairs):
+                break                                   # our own chain moved under us: the next poll locates again
+            got = self._ask_locate(p, pairs)
+            above = [h for h, _ in pairs if h > got]
+            hi, lh = (min(above) if above else hi), got
+        return lh + 1
+
+    def _gap_ids(self, lo, hi):
+        """Blocks of our chain spread evenly between heights lo and hi (both left out), highest first,
+        then lo itself, so that the answer is never below lo. Returns [(height, id)]."""
+        k = max(1, self.lim.LOCATE_IDS_MAX - 1)
+        step = max(1, -(-(hi - lo) // (k + 1)))
+        hs = [h for h in (lo + i * step for i in range(k, 0, -1)) if h < hi] + [lo]
+        got = self._job(READS, lambda c: [c.id_at(x) for x in hs])
+        return [(x, bytes(i)) for x, i in zip(hs, got) if i is not None]
+
+    def _ask_locate(self, p, pairs):
         out = self._call(p, "POST", "/p2p/locate", {"ids": [i.hex() for _, i in pairs]}, INFO_MAX)
         try:
             lid = wire.hexbytes(out.get("id"), "id", exact=32)
@@ -269,7 +299,7 @@ class Sync:
             raise PeerError("bad_answer", "locate") from None
         if (lh, lid) not in pairs:
             raise PeerError("bad_answer", "locate answers with a block that was not offered")
-        return lh + 1
+        return lh
 
     def _catch_up(self, p):
         """INTERFACE §2, "Catching up". The headers from the height after the `locate` answer are

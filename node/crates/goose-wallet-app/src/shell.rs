@@ -545,8 +545,26 @@ fn run(backend: Arc<Backend>, smoke: bool) -> i32 {
                 backend.close_for_restart();
                 crate::instance::release();
                 if let Some(p) = program {
-                    if let Err(e) = std::process::Command::new(&p).args(std::env::args_os().skip(1)).spawn() {
-                        eprintln!("the new version did not start ({e}): open the wallet again");
+                    // an antivirus scanning the fresh file, or a "text file busy", can hold it for a moment: a few
+                    // tries; then the old program goes back and starts instead (idea from SidGrip, PR #74)
+                    let start = || std::process::Command::new(&p).args(std::env::args_os().skip(1)).spawn();
+                    let mut r = start();
+                    for wait in [1, 2, 4] {
+                        if r.is_ok() {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(wait));
+                        r = start();
+                    }
+                    if let Err(e) = r {
+                        if backend.put_back_after_failed_start() {
+                            eprintln!("the new version did not start ({e}): the previous version is back");
+                            if let Err(e) = start() {
+                                eprintln!("the previous version did not start either ({e}): open the wallet again");
+                            }
+                        } else {
+                            eprintln!("the new version did not start ({e}): open the wallet again");
+                        }
                     }
                 }
                 std::process::exit(0);

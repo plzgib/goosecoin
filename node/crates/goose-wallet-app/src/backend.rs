@@ -321,6 +321,9 @@ pub const POOL_GPU_CHARS: usize = 64;
 pub const POOL_NAME_CHARS: usize = 40;
 /// `pool.team` hands on this many of the newest daily samples.
 pub const POOL_DAYS_MAX: usize = 60;
+/// The most teams `pool.team`'s leaderboard holds (the pool lists the top 10, 2 on either side of team 79, and
+/// every team above it while it is near the top: 30 at most).
+pub const POOL_LADDER_MAX: usize = 30;
 /// `pool.stats` hands on this many hourly rows (newest last) and this many recent pool blocks (newest first).
 pub const POOL_HOURS_MAX: usize = 25;
 pub const POOL_BLOCKS_MAX: usize = 10;
@@ -2013,11 +2016,18 @@ impl Backend {
         };
         let all: Vec<Value> = o["history"].as_array().map(|a| a.iter().filter_map(day).collect()).unwrap_or_default();
         let history = &all[all.len().saturating_sub(POOL_DAYS_MAX)..];
+        // the leaderboard around the team (issue #124): places, numbers and a bounded public team name only
+        let rung = |r: &Value| {
+            let rank = count(&r["rank"]);
+            (rank > 0).then(|| json!({"rank": rank, "name": pool_worker_name(&r["name"]), "credit": count(&r["credit"]),
+                "recent_credit": count(&r["recent_credit"]), "us": r["us"] == json!(true)}))
+        };
+        let ladder: Vec<Value> = o["ladder"].as_array().map(|a| a.iter().take(POOL_LADDER_MAX).filter_map(rung).collect()).unwrap_or_default();
         Ok(json!({"ready": true, "team": crate::kessler::TEAM, "rank": count(&o["rank"]), "rank_recent": count(&o["rank_recent"]),
             "teams": count(&o["teams"]), "credit": count(&o["credit"]), "recent_credit": count(&o["recent_credit"]),
             "gap_ahead": o["gap_ahead"].as_u64().map(|_| count(&o["gap_ahead"])), "created": o["created"].as_u64().map(|_| count(&o["created"])),
             "updated": count(&o["updated"]),
-            "first": day(&o["first"]), "history": history}))
+            "first": day(&o["first"]), "history": history, "ladder": ladder}))
     }
 
     /// `pool.science`: the pool's `GET /pool/science` (the GPUs on team 79 and their speed), numbers and a bounded
@@ -3780,6 +3790,11 @@ impl Backend {
     /// The program a restart starts: where the update was put.
     pub fn restart_program(&self) -> Option<PathBuf> {
         self.update.program()
+    }
+
+    /// The new program would not start at the restart: put the old one back ([`crate::update::Updater::put_back_after_failed_start`]).
+    pub fn put_back_after_failed_start(&self) -> bool {
+        self.update.put_back_after_failed_start()
     }
 
     /// Quits for a restart into an update: notes whether mining and science were on (`restart.json`, read by

@@ -162,3 +162,31 @@ fn the_pools_dev_share_flag_comes_through_so_goosecoin_main_draws_no_dev_part() 
         assert_eq!(ps["dev_share"], json!(flag), "{ps}");
     }
 }
+
+#[test]
+fn the_team_leaderboard_reaches_the_screen_as_numbers_and_safe_names() {
+    // issue #124: the pool's ladder comes through bounded; an older pool's answer has an empty one
+    let (url, pages) = fake_pool();
+    let w = wallet(&dir("ladder"), &url);
+    let base = json!({"ready": true, "team": 79, "rank": 11, "rank_recent": 1, "teams": 85, "credit": 11_504_327,
+        "recent_credit": 910_075, "updated": 1_800_000_000u64, "history": [{"day": 20_800, "rank": 37, "teams": 85, "credit": 1}]});
+    pages.lock().unwrap().insert("/pool/team".into(), (200, base.to_string()));
+    let t = ok(w.call("pool.team", &json!({})));
+    assert_eq!((t["rank"].clone(), t["ladder"].clone()), (json!(11), json!([])), "an older pool: no ladder");
+    let mut v = base.clone();
+    let hostile = format!("Night\u{202E}Sky\u{200B} Lab {}", "x".repeat(300));
+    let mut ladder: Vec<Value> = (1..=40u64).map(|r| json!({"rank": r, "name": format!("Team {r}"), "credit": 1000 - r, "recent_credit": 5, "us": r == 11})).collect();
+    ladder[3] = json!({"rank": 4, "name": hostile, "credit": "lots", "recent_credit": -3, "us": "yes"});
+    ladder[4] = json!({"rank": 0, "name": "no place", "credit": 1, "recent_credit": 1, "us": false});
+    ladder[5] = json!({"rank": 6, "name": 7, "credit": 1, "recent_credit": 1, "us": false});
+    v["ladder"] = json!(ladder);
+    pages.lock().unwrap().insert("/pool/team".into(), (200, v.to_string()));
+    let t = ok(w.call("pool.team", &json!({})));
+    let l = t["ladder"].as_array().unwrap();
+    assert_eq!(l.len(), 29, "30 at most are read; the one with no place is left out");
+    assert!(l[3]["name"].as_str().unwrap().chars().count() <= 40);
+    assert!(l[3]["name"].as_str().unwrap().starts_with("NightSky Lab x"), "{}", l[3]["name"]);
+    assert_eq!((l[3]["credit"].clone(), l[3]["recent_credit"].clone(), l[3]["us"].clone()), (json!(0), json!(0), json!(false)));
+    assert_eq!((l[4]["rank"].clone(), l[4]["name"].clone()), (json!(6), Value::Null), "a name that is no text reads null");
+    assert_eq!(l.iter().filter(|r| r["us"] == json!(true)).map(|r| r["rank"].clone()).collect::<Vec<_>>(), [json!(11)]);
+}

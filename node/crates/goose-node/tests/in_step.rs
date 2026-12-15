@@ -39,8 +39,13 @@ fn open(dir: &Path) -> Core {
 
 /// Mines one block on the tip at clock `now`.
 fn mine(core: &mut Core, now: u64) {
+    mine_as(core, [7u8; 32], now);
+}
+
+/// Mines one block on the tip at clock `now` for `miner`.
+fn mine_as(core: &mut Core, miner: [u8; 32], now: u64) {
     let p = core.params.clone();
-    let t = core.template([7u8; 32], &[], now, 0).unwrap();
+    let t = core.template(miner, &[], now, 0).unwrap();
     let (h, b) = (t.header.unwrap(), t.body.unwrap());
     let mut hdr = h.clone();
     hdr.extend_from_slice(&[0u8; 8]);
@@ -496,4 +501,79 @@ fn a_node_catches_up_and_comes_in_step_beside_a_refusing_peer() {
     a.stop();
     let _ = std::fs::remove_dir_all(&da);
     let _ = std::fs::remove_dir_all(&db);
+}
+
+/// A fork deeper than a page of headers (found by SidGrip, community PR #74). `locate` offers blocks 1, 2, 4, ...
+/// apart going down, so its answer can land more than a page below the fork: the first page would then be blocks
+/// both nodes hold, and the node used to stay on its weaker branch for good. It now offers blocks spread through
+/// that gap until the gap fits in one page.
+#[test]
+fn a_fork_deeper_than_a_page_of_headers_still_syncs() {
+    let (da, db) = (dir("deep-fork-honest"), dir("deep-fork-weak"));
+    let mut ca = open(&da);
+    let mut cb = open(&db);
+    // 21 shared blocks, 30 s apart
+    let g0 = ca.g0;
+    for k in 1..=21 {
+        let now = GENESIS + 30 * k;
+        mine_as(&mut ca, [7u8; 32], now);
+        let bid = ca.id_at(g0 + k).unwrap().unwrap();
+        let blk = ca.block(&bid).unwrap().unwrap();
+        assert_eq!(cb.offer_block(&None, &blk, now).unwrap().status, "accepted");
+    }
+    // B: a weak 16-block branch (height 37, far apart). Its locate offers heights 37, 36, 34, 30, 22, 6 and 0;
+    // 22 is already on its own branch, so A answers 6: 16 blocks below the next offer, more than B's page of 12.
+    let base = GENESIS + 30 * 21;
+    for k in 1..=16 {
+        mine_as(&mut cb, [0xbb; 32], base + 3600 * k);
+    }
+    // A: a heavier 19-block branch (height 40, 30 s apart)
+    for k in 1..=19 {
+        mine_as(&mut ca, [0xaa; 32], base + 30 * k);
+    }
+    assert!(ca.tip.work > cb.tip.work);
+    let at = base + 3600 * 16 + 30;
+    let (want_h, want_id) = (ca.tip.height, ca.tip.id);
+    let a = Node::new(ca, NetLimits::default(), opts(vec![], true, at), None).unwrap();
+    a.start();
+    let url = format!("http://127.0.0.1:{}", a.port());
+    let paged = NetLimits { sync_every: 0.05, headers_max: 12, ..NetLimits::default() };
+    let b = Node::new(cb, paged, opts(vec![url], false, at), None).unwrap();
+    b.start();
+    let end = Instant::now() + Duration::from_secs(20);
+    while !(b.tip().id == want_id && b.in_step()) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!((b.tip().height, b.tip().id), (want_h, want_id), "B stayed on its weaker branch");
+    assert!(b.in_step());
+    b.stop();
+    a.stop();
+    let _ = std::fs::remove_dir_all(&da);
+    let _ = std::fs::remove_dir_all(&db);
+}
+
+/// A peer that answers every `locate` with the first block and every page with the same full page of headers the
+/// node holds backs nothing: the extra `locate` rounds are bounded, and it cannot keep the node out of step.
+#[test]
+fn a_peer_that_repeats_full_pages_of_known_headers_cannot_hold_the_node_back() {
+    let d = dir("liar-full-page");
+    let mut c = open(&d);
+    for k in 1..=40 {
+        mine(&mut c, GENESIS + 30 * k);
+    }
+    let g0 = c.g0;
+    let full_page = c.headers_from(g0 + 1, 12).unwrap();
+    let genesis_id = goose_node::hex(&c.id_at(g0).unwrap().unwrap()[..]);
+    let p = c.params.clone();
+    let url = lying_peer(&p, genesis_id, full_page);
+    let fast = NetLimits { sync_every: 0.05, headers_max: 12, ..NetLimits::default() };
+    let n = Node::new(c, fast, opts(vec![url], false, GENESIS + 30 * 40 + 5), None).unwrap();
+    n.start();
+    let end = Instant::now() + Duration::from_secs(15);
+    while !n.in_step() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(n.in_step(), "a peer repeating full pages of known headers must not hold the node back");
+    n.stop();
+    let _ = std::fs::remove_dir_all(&d);
 }

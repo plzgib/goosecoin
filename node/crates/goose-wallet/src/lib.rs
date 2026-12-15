@@ -29,6 +29,8 @@ pub fn params_for(net: &str, test_params: &[String], genesis_time: Option<i128>)
     if goose_rules::pinned::pin_of(net) == Some(goose_rules::pinned::Pinned::NotYet) {
         return Err(format!("this build does not have the {net} values pinned: use a test or rehearsal network"));
     }
-    let v = goose_node::testnet::test_values(net, test_params, genesis_time)?;
-    Params::new(v).map_err(|e| e.to_string())
+    // the same start check the node runs (06 §2): a build whose values drifted from the pinned constants, or a
+    // change made on purpose where it may not reach (a first time on a launched network), signs for no chain
+    // (idea from SidGrip, community PR #74)
+    goose_node::testnet::start_params(net, test_params, genesis_time, None)
 }

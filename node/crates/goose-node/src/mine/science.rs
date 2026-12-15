@@ -116,7 +116,7 @@ fn gpu(host: &str) -> Option<String> {
 
 /// XML text as written by BOINC's export: the five named entities and `&#N;` / `&#xH;` read back; anything
 /// else that starts with `&` stays as it is.
-fn unescape(s: &str) -> String {
+pub(crate) fn unescape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(i) = rest.find('&') {

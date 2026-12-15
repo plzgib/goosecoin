@@ -115,24 +115,26 @@ impl PoolStore {
             db,
         };
         let bad = |e: rusqlite::Error| Fault(format!("the pool's file cannot be read: {e}"));
-        s.db.pragma_update(None, "journal_mode", "WAL").map_err(bad)?;
-        s.db.pragma_update(None, "synchronous", "NORMAL").map_err(bad)?;
         let has_meta: bool =
             s.db.query_row("SELECT name FROM sqlite_master WHERE name='meta'", [], |_| Ok(()))
                 .optional()
                 .map_err(bad)?
                 .is_some();
+        // the file is checked before this store writes to it: a file of another chain or schema (a wrong data
+        // folder) is not switched to WAL or written (SQLite itself may still fold in a WAL the file already had).
+        // Idea from SidGrip, community PR #74; the node's own store already checked first.
+        if !(fresh || !has_meta) && (s.get("chain_id")?.as_deref() != Some(chain_id)
+            || s.get("schema")?.as_deref() != Some(SCHEMA.to_string().as_bytes()))
+        {
+            return Err(Fault("the pool's file belongs to another chain or another schema".into()));
+        }
+        s.db.pragma_update(None, "journal_mode", "WAL").map_err(bad)?;
+        s.db.pragma_update(None, "synchronous", "NORMAL").map_err(bad)?;
         if fresh || !has_meta {
             s.db.execute_batch(&format!("BEGIN;{SQL}COMMIT;")).map_err(bad)?;
             s.put("schema", SCHEMA.to_string().as_bytes())?;
             s.put("chain_id", chain_id)?;
             s.put("blocks", b"0")?;
-        } else if s.get("chain_id")?.as_deref() != Some(chain_id)
-            || s.get("schema")?.as_deref() != Some(SCHEMA.to_string().as_bytes())
-        {
-            return Err(Fault(
-                "the pool's file belongs to another chain or another schema".into(),
-            ));
         }
         s.db.execute_batch(SQL_DAYS).map_err(bad)?;
         s.db.execute_batch(SQL_HISTORY).map_err(bad)?;
@@ -530,6 +532,38 @@ mod tests {
 
     fn block(height: u64) -> Option<BlockInfo> {
         Some(BlockInfo { height, reward: 1_000 })
+    }
+
+    #[test]
+    fn a_file_of_another_chain_is_refused_and_left_as_it_was() {
+        let d = dir("other-chain");
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join(DB_NAME);
+        {
+            // a pool file of another chain, in SQLite's plain journal mode (as any other program would leave it)
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(SQL).unwrap();
+            db.execute("INSERT INTO meta(k, v) VALUES ('chain_id', ?)", [b"other-chain".to_vec()]).unwrap();
+            db.execute("INSERT INTO meta(k, v) VALUES ('schema', ?)", [SCHEMA.to_string().into_bytes()]).unwrap();
+        }
+        let before = std::fs::read(&path).unwrap();
+        let e = PoolStore::open(&d, b"test-chain", 512).err().expect("refused");
+        assert!(e.0.contains("another chain"), "{}", e.0);
+        assert_eq!(std::fs::read(&path).unwrap(), before, "the other chain's file was changed");
+        assert!(!d.join(format!("{DB_NAME}-wal")).exists());
+        let db = Connection::open(&path).unwrap();
+        let mode: String = db.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+        assert_eq!(mode, "delete");
+        // its own chain's file still opens, in WAL
+        drop(db);
+        let d2 = dir("own-chain");
+        let s = open(&d2);
+        let mode: String = s.db.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+        assert_eq!(mode, "wal");
+        drop(s);
+        assert!(PoolStore::open(&d2, b"test-chain", 512).is_ok());
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&d2);
     }
 
     #[test]
