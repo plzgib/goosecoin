@@ -66,8 +66,14 @@ jobs:
       - name: Build
         run: cargo build --locked
 
+      # A node test listens on 127.0.0.2, which Linux and Windows route to this PC on their own;
+      # macOS answers only 127.0.0.1 until the address is added to its loopback.
+      - name: Loopback address the tests use
+        run: sudo ifconfig lo0 alias 127.0.0.2 up
+
+      # --no-fail-fast: every test binary runs, so one Mac run shows every Mac failure at once
       - name: Test
-        run: cargo test --locked
+        run: cargo test --locked --no-fail-fast
 
       # RandomX (Apple Silicon JIT, Intel JIT) and the rules must give the reference's answer on every vector.
       - name: Test vectors (goose-rules and the node core against spec/vectors)
