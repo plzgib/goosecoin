@@ -1560,7 +1560,7 @@ GOOSE_I18N.pack('hi', {
     "When the wallet opens, mining waits for you.": "वॉलेट खुलने पर माइनिंग आपके चालू करने का इंतज़ार करती है।",
     "Where it mines": "कहाँ माइनिंग होती है",
     "which piece he eats next, the stars, the moon and the clouds. Nothing in the picture switches science on or off.": "वह अगला कौन सा टुकड़ा खाएगा, तारे, चाँद और बादल। तस्वीर में कुछ भी साइंस को चालू या बंद नहीं करता।",
-    "while this PC is mining and strolls while it is not. When the chain finds a block he stops and honks.": "और बाकी समय टहलता है। जब चेन को ब्लॉक मिलता है, वह रुककर हॉन्क करता है।",
+    "while this PC is mining and strolls while it is not. When the chain finds a block he stops and honks.": "जब यह पीसी माइनिंग कर रहा हो, और बाकी समय टहलता है। जब चेन को ब्लॉक मिलता है, वह रुककर हॉन्क करता है।",
     "while this PC mines": "जब यह पीसी माइनिंग करता है",
     "whole team, recent average": "पूरी टीम, हाल का औसत",
     "without its own node the wallet needs a goose pool: start it with --pool URL": "अपने नोड के बिना वॉलेट को गूज़ पूल चाहिए: इसे --pool URL के साथ शुरू करें",

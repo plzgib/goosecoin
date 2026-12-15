@@ -516,7 +516,7 @@ GOOSE_I18N.pack('ur', {
     "He has read every block. Look through them yourself.": "اس نے ہر بلاک پڑھا ہے۔ آپ خود بھی دیکھ لیں۔",
     "He is eating the debris. Kessler keeps score.": "وہ ملبہ کھا رہا ہے۔ Kessler حساب رکھتا ہے۔",
     "He is raiding the campus. You get paid.": "وہ کیمپس پر دھاوا بول رہا ہے۔ آپ کو ادائیگی ملتی ہے۔",
-    "He runs": "اس PC پر مائننگ کے دوران وہ دوڑتا ہے",
+    "He runs": "وہ دوڑتا ہے",
     "he waits for your click": "وہ آپ کے کلک کا انتظار کر رہا ہے",
     "Heat limit": "گرمی کی حد",
     "height is a whole number": "height ایک مکمل عدد ہے",

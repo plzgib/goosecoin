@@ -98,7 +98,7 @@ GOOSE_I18N.pack('es', {
     "At today's pace, number {*} in {*} days.": "Al ritmo de hoy, puesto {1} en {2} días.",
     "+{*} days": "+{1} días",
     "Team #'s place each day from {*}: from number {*} to number {*}.{*}": "Puesto del equipo {1} cada día desde {2}: del puesto {3} al puesto {4}.{5}",
-    "off": "no",
+    "off": "apagada",
     "# °C · {*}": "{1} °C · {2}",
     "On team since at least # {*} #": "En el equipo desde al menos el {1} {2} {3}",
     "On team since # {*} #": "En el equipo desde el {1} {2} {3}",
