@@ -228,3 +228,40 @@ fn other_programs_keep_their_cores() {
     f.others = None;
     assert_eq!(done(tune::run(&f, &sh, 15, 23, 23, true)).threads, 15);
 }
+
+#[test]
+fn science_tasks_coming_and_going_do_not_make_it_busy() {
+    let sh = Shared::default();
+    // spaceship with GPU science: other programs at 7 to 8.2 cores as tasks start and stop every 20 s
+    let mut f = Fake::new(&flat);
+    f.others = Some(&|t| if ((t / 20.0) as u64).is_multiple_of(2) { 7.0 } else { 8.2 });
+    let t = done(tune::run(&f, &sh, 15, 23, 23, true));
+    assert_eq!(t.threads, 15);
+    assert!((15..=16).contains(&t.tested_to), "{}", t.tested_to);
+}
+
+#[test]
+fn the_closing_check_gets_a_second_try_and_says_why_it_was_busy() {
+    let sh = Shared::default();
+    let f = Fake::new(&flat);
+    done(tune::run(&f, &sh, 15, 23, 23, true));
+    let end = f.t.get(); // the closing step is the last 3 + 15 s
+    // a dip of 7% during the closing step only: measured once more, and kept
+    let mut f = Fake::new(&flat);
+    let dip = move |t: f64| if t > end - 17.0 && t < end - 1.0 { 0.93 } else { 1.0 };
+    f.drift = &dip;
+    assert_eq!(done(tune::run(&f, &sh, 15, 23, 23, true)).threads, 15);
+    // a lasting drop: busy, and the log says why
+    let mut f = Fake::new(&flat);
+    let drop = move |t: f64| if t > end - 17.0 { 0.93 } else { 1.0 };
+    f.drift = &drop;
+    assert_eq!(tune::run(&f, &sh, 15, 23, 23, true), End::Busy);
+    let why = sh.why.lock().unwrap().clone();
+    assert!(why.contains("at the start"), "{why}");
+    // a load that comes in the middle: the log names the cores
+    let mut f = Fake::new(&flat);
+    f.others = Some(&|t| if t > 40.0 { 4.0 } else { 0.3 });
+    assert_eq!(tune::run(&f, &sh, 15, 23, 23, true), End::Busy);
+    let why = sh.why.lock().unwrap().clone();
+    assert!(why.contains("other programs used"), "{why}");
+}

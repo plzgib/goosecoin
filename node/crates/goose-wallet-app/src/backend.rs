@@ -2070,6 +2070,10 @@ impl Backend {
                     if t.pipelining { "on" } else { "off" }
                 ));
             }
+            if let Status::Ended(End::Busy) = self.tune.status() {
+                let why = self.tune.why.lock().map(|w| w.clone()).unwrap_or_default();
+                goose_node::net::guard::log::info(&format!("speed test: the PC was busy, nothing changed ({why})"));
+            }
         }
         if ended || self.tune.running.load(Ordering::SeqCst) {
             let j = self.tune_json(&lock(&self.inner).settings);

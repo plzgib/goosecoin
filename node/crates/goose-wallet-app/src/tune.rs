@@ -19,10 +19,12 @@ pub const AUTO_TRIES: u32 = 3;
 /// Mining must have run this long (the dataset built, the PC settled) before the automatic test.
 pub const AUTO_AFTER: Duration = Duration::from_secs(120);
 
-/// Three short windows a step; their median is the step's rate. Wider apart than SPREAD: measured again once.
+/// Three short windows a step; their median is the step's rate. Wider apart than SPREAD: measured again, up to
+/// TRIES times in all, then "busy".
 const SUB: f64 = 5.0;
 const SUBS: usize = 3;
 const SPREAD: f64 = 0.04;
+const TRIES: usize = 3;
 /// After a thread count changes: the new threads make their VMs and the cores settle.
 const SETTLE: f64 = 3.0;
 /// A winner over the cache rule is checked again over this long, against the cache rule just after it.
@@ -30,13 +32,16 @@ const CONFIRM: f64 = 30.0;
 /// More threads must win by this much (more heat for less is no win); pipelining goes off only on this loss.
 const MORE_THREADS_WIN: f64 = 0.05;
 const PIPE_LOSS: f64 = 0.03;
-/// The cache rule measured at the start and at the end may differ this much; more: the PC was busy.
+/// The cache rule measured at the start and at the end may differ this much; more: measured once again, and
+/// still more: the PC was busy.
 const DRIFT: f64 = 0.05;
 /// Other programs' CPU use (the screens, GPU science's feeder, a browser, another miner) is measured with
 /// the cache rule's count first. No thread count is tried that would not leave them their cores (with a
 /// load more threads take time from it, and seem faster), and a window in which their use moves by more
 /// than OTHERS_MOVE cores from that is measured again, then "busy". Over half the PC's threads: "busy".
-const OTHERS_MOVE: f64 = 0.75;
+/// One GPU science task starting or stopping moves about 0.7 cores, so two may swap within it; a program
+/// that starts working hard (a game, a build, another miner) moves more.
+const OTHERS_MOVE: f64 = 1.5;
 
 /// What the test can see and change in the running miner (the wallet, or a fake one in the tests).
 pub trait Rig {
@@ -135,6 +140,8 @@ pub struct Shared {
     /// A test ended and the wallet has not yet kept its result.
     pub fresh: AtomicBool,
     pub status: Mutex<Option<Status>>,
+    /// Why the last test ended "busy", in words for the log (the step and the numbers that broke the rule).
+    pub why: Mutex<String>,
 }
 
 impl Shared {
@@ -185,7 +192,8 @@ struct Run<'a, R: Rig> {
 }
 
 enum Fail {
-    Busy,
+    /// Why, in words for the log.
+    Busy(String),
     Stopped,
 }
 
@@ -238,12 +246,13 @@ impl<R: Rig> Run<'_, R> {
         let until = self.rig.now() + 20.0;
         while self.rig.threads_running() != n {
             if self.rig.now() > until {
-                return Err(Fail::Busy);
+                return Err(Fail::Busy(format!("{n} threads did not start within 20 s")));
             }
             self.wait(0.5)?;
         }
         self.wait(SETTLE)?;
-        for _ in 0..2 {
+        let mut why = String::new();
+        for _ in 0..TRIES {
             let (mut rates, mut others) = (Vec::new(), Vec::new());
             for _ in 0..SUBS {
                 match self.window(long.map_or(SUB, |l| l / SUBS as f64))? {
@@ -251,7 +260,14 @@ impl<R: Rig> Run<'_, R> {
                         rates.push(r);
                         others.push(o);
                     }
-                    _ => break,
+                    Some((_, o)) => {
+                        why = format!("other programs used {o:.1} cores, over {:.1}", self.others_max.get());
+                        break;
+                    }
+                    None => {
+                        why = "a dataset was built".into();
+                        break;
+                    }
                 }
             }
             if rates.len() < SUBS {
@@ -264,8 +280,11 @@ impl<R: Rig> Run<'_, R> {
             if mid > 0.0 && (hi - lo) / mid <= SPREAD && ohi - olo <= OTHERS_MOVE {
                 return Ok((mid, ohi));
             }
+            why = format!(
+                "rates {lo:.0} to {hi:.0} H/s, other programs {olo:.1} to {ohi:.1} cores",
+            );
         }
-        Err(Fail::Busy)
+        Err(Fail::Busy(format!("{n} threads: {why}")))
     }
 }
 
@@ -291,7 +310,7 @@ pub fn run<R: Rig>(rig: &R, sh: &Shared, rule: usize, max: usize, cap: usize, pi
         // leave other programs their cores: never more threads than the rest
         let room = logical.saturating_sub((others + 0.49).ceil() as usize); // half a core to spare
         if room < base_n {
-            return Err(Fail::Busy);
+            return Err(Fail::Busy(format!("other programs used {others:.1} cores, leaving room for {room} threads")));
         }
         cands = candidates(rule, max, cap.min(room));
         of = cands.len() + 2;
@@ -322,8 +341,15 @@ pub fn run<R: Rig>(rig: &R, sh: &Shared, rule: usize, max: usize, cap: usize, pi
             let again = r.measure(base_n, pipe, None)?.0;
             (base_n, again, again)
         };
-        if (closing - base).abs() > base * DRIFT {
-            return Err(Fail::Busy);
+        let drift = |c: f64| (c - base).abs() > base * DRIFT;
+        if drift(closing) {
+            // once more: one science task starting or stopping can move a single step
+            let last = r.measure(base_n, pipe, None)?.0;
+            if drift(last) {
+                return Err(Fail::Busy(format!(
+                    "{base_n} threads: {base:.0} H/s at the start, {closing:.0} and {last:.0} H/s at the end"
+                )));
+            }
         }
         r.alive()?;
         Ok(Tuned {
@@ -357,10 +383,12 @@ pub fn run<R: Rig>(rig: &R, sh: &Shared, rule: usize, max: usize, cap: usize, pi
         }
         Err(f) => {
             rig.set_pipelining(pipe_was);
-            if matches!(f, Fail::Busy) {
-                End::Busy
-            } else {
-                End::Stopped
+            match f {
+                Fail::Busy(why) => {
+                    *sh.why.lock().unwrap_or_else(|e| e.into_inner()) = why;
+                    End::Busy
+                }
+                Fail::Stopped => End::Stopped,
             }
         }
     };
