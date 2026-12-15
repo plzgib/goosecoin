@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds an UNSIGNED macOS test app of the wallet for this Mac's CPU (Apple Silicon or Intel):
 #   outputs/macos/goosecoin-wallet-<version>-macos-<arm64|x86_64>-UNSIGNED.zip
-# holding "Goosecoin Wallet.app" and UNSIGNED-TEST-BUILD.txt.
+# holding "Goosecoin Wallet UNSIGNED.app" and UNSIGNED-TEST-BUILD.txt (also inside the app).
 #
 # A test build only: it is not an official release. It is ad-hoc signed (not by Apple), it is never on the
 # release log, and it never updates itself (GOOSE_UPDATES is unset, and the updater has no Mac package).
@@ -19,7 +19,7 @@ OUT=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) [ $# -ge 2 ] || die "--out needs a folder"; OUT="$2"; shift 2 ;;
-        -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
         *) die "unknown option: $1 (see --help)" ;;
     esac
 done
@@ -61,11 +61,11 @@ cargo_home="${CARGO_HOME:-$HOME/.cargo}"
 SEP="$(printf '\037')"
 (
     cd "$NODE"
-    unset GOOSE_UPDATES RUSTFLAGS CARGO_BUILD_TARGET
+    unset GOOSE_UPDATES RUSTFLAGS CARGO_BUILD_TARGET CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR
     # one minimum macOS for the Rust code and the C/C++ libraries; folder names mapped away as in the release
     export MACOSX_DEPLOYMENT_TARGET=12.0
     export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$ROOT=/src${SEP}--remap-path-prefix=$cargo_home=/cargo"
-    cargo "+$RUST" build --release --locked -p goose-wallet-app --bin goosecoin-wallet --target "$TRIPLE"
+    cargo "+$RUST" build --release --locked -p goose-wallet-app --bin goosecoin-wallet --target "$TRIPLE" --target-dir "$NODE/target"
 )
 BIN="$NODE/target/$TRIPLE/release/goosecoin-wallet"
 [ -f "$BIN" ] || die "the build made no program at $BIN"
@@ -79,7 +79,7 @@ case "$info" in *"\"version\":\"$VER\""*) ;; *) die "the program does not say ve
 
 NAME="goosecoin-wallet-$VER-macos-$ARCH-UNSIGNED"
 STAGE="$OUT/$NAME"
-APP="$STAGE/Goosecoin Wallet.app"
+APP="$STAGE/Goosecoin Wallet UNSIGNED.app"
 rm -rf "$STAGE" "$OUT/$NAME.zip"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/goosecoin-wallet"
@@ -101,11 +101,11 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
-    <key>CFBundleDisplayName</key><string>Goosecoin Wallet</string>
+    <key>CFBundleDisplayName</key><string>Goosecoin Wallet (unsigned test)</string>
     <key>CFBundleName</key><string>Goosecoin Wallet</string>
     <key>CFBundleExecutable</key><string>goosecoin-wallet</string>
     <key>CFBundleIconFile</key><string>goosecoin-wallet</string>
-    <key>CFBundleIdentifier</key><string>org.goosecoin.wallet</string>
+    <key>CFBundleIdentifier</key><string>org.goosecoin.wallet.unsigned-test</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$VER</string>
@@ -119,7 +119,7 @@ PLIST
 
 commit="$(git -C "$ROOT" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
 dirty=""
-[ -z "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ] || dirty=" (with local changes)"
+[ -z "$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null)" ] || dirty=" (with local changes)"
 cat > "$STAGE/UNSIGNED-TEST-BUILD.txt" <<NOTE
 Goosecoin Wallet $VER for macOS ($ARCH): UNSIGNED TEST BUILD
 
@@ -129,10 +129,13 @@ are on the project's GitHub releases page.
 
 Built from commit $commit$dirty with Rust $RUST.
 
-To open it the first time: double-click the app, then open System Settings > Privacy & Security and
-click "Open Anyway" next to Goosecoin Wallet.
+Needs macOS 12 or newer (checked on macOS 15). To open it the first time: double-click the app, then open
+System Settings > Privacy & Security (System Preferences > Security & Privacy on macOS 12) and click
+"Open Anyway".
 Not on Mac yet: GPU science (BOINC), the GPU dial and temperature, and pausing on battery.
 NOTE
+
+cp "$STAGE/UNSIGNED-TEST-BUILD.txt" "$APP/Contents/Resources/"
 
 # Ad-hoc signature: Apple Silicon runs only signed programs. No hardened runtime, so RandomX's JIT works.
 codesign --force --sign - --timestamp=none "$APP"

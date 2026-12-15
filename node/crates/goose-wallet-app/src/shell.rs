@@ -32,7 +32,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tao::event::{Event, StartCause, WindowEvent};
+use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::WindowBuilder;
 use wry::http::{header, Request, Response};
@@ -518,10 +518,12 @@ fn run(backend: Arc<Backend>, smoke: bool) -> i32 {
     let mut menu_bar = None;
     event_loop.run(move |event, _, flow| {
         let _ = &web_ctx; // lives as long as the web view
+        #[cfg(target_os = "macos")]
+        let _ = &menu_bar; // lives as long as the loop
         *flow = ControlFlow::Wait;
         match event {
             #[cfg(target_os = "macos")]
-            Event::NewEvents(StartCause::Init) => {
+            Event::NewEvents(tao::event::StartCause::Init) => {
                 let quit = crate::tray::sender(proxy.clone(), |p| match p {
                     Pick::Open => Ui::Show,
                     Pick::Quit => Ui::Quit(0),

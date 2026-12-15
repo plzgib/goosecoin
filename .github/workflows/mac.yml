@@ -2,14 +2,15 @@ name: mac
 
 # The wallet on macOS (issue 145): an UNSIGNED test build for testers, checked on GitHub's macOS runners,
 # Apple Silicon and Intel (free for this public repository's standard runners). Not a required check, and not
-# part of any release: the zip is a CI artifact only (7 days), never a release asset, with no sums file,
-# manifest or signature. Runs when the Rust code, the vendored sources, the Mac script or this file change.
+# part of any release. Pull requests build and test the zip; only runs on main (and by hand) keep it, as a CI
+# artifact (7 days), never a release asset, with no sums file, manifest or signature. Runs when the Rust code,
+# the vendored sources, the spec vectors, the pinned Rust (read from the release workflow) or this file change.
 on:
   pull_request:
-    paths: ['node/**', '.github/workflows/mac.yml', 'spec/vectors/**']
+    paths: ['node/**', '.github/workflows/mac.yml', '.github/workflows/goosecoin-wallet-release.yml', 'spec/vectors/**']
   push:
     branches: [main]
-    paths: ['node/**', '.github/workflows/mac.yml', 'spec/vectors/**']
+    paths: ['node/**', '.github/workflows/mac.yml', '.github/workflows/goosecoin-wallet-release.yml', 'spec/vectors/**']
   workflow_dispatch:
 
 permissions:
@@ -49,16 +50,15 @@ jobs:
       - name: Vendored sources are at the pinned commits
         run: ./vendor/check-pins.sh
 
-      # actions/cache v4.2.3, pinned to its commit (a hit only skips compiling what did not change)
+      # actions/cache v4.2.3, pinned to its commit: the downloaded crates only (small), so the Linux and
+      # Windows build caches keep their room
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            node/target
-          key: rust-macOS-${{ runner.arch }}-${{ hashFiles('node/Cargo.lock', 'node/vendor/PINS') }}
-          restore-keys: rust-macOS-${{ runner.arch }}-
+          key: crates-macOS-${{ hashFiles('node/Cargo.lock') }}
 
       - name: Machine
         run: uname -m; sw_vers; sysctl -n machdep.cpu.brand_string; rustc -V; cmake --version | head -n 1
@@ -79,9 +79,11 @@ jobs:
         run: |
           app=target/debug/goosecoin-wallet
           out=$("$app" --data "$RUNNER_TEMP/w1" --light --pool http://127.0.0.1:9 --check)
-          echo "$out" | grep -q '"edition":"mini"' && echo "$out" | grep -q '"ui_files":[1-9]'
+          echo "$out" | grep -q '"edition":"mini"'
+          echo "$out" | grep -q '"ui_files":[1-9]'
           out=$("$app" --data "$RUNNER_TEMP/w2" --own-node --check)
-          echo "$out" | grep -q '"edition":"full"' && echo "$out" | grep -q '"source":"your node"'
+          echo "$out" | grep -q '"edition":"full"'
+          echo "$out" | grep -q '"source":"your node"'
 
       # The real window opens (WKWebView), the screens load and talk to the wallet, then it quits with 0.
       - name: Wallet window opens and its screens work
@@ -95,10 +97,12 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/app" && ditto -x -k ./*.zip x
           ls x/*/
-          x/*/"Goosecoin Wallet.app"/Contents/MacOS/goosecoin-wallet --data "$RUNNER_TEMP/w4" --light --pool http://127.0.0.1:9 --smoke
+          x/*/"Goosecoin Wallet UNSIGNED.app"/Contents/MacOS/goosecoin-wallet --data "$RUNNER_TEMP/w4" --light --pool http://127.0.0.1:9 --smoke
 
-      # actions/upload-artifact v4.6.2, pinned to its commit
+      # actions/upload-artifact v4.6.2, pinned to its commit. Never from a pull request: a tester only ever gets
+      # a zip built from main.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: github.event_name != 'pull_request'
         with:
           name: goosecoin-wallet-macos-${{ runner.arch }}-UNSIGNED
           path: ${{ runner.temp }}/app/*.zip
