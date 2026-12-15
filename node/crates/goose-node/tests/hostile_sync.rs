@@ -2,6 +2,7 @@
 //! being fetched, and offers that cost the core work without costing points still cost their
 //! sender something.
 
+use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -380,4 +381,112 @@ fn a_sender_of_snapshots_refused_without_points_is_slowed_down() {
     assert!(answers[0].1.contains("\"rejected\""), "{}", answers[0].1);
     let codes: Vec<u16> = answers.iter().map(|a| a.0).collect();
     assert!(codes.contains(&429), "{codes:?}");
+}
+
+// Bodies are asked for by `wanted_for`. Headers come without proof that their bodies exist, so a peer can fill
+// the missing list with headers it never sends bodies for. Ideas and first tests by SidGrip (community PR #74).
+
+fn starve_core(name: &str) -> (Core, PathBuf, Limits) {
+    let d = dir(name);
+    let lim = Limits { wanted_scan: 20, wanted_batch: 10, ..Limits::default() };
+    (open(&d, lim.clone()), d, lim)
+}
+
+#[test]
+fn withheld_headers_on_a_weaker_branch_cannot_starve_the_heaviest_branch() {
+    let weak = chain("starve-weak", [0x11; 32], 30);
+    let heavy = chain("starve-heavy", [0x22; 32], 35);
+    let (mut c, d, _) = starve_core("starve-heavy-wins");
+    let p = c.params.clone();
+    let now = GENESIS + 30 * 40;
+    let (a, b) = (Some("http://peer-a.test".to_string()), Some("http://peer-b.test".to_string()));
+    c.peer_connected(&a, true, now);
+    c.peer_connected(&b, true, now);
+    // A's 30 withheld headers (more than wanted_scan) come first, B's 35 heavier ones after
+    assert_eq!(c.offer_headers(&a, &weak, now).unwrap().status, "accepted");
+    assert_eq!(c.offer_headers(&b, &heavy, now).unwrap().status, "accepted");
+    let want: Vec<Id> = heavy[..7].iter().map(|h| id_of(&p, h)).collect();
+    let got = c.wanted_for(&b, now);
+    assert_eq!(&got[..7], &want[..], "the heaviest branch comes first, lowest first");
+    assert_eq!(got.len(), 10);
+    drop(c);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn withheld_headers_on_the_heaviest_branch_cannot_starve_another_branch() {
+    let withheld = chain("starve-top-a", [0x11; 32], 35);
+    let honest = chain("starve-top-b", [0x22; 32], 25);
+    let (mut c, d, lim) = starve_core("starve-honest");
+    let p = c.params.clone();
+    let now = GENESIS + 30 * 40;
+    let (a, b) = (Some("http://peer-a.test".to_string()), Some("http://peer-b.test".to_string()));
+    c.peer_connected(&a, true, now);
+    c.peer_connected(&b, true, now);
+    assert_eq!(c.offer_headers(&a, &withheld, now).unwrap().status, "accepted");
+    assert_eq!(c.offer_headers(&b, &honest, now).unwrap().status, "accepted");
+    let honest_ids: HashSet<Id> = honest.iter().map(|h| id_of(&p, h)).collect();
+    let withheld_ids: HashSet<Id> = withheld.iter().map(|h| id_of(&p, h)).collect();
+    let mut seen = HashSet::new();
+    for round in 0..15u64 {
+        let t = now + round * lim.ask_retry;
+        let got = c.wanted_for(&b, t);
+        let honest_now: Vec<Id> = got.iter().copied().filter(|x| honest_ids.contains(x)).collect();
+        assert!(!honest_now.is_empty(), "round {round}: the other branch got nothing");
+        seen.extend(honest_now);
+        // the withheld bodies fail every time and come back after their retry wait
+        for bid in got.iter().filter(|x| withheld_ids.contains(*x)) {
+            c.asked(&b, bid, t);
+            c.ask_failed(&b, bid, t);
+        }
+    }
+    assert_eq!(seen.len(), honest_ids.len(), "the whole other branch is asked for over the rounds");
+    drop(c);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn other_peers_asking_cannot_starve_one_peers_branch() {
+    let withheld_a = chain("starve-mp-a", [0x11; 32], 35);
+    let withheld_c = chain("starve-mp-c", [0x33; 32], 30);
+    let honest = chain("starve-mp-b", [0x22; 32], 25);
+    let (mut c, d, lim) = starve_core("starve-mp");
+    let p = c.params.clone();
+    let now = GENESIS + 30 * 40;
+    let peers: Vec<Option<String>> = (1..=5).map(|i| Some(format!("http://peer-{i}.test"))).collect();
+    for pr in &peers {
+        c.peer_connected(pr, true, now);
+    }
+    // peer 5 connected last, so it is not among the first WANT_PEERS asked for A's and C's bodies; the
+    // other four asking every round must not keep it from its own branch
+    assert_eq!(c.offer_headers(&peers[0], &withheld_a, now).unwrap().status, "accepted");
+    assert_eq!(c.offer_headers(&peers[1], &withheld_c, now).unwrap().status, "accepted");
+    assert_eq!(c.offer_headers(&peers[4], &honest, now).unwrap().status, "accepted");
+    let honest_ids: HashSet<Id> = honest.iter().map(|h| id_of(&p, h)).collect();
+    let mut seen = HashSet::new();
+    for round in 0..20u64 {
+        let t = now + round * lim.ask_retry;
+        for other in &peers[..4] {
+            let _ = c.wanted_for(other, t);
+        }
+        seen.extend(c.wanted_for(&peers[4], t).into_iter().filter(|x| honest_ids.contains(x)));
+    }
+    assert_eq!(seen.len(), honest_ids.len());
+    drop(c);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn one_look_through_a_full_missing_list_stays_bounded() {
+    // a missing list far longer than wanted_scan, all of it withheld: a call looks at no more than its caps
+    let junk = chain("starve-long", [0x44; 32], 120);
+    let (mut c, d, lim) = starve_core("starve-long");
+    let now = GENESIS + 30 * 130;
+    let a = Some("http://peer-a.test".to_string());
+    c.peer_connected(&a, true, now);
+    assert_eq!(c.offer_headers(&a, &junk, now).unwrap().status, "accepted");
+    let got = c.wanted_for(&a, now);
+    assert_eq!(got.len(), lim.wanted_batch);
+    drop(c);
+    let _ = std::fs::remove_dir_all(&d);
 }

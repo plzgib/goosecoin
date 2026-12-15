@@ -18,6 +18,8 @@ const ART = (() => {
     mine: '<rect x="6.500" y="6.500" width="11" height="11" rx="2"/><rect x="9.500" y="9.500" width="5" height="5" rx="0.800"/><path d="M9.500 3v3.500M14.500 3v3.500M9.500 17.500V21M14.500 17.500V21M3 9.500h3.500M3 14.500h3.500M17.500 9.500H21M17.500 14.500H21"/>',
     pool: '<circle cx="12" cy="6" r="2.500"/><circle cx="5.500" cy="17.500" r="2.500"/><circle cx="18.500" cy="17.500" r="2.500"/><path d="M10.800 8.200L6.700 15.300M13.200 8.200L17.300 15.300M8 17.500H16"/>',
     science: '<rect x="2.500" y="6.500" width="19" height="10" rx="2"/><circle cx="9" cy="11.500" r="2.800"/><circle cx="9" cy="11.500" r="0.600"/><path d="M14.500 9.500H18.500M14.500 12H18.500M14.500 14.500H17M6 16.500v2.500M10 16.500v2.500M14 16.500v2.500"/>',
+    // the Leaderboard tab: a podium with a pennant on the top step
+    leaderboard: '<path d="M3.500 20.500h17M9 20.500V12h6v8.500M3.500 20.500V15.500H9M15 20.500V14H20.500v6.500M12 12V4.500l4 1.700-4 1.700"/>',
     explorer: '<rect x="3.500" y="3.500" width="8" height="8" rx="2"/><rect x="12.500" y="12.500" width="8" height="8" rx="2"/><path d="M11.500 7.500H14.500a2 2 0 0 1 2 2V12.500"/>',
     // the corner bug button of every tab (issue #200): a beetle, its legs and feelers
     bug: '<rect x="7.500" y="7.500" width="9" height="12" rx="4.500"/><path d="M12 11v8.500M9.500 7.800 8 5M14.500 7.800 16 5M7.500 11.500H4M7.500 15.500 4.500 17.500M16.500 11.500H20M16.500 15.500l3 2"/>',

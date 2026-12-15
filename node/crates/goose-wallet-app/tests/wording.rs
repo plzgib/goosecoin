@@ -57,3 +57,15 @@ fn the_science_sign_and_the_kessler_sheets_say_what_happens() {
     // #106: the sign-out sheet says a waiting link stops
     assert!(APP.contains("This wallet also stops asking to be linked to"));
 }
+
+#[test]
+fn the_leaderboard_escapes_team_names_and_only_guesses_at_todays_pace() {
+    // issue #124: team names are other people's text; a projection is "at today's pace", never a date or a promise
+    const BOARD: &str = include_str!("../ui/board.js");
+    assert!(BOARD.contains("${x.esc(r.us ? 'GOOSECOIN' : tn(r))}"));
+    assert!(BOARD.contains("x.esc(tn(next, 22))") && BOARD.contains("x.esc(tn(second, 22))"));
+    assert!(BOARD.contains("at today's pace") && BOARD.contains("a guide, not a promise"));
+    for word in ["takeover", "founder", "hijack", "security", "toLocaleDateString"] {
+        assert!(!BOARD.to_lowercase().contains(&word.to_lowercase()), "{word}");
+    }
+}

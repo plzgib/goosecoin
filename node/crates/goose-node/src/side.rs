@@ -97,15 +97,18 @@ impl SideSet {
         self.items.get(bid).map(|e| e.work)
     }
 
-    /// `bid` and its ancestors as far as they are kept here.
-    pub fn chain_down(&self, mut bid: Id) -> HashSet<Id> {
-        let mut out = HashSet::new();
+    /// `bid` and its ancestors as far as they are kept here, lowest first.
+    pub fn chain_up(&self, mut bid: Id) -> Vec<Id> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
         while let Some(e) = self.items.get(&bid) {
-            if !out.insert(bid) {
+            if !seen.insert(bid) {
                 break;
             }
+            out.push(bid);
             bid = e.parent;
         }
+        out.reverse();
         out
     }
 }

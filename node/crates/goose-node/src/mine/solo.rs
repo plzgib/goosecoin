@@ -23,6 +23,7 @@ pub struct SoloMining {
     jobs: BTreeMap<u64, (Vec<u8>, Vec<u8>)>, // job id -> (header of 186, body)
     serial: u64,
     idle: bool,
+    failed: Option<(Id, u64)>, // (tip, clock) of a template the core refused: tried again the next second
     pub found: u64,
     pub last: Option<(&'static str, Option<String>)>,
 }
@@ -36,6 +37,7 @@ impl SoloMining {
             built: None,
             jobs: BTreeMap::new(),
             serial: 0,
+            failed: None,
             idle: true,
             found: 0,
             last: None,
@@ -67,7 +69,8 @@ impl SoloMining {
         let due = self.idle
             || Some(core.tip.id) != self.tip_id
             || self.built.is_none_or(|b| now.saturating_sub(b) >= REFRESH_SECONDS);
-        if due {
+        // at most one try a second for a template the core refused (the quick step runs every 50 ms)
+        if due && self.failed != Some((core.tip.id, now)) {
             self.new_job(core, now)?;
         }
         Ok(out)
@@ -78,8 +81,10 @@ impl SoloMining {
         let t = core.template(self.address, &[], now, 0)?;
         let (Some(h), Some(b)) = (t.header, t.body) else {
             log::error(&format!("no template: {}", t.code.unwrap_or_default()));
+            self.failed = Some((tip_id, now));
             return Ok(());
         };
+        self.failed = None;
         self.serial += 1;
         let jid = self.serial;
         let mut target = [0u8; 32];

@@ -1,0 +1,8 @@
+{
+ "imports": {
+  "@noble/ciphers/": "./vendor/@noble/ciphers/",
+  "@noble/hashes/": "./vendor/@noble/hashes/",
+  "@noble/post-quantum/": "./vendor/@noble/post-quantum/",
+  "@scure/bip39/": "./vendor/@scure/bip39/"
+ }
+}

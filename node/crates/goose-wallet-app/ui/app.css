@@ -1252,6 +1252,90 @@ button.grp:focus-visible{outline:2px solid var(--ink);outline-offset:-2px}
 .gsub .l b{font-size:13.5px;color:var(--mute)}
 .gsub .l{display:block}
 
+/* ---- the Leaderboard tab (board.js): "the skein", a V of geese flying up a paper sky; height is team 79's place.
+   The sky is the one key block of the screen (the hard shadow); the ladder, the climb and the numbers are plain cards. ---- */
+.lbview{gap:12px}
+.lb-top{display:grid;grid-template-columns:minmax(0,1.32fr) minmax(330px,1fr);gap:12px;align-items:stretch}
+.lb-bot{display:grid;grid-template-columns:minmax(0,1.32fr) minmax(330px,1fr);gap:12px;align-items:stretch}
+.lb-hero{position:relative;min-height:340px;border-radius:24px;overflow:hidden;background:#E2CDAD;box-shadow:var(--shadow)}
+.lb-sky,.lb-sky svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+.lb-sky text{font:500 13px/1 var(--mono);letter-spacing:.04em;fill:var(--mute)}
+.lb-sky .lb-kites text{font-size:13px;fill:var(--ink-l)}
+.lb-sky .lb-one{font:800 22px/1 var(--display);letter-spacing:-.02em;fill:var(--ink)}
+.lb-g .w1,.lb-g .w2{transform-box:fill-box;transform-origin:80% 100%;animation:lbflap 1.9s var(--ease) 3;animation-delay:var(--d,0s)}
+.lb-g .w2{animation-delay:calc(var(--d,0s) + .06s)}
+@keyframes lbflap{0%,100%{transform:scaleY(1)}45%{transform:scaleY(.42) skewX(-8deg)}}
+.lb-tilt{transform:rotate(-9deg)}
+.lb-say{position:absolute;left:26px;top:22px;bottom:22px;width:40%;display:flex;flex-direction:column;pointer-events:none}
+.lb-say .eyebrow{color:var(--ink-l);font-size:11px}
+.lb-num{margin:auto 0 0;display:flex;align-items:flex-start;font:800 clamp(96px,11vw,150px)/.82 var(--display);letter-spacing:-.06em;font-variant-numeric:tabular-nums;color:var(--ink)}
+.lb-num .h{font-size:.42em;line-height:1;margin:.1em .06em 0 0;color:var(--clay-d);letter-spacing:0}
+.lb-num.first{color:var(--yolk);background:var(--ink);align-self:flex-start;padding:.08em .14em .04em;border-radius:22px}
+.lb-num.first .h{color:var(--yolk)}
+.lb-of{margin:10px 0 0;font:400 13px/1.2 var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--ink-l)}
+.lb-line{margin:14px 0 0;font:500 15.5px/1.35 var(--sans);color:var(--ink);text-wrap:balance;max-width:24ch}
+.lb-line b{font-weight:700}
+.lb-ladder{display:flex;flex-direction:column;padding:16px 14px 10px}
+.lbview .k{display:flex;justify-content:space-between;gap:10px;font:400 11px/1.3 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--mute);margin:0 4px 8px}
+.lb-rows{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
+.lb-row{display:grid;grid-template-columns:28px minmax(0,1fr) 58px 56px;align-items:center;gap:7px;min-height:24px;padding:2px 8px;border-radius:10px;font-variant-numeric:tabular-nums}
+.lb-rk{font:500 12.5px/1 var(--mono);color:var(--mute);text-align:right}
+.lb-rk.m{justify-self:end;display:grid;place-items:center;width:22px;height:22px;border-radius:50%;color:var(--ink);font-weight:500}
+.lb-rk.g{background:var(--yolk)} .lb-rk.s{background:var(--line-d)} .lb-rk.b{background:var(--clay-l);color:var(--white)}
+.lb-nm{display:flex;flex-wrap:wrap;align-items:center;gap:2px 6px;min-width:0}   /* the pill goes under a long name, never squeezes it */
+.lb-nm b{font:500 14px/1.2 var(--sans);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.lb-nm svg{flex:none;border-radius:50%;background:var(--clay)}
+.lb-nm em{flex:none;font:500 10.5px/1 var(--mono);font-style:normal;letter-spacing:.04em;padding:3px 6px;border-radius:999px;background:var(--mint);color:var(--mint-t);white-space:nowrap}
+.lb-pace{height:8px;border-radius:4px;background:var(--line)}
+.lb-pace i{display:block;height:100%;min-width:3px;border-radius:2px;background:var(--ink-l)}
+.lb-cr{font:500 12.5px/1 var(--mono);text-align:right;color:var(--ink-l)}
+.lb-row.us{background:var(--ink);color:var(--paper);margin:3px 0;min-height:34px}
+.lb-row.us .lb-rk,.lb-row.us .lb-cr{color:var(--paper)}
+.lb-row.us .lb-nm b{font:800 15px/1.2 var(--display);letter-spacing:.01em}
+.lb-row.us .lb-pace{background:var(--ink-l)} .lb-row.us .lb-pace i{background:var(--yolk)}
+.lb-gap{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:10px;padding:3px 8px;color:var(--faint);font:400 11px/1 var(--mono);letter-spacing:.06em}
+.lb-gap i{font-style:normal} .lb-gap span{border-top:2px dotted var(--line-d)}
+.lb-note{margin:6px 4px;color:var(--mute);font-size:14px;list-style:none}
+.lb-chart{padding:16px 14px 8px}
+.lb-key{display:flex;align-items:center;gap:6px} .lb-key>span{display:inline-flex;align-items:center;gap:6px}
+.lb-key i{display:inline-block;width:16px;height:0;border-top:2.5px solid var(--ink)} .lb-key i.b{border-top:2.5px dashed var(--clay);margin-left:8px}
+.lb-fig svg{display:block;overflow:visible}
+.lb-fig text{font:400 11px/1 var(--mono);fill:var(--mute);font-variant-numeric:tabular-nums}
+.lb-fig text.one{fill:var(--ink);font-weight:500}
+.lb-fig text.now{fill:var(--ink)}
+.lb-fig text.tn{font:800 15px/1 var(--display);fill:var(--ink)} .lb-fig text.pj{font-weight:500;fill:var(--clay-t)}
+.lb-chart{display:flex;flex-direction:column} .lb-fig{flex:1;display:flex;align-items:flex-end}
+.lb-stats{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.lb-st{display:flex;flex-direction:column;padding:14px 16px}
+.lb-st .k{margin:0 0 6px}
+.lb-st .sv{white-space:nowrap;font:800 22px/1.05 var(--display);letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+.lb-st .sd{margin-top:auto;padding-top:6px;font-size:13px;line-height:1.3;color:var(--mute)}
+.lb-st .sd b{color:var(--ink);font-weight:600}
+.lb-st.gold .sv{color:var(--yolk-d)}
+.lb-foot{margin:2px 4px 0;font:400 11.5px/1.5 var(--mono);color:var(--faint);max-width:100ch}
+@media (min-width:761px) and (max-width:1060px){.lb-top,.lb-bot{grid-template-columns:1fr}.lb-hero{min-height:400px}}
+@media (max-width:760px){
+  .lb-top,.lb-bot{grid-template-columns:1fr}
+  .lb-hero{min-height:0;display:flex;flex-direction:column-reverse;border-radius:20px}
+  .lb-sky{position:relative;height:250px}
+  .lb-say{position:static;width:auto;padding:18px 18px 4px}
+  .lb-num{margin-top:10px;font-size:96px}
+  .lb-line{max-width:none}
+  .lb-row{grid-template-columns:24px minmax(0,1fr) 40px 62px;gap:6px;padding:2px 6px}
+  .lbview .k{flex-wrap:wrap}
+  .tabbar .nav[data-tab=leaderboard] span{font-size:10px;letter-spacing:-.03em}
+  .lb-stats{gap:10px}
+  .lb-st .sv{font-size:22px}
+}
+@media (prefers-reduced-motion:reduce){.lb-g .w1,.lb-g .w2{animation:none}}
+
+.nav[data-tab=leaderboard] span{font-size:11.5px;letter-spacing:-.02em}   /* the one long tab name still fits the rail */
+.lb-top.solo{grid-template-columns:1fr} .lb-top.solo .lb-ladder{display:none}
+.lb-num.none{color:var(--line-d)} .lb-num.none .h{color:var(--line-d)}
+.lb-hero.wait .lb-of{font:500 15px/1.35 var(--sans);letter-spacing:0;text-transform:none;color:var(--ink)}
+.nav .short{display:none}
+@media (max-width:400px){.tabbar .nav[data-tab=leaderboard] .long{display:none}.tabbar .nav[data-tab=leaderboard] .short{display:inline}.tabbar .nav[data-tab=leaderboard] span{font-size:11px;letter-spacing:0}}
+
 /* language (issue #115): the globe button on Settings and the first screen, and the list of languages */
 .lang-btn{display:inline-flex;align-items:center;gap:6px}
 .lang-btn svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8}

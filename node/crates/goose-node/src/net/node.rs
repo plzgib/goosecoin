@@ -135,6 +135,9 @@ pub struct Node {
     pub mining: Mutex<super::mining::MiningState>,
     pub mining_io: Mutex<Option<JoinHandle<()>>>,
     pub mining_io_stop: AtomicBool,
+    /// Mining alone is on (kept in line by `configure` and each tick): the core thread's quick step runs
+    /// (net/jobs.rs `quick`), so a block the threads found is handed in, and new work given, at once.
+    pub solo_on: AtomicBool,
     /// set once by `serve_pool`: the /pool/ calls answer
     pub pool_mode: AtomicBool,
     /// the pool's report desk (`POST /pool/report`): closed until `serve_pool` or `set_desk` opens it
@@ -265,6 +268,15 @@ impl CoreHooks for Hooks {
         }
     }
 
+    fn quick(&self) -> bool {
+        self.0.upgrade().is_some_and(|n| n.solo_on.load(Ordering::Acquire))
+    }
+
+    fn on_quick(&self, core: &mut Core) -> Result<(), Fault> {
+        let Some(n) = self.0.upgrade() else { return Ok(()) };
+        n.mining_quick(core)
+    }
+
     fn on_fault(&self, f: &Fault) {
         if let Some(n) = self.0.upgrade() {
             n.on_fault(f);
@@ -314,6 +326,7 @@ impl Node {
             mining: Mutex::new(super::mining::MiningState { threads: 1, ..Default::default() }),
             mining_io: Mutex::new(None),
             mining_io_stop: AtomicBool::new(false),
+            solo_on: AtomicBool::new(false),
             pool_mode: AtomicBool::new(false),
             desk: RwLock::new(Arc::new(super::desk::Desk::closed())),
             stats_cache: Mutex::new(None),

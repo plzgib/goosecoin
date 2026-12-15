@@ -62,7 +62,20 @@ pub trait CoreHooks: Send + Sync {
     fn after_job(&self, core: &mut Core);
     /// A fault of the core: the node stops.
     fn on_fault(&self, f: &Fault);
+    /// Work between the ticks is waiting (mining alone: its threads may have found a block, or the tip moved):
+    /// `on_quick` runs as soon as no job waits, at most every QUICK. Cheap: read under the queue's lock.
+    fn quick(&self) -> bool {
+        false
+    }
+    /// A fault stops the node as one in a tick does.
+    fn on_quick(&self, _core: &mut Core) -> Result<(), Fault> {
+        Ok(())
+    }
 }
+
+/// How often `on_quick` may run: a miner hears of a new block, and hands in its own, within this instead of the
+/// next tick (a second). (Idea from SidGrip, community PR #73.)
+const QUICK: Duration = Duration::from_millis(50);
 
 /// A hook of the core thread runs under the same guard as a tick: a panic in it stops the node
 /// cleanly through `on_fault`, and never ends the core thread unseen.
@@ -150,6 +163,7 @@ impl Jobs {
         let mut last_tick = Instant::now() - tick_every;
         let mut dirty = false;
         let mut last_refresh = Instant::now();
+        let mut last_quick = Instant::now() - QUICK;
         loop {
             let job = {
                 let mut g = self.inner.lock().unwrap();
@@ -161,13 +175,18 @@ impl Jobs {
                         return;
                     }
                     let j = self.pick(&mut g);
-                    if j.is_some() || last_tick.elapsed() >= tick_every {
+                    let quick = hooks.quick();
+                    if j.is_some() || last_tick.elapsed() >= tick_every || (quick && last_quick.elapsed() >= QUICK) {
                         break j;
                     }
-                    let wait = tick_every.saturating_sub(last_tick.elapsed()).max(Duration::from_millis(10));
-                    g = self.cv.wait_timeout(g, wait).unwrap().0;
+                    let mut wait = tick_every.saturating_sub(last_tick.elapsed());
+                    if quick {
+                        wait = wait.min(QUICK.saturating_sub(last_quick.elapsed()));
+                    }
+                    g = self.cv.wait_timeout(g, wait.max(Duration::from_millis(10))).unwrap().0;
                 }
             };
+            let job_none = job.is_none();
             if let Some(j) = job {
                 if !j.cancelled.load(Ordering::SeqCst) {
                     // a job that panics loses its answer (the caller sees busy), never the core thread,
@@ -197,6 +216,23 @@ impl Jobs {
                 guarded(&*hooks, &mut core, |h, c| h.on_refresh(c));
                 dirty = false;
                 last_refresh = Instant::now();
+            }
+            // only with no job waiting: a burst of jobs is not held up (a tick still comes every second)
+            if job_none && last_quick.elapsed() >= QUICK && hooks.quick() {
+                last_quick = Instant::now();
+                let tip = core.tip.id;
+                let quick = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hooks.on_quick(&mut core)));
+                match quick {
+                    Ok(Ok(())) => {}
+                    Ok(Err(f)) => hooks.on_fault(&f),
+                    Err(_) => hooks.on_fault(&Fault("a quick step of the core thread panicked".into())),
+                }
+                // a block found alone moved the tip: the readers hear of it at once; otherwise nothing they
+                // see changed (no refresh every 50 ms while mining alone)
+                if core.tip.id != tip {
+                    guarded(&*hooks, &mut core, |h, c| h.after_job(c));
+                    dirty = true;
+                }
             }
             if dirty && last_refresh.elapsed() >= Duration::from_millis(250) {
                 guarded(&*hooks, &mut core, |h, c| h.on_refresh(c));
