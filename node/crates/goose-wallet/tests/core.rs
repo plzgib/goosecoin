@@ -287,3 +287,35 @@ fn the_wallet_refuses_mainnet_until_it_is_pinned() {
     assert!(goose_wallet::params("goosecoin-main-rehearsal").is_ok());
     assert!(goose_wallet::params_for("goosecoin-main-rehearsal", &[], Some(1_800_000_000)).is_ok());
 }
+
+#[test]
+fn the_wallet_runs_the_same_start_check_as_the_node() {
+    use goose_rules::pinned::{pin_of, Pinned};
+    // every pinned network opens as built, with the chain id of its pin
+    for net in [
+        "goosecoin-3",
+        "goosecoin-3-test",
+        "goosecoin-3-rehearsal",
+        "goosecoin-3-xmrig",
+        "goosecoin-main",
+        "goosecoin-main-rehearsal",
+    ] {
+        match pin_of(net) {
+            Some(Pinned::Yes(pin)) => {
+                let p = goose_wallet::params(net).unwrap_or_else(|e| panic!("{net}: {e}"));
+                assert_eq!(goose_rules::codec::to_hex(&p.chain_id()), pin.chain_id, "{net}");
+                let n = goose_node::testnet::start_params(net, &[], None, None).unwrap();
+                assert_eq!(p.chain_id(), n.chain_id(), "{net}");
+            }
+            _ => assert!(goose_wallet::params(net).is_err(), "{net} is not pinned and must not open"),
+        }
+    }
+    // a launched network takes no first time of its own, in the wallet as in the node
+    for net in ["goosecoin-3", "goosecoin-main"] {
+        assert!(goose_node::testnet::start_params(net, &[], Some(1_790_000_000), None).is_err(), "{net}");
+        assert!(goose_wallet::params_for(net, &[], Some(1_790_000_000)).is_err(), "{net}");
+    }
+    // the test networks still take their test changes
+    let tp = ["DAY_BLOCKS=10".to_string()];
+    assert!(goose_wallet::params_for("goosecoin-3-test", &tp, Some(1_790_000_000)).is_ok());
+}
