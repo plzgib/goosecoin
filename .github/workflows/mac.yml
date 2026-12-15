@@ -3,11 +3,14 @@ name: mac
 # The wallet on macOS (issue 145): an UNSIGNED test build for testers, checked on GitHub's macOS runners,
 # Apple Silicon and Intel (free for this public repository's standard runners). Not a required check, and not
 # part of any release. Pull requests build and test the zip; only runs on main (and by hand) keep it, as a CI
-# artifact (7 days), never a release asset, with no sums file, manifest or signature. Runs when the Rust code,
-# the vendored sources, the spec vectors, the pinned Rust (read from the release workflow) or this file change.
+# artifact (7 days), never a release asset, with no sums file, manifest or signature. Runs on main when the Rust
+# code, the vendored sources, the spec vectors, the pinned Rust (read from the release workflow) or this file
+# change, and on pull requests that change the Mac files.
+# The full test suite runs last. GPU science (the BOINC client) is not built for macOS yet, and its tests fail there
+# (issue 157): those failures are left to show, never skipped, until science comes to the Mac.
 on:
   pull_request:
-    paths: ['node/**', '.github/workflows/mac.yml', '.github/workflows/goosecoin-wallet-release.yml', 'spec/vectors/**']
+    paths: ['node/tools/macos/**', '.github/workflows/mac.yml']
   push:
     branches: [main]
     paths: ['node/**', '.github/workflows/mac.yml', '.github/workflows/goosecoin-wallet-release.yml', 'spec/vectors/**']
@@ -66,15 +69,6 @@ jobs:
       - name: Build
         run: cargo build --locked
 
-      # A node test listens on 127.0.0.2, which Linux and Windows route to this PC on their own;
-      # macOS answers only 127.0.0.1 until the address is added to its loopback.
-      - name: Loopback address the tests use
-        run: sudo ifconfig lo0 alias 127.0.0.2 up
-
-      # --no-fail-fast: every test binary runs, so one Mac run shows every Mac failure at once
-      - name: Test
-        run: cargo test --locked --no-fail-fast
-
       # RandomX (Apple Silicon JIT, Intel JIT) and the rules must give the reference's answer on every vector.
       - name: Test vectors (goose-rules and the node core against spec/vectors)
         run: |
@@ -114,3 +108,12 @@ jobs:
           path: ${{ runner.temp }}/app/*.zip
           retention-days: 7
           if-no-files-found: error
+
+      # A node test listens on 127.0.0.2, which Linux and Windows route to this PC on their own;
+      # macOS answers only 127.0.0.1 until the address is added to its loopback.
+      - name: Loopback address the tests use
+        run: sudo ifconfig lo0 alias 127.0.0.2 up
+
+      # --no-fail-fast: every test binary runs, so one Mac run shows every Mac failure at once
+      - name: Test
+        run: cargo test --locked --no-fail-fast
