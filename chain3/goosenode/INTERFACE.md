@@ -286,8 +286,8 @@ most; teams with the same credit share a place), `rank_recent` (by recent averag
 there are), `credit`, `recent_credit` (whole credit), `gap_ahead` (credit the team one place up has more; null
 in first place), `created` (when the team was made, as the file says; may be null), `first`
 (the pool's first sample) and `history` (its newest 30 daily samples, oldest first), each `{day, rank, teams,
-credit}` with `day` the UTC day number, and `ladder` (the newest read's leaderboard: the top 10 teams and the 2
-on either side of team 79, best first, each `{rank, name, credit, recent_credit, us}`; `name` is the team's public
+credit}` with `day` the UTC day number, and `ladder` (the newest read's leaderboard, best first, 30 at most: the top
+10 teams, the 2 on either side of team 79, and every team above it while it is in the top 28, each `{rank, name, credit, recent_credit, us}`; `name` is the team's public
 name read back from the file and cleaned as worker names are (no control or invisible characters, 40 characters at
 most) or null, `us` marks team 79; empty until the first read of a pool that kept no ladder). A name is plain
 text that can hold `<`, `>` and `&`: a page escapes it before showing it. The pool of the public network reads the project's public statistics

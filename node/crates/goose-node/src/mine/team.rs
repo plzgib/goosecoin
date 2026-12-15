@@ -26,10 +26,12 @@ const DAYS_KEPT: usize = 800;
 const DAYS_SHOWN: usize = 30;
 /// What a kept sample must have, as whole numbers.
 const DAY_FIELDS: [&str; 7] = ["day", "time", "rank", "rank_recent", "teams", "credit", "recent_credit"];
-/// The leaderboard served beside the team's numbers: the top `LADDER_TOP` places and `LADDER_NEAR` places on
-/// either side of the team.
+/// The leaderboard served beside the team's numbers: the top `LADDER_TOP` places, `LADDER_NEAR` places on either
+/// side of the team, and while the team is near the top (its neighbours within `LADDER_ALL`) every team above it,
+/// so a page can tell how long passing all of them takes.
 const LADDER_TOP: usize = 10;
 const LADDER_NEAR: usize = 2;
+const LADDER_ALL: usize = 30;
 
 // ---------------------------------------------------------------------------------- gzip (RFC 1952, 1951)
 
@@ -325,7 +327,7 @@ pub fn standing(xml: &[u8], team: u64) -> Option<Standing> {
     let ladder = rows
         .iter()
         .enumerate()
-        .filter(|(i, _)| *i < LADDER_TOP || near.contains(i))
+        .filter(|(i, _)| *i < LADDER_TOP || near.contains(i) || (at + LADDER_NEAR < LADDER_ALL && *i < at))
         .map(|(_, r)| Rung {
             rank: 1 + all.iter().filter(|t| t.0 > r.0).count() as u64,
             // the project keeps team names escaped and the file escapes them again ("&amp;amp;"): read back once
@@ -483,7 +485,7 @@ fn read_ladder(file: &Path) -> Vec<Value> {
                 .json(),
             )
         })
-        .take(LADDER_TOP + 2 * LADDER_NEAR + 1)
+        .take(LADDER_ALL)
         .collect()
 }
 
@@ -710,5 +712,36 @@ mod tests {
         // a name once cleaned is not read back again ("AT&amp;T" stays as the team wrote it)
         assert_eq!(names, [(json!(1), json!("AT&amp;T")), (json!(2), Value::Null)]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_ladder_lists_everyone_above_near_the_top_and_the_top_ten_and_neighbours_further_down() {
+        // 40 teams, team i has credit 1000 - i, so team i is in place i + 1
+        let xml: String = (0..40u64)
+            .map(|i| {
+                format!(
+                    "<team><id>{}</id><name>T{i}</name><total_credit>{}</total_credit></team>",
+                    100 + i,
+                    1000 - i
+                )
+            })
+            .collect();
+        let places = |id: u64| {
+            standing(xml.as_bytes(), id)
+                .unwrap()
+                .ladder
+                .iter()
+                .map(|r| r.rank)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            places(117),
+            (1..=20).collect::<Vec<_>>(),
+            "place 18: everyone above and 2 below"
+        );
+        let far: Vec<u64> = (1..=10).chain(34..=38).collect();
+        assert_eq!(places(135), far, "place 36: the top ten and 2 on either side");
+        assert_eq!(places(100), (1..=10).collect::<Vec<_>>(), "first place: the top ten");
+        assert_eq!(places(139), (1..=10).chain(38..=40).collect::<Vec<_>>(), "last place");
     }
 }
