@@ -154,28 +154,52 @@ impl Node {
                     }
                 }
             }
-            let ready = self.in_step() && core.ready();
-            let on = g.on;
-            let res = match g.solo.as_mut() {
-                Some(solo) if on => solo.tick(core, now, ready)?,
-                _ => Vec::new(),
-            };
-            drop(g);
-            for r in res {
-                self.log_events(&r.events, Some(core));
-                if let (true, Some(id)) = (r.relay, r.id) {
-                    log::info("mined a block");
-                    if let Some(raw) = core.block(&id)? {
-                        self.relay_block(&raw);
-                    }
-                }
-            }
-            Ok(())
+            self.solo_step(core, now, g)
         }));
         match r {
             Ok(x) => x,
             Err(_) => {
                 log::error("the mining part failed in its tick");
+                Ok(())
+            }
+        }
+    }
+
+    /// Mining alone, at a tick or a quick step: hands in what the threads found, gives them new work when the tip
+    /// moved, and relays a block the core took. Keeps `solo_on` in line with the state.
+    fn solo_step(&self, core: &mut Core, now: u64, mut g: MutexGuard<'_, MiningState>) -> Result<(), Fault> {
+        let ready = self.in_step() && core.ready();
+        let on = g.on;
+        self.solo_on.store(on && g.solo.is_some(), Ordering::Release);
+        let res = match g.solo.as_mut() {
+            Some(solo) if on => solo.tick(core, now, ready)?,
+            _ => Vec::new(),
+        };
+        drop(g);
+        for r in res {
+            self.log_events(&r.events, Some(core));
+            if let (true, Some(id)) = (r.relay, r.id) {
+                log::info("mined a block");
+                if let Some(raw) = core.block(&id)? {
+                    self.relay_block(&raw);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Core thread, between the ticks (net/jobs.rs `quick`, every 50 ms at most, only when no job waits, only while
+    /// mining alone): a block the threads found is handed in, and work on a new tip given out, at once instead of at
+    /// the next tick (up to a second later: a second of hashing on a dead block in every 30). Everything else stays
+    /// on the tick. A pool member has its own loop (`member_io`, every 100 ms) and the goose pool builds new work
+    /// when it is asked for it. (Idea from SidGrip, community PR #73.)
+    pub fn mining_quick(&self, core: &mut Core) -> Result<(), Fault> {
+        let now = self.clock.now();
+        // as in the tick: a fault of the core stops the node, a panic of the mining part is only logged
+        match catch_unwind(AssertUnwindSafe(|| self.solo_step(core, now, self.mining()))) {
+            Ok(x) => x,
+            Err(_) => {
+                log::error("mining alone failed between ticks");
                 Ok(())
             }
         }
@@ -221,6 +245,7 @@ impl Node {
             }
         }
         m.set_threads(if st.on { st.threads } else { 0 });
+        self.solo_on.store(st.on && st.solo.is_some(), Ordering::Release);
     }
 
     // ------------------------------------------------------------ the settings
@@ -408,6 +433,7 @@ impl Node {
         g.solo = None;
         g.member = None;
         g.pool = None; // the pool's store is closed when it is dropped
+        self.solo_on.store(false, Ordering::Release);
     }
 }
 
