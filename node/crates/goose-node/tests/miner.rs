@@ -68,3 +68,38 @@ fn a_new_job_replaces_the_old_one() {
     assert!(m.hashrate() > 0.0);
     m.stop();
 }
+
+/// Classic mining (as 1.0.0: one hash at a time, no pipelining) reports the same right hashes, and the
+/// threads switch over at once while they mine.
+#[test]
+fn classic_mining_switches_at_once_and_hashes_the_same() {
+    use goose_node::mine::rx;
+    let p = Arc::new(Params::new(Values::network("goosecoin-3-test").unwrap()).unwrap());
+    let m = Miner::new(p.clone());
+    m.set_threads(2);
+    let hdr = header(5);
+    m.set_job("c".into(), &hdr, [0u8; 32], Some([0xff; 32]));
+    let check = |m: &Miner, what: &str| {
+        let end = Instant::now() + Duration::from_secs(20);
+        let mut got = Vec::new();
+        while got.len() < 100 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+            got.extend(m.poll());
+        }
+        assert!(got.len() >= 100, "{what}: only {} hashes", got.len());
+        for (_, nonce, hash, _) in &got {
+            let mut h = hdr.clone();
+            h[186..].copy_from_slice(&nonce.to_le_bytes());
+            assert_eq!(*hash, pow::pow_hash(&p, &h), "{what}: nonce {nonce}");
+        }
+    };
+    check(&m, "pipelined");
+    rx::set_classic(true);
+    m.poll();
+    check(&m, "classic");
+    rx::set_classic(false);
+    m.poll();
+    check(&m, "pipelined again");
+    assert!(!rx::classic());
+    m.stop();
+}

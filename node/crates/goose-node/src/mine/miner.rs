@@ -116,6 +116,19 @@ impl Hasher {
         }
     }
 
+    /// The hash of `msg` on its own (classic mining: no pipelining).
+    fn once(&mut self, msg: &[u8]) -> Hash {
+        match self {
+            Hasher::Test(pre, _) => {
+                let mut d = Sha3_256::new();
+                d.update(&pre[..]);
+                d.update(msg);
+                d.finalize().into()
+            }
+            Hasher::Rx(_, vm) => vm.hash(msg),
+        }
+    }
+
     /// The hash of the message begun last, and begin `next`.
     fn next(&mut self, next: &[u8]) -> Hash {
         match self {
@@ -134,6 +147,7 @@ impl Hasher {
 fn work(m: &Inner, retire: &AtomicBool, marks: &Mutex<VecDeque<(f64, u64)>>) {
     let mut hasher: Option<Hasher> = None;
     let mut light_at: Option<Instant> = None; // the VM is light mode, made then: fast mode is tried again later
+    let mut classic_seen = rx::classic_gen(); // classic mining switched: a new VM
     let mut hashes: u64 = 0;
     let mut last_mark = 0.0f64;
     while !m.stop.load(Ordering::Relaxed) && !retire.load(Ordering::Relaxed) {
@@ -147,14 +161,16 @@ fn work(m: &Inner, retire: &AtomicBool, marks: &Mutex<VecDeque<(f64, u64)>>) {
                 }
             }
         };
-        let fresh = match (&hasher, &job.key) {
-            (Some(Hasher::Test(..)), None) => false,
-            (Some(Hasher::Rx(k, _)), Some(j)) => k != j || light_at.is_some_and(|t| t.elapsed() >= rx::LIGHT_RETRY),
-            _ => true,
-        };
+        let fresh = classic_seen != rx::classic_gen()
+            || match (&hasher, &job.key) {
+                (Some(Hasher::Test(..)), None) => false,
+                (Some(Hasher::Rx(k, _)), Some(j)) => k != j || light_at.is_some_and(|t| t.elapsed() >= rx::LIGHT_RETRY),
+                _ => true,
+            };
         if fresh {
             hasher = None;
             light_at = None;
+            classic_seen = rx::classic_gen();
             hasher = Some(match &job.key {
                 None => Hasher::Test(
                     prefix(&m.params.net_id, "pow-test").expect("the pow-test tag"),
@@ -180,13 +196,24 @@ fn work(m: &Inner, retire: &AtomicBool, marks: &Mutex<VecDeque<(f64, u64)>>) {
         buf.extend_from_slice(&[0u8; 8]);
         let mut nonce = random_u64();
         let mut n: u64 = 0;
+        let pipe = !rx::classic();
         buf[186..194].copy_from_slice(&nonce.to_le_bytes());
-        h.first(&buf);
-        while m.gen.load(Ordering::Relaxed) == gen && !retire.load(Ordering::Relaxed) && !m.stop.load(Ordering::Relaxed)
+        if pipe {
+            h.first(&buf);
+        }
+        while m.gen.load(Ordering::Relaxed) == gen
+            && !retire.load(Ordering::Relaxed)
+            && !m.stop.load(Ordering::Relaxed)
+            && rx::classic_gen() == classic_seen
         {
-            // finish `nonce` while beginning `nonce + 1` (the last one begun is dropped with the job)
-            buf[186..194].copy_from_slice(&nonce.wrapping_add(1).to_le_bytes());
-            let d = h.next(&buf);
+            let d = if pipe {
+                // finish `nonce` while beginning `nonce + 1` (the last one begun is dropped with the job)
+                buf[186..194].copy_from_slice(&nonce.wrapping_add(1).to_le_bytes());
+                h.next(&buf)
+            } else {
+                buf[186..194].copy_from_slice(&nonce.to_le_bytes());
+                h.once(&buf)
+            };
             n += 1;
             if d[..] <= job.share[..] {
                 m.push_found((job.job_id.clone(), nonce, d, d[..] <= job.target[..]));

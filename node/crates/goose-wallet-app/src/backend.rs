@@ -703,6 +703,9 @@ fn mining_profile() -> &'static goose_node::mine::rx::Profile {
 /// More threads than that push each other out of the cache and every thread slows down. The dial still
 /// goes up to `max_threads`: the person decides.
 pub fn best_threads() -> usize {
+    if goose_node::mine::rx::classic() {
+        return max_threads(); // 1.0.0: the presets top out at every thread but one
+    }
     mining_profile().best_threads.clamp(1, max_threads())
 }
 
@@ -886,6 +889,7 @@ impl Backend {
             return Err("without its own node the wallet needs a goose pool: start it with --pool URL".into());
         }
         settings.threads = settings.threads.clamp(1, max_threads());
+        goose_node::mine::rx::set_classic(settings.classic_mining);
         if save {
             settings.save(&cfg.data)?;
         }
@@ -2234,7 +2238,7 @@ impl Backend {
         Ok(
             json!({"threads": s.threads, "max_threads": max_threads(), "best_threads": best_threads(), "proxy": s.proxy, "pool_url": s.pool_url,
                   "start_mining": s.start_mining, "mining_toasts": s.mining_toasts, "idle_lock": s.idle_lock,
-                  "idle_lock_minutes": IDLE_LOCK_SECONDS / 60, "keep_in_tray": s.keep_in_tray, "own_node": s.own_node,
+                  "idle_lock_minutes": IDLE_LOCK_SECONDS / 60, "keep_in_tray": s.keep_in_tray, "own_node": s.own_node, "classic_mining": s.classic_mining,
                   "schedule_on": s.schedule_on, "schedule": crate::schedule::to_json(&s.schedule),
                   "schedule_now": now_l.map(|(l, _)| l.name()), "schedule_next": next_l.map(|(m, l)| json!({"level": l.name(), "at": m}))}),
         )
@@ -2380,6 +2384,7 @@ impl Backend {
         let idle_lock = flag("idle_lock")?;
         let keep_in_tray = flag("keep_in_tray")?;
         let own_node = flag("own_node")?;
+        let classic_mining = flag("classic_mining")?;
         let schedule_on = flag("schedule_on")?;
         let schedule = a.get("schedule").map(crate::schedule::parse).transpose()?;
         let threads = a
@@ -2428,6 +2433,10 @@ impl Backend {
         }
         if let Some(k) = keep_in_tray {
             lock(&self.inner).settings.keep_in_tray = k;
+        }
+        if let Some(c) = classic_mining {
+            lock(&self.inner).settings.classic_mining = c;
+            goose_node::mine::rx::set_classic(c); // the mining threads switch over at once
         }
         if let Some(t) = threads {
             let on = lock(&self.inner).mining_on;

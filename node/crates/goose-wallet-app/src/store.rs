@@ -27,6 +27,8 @@ pub struct Settings {
     pub tray_hint_seen: bool,
     /// The wallet runs its own node (Full) instead of using the goose pool's (light mode).
     pub own_node: bool,
+    /// Classic mining: mine as wallet 1.0.0 did (no huge pages, no hardware profile, no pipelining). Off by default.
+    pub classic_mining: bool,
     pub pool_url: String,
     /// The person chose to mine solo: the default goose pool is not filled in again at the next start.
     pub solo: bool,
@@ -95,6 +97,7 @@ impl Settings {
             keep_in_tray: v.get("keep_in_tray").and_then(Value::as_bool).unwrap_or(true),
             tray_hint_seen: v.get("tray_hint_seen").and_then(Value::as_bool).unwrap_or(false),
             own_node: v.get("own_node").and_then(Value::as_bool).unwrap_or(false),
+            classic_mining: v.get("classic_mining").and_then(Value::as_bool).unwrap_or(false),
             pool_url: v.get("pool_url").and_then(Value::as_str).unwrap_or("").to_string(),
             solo: v.get("solo").and_then(Value::as_bool).unwrap_or(false),
             gpu_on: v.get("gpu_on").and_then(Value::as_bool).unwrap_or(false),
@@ -132,7 +135,7 @@ impl Settings {
     pub fn save(&self, dir: &Path) -> Result<(), String> {
         write(
             &dir.join("settings.json"),
-            &json!({"threads": self.threads, "proxy": self.proxy, "start_mining": self.start_mining, "mining_toasts": self.mining_toasts, "idle_lock": self.idle_lock, "keep_in_tray": self.keep_in_tray, "tray_hint_seen": self.tray_hint_seen, "own_node": self.own_node,
+            &json!({"threads": self.threads, "proxy": self.proxy, "start_mining": self.start_mining, "mining_toasts": self.mining_toasts, "idle_lock": self.idle_lock, "keep_in_tray": self.keep_in_tray, "tray_hint_seen": self.tray_hint_seen, "own_node": self.own_node, "classic_mining": self.classic_mining,
                     "pool_url": self.pool_url, "solo": self.solo, "gpu_on": self.gpu_on, "paused_until": self.paused_until,
                     "pause_on_battery": self.pause_on_battery, "temp_limit_c": self.temp_limit_c, "gpu_pct": self.gpu_pct,
                     "science_held": self.science_held, "sci_user": self.sci_user, "fetchers": self.fetchers,
