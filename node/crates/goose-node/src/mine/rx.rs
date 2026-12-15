@@ -131,6 +131,8 @@ struct FastStore {
 }
 
 static FAST: FastStore = FastStore { cur: Mutex::new(None) };
+/// Held while a dataset is built: never two 2 GiB builds at once.
+static BUILD: Mutex<()> = Mutex::new(());
 
 /// Fast mode is off when GOOSE_RANDOMX=light (tests), and when the 2 GiB dataset does not fit in the
 /// memory that is free now (a dataset partly paged out to disk mines far slower than light mode).
@@ -172,6 +174,9 @@ static CLASSIC_GEN: AtomicU64 = AtomicU64::new(0);
 pub fn set_classic(on: bool) {
     if CLASSIC.swap(on, Ordering::SeqCst) != on {
         CLASSIC_GEN.fetch_add(1, Ordering::SeqCst);
+        if !on {
+            release_unused_dataset(); // a dataset classic mining kept is let go once unused again
+        }
     }
 }
 
@@ -253,15 +258,18 @@ impl FastStore {
                         cv: Condvar::new(),
                     });
                     let old = g.replace(d.clone());
-                    (d, Some(old.and_then(|o| o.watch())))
+                    (d, Some(old))
                 }
             }
         };
         if let Some(old) = old {
             let built = STORE.cache(key).and_then(|c| {
+                // one build at a time: an entry replaced while it was still being built (classic mining
+                // switched mid-build) finishes first, and its memory is then waited for like any old one
+                let _one = BUILD.lock().unwrap_or_else(|e| e.into_inner());
                 let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
                 let large = large_pages_wanted();
-                wait_until_let_go(old, OLD_DATASET_WAIT); // its memory is wanted back first
+                wait_until_let_go(old.and_then(|o| o.watch()), OLD_DATASET_WAIT); // its memory is wanted back first
                 if !fast_fits_now() {
                     return None;
                 }
@@ -367,7 +375,9 @@ pub fn release_unused_dataset() {
             std::thread::sleep(KEEP_UNUSED - since);
         }
         RELEASE_PENDING.store(false, Ordering::SeqCst);
-        FAST.release_unused();
+        if !classic() {
+            FAST.release_unused();
+        }
     });
     if spawned.is_err() {
         RELEASE_PENDING.store(false, Ordering::SeqCst);
