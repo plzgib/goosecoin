@@ -1,0 +1,107 @@
+// The web wallet's key code against the chain's vectors (spec/vectors/prim) and the Rust wallet's own output
+// (web/tests/vectors/wallet.jsonl, written by `cargo run -p goose-wallet --example web_vectors`).
+//
+//   sh web/tests/run.sh
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as W from '../src/wallet-core.js';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const SPEC = join(HERE, '..', '..', 'spec', 'vectors', 'prim');
+const lines = (p) => readFileSync(p, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+const h = (s) => W.unhex(s);
+let ok = 0, bad = 0;
+const check = (cond, what) => { if (cond) ok++; else { bad++; console.error('FAIL', what); } };
+const throws = (f, what) => { try { f(); check(false, what + ' (no error)'); } catch { ok++; } };
+
+// ---- the chain's vectors
+for (const v of lines(join(SPEC, 'keys.jsonl'))) {
+  if (v.op !== 'wallet_keys') continue;
+  const k = W.keysFromSecret(h(v.in.secret));
+  check(W.hex(k.pk) === v.out.pk && (!v.out.addr || W.hex(k.addr) === v.out.addr), v.id);
+}
+for (const v of lines(join(SPEC, 'mldsa.jsonl'))) {
+  if (v.op === 'mldsa_sign') {
+    const k = W.keysFromSecret(h(v.in.secret));
+    check(W.hex(W.sign(k, h(v.in.msg), h(v.in.ctx), new Uint8Array(32))) === v.out.sig, v.id);
+  } else {
+    const want = typeof v.out === 'object' ? (v.out.ok ?? v.out.valid) : v.out;
+    check(W.verify(h(v.in.pk), h(v.in.msg), h(v.in.sig), h(v.in.ctx)) === want, v.id);
+  }
+}
+for (const v of lines(join(SPEC, 'address.jsonl'))) {
+  if (v.op === 'address') check(W.hex(W.addressOf(h(v.in.pk))) === v.out.addr, v.id);
+  if (v.op === 'addr_class') check(W.addrClass(h(v.in.addr)) === v.out.class, v.id);
+}
+for (const v of lines(join(SPEC, 'hash.jsonl'))) {
+  if (v.op === 'hash') check(W.hex(W.taggedHash(v.in.net_id, v.in.kind, h(v.in.data))) === v.out.hash, v.id);
+}
+
+// ---- the Rust wallet's output
+const rust = lines(join(HERE, 'vectors', 'wallet.jsonl'));
+const nets = Object.fromEntries(rust.filter((v) => v.op === 'net').map((v) => [v.net, v]));
+check(Object.keys(nets).length >= 1, 'the vectors name a network');
+for (const v of rust) {
+  if (v.op === 'send') {
+    const net = { netId: v.net, chainId: h(nets[v.net].chain_id) };
+    check(nets[v.net].ctx_tx === `${v.net}/tx`, 'ctx_tx ' + v.net);
+    const k = W.keysFromSecret(h(v.secret));
+    const to = W.decodeAddress(v.to);
+    const mine = W.buildSend(net, k, to, v.amount, v.fee, v.nonce);
+    // The signature is hedged (random), so the bytes before it, the id and the length must match, and each
+    // side's signature must verify.
+    const sigLen = 2420;
+    const head = (t) => t.slice(0, t.length - 2 * sigLen);
+    check(mine.txid === v.txid, 'txid ' + v.nonce);
+    check(mine.tx.length === v.tx.length && head(mine.tx) === head(v.tx), 'send bytes ' + v.nonce);
+    const core = W.sendCore(k.addr, to, v.amount, v.fee, v.nonce);
+    const msg = W.concat(net.chainId, core), ctx = new TextEncoder().encode(`${v.net}/tx`);
+    check(W.verify(k.pk, msg, h(v.tx.slice(-2 * sigLen)), ctx), 'Rust signature verifies');
+    check(W.verify(k.pk, msg, h(mine.tx.slice(-2 * sigLen)), ctx), 'own signature verifies');
+  }
+  if (v.op === 'words') {
+    check(W.toWords(h(v.secret)) === v.words, 'words');
+    check(W.hex(W.fromWords(v.words.toUpperCase().replace(/ /g, '  '))) === v.secret, 'words back');
+    check(W.keysFromSecret(h(v.secret)).address === v.addr, 'address text');
+  }
+  if (v.op === 'passphrase') {
+    check(W.hex(W.secretWithPassphrase(h(v.words_bytes), v.passphrase)) === v.secret, 'passphrase secret');
+    check(W.keysFromWords(h(v.words_bytes), v.passphrase).address === v.addr, 'passphrase address');
+  }
+  if (v.op === 'keyfile') {
+    const { head, keys } = W.openKeyfile(v.file, v.password);
+    check(keys.address === v.addr && W.hex(keys.secret) === v.secret, 'desktop key file opens');
+    if (v.password) {
+      throws(() => W.openKeyfile(v.file, v.password + 'x'), 'wrong password refused');
+      const again = W.sealKeyfile(keys, head.net, 'another password 9');
+      const back = W.openKeyfile(again, 'another password 9').keys;
+      check(back.address === v.addr && W.hex(back.words) === W.hex(keys.words) && back.passphrase === keys.passphrase,
+        'web key file round trip');
+      const o = JSON.parse(v.file);
+      const mineO = JSON.parse(again);
+      check(JSON.stringify(Object.keys(o)) === JSON.stringify(Object.keys(mineO)), 'same fields in the same order');
+      const changed = { ...o, addr: W.encodeAddress(new Uint8Array(32).fill(7)) };
+      throws(() => W.openKeyfile(JSON.stringify(changed), v.password), 'changed address refused');
+    }
+  }
+}
+
+// ---- words, addresses and amounts: the errors people see
+throws(() => W.fromWords('abandon '.repeat(23)), '23 words');
+throws(() => W.fromWords('abandon '.repeat(23) + 'notaword'), 'unknown word');
+throws(() => W.fromWords('abandon '.repeat(24)), 'bad checksum');
+throws(() => W.passphraseOk(''), 'empty passphrase');
+const a = W.encodeAddress(new Uint8Array(32).fill(3));
+check(W.hex(W.decodeAddress(a)) === '03'.repeat(32), 'address round trip');
+check(W.hex(W.decodeAddress(a.toUpperCase())) === '03'.repeat(32), 'uppercase address');
+check(W.decodeAddress(a.slice(0, -1) + (a.endsWith('q') ? 'p' : 'q')) === null, 'typo refused');
+check(W.decodeAddress('Goose1' + a.slice(6)) === null, 'mixed case refused');
+check(W.decodeAddress('03'.repeat(32)) !== null, 'hex address');
+check(W.parseAmount('1.5', 100000000n) === 150000000n && W.parseAmount('.00000001', 100000000) === 1n, 'amounts');
+check(W.parseAmount('1.', 100000000) === 100000000n, 'trailing dot');
+for (const t of ['', '.', '-1', '1e3', '0.000000001', '1,5', '18446744073709551616']) throws(() => W.parseAmount(t, 100000000), 'amount ' + t);
+check(W.showAmount(150000000n, 100000000) === '1.5' && W.showAmount(1n, 100000000) === '0.00000001' && W.showAmount(0, 100000000) === '0', 'show amounts');
+
+console.log(`web wallet core: ${ok} checks passed, ${bad} failed`);
+process.exit(bad ? 1 : 0);
