@@ -9,3 +9,5 @@ spec/vectors-xmrig/** text eol=lf
 node/crates/goose-update/tests/vectors/** -text
 # The pool's team stats test files: the gzip samples hold team.xml with LF line ends, so keep them on every checkout
 node/crates/goose-node/tests/data/** text eol=lf
+# build.cmd is a batch file: CRLF on every checkout
+build.cmd text eol=crlf

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Goose3 wallet: put the program in your menu (no root, nothing outside your home folder). Its names differ
+# GOOSECOIN WALLET: put the program in your menu (no root, nothing outside your home folder). Its names differ
 # from the goosecoin-2 wallet's (goosecoin-wallet.desktop, ~/.local/bin/goosecoin), so installing or removing
 # this one never touches that one. A wallet installed by an older copy of this file is replaced, not doubled.
 #   ./install.sh              copy goosecoin-wallet to ~/.local/bin and add a menu entry
@@ -13,7 +13,7 @@ desk="${XDG_DATA_HOME:-$HOME/.local/share}/applications/goosecoin3-wallet.deskto
 if [ "${1:-}" = "--uninstall" ]; then
   rm -f "$bin" "$icon" "$desk"
   command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$(dirname "$desk")" || true
-  echo "Removed the Goose3 wallet program and menu entry. Your wallet's data folder was not touched."
+  echo "Removed the GOOSECOIN WALLET program and menu entry. Your wallet's data folder was not touched."
   exit 0
 fi
 # a menu entry is one line per setting, so a path with a line break or tab cannot go in one; and GLib (GNOME's
@@ -46,7 +46,7 @@ fi
 cat > "$desk.new" <<DESK
 [Desktop Entry]
 Type=Application
-Name=Goose3 wallet
+Name=GOOSECOIN WALLET
 Comment=Mine, send and receive GOOSE
 Exec="$exec_path"
 $icon_line
@@ -57,4 +57,4 @@ DESK
 mv -f "$desk.new" "$desk"
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$(dirname "$desk")" || true
 echo "Installed: $bin"
-echo "Open it from your menu (Goose3 wallet) or run: goosecoin-wallet"
+echo "Open it from your menu (GOOSECOIN WALLET) or run: goosecoin-wallet"

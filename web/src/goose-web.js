@@ -4,14 +4,18 @@
 // node gets signed sends and questions about public accounts, nothing else.
 //
 // What the desktop does on the PC (mining, science, its own node, updates, bug reports, quitting) is not here: those
-// commands answer with code "web" and their screens are hidden (web.css).
+// commands answer with code "web" and their screens are hidden (web.css). The Explorer, Pool and Leaderboard tabs
+// read the same node (the goose pool's) through reads.js, which checks blocks and cleans the pool's words.
 import * as W from './wallet-core.js';
+import * as R from './reads.js';
 import NET from './net.js';
 
 const COIN = 100000000;
 const LOCK_MINUTES = 15;
 const ON_ITS_WAY_MAX = 16, RESEND_MS = 60000, GIVE_UP_MS = 10 * 60000, KEEP_ITEMS = 200, NONCE_BELIEVABLE = 2 ** 48;
 const FETCH_MS = 15000;
+// the longest answers read: a node's (a whole block in hex is at most about 1 MiB) and the pool's pages (the desktop's cap)
+const NODE_MAX = 2 << 20, POOL_MAX = 1 << 20;
 const FEE_HIGH_TIMES = 100n;
 const MIN_FEE = BigInt(NET.minFee);   // pinned by the build, as the desktop's own rules: never a node's word
 const LINKS = {
@@ -96,16 +100,40 @@ function newPassword(a, k = 'password', what = 'password') {
 }
 
 // ------------------------------------------------------------------ the node (one, NET.node: the goose pool's)
-async function get(path) {
+// The answer's bytes as text, read only up to `max` bytes (a longer answer is stopped there and reads as null).
+async function capped(r, max) {
+  if (Number(r.headers.get('content-length')) > max) { r.body?.cancel().catch(() => {}); return null; }
+  if (!r.body) { const t = await r.text(); return t.length <= max ? t : null; }
+  const reader = r.body.getReader(), parts = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.length;
+    if (n > max) { reader.cancel().catch(() => {}); return null; }
+    parts.push(value);
+  }
+  return new TextDecoder().decode(W.concat(...parts));
+}
+async function ask(path, who, max = NODE_MAX) {
   let r;
   try { r = await fetch(NET.node + path, { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(FETCH_MS) }); }
-  catch { throw fail('the node did not answer'); }
+  catch { throw fail(`${who} did not answer`); }
   let o = null;
-  try { o = await r.json(); } catch { /* not JSON, or cut off */ }
-  if (r.status !== 200 || !o || typeof o !== 'object') {
-    const c = String((o && o.error) || '?').replace(/[^A-Za-z0-9_]/g, '').slice(0, 32) || '?';
-    throw fail(`the node refused: ${c}`);
-  }
+  try { const t = await capped(r, max); if (t !== null) o = JSON.parse(t); } catch { /* not JSON, cut off or too long */ }
+  return { status: r.status, o: o && typeof o === 'object' && !Array.isArray(o) ? o : null };
+}
+const word = (o) => String((o && o.error) || '?').replace(/[^A-Za-z0-9_]/g, '').slice(0, 32) || '?';
+async function get(path) {
+  const { status: st, o } = await ask(path, 'the node');
+  if (st !== 200 || !o) throw fail(`the node refused: ${word(o)}`);
+  return o;
+}
+// the same, but null when the node has no such thing (404 not_found)
+async function getOrNone(path) {
+  const { status: st, o } = await ask(path, 'the node');
+  if (st === 404 && word(o).includes('not_found')) return null;
+  if (st !== 200 || !o) throw fail(`the node refused: ${word(o)}`);
   return o;
 }
 // POST /api/tx has no CORS on the node, so the page cannot read its answer: it is sent as a simple request and
@@ -300,6 +328,35 @@ function contactsSave(a) {
   if (at < 0) list.push({ name, address }); else list[at] = { name, address };
   store.set('contacts', JSON.stringify(list));
   return { contacts: list };
+}
+
+// ------------------------------------------------------------------ the explorer (read only, explorer.rs)
+const explorer = R.explorer({ net: NET.net, chainId: NET.chainId, genesisTime: Number(NET.genesisTime) || 0, get, getOrNone,
+  tip: async () => (await status()).height, show });
+
+// ------------------------------------------------------------------ the goose pool's numbers (read only)
+// The pool's read-only pages, on the same node: numbers, addresses and short cleaned names only reach a screen. (The node
+// sends CORS only on a page's own answers: a refusal before the page (busy, no such page) reads "did not answer".)
+async function poolPage(path) {
+  const { status: st, o } = await ask(path, 'the goose pool', POOL_MAX);
+  if (st === 200 && o) return o;
+  if (st === 404) return null;
+  throw fail("the goose pool's answer does not read");
+}
+const mineAddr = () => (keys ? keys.address : null);
+
+// ------------------------------------------------------------------ signed messages (goose-wallet message.rs)
+// Signed in this page with the open wallet's key; nothing is sent anywhere and nothing costs GOOSE.
+function messageSign(a) {
+  const k = need(), text = str(a, 'text');
+  try { return { address: k.address, message: text, proof: W.signMessage(k, text) }; } catch (e) { throw fail(e.message); }
+}
+function messageVerify(a) {
+  const proof = str(a, 'proof');
+  if (new TextEncoder().encode(proof).length > 64 * 1024) throw fail('this is too long to be a signed message');
+  let v;
+  try { v = W.verifyMessage(proof); } catch (e) { throw fail(e.message); }
+  return { address: v.address, message: v.message, mine: !!keys && W.hex(keys.addr) === W.hex(v.addr) };
 }
 
 // ------------------------------------------------------------------ the commands
@@ -529,6 +586,22 @@ const COMMANDS = {
   'contacts.list': () => ({ contacts: contacts() }),
   'contacts.save': contactsSave,
   'contacts.delete': (a) => { const ad = str(a, 'address'); const list = contacts().filter((c) => c.address !== ad); store.set('contacts', JSON.stringify(list)); return { contacts: list }; },
+  'message.sign': messageSign,
+  'message.verify': messageVerify,
+  'chain.blocks': explorer.blocks,
+  'chain.block': explorer.block,
+  'chain.tx': explorer.tx,
+  'pool.stats': async () => {
+    const o = await poolPage('/pool/stats');
+    if (!o) throw fail('this goose pool does not serve its numbers');
+    return R.poolStats(o, mineAddr());
+  },
+  'pool.team': async () => { const o = await poolPage('/pool/team'); return o && o.ready === true ? R.poolTeam(o) : { ready: false }; },
+  'pool.science': async () => {
+    const o = await poolPage('/pool/science');
+    if (!o) return { ready: false, missing: true };   // an older pool without the call
+    return o.ready === true ? R.poolScience(o) : { ready: false };
+  },
   'chain.status': async () => {
     const st = await status();
     return { height: st.height, synced: st.ready, peers: null, source: NET.node, block_seconds: 30, tip_time: st.time };

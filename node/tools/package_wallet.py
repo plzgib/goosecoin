@@ -29,7 +29,7 @@ import zipfile
 # test_package_wallet.py checks that all three agree
 RELEASE_KEY_SHA256 = "4bc5a28111458475841e010069df1c5f28669a205da5e35d3336126efe03716c"
 
-README = """Goose3 wallet {version} ({os} x86_64)
+README = """GOOSECOIN WALLET {version} ({os} x86_64)
 
 One program: it mines, sends and receives GOOSE on goosecoin-main, the Goosecoin network.
 It starts in light mode (the goose pool tells it the chain); Settings has "Run my own node".

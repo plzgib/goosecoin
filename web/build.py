@@ -2,9 +2,9 @@
 """Builds the web wallet into one folder of static files (web/dist by default), ready to put on a web host.
 
     python3 web/build.py                      goosecoin-main, through the goose pool's node
-    python3 web/build.py --net rehearsal --chain-id HEX --node http://127.0.0.1:18475 --out /tmp/w   a test build
+    python3 web/build.py --net rehearsal --chain-id HEX --genesis-time T --node http://127.0.0.1:18475 --out /tmp/w   a test build
 
-A rehearsal started with its own first block time has its own CHAIN_ID: `goosenode --net goosecoin-main-rehearsal
+A rehearsal started with its own first block time T has its own CHAIN_ID: `goosenode --net goosecoin-main-rehearsal
 --genesis-time T --chain-id` prints it.
 
 It copies the desktop wallet's screens (node/crates/goose-wallet-app/ui, without dev/), adds the browser window.goose
@@ -26,11 +26,12 @@ ROOT = WEB.parent
 UI = ROOT / "node" / "crates" / "goose-wallet-app" / "ui"
 CARGO = ROOT / "node" / "crates" / "goose-wallet-app" / "Cargo.toml"
 
-# The networks a web wallet can be built for: name and CHAIN_ID (the same pins as web/tests/vectors/wallet.jsonl), and
-# the default node. MIN_FEE is the same on both (goose-rules); the page uses it, never a node's word, for the fee.
+# The networks a web wallet can be built for: name, CHAIN_ID (the same pins as web/tests/vectors/wallet.jsonl), the
+# default node and GENESIS_TIME (goose-rules pinned.rs and params.rs; the Explorer shows it as the first block's time).
+# MIN_FEE is the same on both (goose-rules); the page uses it, never a node's word, for the fee.
 NETS = {
-    "main": ("goosecoin-main", "d573647720d59a061d9f9df3838f85980bce5f563dc4509a3df0f4a0d9afe810", "https://pool.plzgib.info"),
-    "rehearsal": ("goosecoin-main-rehearsal", "ffa5e089fd9ed2f3818943fc48015f22c2d789f9b7c879b13584417104e3dc2e", None),
+    "main": ("goosecoin-main", "d573647720d59a061d9f9df3838f85980bce5f563dc4509a3df0f4a0d9afe810", "https://pool.plzgib.info", 1796864400),
+    "rehearsal": ("goosecoin-main-rehearsal", "ffa5e089fd9ed2f3818943fc48015f22c2d789f9b7c879b13584417104e3dc2e", None, 1800000000),
 }
 MIN_FEE = 1_000_000
 MARK = ".goose-web-build"   # in every folder this script builds: only such a folder (or an empty one) is replaced
@@ -62,13 +63,16 @@ def main():
     ap.add_argument("--net", choices=sorted(NETS), default="main")
     ap.add_argument("--node", help="the node the page talks to (default: the goose pool's, for main)")
     ap.add_argument("--chain-id", help="the rehearsal's CHAIN_ID, when it has its own first block time")
+    ap.add_argument("--genesis-time", type=int, help="that first block time (with --chain-id)")
     ap.add_argument("--out", default=str(WEB / "dist"))
     a = ap.parse_args()
-    net, chain_id, default_node = NETS[a.net]
-    if a.chain_id:
-        if a.net != "rehearsal" or not re.fullmatch(r"[0-9a-f]{64}", a.chain_id):
-            die("--chain-id is 64 hex digits, for a rehearsal only: goosecoin-main's is pinned")
-        chain_id = a.chain_id
+    net, chain_id, default_node, genesis_time = NETS[a.net]
+    if a.chain_id or a.genesis_time is not None:
+        if a.net != "rehearsal" or not re.fullmatch(r"[0-9a-f]{64}", a.chain_id or "") or a.genesis_time is None:
+            die("--chain-id (64 hex digits) and --genesis-time go together, for a rehearsal only: goosecoin-main's are pinned")
+        if not 0 < a.genesis_time < 2**32:
+            die("--genesis-time is a UNIX time in seconds")
+        chain_id, genesis_time = a.chain_id, a.genesis_time
     node = node_origin(a.node or default_node or die(f"--node is needed for {a.net}"))
     version = re.search(r'^version\s*=\s*"([^"]+)"', CARGO.read_text(), re.M).group(1)
     packages = check_vendor()
@@ -92,11 +96,11 @@ def main():
             dst = out / "vendor" / pkg / name
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(WEB / "vendor" / pkg / name, dst)
-    for name in ("wallet-core.js", "goose-web.js", "kdf-worker.js", "web.css"):
+    for name in ("wallet-core.js", "reads.js", "goose-web.js", "kdf-worker.js", "web.css"):
         shutil.copyfile(WEB / "src" / name, out / name)
     (out / "net.js").write_text(
         "// Written by web/build.py: the one network and node this page is for.\n"
-        f"export default {json.dumps({'net': net, 'chainId': chain_id, 'node': node, 'minFee': str(MIN_FEE), 'version': version})};\n"
+        f"export default {json.dumps({'net': net, 'chainId': chain_id, 'node': node, 'minFee': str(MIN_FEE), 'genesisTime': genesis_time, 'version': version})};\n"
     )
 
     importmap = json.dumps(json.loads((WEB / "vendor" / "importmap.json").read_text()), separators=(",", ":"))

@@ -430,3 +430,40 @@ fn a_look_counts_no_starts() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A version refused after it would not start: the next start says so, and the first look that finds that
+/// version again does not say "will not install" a second time.
+#[test]
+fn a_refused_version_is_said_once_after_the_first_look() {
+    let signer = Signer::new(b"app said once test key");
+    let (base, files) = serve();
+    let dir = fresh_dir("said-once");
+    let exe = dir.join("goosecoin-wallet");
+    std::fs::write(&exe, b"program 1.0.0").unwrap();
+    let mut l = goose_update::Launch::default();
+    l.refuse(goose_update::Version(1, 0, 1));
+    l.put_back = Some(goose_update::Version(1, 0, 1));
+    std::fs::write(dir.join("launch.json"), l.to_bytes()).unwrap();
+    let man = manifest(&base, "1.0.1", b"program 1.0.1");
+    let line = release_line(&signer, 0, &[0; 32], "1.0.1", &man);
+    files
+        .lock()
+        .unwrap()
+        .insert("/log".into(), (200, format!("{line}\n").into_bytes(), None));
+    let u = Updater::new(dir.clone(), test_sources(&base, &signer), Some(exe.clone()), "1.0.0", true);
+    let first = u.status()["note"].as_str().unwrap().to_string();
+    assert!(first.contains("did not start") && first.contains("will not install 1.0.1 again"), "{first}");
+    u.check_now();
+    let s = wait_done(&u);
+    assert_eq!(s["state"], "refused", "{s}");
+    let n = s["note"].as_str().unwrap();
+    assert!(n.starts_with(&first), "{n}");
+    assert_eq!(n.matches("will not install").count(), 1, "{n}");
+    assert!(n.ends_with("The wallet waits for a newer version."), "{n}");
+    // a later run (no put back left to tell) still says the whole reason on its own
+    let later = Updater::new(dir.clone(), test_sources(&base, &signer), Some(exe.clone()), "1.0.0", true);
+    later.check_now();
+    let n = wait_done(&later)["note"].as_str().unwrap().to_string();
+    assert!(n.contains("would not run well") && n.contains("will not install 1.0.1 again"), "{n}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

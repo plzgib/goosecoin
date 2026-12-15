@@ -51,7 +51,11 @@ package command for each distribution and what GPU science needs.
     cargo build --release --locked
     cargo test --locked
 
-`goosenode --help` lists every node option.
+`goosenode --help` lists every node option. A build of your own never updates itself. To check that a download is
+the real signed release, see [docs/VERIFY.md](docs/VERIFY.md).
+
+Or, from the top folder, `./build.sh --test` (Linux, or Git Bash on Windows) checks the compiler and the pinned
+sources, builds with the release's flags and tests the result: [docs/BUILDING.md](docs/BUILDING.md).
 
 ## The wallet's promises
 

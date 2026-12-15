@@ -365,7 +365,7 @@ fn run(backend: Arc<Backend>, smoke: bool) -> i32 {
     stop_science_on_signal(&backend);
     let event_loop = EventLoopBuilder::<Ui>::with_user_event().build();
     let proxy = event_loop.create_proxy();
-    let title = "Goose3 wallet";
+    let title = "GOOSECOIN WALLET";
     let window = match WindowBuilder::new()
         .with_title(title)
         .with_inner_size(tao::dpi::LogicalSize::new(1100.0, 720.0))
@@ -513,10 +513,28 @@ fn run(backend: Arc<Backend>, smoke: bool) -> i32 {
     // the tray icon shows while the window is in the tray (made at the close, taken away when the window is back)
     let mut tray: Option<Tray> = None;
     let mut shown = 0u64; // counts the window's comings and goings
+    // macOS: the menu bar (Quit with Cmd+Q, copy and paste), made when the loop starts and kept while it runs
+    #[cfg(target_os = "macos")]
+    let mut menu_bar = None;
     event_loop.run(move |event, _, flow| {
         let _ = &web_ctx; // lives as long as the web view
+        #[cfg(target_os = "macos")]
+        let _ = &menu_bar; // lives as long as the loop
         *flow = ControlFlow::Wait;
         match event {
+            #[cfg(target_os = "macos")]
+            Event::NewEvents(tao::event::StartCause::Init) => {
+                let quit = crate::tray::sender(proxy.clone(), |p| match p {
+                    Pick::Open => Ui::Show,
+                    Pick::Quit => Ui::Quit(0),
+                });
+                menu_bar = crate::tray::mac_menu_bar(crate::backend::VERSION, quit);
+            }
+            // macOS: a click on the Dock icon (or opening the app again) shows the window, wherever it is
+            #[cfg(target_os = "macos")]
+            Event::Reopen { .. } => {
+                let _ = proxy.send_event(Ui::Show);
+            }
             Event::UserEvent(Ui::Js(js)) => {
                 let _ = webview.evaluate_script(&js);
             }

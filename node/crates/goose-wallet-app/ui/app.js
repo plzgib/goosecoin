@@ -1670,7 +1670,7 @@
             </section>
           </div>
           <section class="st-blk st-about" id="st-about" aria-labelledby="st-about-h"><h3 id="st-about-h" tabindex="-1">About this wallet</h3>
-            <p class="st-about-lede">Goose3 wallet <b>${esc(i.version || '')}</b> on <b>${esc(i.net || '')}</b>, in <b data-b="st-ed">${edWords()}</b>.</p>
+            <p class="st-about-lede">GOOSECOIN WALLET <b>${esc(i.version || '')}</b> on <b>${esc(i.net || '')}</b>, in <b data-b="st-ed">${edWords()}</b>.</p>
             <div class="st-about-cols">
               ${facts('The screens', 'mint-d', ['The screens cannot reach the internet or your files.', 'No fonts or scripts are loaded from the internet.'])}
               ${facts('Your keys', 'clay', ['Your keys stay in the wallet under the screens.', i.protected ? 'The key file is sealed with your password.' : 'No password: the key file is not sealed.'])}
@@ -2126,7 +2126,7 @@
   const GPROP = { kfile: 'paper', pass: 'lock', fpass: 'lock', unlock: 'lock', rwords: 'paper', words: 'paper', check: 'paper', restored: 'tick' };
   function gate(step) {
     S.mode = 'gate'; GATE.step = step; clearTimers(); closeSheet(); document.body.classList.remove('in-app'); delete document.body.dataset.tab;
-    const i = S.info, tag = `<p class="eyebrow">Goose3 wallet${testnet() ? ' · test network' : ''}</p>`;
+    const i = S.info, tag = `<p class="eyebrow">GOOSECOIN WALLET${testnet() ? ' · test network' : ''}</p>`;
     const restore = GATE.mode === 'restore', forgot = GATE.mode === 'forgot';
     const H = {
       welcome: () => `${tag}<h1>A wallet for your GOOSE.</h1><p class="why">It lives in one small file on this PC. You hold the keys, and nobody else does.</p>
@@ -2341,7 +2341,7 @@
     if (G && G.on) G.on('update', setUpdate);   // updates also come while the wallet is locked: they never touch the keys
     // the first close to the tray: the window stays a few seconds, and the wallet says it is still running
     if (G && G.on) G.on('tray', () => { const st = S.settings || {}; toast('Still running in the tray', (st.idle_lock && S.info && S.info.protected ? `Science carries on. Mining stops when the wallet locks after ${st.idle_lock_minutes} minutes. ` : 'Mining and science carry on. ') + 'To stop everything, choose Quit from the goose icon’s menu.', 5000, 'calm', 'tray'); });
-    if (!G || !G.call) { root.innerHTML = `<div class="gate"><div class="gate-wrap"><div class="gate-art">${A.gateArt()}</div><main class="gate-in"><h1>The wallet is not here.</h1><p class="why">These screens only work inside the Goose3 wallet app. To try them in a browser, open ui/dev/index.html.</p></main></div></div>`; return; }
+    if (!G || !G.call) { root.innerHTML = `<div class="gate"><div class="gate-wrap"><div class="gate-art">${A.gateArt()}</div><main class="gate-in"><h1>The wallet is not here.</h1><p class="why">These screens only work inside the GOOSECOIN WALLET app. To try them in a browser, open ui/dev/index.html.</p></main></div></div>`; return; }
     if (I18N && I18N.ready) await I18N.ready;   // the saved language first (at most 1.5 s)
     try { S.info = await call('app.info'); route(); if (!S.up) bootUp(0); if (I18N && I18N.missing()) toast(I18N.fontHelp(), '', 15000, 'calm', 'lang-font'); }
     catch (e) { root.innerHTML = `<div class="gate"><div class="gate-wrap"><div class="gate-art">${A.gateArt()}</div><main class="gate-in"><h1>The wallet did not answer.</h1><p class="why">${esc(dot(e.message))}</p><div><button class="btn go" data-act="reload">Try again</button></div></main></div></div>`; }

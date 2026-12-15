@@ -163,13 +163,13 @@ fn version_info() -> Vec<u8> {
         fixed.extend_from_slice(&d.to_le_bytes());
     }
     let strings: Vec<Vec<u8>> = [
-        ("CompanyName", "Goose3"),
-        ("FileDescription", "Goose3 wallet"),
+        ("CompanyName", "GOOSECOIN"),
+        ("FileDescription", "GOOSECOIN WALLET"),
         ("FileVersion", ver),
         ("InternalName", "goosecoin-wallet"),
         ("LegalCopyright", "Open source: github.com/plzgib/goosecoin"),
         ("OriginalFilename", "goosecoin-wallet.exe"),
-        ("ProductName", "Goose3 wallet"),
+        ("ProductName", "GOOSECOIN WALLET"),
         ("ProductVersion", ver),
     ]
     .iter()
