@@ -17,6 +17,10 @@ use tao::event_loop::EventLoopProxy;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
+/// The id of the Quit item of the Mac menu bar (Cmd+Q). The menu library keeps one handler for every menu, and the
+/// tray's replaces the menu bar's, so each handler set here answers this id too.
+pub const APP_QUIT: &str = "app-quit";
+
 /// What the tray asks of the window.
 pub enum Pick {
     Open,
@@ -137,7 +141,7 @@ impl Tray {
         MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
             if *e.id() == open_id {
                 p(Pick::Open);
-            } else if *e.id() == quit_id {
+            } else if *e.id() == quit_id || e.id() == APP_QUIT {
                 p(Pick::Quit);
             }
         })));
@@ -176,6 +180,44 @@ impl Tray {
     pub fn shows(&self) -> bool {
         host_here()
     }
+}
+
+/// macOS: the menu bar every Mac app has (issue 149). Without it Cmd+Q does nothing, and Cmd+C, Cmd+V, Cmd+X, Cmd+A
+/// and undo never reach the screens (an address could not be pasted). Its Quit goes the way the tray's Quit goes
+/// (science stops, settings are saved); the other items are the system's own. Made once, on the window's thread,
+/// when the event loop starts; the menu is kept for as long as the wallet runs.
+#[cfg(target_os = "macos")]
+pub fn mac_menu_bar(version: &str, pick: impl Fn(Pick) + Send + Sync + 'static) -> Option<Menu> {
+    use tray_icon::menu::{AboutMetadata, PredefinedMenuItem as P, Submenu};
+    let about = AboutMetadata {
+        name: Some("Goosecoin Wallet".into()),
+        version: Some(version.into()),
+        // every Mac build is a test build until Apple signs one (no Mac package on the release log)
+        credits: Some("Unsigned test build: not an official release, and it never updates itself.".into()),
+        ..Default::default()
+    };
+    let quit = MenuItem::with_id(APP_QUIT, "Quit Goosecoin Wallet", true, "CmdOrCtrl+Q".parse().ok());
+    let app = Submenu::with_items(
+        "Goosecoin Wallet",
+        true,
+        &[&P::about(None, Some(about)), &P::separator(), &P::hide(None), &P::hide_others(None), &P::show_all(None), &P::separator(), &quit],
+    )
+    .ok()?;
+    let edit = Submenu::with_items(
+        "Edit",
+        true,
+        &[&P::undo(None), &P::redo(None), &P::separator(), &P::cut(None), &P::copy(None), &P::paste(None), &P::select_all(None)],
+    )
+    .ok()?;
+    let window = Submenu::with_items("Window", true, &[&P::minimize(None), &P::close_window(None)]).ok()?;
+    let bar = Menu::with_items(&[&app, &edit, &window]).ok()?;
+    MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
+        if e.id() == APP_QUIT {
+            pick(Pick::Quit);
+        }
+    })));
+    bar.init_for_nsapp();
+    Some(bar)
 }
 
 /// A place for the proxy that the menu handlers need (they are `Fn + Send + Sync`).

@@ -32,7 +32,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tao::event::{Event, WindowEvent};
+use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::WindowBuilder;
 use wry::http::{header, Request, Response};
@@ -513,10 +513,26 @@ fn run(backend: Arc<Backend>, smoke: bool) -> i32 {
     // the tray icon shows while the window is in the tray (made at the close, taken away when the window is back)
     let mut tray: Option<Tray> = None;
     let mut shown = 0u64; // counts the window's comings and goings
+    // macOS: the menu bar (Quit with Cmd+Q, copy and paste), made when the loop starts and kept while it runs
+    #[cfg(target_os = "macos")]
+    let mut menu_bar = None;
     event_loop.run(move |event, _, flow| {
         let _ = &web_ctx; // lives as long as the web view
         *flow = ControlFlow::Wait;
         match event {
+            #[cfg(target_os = "macos")]
+            Event::NewEvents(StartCause::Init) => {
+                let quit = crate::tray::sender(proxy.clone(), |p| match p {
+                    Pick::Open => Ui::Show,
+                    Pick::Quit => Ui::Quit(0),
+                });
+                menu_bar = crate::tray::mac_menu_bar(crate::backend::VERSION, quit);
+            }
+            // macOS: a click on the Dock icon (or opening the app again) shows the window, wherever it is
+            #[cfg(target_os = "macos")]
+            Event::Reopen { .. } => {
+                let _ = proxy.send_event(Ui::Show);
+            }
             Event::UserEvent(Ui::Js(js)) => {
                 let _ = webview.evaluate_script(&js);
             }
