@@ -24,6 +24,9 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 NODE="$ROOT/node"
 OUT="$ROOT/outputs"
 WORKFLOW="$ROOT/.github/workflows/goosecoin-wallet-release.yml"
+# the build folder: node/target, or CARGO_TARGET_DIR if you set one (the Docker builder keeps its own)
+TARGET="${CARGO_TARGET_DIR:-$NODE/target}"
+case "$TARGET" in /*|[A-Za-z]:*) ;; *) TARGET="$PWD/$TARGET" ;; esac
 
 # A self-built wallet never updates itself: only the release workflow builds with GOOSE_UPDATES=on.
 if [ -n "${GOOSE_UPDATES:-}" ]; then
@@ -118,16 +121,16 @@ if [ "$OS" = windows ]; then
     # cl.exe on PATH) and Ninja is installed, build RandomX with Ninja instead, with the static C runtime the
     # release uses (SidGrip's fix). --test then proves RandomX still gives the chain's known answers.
     if command -v cl.exe >/dev/null 2>&1 && command -v ninja >/dev/null 2>&1 && [ -z "${CMAKE_GENERATOR:-}" ]; then
-        mkdir -p "$NODE/target"
-        cat > "$NODE/target/goose-static-crt.cmake" <<'EOF'
+        mkdir -p "$TARGET"
+        cat > "$TARGET/goose-static-crt.cmake" <<'EOF'
 set(CMAKE_POLICY_DEFAULT_CMP0091 NEW CACHE STRING "" FORCE)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded" CACHE STRING "" FORCE)
 set(CMAKE_C_FLAGS_RELEASE "/MT /O2 /Ob2 /DNDEBUG" CACHE STRING "" FORCE)
 set(CMAKE_CXX_FLAGS_RELEASE "/MT /EHsc /O2 /Ob2 /DNDEBUG" CACHE STRING "" FORCE)
 EOF
-        CMAKE_ENV=("CMAKE_GENERATOR=Ninja" "CMAKE_TOOLCHAIN_FILE_x86_64-pc-windows-msvc=$(native_path "$NODE/target/goose-static-crt.cmake")")
+        CMAKE_ENV=("CMAKE_GENERATOR=Ninja" "CMAKE_TOOLCHAIN_FILE_x86_64-pc-windows-msvc=$(native_path "$TARGET/goose-static-crt.cmake")")
         # CMake refuses to switch generators in a build folder it has used: drop an earlier Visual Studio one
-        for cache in "$NODE"/target/release/build/goose-ffi-*/out/build/CMakeCache.txt; do
+        for cache in "$TARGET"/release/build/goose-ffi-*/out/build/CMakeCache.txt; do
             [ -f "$cache" ] || continue
             grep -q '^CMAKE_GENERATOR:INTERNAL=Ninja' "$cache" || rm -rf "${cache%/out/build/CMakeCache.txt}"
         done
@@ -144,6 +147,7 @@ fi
 # Folder names that differ between machines are mapped away, as in the release. The flags go in
 # CARGO_ENCODED_RUSTFLAGS (one per line, split on \x1f), so a folder with a space in its name still works.
 FLAGS=("--remap-path-prefix=$(native_path "$ROOT")=/src" "--remap-path-prefix=$(native_path "${CARGO_HOME:-$HOME/.cargo}")=/cargo")
+[ "$TARGET" = "$NODE/target" ] || FLAGS+=("--remap-path-prefix=$(native_path "$TARGET")=/target")
 if [ "$OS" = windows ]; then
     FLAGS+=(-C target-feature=+crt-static -C link-arg=/Brepro -C link-arg=/PDBALTPATH:goosecoin_wallet.pdb
             -C linker=rust-lld -C link-arg=/OPT:NOICF -C link-arg=/DEBUG:NONE)
@@ -156,7 +160,7 @@ case "$WHAT" in
     all)    PKGS=(-p goose-wallet-app --bin goosecoin-wallet -p goose-node --bin goosenode -p goose-wallet --bin goosewallet)
             BINS=(goosecoin-wallet goosenode goosewallet) ;;
 esac
-BUILD_ENV=(-u RUSTFLAGS -u CARGO_BUILD_TARGET -u CARGO_TARGET_DIR -u CARGO_BUILD_RUSTFLAGS
+BUILD_ENV=(-u RUSTFLAGS -u CARGO_BUILD_TARGET -u CARGO_BUILD_RUSTFLAGS "CARGO_TARGET_DIR=$(native_path "$TARGET")"
            "CARGO_ENCODED_RUSTFLAGS=$ENCODED" ${CMAKE_ENV[@]+"${CMAKE_ENV[@]}"})
 [ -z "$JOBS" ] || BUILD_ENV+=("CARGO_BUILD_JOBS=$JOBS")
 
@@ -169,7 +173,7 @@ DEST="$OUT/$OS-x86_64"
 rm -rf "$DEST"
 mkdir -p "$DEST"
 for b in "${BINS[@]}"; do
-    cp "target/release/$b$EXE" "$DEST/"
+    cp "$TARGET/release/$b$EXE" "$DEST/"
     if [ "$STRIP" -eq 1 ] && [ "$OS" = linux ]; then strip "$DEST/$b"; fi
 done
 if [ "$WHAT" != node ]; then
