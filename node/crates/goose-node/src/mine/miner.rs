@@ -27,6 +27,14 @@ pub const PREFETCH_BLOCKS: u64 = 64;
 const RATE_WINDOW: f64 = 60.0;
 const FOUND_MAX: usize = 100_000;
 
+/// Every hash any miner of this process made: the speed test (issue 139) reads it over a short window.
+static TOTAL_HASHES: AtomicU64 = AtomicU64::new(0);
+
+/// The hashes every miner of this process has made so far (counted in steps of 16).
+pub fn total_hashes() -> u64 {
+    TOTAL_HASHES.load(Ordering::Relaxed)
+}
+
 /// (job id, nonce, hash, meets the block target)
 pub type Found = (String, u64, Hash, bool);
 
@@ -196,7 +204,7 @@ fn work(m: &Inner, retire: &AtomicBool, marks: &Mutex<VecDeque<(f64, u64)>>) {
         buf.extend_from_slice(&[0u8; 8]);
         let mut nonce = random_u64();
         let mut n: u64 = 0;
-        let pipe = !rx::classic();
+        let pipe = rx::pipelining();
         buf[186..194].copy_from_slice(&nonce.to_le_bytes());
         if pipe {
             h.first(&buf);
@@ -205,6 +213,7 @@ fn work(m: &Inner, retire: &AtomicBool, marks: &Mutex<VecDeque<(f64, u64)>>) {
             && !retire.load(Ordering::Relaxed)
             && !m.stop.load(Ordering::Relaxed)
             && rx::classic_gen() == classic_seen
+            && rx::pipelining() == pipe
         {
             let d = if pipe {
                 // finish `nonce` while beginning `nonce + 1` (the last one begun is dropped with the job)
@@ -221,6 +230,7 @@ fn work(m: &Inner, retire: &AtomicBool, marks: &Mutex<VecDeque<(f64, u64)>>) {
             nonce = nonce.wrapping_add(1);
             if n & 15 == 0 {
                 hashes += 16;
+                TOTAL_HASHES.fetch_add(16, Ordering::Relaxed);
                 let now = m.t0.elapsed().as_secs_f64();
                 if now - last_mark >= 0.5 {
                     last_mark = now;
@@ -233,6 +243,7 @@ fn work(m: &Inner, retire: &AtomicBool, marks: &Mutex<VecDeque<(f64, u64)>>) {
             }
         }
         hashes += n & 15;
+        TOTAL_HASHES.fetch_add(n & 15, Ordering::Relaxed);
         marks.lock().unwrap().push_back((m.t0.elapsed().as_secs_f64(), hashes));
     }
 }

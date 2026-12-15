@@ -76,6 +76,11 @@ impl Light {
         *self.want.lock().unwrap() = w;
     }
 
+    /// Mine with `n` threads for now (the speed test); taken with the next piece of work.
+    pub fn set_threads(&self, n: usize) {
+        self.want.lock().unwrap().threads = n;
+    }
+
     pub fn update_signin(&self, s: Value) {
         self.want.lock().unwrap().signin = Some(s);
     }

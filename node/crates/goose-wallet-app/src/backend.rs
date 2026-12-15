@@ -225,6 +225,11 @@ pub struct Backend {
     sending: Mutex<()>,
     /// When the sends on their way are looked for next (crate::tracker).
     looks: Mutex<tracker::Schedule>,
+    /// The speed test (crate::tune): what it shares with the wallet, whether the automatic one was tried in
+    /// this run, and since when mining has run (for its wait).
+    tune: Arc<crate::tune::Shared>,
+    tune_auto_tried: AtomicBool,
+    mining_since: Mutex<Option<std::time::Instant>>,
 }
 
 /// What runs below the wallet: its own node (Full) or the light member that uses the pool's node
@@ -702,14 +707,101 @@ fn mining_profile() -> &'static goose_node::mine::rx::Profile {
     P.get_or_init(|| goose_node::mine::rx::profile(max_threads()))
 }
 
-/// The thread count that mines the most on this PC: one per 2 MiB of CPU cache, at most `max_threads`.
-/// More threads than that push each other out of the cache and every thread slows down. The dial still
-/// goes up to `max_threads`: the person decides.
+/// The cache rule: one thread per 2 MiB of CPU cache, at most `max_threads`. More threads than that push
+/// each other out of the cache and every thread slows down.
+pub fn rule_threads() -> usize {
+    mining_profile().best_threads.clamp(1, max_threads())
+}
+
+/// The speed test's thread count for this PC (0: none, or it was for another CPU).
+static TUNED_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// This PC as the speed test sees it (crate::tune::fingerprint).
+fn tune_fingerprint() -> String {
+    let c = &mining_profile().cpu;
+    crate::tune::fingerprint(c.brand.as_deref(), c.threads, c.l3_bytes)
+}
+
+/// The speed test's stored result, when it was made on this CPU with these rules.
+fn tuned_here(s: &Settings) -> Option<crate::tune::Tuned> {
+    s.tuned
+        .as_ref()
+        .and_then(crate::tune::Tuned::from_json)
+        .filter(|t| t.cpu == tune_fingerprint())
+}
+
+/// Put the speed test's result to use: the presets' thread count and pipelining (both off in Classic mining).
+fn use_tuned(s: &Settings) {
+    let t = tuned_here(s);
+    TUNED_THREADS.store(t.as_ref().map_or(0, |t| t.threads), Ordering::SeqCst);
+    goose_node::mine::rx::set_pipelining(t.is_none_or(|t| t.pipelining));
+}
+
+/// The thread count that mines the most on this PC: the speed test's when it ran here, else the cache rule.
+/// The dial still goes up to `max_threads`: the person decides.
 pub fn best_threads() -> usize {
     if goose_node::mine::rx::classic() {
         return max_threads(); // 1.0.0: the presets top out at every thread but one
     }
-    mining_profile().best_threads.clamp(1, max_threads())
+    match TUNED_THREADS.load(Ordering::SeqCst) {
+        0 => rule_threads(),
+        n => n.clamp(1, max_threads()),
+    }
+}
+
+/// The running miner as the speed test sees it: the wallet's own node or its light member.
+struct WalletRig {
+    full: Option<Arc<crate::full::FullNode>>,
+    light: Option<Arc<crate::light::Light>>,
+    t0: std::time::Instant,
+}
+
+impl crate::tune::Rig for WalletRig {
+    fn set_threads(&self, n: usize) {
+        if let Some(f) = &self.full {
+            let _ = f.set_threads(n);
+        }
+        if let Some(l) = &self.light {
+            l.set_threads(n);
+        }
+    }
+
+    fn threads_running(&self) -> usize {
+        match (&self.full, &self.light) {
+            (Some(f), _) => f.status().get("threads").and_then(Value::as_u64).unwrap_or(0) as usize,
+            (None, Some(l)) => l.miner.threads(),
+            _ => 0,
+        }
+    }
+
+    fn set_pipelining(&self, on: bool) {
+        goose_node::mine::rx::set_pipelining(on);
+    }
+
+    fn mining_ok(&self) -> bool {
+        let mining = match (&self.full, &self.light) {
+            (Some(f), _) => f.status().get("mining") == Some(&Value::Bool(true)),
+            (None, Some(l)) => l.seen().state == "mining",
+            _ => false,
+        };
+        mining && goose_node::mine::rx::pages_now().is_some() && !goose_node::mine::rx::classic()
+    }
+
+    fn hashes(&self) -> u64 {
+        goose_node::mine::miner::total_hashes()
+    }
+
+    fn builds(&self) -> u64 {
+        goose_node::mine::rx::dataset_builds()
+    }
+
+    fn now(&self) -> f64 {
+        self.t0.elapsed().as_secs_f64()
+    }
+
+    fn sleep(&self, secs: f64) {
+        std::thread::sleep(std::time::Duration::from_secs_f64(secs.max(0.0)));
+    }
 }
 
 /// A number the node gives as a decimal string (or a number).
@@ -893,6 +985,7 @@ impl Backend {
         }
         settings.threads = settings.threads.clamp(1, max_threads());
         goose_node::mine::rx::set_classic(settings.classic_mining);
+        use_tuned(&settings);
         if save {
             settings.save(&cfg.data)?;
         }
@@ -955,6 +1048,9 @@ impl Backend {
             link: Arc::new(Mutex::new(Link::default())),
             sending: Mutex::new(()),
             looks: Mutex::new(tracker::Schedule::default()),
+            tune: Arc::new(crate::tune::Shared::default()),
+            tune_auto_tried: AtomicBool::new(false),
+            mining_since: Mutex::new(None),
         }))
     }
 
@@ -995,6 +1091,7 @@ impl Backend {
             "message.verify" => self.message_verify(args),
             "mining.status" => self.mining_status(),
             "mining.set" => self.mining_set(args),
+            "mining.tune" => self.mining_tune(args),
             "chain.status" => self.chain_status(),
             "chain.blocks" => self.chain_blocks(args),
             "chain.block" => self.chain_block(args),
@@ -1728,11 +1825,21 @@ impl Backend {
         let keys = self.keys()?;
         let (threads, pool_url) = {
             let mut i = lock(&self.inner);
+            // the person's own choice (or a stop, the schedule, Rest) ends a speed test at once; the pool
+            // sign-in signed again leaves it running, at its own thread count
+            if threads.is_some() || on != i.mining_on {
+                self.tune.touch();
+            }
             if let Some(t) = threads {
                 i.settings.threads = t.clamp(1, max_threads());
                 let _ = i.settings.save(&self.cfg.data);
             }
-            (i.settings.threads, i.settings.pool_url.clone())
+            self.tune.dial.store(i.settings.threads, Ordering::SeqCst);
+            let temp = self.tune.temp_threads.load(Ordering::SeqCst);
+            (
+                if temp > 0 { temp } else { i.settings.threads },
+                i.settings.pool_url.clone(),
+            )
         };
         let signin = if on && self.mode() == "pool" {
             self.pool_url_ok(&pool_url)?;
@@ -1740,6 +1847,14 @@ impl Backend {
         } else {
             None
         };
+        {
+            let mut since = lock(&self.mining_since);
+            if !on {
+                *since = None;
+            } else if since.is_none() {
+                *since = Some(std::time::Instant::now());
+            }
+        }
         lock(&self.inner).mining_on = on;
         if let Some(f) = self.full() {
             let pool = match &signin {
@@ -1845,6 +1960,145 @@ impl Backend {
         self.apply_mining(on, threads)?;
         lock(&self.inner).rest_stopped = false; // the person's own start or stop: the end of Rest gives nothing back
         self.mining_status()
+    }
+
+    // ------------------------------------------------------------------ the speed test (issue 139)
+    /// `mining.tune {do}`: "start" tests every thread count the dial allows (the person pressed Test speed),
+    /// "use" moves the dial to the speed test's thread count (their click, their heat).
+    fn mining_tune(&self, a: &Value) -> R {
+        match a.get("do").and_then(Value::as_str) {
+            Some("start") => self.start_tune(true)?,
+            Some("use") => {
+                let t = tuned_here(&lock(&self.inner).settings).ok_or("no speed test result for this PC yet")?;
+                let on = lock(&self.inner).mining_on;
+                if on && self.keys().is_ok() {
+                    self.apply_mining(true, Some(t.threads))?;
+                } else {
+                    let mut i = lock(&self.inner);
+                    i.settings.threads = t.threads.clamp(1, max_threads());
+                    i.settings.save(&self.cfg.data)?;
+                }
+            }
+            _ => return Err("do is start or use".into()),
+        }
+        self.settings_get()
+    }
+
+    /// Start a speed test while mining runs in fast mode. `full`: up to the most threads; else (the automatic
+    /// test) never above the dial.
+    fn start_tune(&self, full: bool) -> Result<(), String> {
+        use goose_node::mine::rx;
+        let (on, dial, classic) = {
+            let i = lock(&self.inner);
+            (i.mining_on, i.settings.threads, i.settings.classic_mining)
+        };
+        if classic {
+            return Err("Classic mining is on: it mines as 1.0.0 did, with no speed test".into());
+        }
+        if !on || rx::pages_now().is_none() {
+            return Err("Start mining first: the speed test measures the miner while it runs".into());
+        }
+        if self.tune.running.swap(true, Ordering::SeqCst) {
+            return Err("the speed test is already running".into());
+        }
+        let rig = WalletRig {
+            full: self.full(),
+            light: self.light(),
+            t0: std::time::Instant::now(),
+        };
+        let (rule, max) = (rule_threads(), max_threads());
+        let cap = if full { max } else { dial };
+        let sh = self.tune.clone();
+        sh.dial.store(dial, Ordering::SeqCst);
+        *sh.status.lock().unwrap() = Some(crate::tune::Status::Running { step: 0, of: 0 });
+        let pipe_was = rx::pipelining() || rx::classic();
+        let spawned = std::thread::Builder::new().name("speed-test".into()).spawn(move || {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::tune::run(&rig, &sh, rule, max, cap, pipe_was)
+            }));
+            // ended by itself (not by a choice of the person's, which already put their own count back)
+            if sh.temp_threads.swap(0, Ordering::SeqCst) != 0 {
+                crate::tune::Rig::set_threads(&rig, sh.dial.load(Ordering::SeqCst));
+            }
+            sh.fresh.store(true, Ordering::SeqCst);
+            sh.running.store(false, Ordering::SeqCst);
+        });
+        if spawned.is_err() {
+            self.tune.running.store(false, Ordering::SeqCst);
+            return Err("no thread for the speed test".into());
+        }
+        Ok(())
+    }
+
+    /// At every tick: keep a finished test's result, tell the screens how a test goes, and start the automatic
+    /// test once mining has run a while on a PC that has none (only when the dial is at the cache rule or above,
+    /// so nobody on Quiet gets the heat of every thread, and never in Classic mining).
+    fn tune_tick(&self) {
+        use crate::tune::{End, Status};
+        let ended = self.tune.fresh.swap(false, Ordering::SeqCst);
+        if ended {
+            if let Status::Ended(End::Done(mut t)) = self.tune.status() {
+                t.cpu = tune_fingerprint();
+                t.pages = goose_node::mine::rx::pages_now().map(str::to_string);
+                t.at = now();
+                let mut i = lock(&self.inner);
+                i.settings.tuned = Some(t.to_json());
+                use_tuned(&i.settings);
+                let _ = i.settings.save(&self.cfg.data);
+                goose_node::net::guard::log::info(&format!(
+                    "speed test: {} H/s with {} threads, pipelining {}",
+                    t.hs,
+                    t.threads,
+                    if t.pipelining { "on" } else { "off" }
+                ));
+            }
+        }
+        if ended || self.tune.running.load(Ordering::SeqCst) {
+            let j = self.tune_json(&lock(&self.inner).settings);
+            self.event("tune", j);
+        }
+        let ran = lock(&self.mining_since).is_some_and(|t| t.elapsed() >= crate::tune::AUTO_AFTER);
+        if !ran || self.tune_auto_tried.load(Ordering::SeqCst) {
+            return;
+        }
+        // the schedule's change in force, if any, is Flat out (a Quiet or Balanced hour is not for the test)
+        let level = self.schedule_now().map(|(l, _)| l);
+        let due = {
+            let i = lock(&self.inner);
+            let s = &i.settings;
+            let level_ok = !s.schedule_on || level.is_none_or(|l| l == crate::schedule::Level::Flat);
+            level_ok
+                && !s.classic_mining
+                && tuned_here(s).is_none()
+                && s.tune_tries < crate::tune::AUTO_TRIES
+                && s.threads >= rule_threads()
+        };
+        if due && goose_node::mine::rx::pages_now().is_some() {
+            self.tune_auto_tried.store(true, Ordering::SeqCst);
+            if self.start_tune(false).is_ok() {
+                let mut i = lock(&self.inner);
+                i.settings.tune_tries += 1;
+                let _ = i.settings.save(&self.cfg.data);
+            }
+        }
+    }
+
+    /// The speed test for the screens: how it goes, and the result kept for this PC.
+    fn tune_json(&self, s: &Settings) -> Value {
+        use crate::tune::{End, Status};
+        let (state, step, of) = match self.tune.status() {
+            Status::Idle => ("idle", 0, 0),
+            Status::Running { step, of } => ("running", step, of),
+            Status::Ended(End::Done(_)) => ("done", 0, 0),
+            Status::Ended(End::Busy) => ("busy", 0, 0),
+            Status::Ended(End::Stopped) => ("stopped", 0, 0),
+        };
+        let state = if self.tune.running.load(Ordering::SeqCst) {
+            "running"
+        } else {
+            state
+        };
+        json!({"state": state, "step": step, "of": of, "result": tuned_here(s).map(|t| t.to_json())})
     }
 
     // ------------------------------------------------------------------ the chain
@@ -2248,7 +2502,7 @@ impl Backend {
         Ok(
             json!({"threads": s.threads, "max_threads": max_threads(), "best_threads": best_threads(), "proxy": s.proxy, "pool_url": s.pool_url,
                   "start_mining": s.start_mining, "mining_toasts": s.mining_toasts, "idle_lock": s.idle_lock,
-                  "idle_lock_minutes": IDLE_LOCK_SECONDS / 60, "keep_in_tray": s.keep_in_tray, "own_node": s.own_node, "classic_mining": s.classic_mining,
+                  "idle_lock_minutes": IDLE_LOCK_SECONDS / 60, "keep_in_tray": s.keep_in_tray, "own_node": s.own_node, "classic_mining": s.classic_mining, "tune": self.tune_json(s),
                   "schedule_on": s.schedule_on, "schedule": crate::schedule::to_json(&s.schedule),
                   "schedule_now": now_l.map(|(l, _)| l.name()), "schedule_next": next_l.map(|(m, l)| json!({"level": l.name(), "at": m}))}),
         )
@@ -2445,8 +2699,11 @@ impl Backend {
             lock(&self.inner).settings.keep_in_tray = k;
         }
         if let Some(c) = classic_mining {
-            lock(&self.inner).settings.classic_mining = c;
+            self.tune.touch(); // Classic mining ends a speed test
+            let mut i = lock(&self.inner);
+            i.settings.classic_mining = c;
             goose_node::mine::rx::set_classic(c); // the mining threads switch over at once
+            use_tuned(&i.settings);
         }
         if let Some(t) = threads {
             let on = lock(&self.inner).mining_on;
@@ -2462,6 +2719,7 @@ impl Backend {
         }
         // the schedule last, once everything else took: a refused or failed call has not changed it
         if schedule_on.is_some() || schedule.is_some() {
+            self.tune.touch();
             let before = self.schedule_now();
             {
                 let mut i = lock(&self.inner);
@@ -3312,6 +3570,7 @@ impl Backend {
             return;
         }
         self.schedule_tick();
+        self.tune_tick();
         // the pool sign-in is signed again an hour before it ends
         let (on, until) = {
             let i = lock(&self.inner);

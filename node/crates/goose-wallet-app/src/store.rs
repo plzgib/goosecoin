@@ -35,6 +35,9 @@ pub struct Settings {
     pub own_node: bool,
     /// Classic mining: mine as wallet 1.0.0 did (no huge pages, no hardware profile, no pipelining). Off by default.
     pub classic_mining: bool,
+    /// The speed test's result (crate::tune::Tuned as JSON), and how many automatic tests have run.
+    pub tuned: Option<Value>,
+    pub tune_tries: u32,
     pub pool_url: String,
     /// The person chose to mine solo: the default goose pool is not filled in again at the next start.
     pub solo: bool,
@@ -108,6 +111,11 @@ impl Settings {
             tray_hint_seen: v.get("tray_hint_seen").and_then(Value::as_bool).unwrap_or(false),
             own_node: v.get("own_node").and_then(Value::as_bool).unwrap_or(false),
             classic_mining: v.get("classic_mining").and_then(Value::as_bool).unwrap_or(false),
+            tuned: v
+                .get("tuned")
+                .filter(|t| crate::tune::Tuned::from_json(t).is_some())
+                .cloned(),
+            tune_tries: v.get("tune_tries").and_then(Value::as_u64).unwrap_or(0).min(99) as u32,
             pool_url: v.get("pool_url").and_then(Value::as_str).unwrap_or("").to_string(),
             solo: v.get("solo").and_then(Value::as_bool).unwrap_or(false),
             gpu_on: v.get("gpu_on").and_then(Value::as_bool).unwrap_or(false),
@@ -145,7 +153,7 @@ impl Settings {
     pub fn save(&self, dir: &Path) -> Result<(), String> {
         write(
             &dir.join("settings.json"),
-            &json!({"threads": self.threads, "proxy": self.proxy, "start_mining": self.start_mining, "mining_toasts": self.mining_toasts, "idle_lock": self.idle_lock, "keep_in_tray": self.keep_in_tray, "tray_hint_seen": self.tray_hint_seen, "own_node": self.own_node, "classic_mining": self.classic_mining,
+            &json!({"threads": self.threads, "proxy": self.proxy, "start_mining": self.start_mining, "mining_toasts": self.mining_toasts, "idle_lock": self.idle_lock, "keep_in_tray": self.keep_in_tray, "tray_hint_seen": self.tray_hint_seen, "own_node": self.own_node, "classic_mining": self.classic_mining, "tuned": self.tuned, "tune_tries": self.tune_tries,
                     "pool_url": self.pool_url, "solo": self.solo, "gpu_on": self.gpu_on, "paused_until": self.paused_until,
                     "pause_on_battery": self.pause_on_battery, "temp_limit_c": self.temp_limit_c, "gpu_pct": self.gpu_pct,
                     "science_held": self.science_held, "sci_user": self.sci_user, "fetchers": self.fetchers,

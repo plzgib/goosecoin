@@ -180,7 +180,7 @@
   /* ---------- pulling data ---------- */
   // what comes from the wallet is made into plain numbers once, here, before any screen uses it
   const tidyMining = m => Object.assign({}, m, { on: !!m.on, threads: int(m.threads), max_threads: Math.max(1, int(m.max_threads)), hashrate: Number(m.hashrate) || 0, shares: int(m.shares), blocks: int(m.blocks), state: String(m.state || '') });
-  const tidySettings = s => Object.assign({}, s, { threads: int(s.threads), max_threads: Math.max(1, int(s.max_threads)), best_threads: Math.max(1, Math.min(int(s.max_threads) || 1, int(s.best_threads) || int(s.max_threads))), proxy: String(s.proxy || ''), start_mining: !!s.start_mining, mining_toasts: !!s.mining_toasts, idle_lock: !!s.idle_lock, idle_lock_minutes: Math.max(1, int(s.idle_lock_minutes) || 15), keep_in_tray: s.keep_in_tray !== false, own_node: !!s.own_node, classic_mining: !!s.classic_mining });
+  const tidySettings = s => Object.assign({}, s, { threads: int(s.threads), max_threads: Math.max(1, int(s.max_threads)), best_threads: Math.max(1, Math.min(int(s.max_threads) || 1, int(s.best_threads) || int(s.max_threads))), proxy: String(s.proxy || ''), start_mining: !!s.start_mining, mining_toasts: !!s.mining_toasts, idle_lock: !!s.idle_lock, idle_lock_minutes: Math.max(1, int(s.idle_lock_minutes) || 15), keep_in_tray: s.keep_in_tray !== false, own_node: !!s.own_node, classic_mining: !!s.classic_mining, tune: s.tune && typeof s.tune === 'object' ? s.tune : { state: 'idle' } });
   const tidyScience = s => Object.assign({}, s, { temp_limit_c: int(s.temp_limit_c) || 80, gpu_pct: Math.max(30, Math.min(100, int(s.gpu_pct) || 100)), team: s.team == null ? 79 : int(s.team), paused_until: s.paused_until == null ? null : int(s.paused_until),
     temp_c: s.temp_c == null || !Number.isFinite(Number(s.temp_c)) ? null : Math.round(Number(s.temp_c)), boinc: String(s.boinc == null ? 'connected' : s.boinc).slice(0, 90), stop_unsure: s.stop_unsure === true,
     link: LINKS.includes(s.link) ? s.link : s.linked ? 'linked' : 'none', user: s.user == null || s.user === '' ? null : String(s.user).slice(0, 20),
@@ -1584,7 +1584,8 @@
         </div>
         <div class="st-presets-wrap"><p class="eyebrow" id="st-presets-h">Presets</p>
           <div class="st-presets" role="group" aria-labelledby="st-presets-h">${PRESETS.map(p => `<button type="button" class="st-preset" data-act="st-preset" data-preset="${p.id}" aria-pressed="false">
-            <span class="st-preset-h"><b>${p.name}</b><span class="st-now" hidden>now</span></span><span class="st-preset-d">${p.txt}</span><span class="st-preset-v" data-b="st-p-${p.id}">CPU …</span></button>`).join('')}</div></div>
+            <span class="st-preset-h"><b>${p.name}</b><span class="st-now" hidden>now</span></span><span class="st-preset-d">${p.txt}</span><span class="st-preset-v" data-b="st-p-${p.id}">CPU …</span></button>`).join('')}</div>
+          <p class="mut st-tune" id="st-tune" aria-live="polite"></p></div>
         <details class="st-sch" id="st-sch"${ST.sch ? ' open' : ''}>
           <summary><span class="st-adv-t"><b>Schedule</b><span class="st-sch-sub" data-b="st-sch-sum">Switch to a preset at set times, like a thermostat.</span></span>
             <span class="st-adv-chev" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></span></summary>
@@ -1765,7 +1766,7 @@
     // while the heat dial is being moved it leads: an answer that was asked before the move must not pull it back
     const hr = $('#st-heat'); hr.disabled = !sc || sc.client === 'none'; if (sc) { if (Date.now() - ST.heatAt < 2500) sc.temp_limit_c = Math.max(60, Math.min(95, +hr.value | 0)); else hr.value = sc.temp_limit_c; } paintDial('g');
     const wr = $('#st-gpu'); wr.disabled = !sc || sc.client === 'none'; if (sc) { if (Date.now() - ST.workAt < 2500) sc.gpu_pct = Math.max(30, Math.min(100, +wr.value | 0)); else wr.value = sc.gpu_pct; } paintDial('p');
-    const tr = $('#st-th'); tr.disabled = !s; if (s) { tr.max = Math.max(1, s.max_threads); if (document.activeElement !== tr) tr.value = s.threads; } paintDial('c'); markPresets();
+    const tr = $('#st-th'); tr.disabled = !s; if (s) { tr.max = Math.max(1, s.max_threads); if (document.activeElement !== tr) tr.value = s.threads; } paintDial('c'); markPresets(); paintTune();
     paintChecks(); schPaint();
     if (sc) { setupPaint(sc); sxSheetPaint(); }
     if (!s) return;
@@ -1783,6 +1784,22 @@
   const sendSetThreads = debounce(() => setSet({ threads: S.settings.threads }), 300);
   function setSetThreads(v) { const s = S.settings; if (!s) return; v = Math.max(1, Math.min(s.max_threads, v | 0)); if (v === s.threads) return; s.threads = v; setUpd(); sendSetThreads(); }
   IN['st-th'] = t => setSetThreads(+t.value);
+  /* the speed test (mining.tune, issue 139): mining tries a few thread counts and keeps the fastest; the dial stays the person's */
+  const PAGES = { 'huge pages': 'huge pages on', 'transparent huge pages': 'transparent huge pages', 'normal memory': 'huge pages off' };
+  function paintTune() {
+    const el = $('#st-tune'), s = S.settings; if (!el || !s) return;
+    const t = s.tune || {}, r = t.result && typeof t.result === 'object' ? t.result : null, th = r ? Math.max(1, int(r.threads)) : 0;
+    if (s.classic_mining) { el.textContent = 'Classic mining is on, so there is no speed test.'; return; }
+    if (t.state === 'running') { el.textContent = int(t.of) ? `Testing speed… step ${int(t.step)} of ${int(t.of)}. Mining carries on.` : 'Testing speed… Mining carries on.'; return; }
+    const why = t.state === 'busy' ? 'The PC was busy, so nothing changed. ' : t.state === 'stopped' ? 'The speed test stopped, so nothing changed. ' : '';
+    const pg = r && PAGES[r.pages] ? `, ${PAGES[r.pages]}` : '';
+    el.innerHTML = esc(why + (r ? `Speed test: ${num(r.hs)} H/s with ${threadsW(th)}${pg}. ` : 'Speed test: not run yet. '))
+      + `<button type="button" class="link" data-act="st-tune">${r ? 'Test again' : 'Test speed'}</button>`
+      + (r && th !== s.threads ? ` · <button type="button" class="link" data-act="st-tune-use">Use ${esc(threadsW(th))}</button>` : '');
+  }
+  const tuneCall = async a => { try { S.settings = tidySettings(await call('mining.tune', { do: a })); setUpd(); } catch (e) { oops(e); } };
+  ACT['st-tune'] = () => tuneCall('start');
+  ACT['st-tune-use'] = () => tuneCall('use');
   const sendWork = debounce(v => sciSet({ gpu_pct: v }), 350);
   IN['st-gpu'] = t => { if (!S.sci) return; const v = Math.max(30, Math.min(100, +t.value | 0)); ST.workAt = Date.now(); S.sci.gpu_pct = v; paintDial('p'); markPresets(); sendWork(v); };
   IN['st-heat'] = t => { if (!S.sci) return; const v = Math.max(60, Math.min(95, +t.value | 0)); ST.heatAt = Date.now(); S.sci.temp_limit_c = v; paintDial('g'); paintChecks(); sendTemp(v); };
@@ -2272,6 +2289,7 @@
       G.on('balance', b => { if (S.mode !== 'app' || !b) return; S.bal = b; paintWallet(); if (S.tab === 'science') sciUpd(); else if (S.tab === 'mine') mineUpd(); });
       G.on('block', b => { if (S.mode === 'app') onBlock(b); });
       G.on('mining', m => { if (S.mode === 'app' && m) setMining(m); });
+      G.on('tune', t => { if (S.mode === 'app' && t && S.settings) { S.settings.tune = t; paintTune(); } });
       G.on('schedule', () => { if (S.mode === 'app') { pullSettings(); pullMining(); pullScience(); } });
       G.on('landed', l => { if (S.mode === 'app') onLanded(l); });
       G.on('refused', r => { if (S.mode === 'app') onRefused(r); });
