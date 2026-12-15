@@ -1,0 +1,106 @@
+name: mac
+
+# The wallet on macOS (issue 145): an UNSIGNED test build for testers, checked on GitHub's macOS runners,
+# Apple Silicon and Intel (free for this public repository's standard runners). Not a required check, and not
+# part of any release: the zip is a CI artifact only (7 days), never a release asset, with no sums file,
+# manifest or signature. Runs when the Rust code, the vendored sources, the Mac script or this file change.
+on:
+  pull_request:
+    paths: ['node/**', '.github/workflows/mac.yml', 'spec/vectors/**']
+  push:
+    branches: [main]
+    paths: ['node/**', '.github/workflows/mac.yml', 'spec/vectors/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  mac:
+    name: Mac (${{ matrix.cpu }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { cpu: Apple Silicon, runner: macos-15 }
+          - { cpu: Intel, runner: macos-15-intel }
+    defaults:
+      run:
+        working-directory: node
+        shell: bash
+    steps:
+      # actions/checkout v4.2.2, pinned to its commit
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Vendored sources are at the pinned commits
+        run: ./vendor/check-pins.sh
+
+      # actions/cache v4.2.3, pinned to its commit (a hit only skips compiling what did not change)
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            node/target
+          key: rust-macOS-${{ runner.arch }}-${{ hashFiles('node/Cargo.lock', 'node/vendor/PINS') }}
+          restore-keys: rust-macOS-${{ runner.arch }}-
+
+      - name: Machine
+        run: uname -m; sw_vers; sysctl -n machdep.cpu.brand_string; rustc -V; cmake --version | head -n 1
+
+      - name: Build
+        run: cargo build --locked
+
+      - name: Test
+        run: cargo test --locked
+
+      # RandomX (Apple Silicon JIT, Intel JIT) and the rules must give the reference's answer on every vector.
+      - name: Test vectors (goose-rules and the node core against spec/vectors)
+        run: |
+          cargo run --release --locked -p goose-vectors --bin goose-vectors -- ../spec/vectors
+          cargo run --release --locked -p goose-vectors --bin core-vectors -- ../spec/vectors
+
+      - name: Wallet app starts (both modes)
+        run: |
+          app=target/debug/goosecoin-wallet
+          out=$("$app" --data "$RUNNER_TEMP/w1" --light --pool http://127.0.0.1:9 --check)
+          echo "$out" | grep -q '"edition":"mini"' && echo "$out" | grep -q '"ui_files":[1-9]'
+          out=$("$app" --data "$RUNNER_TEMP/w2" --own-node --check)
+          echo "$out" | grep -q '"edition":"full"' && echo "$out" | grep -q '"source":"your node"'
+
+      # The real window opens (WKWebView), the screens load and talk to the wallet, then it quits with 0.
+      - name: Wallet window opens and its screens work
+        run: target/debug/goosecoin-wallet --data "$RUNNER_TEMP/w3" --light --pool http://127.0.0.1:9 --smoke
+
+      # The tester's zip, made by the same script a tester runs (it checks again that updates are off).
+      - name: Unsigned test app
+        run: tools/macos/build-app.sh --out "$RUNNER_TEMP/app"
+
+      - name: The app in the zip opens its window
+        run: |
+          cd "$RUNNER_TEMP/app" && ditto -x -k ./*.zip x
+          ls x/*/
+          x/*/"Goosecoin Wallet.app"/Contents/MacOS/goosecoin-wallet --data "$RUNNER_TEMP/w4" --light --pool http://127.0.0.1:9 --smoke
+
+      # actions/upload-artifact v4.6.2, pinned to its commit
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: goosecoin-wallet-macos-${{ runner.arch }}-UNSIGNED
+          path: ${{ runner.temp }}/app/*.zip
+          retention-days: 7
+          if-no-files-found: error
