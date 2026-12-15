@@ -1522,7 +1522,7 @@
   const PRESETS = [
     { id: 'quiet', name: 'Quiet', gpu: 30, txt: 'Fans stay low. Fine while you work or play.', th: () => 1 },
     { id: 'balanced', name: 'Balanced', gpu: 60, txt: 'Half the mining power, more PC for you.', th: best => Math.max(1, Math.ceil(best / 2)) },
-    { id: 'flat', name: 'Flat out', gpu: 100, txt: 'The most hashes this PC can make.', th: best => best },
+    { id: 'flat', name: 'Flat out', gpu: 100, txt: 'Full mining speed for this CPU.', th: best => best },
   ];
   const threadsW = n => n + (n === 1 ? ' thread' : ' threads');
   // the marks in front of each checklist line: a tick, a dark-clay mark, a quiet "waiting", a quiet "i"
