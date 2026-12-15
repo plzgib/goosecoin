@@ -22,7 +22,11 @@ From the top folder of a clone, on Linux or in Git Bash on Windows (install the 
 
     ./build.sh --test
 
-It checks that you have the release's compiler and that the vendored sources are at their pinned commits, builds
+On Windows you can also run `build.cmd --test` from CMD or PowerShell: it loads Visual Studio's 64-bit compiler
+for you and then runs `build.sh` in Git Bash, so it takes the same options.
+
+It checks that you have the release's compiler and that the vendored sources are at their pinned commits with no
+local changes, builds
 the wallet with the release's own compiler flags, and puts it in `outputs/<os>-x86_64/` with a `BUILD-INFO.txt`
 (version, commit, compiler). `--test` then starts it, checks that it says `"updates":"off"`, and runs RandomX's
 known answers (the mining hash, built the same way), so a build that would mine on a different chain stops there.
@@ -31,7 +35,9 @@ known answers (the mining hash, built the same way), so a build that would mine 
 
 `--package` makes an archive named `goosecoin-SELFBUILT-UNSIGNED-<version>-<os>-x86_64` and a
 `SHA256SUMS-selfbuilt-unsigned.txt`, never the release names. The script stops on a wrong compiler or a source
-that is not at its pin; it never works around one.
+that is not at its pin; it never works around one, and it ignores settings that would swap the compiler or change
+how RandomX is built (`RUSTC`, `RUSTC_WRAPPER`, `RUSTFLAGS`, `CC`, `CFLAGS`, `CMAKE_GENERATOR` and the like). With
+`--test`, nothing goes to `outputs/` unless every check passes.
 
 Everything it does is below, by hand.
 
@@ -63,17 +69,17 @@ node on its own) and `goosewallet` (a command line wallet); they need no WebKitG
 
 You need, once:
 
-1. **Visual Studio 2022 Build Tools** with the "Desktop development with C++" workload (the MSVC compiler and the
+1. **Visual Studio 2022 (or 2019) Build Tools** with the "Desktop development with C++" workload (the MSVC compiler and the
    Windows SDK). The free Build Tools are enough.
 2. **CMake** (`winget install Kitware.CMake`) and **Git for Windows** (`winget install Git.Git`).
 3. **Rust** from <https://rustup.rs> (the default `x86_64-pc-windows-msvc`), then the pinned compiler as above.
 
 **Clone into a short folder**, such as `C:\src\goosecoin`. The RandomX build makes deep folders under
 `node\target`, and from a long folder (your Desktop, Documents or OneDrive) they can pass Windows' 260-character
-path limit and fail with a "file not found" or "path too long" error. If you must build from a long folder, run
-`build.sh` from Git Bash started inside a "Developer Command Prompt for VS 2022" with Ninja installed
-(`winget install Ninja-build.Ninja`): it then builds RandomX with Ninja, which keeps the paths short. (Found by
-SidGrip, community PR #75.)
+path limit and fail with a "file not found" or "path too long" error. If you must build from a long folder, use
+`build.cmd` (or `build.sh` from Git Bash started in an "x64 Native Tools Command Prompt"): when Ninja is there
+(Visual Studio's C++ CMake tools bring it, or `winget install Ninja-build.Ninja`), RandomX is built with Ninja,
+which keeps the paths short. (Found by SidGrip, community PR #75.)
 
 Then, in Git Bash, in `goosecoin/node`:
 
@@ -90,8 +96,9 @@ does this):
 
 ## macOS
 
-There is no macOS release yet. `build.sh` stops on macOS; Mac builds will be documented in `node/tools/macos/`.
-Please do not share a Mac app as if it were a goosecoin release.
+`build.sh` stops on macOS. Mac test builds have their own script: see
+[node/tools/macos/README.md](../node/tools/macos/README.md). Please do not share a Mac app as if it were a goosecoin
+release.
 
 ## Check your build
 
