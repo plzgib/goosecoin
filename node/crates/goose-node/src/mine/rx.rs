@@ -3,15 +3,18 @@
 //!
 //! A miner hashes in fast mode (a 2 GiB dataset, built once for the key and shared by all its
 //! threads) and falls back to light mode (256 MiB cache) when the memory is not there or when the
-//! environment variable GOOSE_RANDOMX is `light`. Both give the same hashes. The dataset tries huge
+//! environment variable GOOSE_RANDOMX is `light`, or when the dataset does not fit in free memory
+//! (GOOSE_RANDOMX=fast skips that check). Both give the same hashes. The dataset tries huge
 //! pages first (a fifth to a third more hashes where the computer allows them) and uses normal memory
 //! when it does not; GOOSE_RANDOMX_LARGE_PAGES=off skips them. The pool's share checks
 //! stay in light mode. The core's own checks use `goose_rules::pow`, which keeps caches of its own, as
 //! the Python reference does (two caches of 256 MiB for the tip's key while the node mines).
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use goose_ffi::hw;
 use goose_ffi::randomx::{self, Cache, Dataset, DatasetWatch, Pages, Vm};
 use goose_rules::hash::Hash;
 use goose_rules::params::{Params, POW_TEST};
@@ -116,6 +119,8 @@ pub static STORE: KeyStore = KeyStore::new();
 /// The dataset of one key (fast mode), or why there is none; `None` while it is being built.
 struct FastData {
     key: Hash,
+    gen: u64,                            // classic_gen() when it was asked for
+    at: Instant,                         // when the build was asked for
     got: Mutex<Option<Option<Dataset>>>, // Some(None): could not be built, use light mode
     cv: Condvar,
 }
@@ -126,19 +131,98 @@ struct FastStore {
 }
 
 static FAST: FastStore = FastStore { cur: Mutex::new(None) };
+/// Held while a dataset is built: never two 2 GiB builds at once.
+static BUILD: Mutex<()> = Mutex::new(());
 
-/// Fast mode is off when GOOSE_RANDOMX=light (low memory, tests).
+/// Fast mode is off when GOOSE_RANDOMX=light (tests), and when the 2 GiB dataset does not fit in the
+/// memory that is free now (a dataset partly paged out to disk mines far slower than light mode).
+/// GOOSE_RANDOMX=fast skips the memory check.
 fn fast_wanted() -> bool {
     std::env::var("GOOSE_RANDOMX").map_or(true, |v| v != "light")
 }
 
-/// Huge pages are tried unless GOOSE_RANDOMX_LARGE_PAGES=off.
-fn large_pages_wanted() -> bool {
-    std::env::var("GOOSE_RANDOMX_LARGE_PAGES").map_or(true, |v| v != "off")
+/// Checked just before a dataset is built (the old one already let go), never while one is in use:
+/// the dataset's own 2 GiB would make the memory look short.
+fn fast_fits_now() -> bool {
+    if classic() || std::env::var("GOOSE_RANDOMX").is_ok_and(|v| v == "fast") {
+        return true;
+    }
+    let fits = hw::fast_mode_fits(&hw::memory());
+    if !fits {
+        log_once(
+            &LOW_MEMORY_LOGGED,
+            "RandomX: too little free memory for fast mode (about 3 GB needed): mining in light mode",
+        );
+    }
+    fits
 }
 
-/// How long a new dataset waits for the old one's memory to be let go (huge pages are few, and two
-/// datasets rarely fit in them). The mining threads drop their old VMs within one hash of a new job.
+/// Huge pages are tried unless GOOSE_RANDOMX_LARGE_PAGES=off, classic mining is on, or the computer has
+/// under 6 GB of memory (2 GiB the system can never page out would squeeze every other program).
+fn large_pages_wanted() -> bool {
+    !classic()
+        && std::env::var("GOOSE_RANDOMX_LARGE_PAGES").map_or(true, |v| v != "off")
+        && hw::huge_pages_suit(&hw::memory())
+}
+
+static CLASSIC: AtomicBool = AtomicBool::new(false);
+static CLASSIC_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Classic mining: mine as wallet 1.0.0 did, for a computer where the newer ways do not help. No huge
+/// pages, no free-memory check before fast mode, no pipelined hashing, and the dataset is kept while the
+/// program runs. The mining threads switch over at once (the dataset is built again).
+pub fn set_classic(on: bool) {
+    if CLASSIC.swap(on, Ordering::SeqCst) != on {
+        CLASSIC_GEN.fetch_add(1, Ordering::SeqCst);
+        if !on {
+            release_unused_dataset(); // a dataset classic mining kept is let go once unused again
+        }
+    }
+}
+
+pub fn classic() -> bool {
+    CLASSIC.load(Ordering::SeqCst)
+}
+
+/// Changes each time classic mining is switched: a mining thread that saw another number makes a new VM.
+pub fn classic_gen() -> u64 {
+    CLASSIC_GEN.load(Ordering::SeqCst)
+}
+
+static LOW_MEMORY_LOGGED: AtomicBool = AtomicBool::new(false);
+
+fn log_once(flag: &AtomicBool, line: &str) {
+    if !flag.swap(true, Ordering::Relaxed) {
+        log::info(line);
+    }
+}
+
+/// What this computer offers for mining, and the best way to mine on it.
+#[derive(Clone, Debug)]
+pub struct Profile {
+    pub cpu: hw::Cpu,
+    pub memory: hw::Memory,
+    /// The thread count that gives the most hashes (one per 2 MiB of CPU cache), at most `cap`;
+    /// `cap` when the cache size is unknown.
+    pub best_threads: usize,
+    /// Fast mode (the 2 GiB dataset) fits in free memory.
+    pub fast: bool,
+}
+
+/// The mining profile of this computer, for a miner allowed at most `cap` threads.
+pub fn profile(cap: usize) -> Profile {
+    let (cpu, memory) = (hw::cpu(), hw::memory());
+    let cap = cap.max(1);
+    Profile {
+        best_threads: hw::best_threads(&cpu, cap).unwrap_or(cap),
+        fast: hw::fast_mode_fits(&memory),
+        cpu,
+        memory,
+    }
+}
+
+/// How long a new dataset waits for the old one's memory to be let go (huge pages are few, two
+/// datasets rarely fit in them, and the free-memory check must not count the old one). The mining threads drop their old VMs within one hash of a new job.
 const OLD_DATASET_WAIT: Duration = Duration::from_secs(5);
 
 /// The log line for a dataset's memory, with how to turn huge pages on when they are off.
@@ -159,24 +243,35 @@ impl FastStore {
         let (d, old) = {
             let mut g = self.cur.lock().unwrap();
             match g.as_ref() {
-                Some(d) if &d.key == key => (d.clone(), None),
+                // a key that ended in light mode is tried again after a while: memory may have come free
+                Some(d)
+                    if &d.key == key && d.gen == classic_gen() && !(d.is_light() && d.at.elapsed() >= LIGHT_RETRY) =>
+                {
+                    (d.clone(), None)
+                }
                 _ => {
                     let d = Arc::new(FastData {
                         key: *key,
+                        gen: classic_gen(),
+                        at: Instant::now(),
                         got: Mutex::new(None),
                         cv: Condvar::new(),
                     });
                     let old = g.replace(d.clone());
-                    (d, Some(old.and_then(|o| o.watch())))
+                    (d, Some(old))
                 }
             }
         };
         if let Some(old) = old {
             let built = STORE.cache(key).and_then(|c| {
+                // one build at a time: an entry replaced while it was still being built (classic mining
+                // switched mid-build) finishes first, and its memory is then waited for like any old one
+                let _one = BUILD.lock().unwrap_or_else(|e| e.into_inner());
                 let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
                 let large = large_pages_wanted();
-                if large {
-                    wait_until_let_go(old, OLD_DATASET_WAIT);
+                wait_until_let_go(old.and_then(|o| o.watch()), OLD_DATASET_WAIT); // its memory is wanted back first
+                if !fast_fits_now() {
+                    return None;
                 }
                 let flags = randomx::recommended_flags() | if large { randomx::flag::LARGE_PAGES } else { 0 };
                 let t = Instant::now();
@@ -227,6 +322,11 @@ impl FastStore {
 }
 
 impl FastData {
+    /// Built, and ended in light mode (no dataset).
+    fn is_light(&self) -> bool {
+        matches!(*self.got.lock().unwrap(), Some(None))
+    }
+
     /// A watch on this entry's dataset, when it has one.
     fn watch(&self) -> Option<DatasetWatch> {
         self.got.lock().unwrap().as_ref()?.as_ref().map(Dataset::watch)
@@ -242,10 +342,47 @@ fn wait_until_let_go(old: Option<DatasetWatch>, limit: Duration) {
     }
 }
 
-/// Called when a mining thread ends: once no mining VM is left, let go of the 2 GiB dataset instead of
-/// keeping it until mining starts again (in huge pages it is memory the system cannot page out).
+/// How long an unused dataset is kept. Mining often stops for a moment (a preset, the schedule, a
+/// restart of the pool session) and building the dataset again costs every core for seconds to minutes
+/// on an older CPU; after this long it is let go.
+const KEEP_UNUSED: Duration = Duration::from_secs(180);
+
+/// How often a miner that fell back to light mode tries fast mode again (memory may have come free).
+pub const LIGHT_RETRY: Duration = Duration::from_secs(300);
+
+static RELEASE_PENDING: AtomicBool = AtomicBool::new(false);
+/// When the last mining thread ended (`None` before any did).
+static LAST_END: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Called when a mining thread ends: once no mining VM has been left for [`KEEP_UNUSED`], let go of the
+/// 2 GiB dataset instead of keeping it until mining starts again (in huge pages it is memory the system
+/// cannot page out). Mining that starts again within that time uses the same dataset.
 pub fn release_unused_dataset() {
-    FAST.release_unused();
+    if classic() {
+        return; // 1.0.0 kept the dataset while the program ran
+    }
+    *LAST_END.lock().unwrap() = Some(Instant::now());
+    if RELEASE_PENDING.swap(true, Ordering::SeqCst) {
+        return; // a check is already waiting: it waits on from this end
+    }
+    let spawned = std::thread::Builder::new().name("rx-release".into()).spawn(|| {
+        // sleep until KEEP_UNUSED has passed since the latest end (a later end moves it on)
+        loop {
+            let since = LAST_END.lock().unwrap().map_or(KEEP_UNUSED, |t| t.elapsed());
+            if since >= KEEP_UNUSED {
+                break;
+            }
+            std::thread::sleep(KEEP_UNUSED - since);
+        }
+        RELEASE_PENDING.store(false, Ordering::SeqCst);
+        if !classic() {
+            FAST.release_unused();
+        }
+    });
+    if spawned.is_err() {
+        RELEASE_PENDING.store(false, Ordering::SeqCst);
+        FAST.release_unused();
+    }
 }
 
 impl KeyStore {

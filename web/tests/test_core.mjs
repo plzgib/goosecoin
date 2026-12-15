@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as W from '../src/wallet-core.js';
+import { argon2id } from '@noble/hashes/argon2.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SPEC = join(HERE, '..', '..', 'spec', 'vectors', 'prim');
@@ -132,6 +133,23 @@ throws(() => W.keysFromWords(new Uint8Array(32), ''), 'empty passphrase key');
 throws(() => W.buildSend({ netId: 'goosecoin-main', chainId: '00'.repeat(32) }, W.keysFromSecret(new Uint8Array(32)), new Uint8Array(32), 1, 1, 1), 'hex chain id');
 // ---- a key file without Argon2 settings says so
 throws(() => W.openKeyfile(JSON.stringify({ file: 'goosecoin-3 key', version: 1, net: 'n', addr: 'a', protected: true }), 'pw'), 'no kdf');
+
+// ---- the same key file with Argon2 done elsewhere (the page's worker): both ways round, and a wrong password
+{
+  const kdf = async (pw, salt, m, t, p) => argon2id(new TextEncoder().encode(pw), salt, { m, t, p, dkLen: 32 });
+  const k = W.keysFromWords(new Uint8Array(32).fill(5), 'pp');
+  const a = await W.sealKeyfileWith(kdf, k, 'goosecoin-main', 'a long password 1');
+  const b = W.sealKeyfile(k, 'goosecoin-main', 'a long password 1');
+  check(W.openKeyfile(a, 'a long password 1').keys.address === k.address, 'async seal, sync open');
+  check((await W.openKeyfileWith(kdf, b, 'a long password 1')).keys.address === k.address, 'sync seal, async open');
+  check(W.hex((await W.openKeyfileWith(kdf, a, 'a long password 1')).keys.words) === W.hex(k.words), 'async words');
+  let refused = false;
+  try { await W.openKeyfileWith(kdf, a, 'a long password 2'); } catch { refused = true; }
+  check(refused, 'async wrong password refused');
+  refused = false;
+  try { await W.openKeyfileWith(async () => new Uint8Array(31), a, 'a long password 1'); } catch { refused = true; }
+  check(refused, 'a short Argon2 key refused');
+}
 
 console.log(`web wallet core: ${ok} checks passed, ${bad} failed`);
 process.exit(bad ? 1 : 0);

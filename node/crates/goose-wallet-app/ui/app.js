@@ -186,7 +186,7 @@
   /* ---------- pulling data ---------- */
   // what comes from the wallet is made into plain numbers once, here, before any screen uses it
   const tidyMining = m => Object.assign({}, m, { on: !!m.on, threads: int(m.threads), max_threads: Math.max(1, int(m.max_threads)), hashrate: Number(m.hashrate) || 0, shares: int(m.shares), blocks: int(m.blocks), state: String(m.state || '') });
-  const tidySettings = s => Object.assign({}, s, { threads: int(s.threads), max_threads: Math.max(1, int(s.max_threads)), proxy: String(s.proxy || ''), start_mining: !!s.start_mining, mining_toasts: !!s.mining_toasts, idle_lock: !!s.idle_lock, idle_lock_minutes: Math.max(1, int(s.idle_lock_minutes) || 15), keep_in_tray: s.keep_in_tray !== false, own_node: !!s.own_node });
+  const tidySettings = s => Object.assign({}, s, { threads: int(s.threads), max_threads: Math.max(1, int(s.max_threads)), best_threads: Math.max(1, Math.min(int(s.max_threads) || 1, int(s.best_threads) || int(s.max_threads))), proxy: String(s.proxy || ''), start_mining: !!s.start_mining, mining_toasts: !!s.mining_toasts, idle_lock: !!s.idle_lock, idle_lock_minutes: Math.max(1, int(s.idle_lock_minutes) || 15), keep_in_tray: s.keep_in_tray !== false, own_node: !!s.own_node, classic_mining: !!s.classic_mining });
   const tidyScience = s => Object.assign({}, s, { temp_limit_c: int(s.temp_limit_c) || 80, gpu_pct: Math.max(30, Math.min(100, int(s.gpu_pct) || 100)), team: s.team == null ? 79 : int(s.team), paused_until: s.paused_until == null ? null : int(s.paused_until),
     temp_c: s.temp_c == null || !Number.isFinite(Number(s.temp_c)) ? null : Math.round(Number(s.temp_c)), boinc: String(s.boinc == null ? 'connected' : s.boinc).slice(0, 90), stop_unsure: s.stop_unsure === true,
     link: LINKS.includes(s.link) ? s.link : s.linked ? 'linked' : 'none', user: s.user == null || s.user === '' ? null : String(s.user).slice(0, 20),
@@ -201,7 +201,7 @@
   let wPulling = false, wSeq = 0;
   async function pullWallet(force) {
     if ((wPulling && !force) || S.mode !== 'app') return; wPulling = true; const seq = ++wSeq;
-    try { const [b, a] = await Promise.all([call('wallet.balance'), call('wallet.activity')]); if (seq !== wSeq) return; S.bal = b; setItems(Array.isArray(a.items) ? a.items.filter(x => x && typeof x === 'object') : []); paintWallet(); if (S.tab === 'science') sciUpd(); else if (S.tab === 'mine') mineUpd(); }
+    try { const [b, a] = await Promise.all([call('wallet.balance'), call('wallet.activity')]); if (seq !== wSeq) return; S.bal = b; S.actNote = typeof a.notice === 'string' ? a.notice.slice(0, 600) : ''; setItems(Array.isArray(a.items) ? a.items.filter(x => x && typeof x === 'object') : []); paintWallet(); if (S.tab === 'science') sciUpd(); else if (S.tab === 'mine') mineUpd(); }
     catch (e) {} finally { if (seq === wSeq) wPulling = false; }
   }
   async function pullMining() { try { setMining(await call('mining.status')); } catch (e) {} }
@@ -316,7 +316,7 @@
         <div class="card tile" id="w-day"><span class="eyebrow">Earned today</span><b data-b="t-day"></b></div>
         <div class="card tile" id="w-min"><span class="eyebrow">Miner</span><b data-b="t-min"></b></div>
       </div>
-      <section class="card act" aria-label="Activity"><h3>Activity<button class="link" data-act="activity">See all <span>→</span></button></h3><div class="feed" id="w-feed"></div></section>
+      <section class="card act" aria-label="Activity"><h3>Activity<button class="link" data-act="activity">See all <span>→</span></button></h3><div class="warn" id="w-act-note" role="status" hidden></div><div class="feed" id="w-feed"></div></section>
     </div>`;
   // the big number takes the room it has: a long balance gets smaller instead of running out of its column
   function fitBal() {
@@ -399,6 +399,8 @@
     if (p.length) { put('pend-n', '−' + fmt(fromBase(p.reduce((n, a) => n + toBase(a.amount_goose), 0n)))); put('pend-s', (p.length === 1 ? 'on its way' : `on its way in ${p.length} sends`) + ', lands in the next block'); }
     // one line a row: the card scrolls inside (a phone shows seven), and "See all" has every line
     const fd = $('#w-feed'), h = feedHTML(30); if (fd.dataset.h !== h) { fd.dataset.h = h; fd.innerHTML = h; }
+    // something was wrong with the activity file (wallet.activity's notice): one line, the wallet works on
+    const an = $('#w-act-note'); if (an && an.textContent !== (S.actNote || '')) { an.textContent = S.actNote || ''; an.hidden = !S.actNote; }
     S.items.forEach(a => { delete a._new; });
     const ar = $('#act-rows'); if (ar) { const f = actRows(); if (ar.dataset.h !== f) { ar.dataset.h = f; ar.innerHTML = f; } }
     paintRun();
@@ -429,7 +431,7 @@
   ACT['act-open'] = t => { closeSheet(true); location.hash = t.getAttribute('href').slice(1); };
   ACT.link = async t => { const url = link(t.dataset.link); if (!url) return; try { await call('app.open_link', { url }); toast('Opened in your browser', t.textContent, 4000, 'calm'); } catch (e) { oops(e); } };
   ACT['act-filter'] = t => { S.actF = t.dataset.f; document.querySelectorAll('.filt .fbtn').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.f === S.actF))); $('#act-rows').innerHTML = actRows(); };
-  ACT.activity = () => { const b = S.bal || {}; S.actF = 'all'; openSheet('Activity', `<p>Everything that reached or left your wallet, newest first.</p>${actFilterHTML()}<div class="rows" id="act-rows">${actRows()}</div>
+  ACT.activity = () => { const b = S.bal || {}; S.actF = 'all'; openSheet('Activity', `<p>Everything that reached or left your wallet, newest first.</p>${S.actNote ? `<div class="warn" role="status">${esc(S.actNote)}</div>` : ''}${actFilterHTML()}<div class="rows" id="act-rows">${actRows()}</div>
     <p class="eyebrow">Not spendable yet${srcWords() ? ' · ' + esc(srcWords()) : ''}</p><div class="rows"><div class="row"><i class="dot" style="--c:var(--yolk)"></i><div class="l"><b>In the science vault</b><span>released after its hold</span></div><div class="r" data-b="held">${esc(fmt(b.held_goose))}</div></div><div class="row"><i class="dot" style="--c:var(--mint)"></i><div class="l"><b>Unlocking for you</b><span>a little more in every block</span></div><div class="r" data-b="drip">${esc(fmt(b.dripping_goose))}</div></div></div>${link('explorer') ? `<p>Every block and every send is public. ${linkBtn('explorer', 'Open the chain explorer', 'link')}</p>` : ''}`); };
   ACT['copy-addr'] = t => copyText(S.info.address || '', t);
   // the QR code is the plain address, drawn by the wallet itself (qr.js): no network, nothing leaves the page
@@ -1540,8 +1542,8 @@
   const ST = { adv: false, sch: false, goUp: false, heatAt: 0, workAt: 0 };   // adv, sch: Advanced and the schedule stay open when the page is drawn again. goUp: come in at the Updates card. heatAt: the heat dial was last moved
   const PRESETS = [
     { id: 'quiet', name: 'Quiet', gpu: 30, txt: 'Fans stay low. Fine while you work or play.', th: () => 1 },
-    { id: 'balanced', name: 'Balanced', gpu: 60, txt: 'Leaves half the PC for you.', th: max => Math.max(1, Math.round(max / 2)) },
-    { id: 'flat', name: 'Flat out', gpu: 100, txt: 'Every thread but one goes to mining.', th: max => max },
+    { id: 'balanced', name: 'Balanced', gpu: 60, txt: 'Half the mining power, more PC for you.', th: best => Math.max(1, Math.ceil(best / 2)) },
+    { id: 'flat', name: 'Flat out', gpu: 100, txt: 'Full mining speed for this CPU.', th: best => best },
   ];
   const threadsW = n => n + (n === 1 ? ' thread' : ' threads');
   // the marks in front of each checklist line: a tick, a dark-clay mark, a quiet "waiting", a quiet "i"
@@ -1645,6 +1647,7 @@
               ${sw('st-start', 'Start mining when the wallet opens', s.start_mining)}
               ${sw('st-mtoast', 'Show a message for each payout from mining or the goose pool', s.mining_toasts)}
               ${sw('st-tray', 'Keep running in the tray when I close the window', s.keep_in_tray !== false)}
+              ${sw('st-classic', 'Classic mining, as in 1.0.0. Try it if mining got slower after an update.', s.classic_mining)}
               ${RM ? '<p class="st-note">This PC asks apps to reduce motion, so the wallet stays still.</p>' : ''}
             </section>
             <section class="st-blk" aria-labelledby="st-px-h"><h3 id="st-px-h">Proxy <span class="pill" id="st-px-pill" style="--d:var(--faint)"><i></i><span data-b="st-px-n">…</span></span></h3>
@@ -1715,7 +1718,7 @@
   }
   // the preset that matches the CPU dial as it stands is shown selected (ink block, "now"); none when it matches none
   function markPresets() {
-    const s = S.settings, t = s ? s.threads : 0, max = s ? s.max_threads : 0;
+    const s = S.settings, t = s ? s.threads : 0, max = s ? s.best_threads : 0;   // the presets top out at what mines most here (one thread per 2 MB of CPU cache)
     const gp = S.sci && S.sci.client !== 'none' ? S.sci.gpu_pct : null;   // no BOINC: the GPU dial matches nothing
     const on = s ? PRESETS.filter(p => p.th(max) === t && (gp == null || p.gpu === gp)).pop() : null;   // on a PC with few threads two presets are the same: the last one says it best
     $$('.st-preset').forEach(b => { const p = PRESETS.find(x => x.id === b.dataset.preset), is = p === on;
@@ -1782,7 +1785,7 @@
     paintChecks(); schPaint();
     if (sc) { setupPaint(sc); sxSheetPaint(); }
     if (!s) return;
-    $('#st-start').checked = !!s.start_mining; $('#st-mtoast').checked = !!s.mining_toasts; $('#st-tray').checked = s.keep_in_tray !== false; const idl = $('#st-idle'); if (idl) idl.checked = !!s.idle_lock;
+    $('#st-start').checked = !!s.start_mining; $('#st-mtoast').checked = !!s.mining_toasts; $('#st-tray').checked = s.keep_in_tray !== false; $('#st-classic').checked = !!s.classic_mining; const idl = $('#st-idle'); if (idl) idl.checked = !!s.idle_lock;
     const px = $('#st-proxy'); if (document.activeElement !== px) px.value = s.proxy || '';
     put('st-px-n', s.proxy ? 'Proxy on' : 'No proxy'); $('#st-px-pill').style.setProperty('--d', s.proxy ? 'var(--mint-d)' : 'var(--faint)');
     const own = NODE.busy ? NODE.want : s.own_node, nc = $('#st-node-cell'), nb = $('#st-node');
@@ -1799,7 +1802,7 @@
   const sendWork = debounce(v => sciSet({ gpu_pct: v }), 350);
   IN['st-gpu'] = t => { if (!S.sci) return; const v = Math.max(30, Math.min(100, +t.value | 0)); ST.workAt = Date.now(); S.sci.gpu_pct = v; paintDial('p'); markPresets(); sendWork(v); };
   IN['st-heat'] = t => { if (!S.sci) return; const v = Math.max(60, Math.min(95, +t.value | 0)); ST.heatAt = Date.now(); S.sci.temp_limit_c = v; paintDial('g'); paintChecks(); sendTemp(v); };
-  ACT['st-preset'] = t => { const p = PRESETS.find(x => x.id === t.dataset.preset), s = S.settings; if (p && s) { $('#st-th').value = p.th(s.max_threads); setSetThreads(p.th(s.max_threads)); if (S.sci && S.sci.client !== 'none') { ST.workAt = Date.now(); S.sci.gpu_pct = p.gpu; $('#st-gpu').value = p.gpu; paintDial('p'); sendWork(p.gpu); } } };
+  ACT['st-preset'] = t => { const p = PRESETS.find(x => x.id === t.dataset.preset), s = S.settings; if (p && s) { $('#st-th').value = p.th(s.best_threads); setSetThreads(p.th(s.best_threads)); if (S.sci && S.sci.client !== 'none') { ST.workAt = Date.now(); S.sci.gpu_pct = p.gpu; $('#st-gpu').value = p.gpu; paintDial('p'); sendWork(p.gpu); } } };
   /* the weekly schedule (settings.set schedule_on, schedule; issue 81): at set times the wallet switches to a preset, or
      to Rest. The wallet keeps the list and acts on it, also with the window closed; these rows only edit it. */
   const SCH_L = [['quiet', 'Quiet'], ['balanced', 'Balanced'], ['flat', 'Flat out'], ['rest', 'Rest']], DAY = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -1863,6 +1866,7 @@
   CH['st-mtoast'] = t => setSet({ mining_toasts: t.checked });
   CH['st-idle'] = t => setSet({ idle_lock: t.checked });
   CH['st-tray'] = t => setSet({ keep_in_tray: t.checked });
+  CH['st-classic'] = t => setSet({ classic_mining: t.checked });
   FORMS.proxy = async () => { const m = $('#st-proxy-msg'), v = $('#st-proxy').value.trim(); m.className = 'mut'; m.textContent = 'Saving…';
     try { S.settings = tidySettings(await call('settings.set', { proxy: v })); setUpd(); m.textContent = S.settings.proxy ? 'Saved. Traffic goes through it.' : 'Saved. Traffic goes direct.'; }
     catch (e) { m.className = 'mut bad'; m.textContent = e.message; } };

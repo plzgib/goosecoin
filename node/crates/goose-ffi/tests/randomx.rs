@@ -217,6 +217,7 @@ fn fast_timing() {
     let env = |k: &str, d: u64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
     let threads = env("GOOSE_BENCH_THREADS", 1) as usize;
     let secs = Duration::from_secs(env("GOOSE_BENCH_SECS", 20));
+    let pipe = env("GOOSE_BENCH_PIPE", 0) == 1; // hash_first/hash_next, as the miner does
     for asked in [0, flag::LARGE_PAGES] {
         let flags = recommended_flags() | asked;
         let cache = Cache::new(flags, b"timing key").unwrap();
@@ -239,10 +240,19 @@ fn fast_timing() {
                             vm.hash(&buf); // warm up
                         }
                         let (t, mut n) = (Instant::now(), 0u64);
-                        while t.elapsed() < secs {
-                            buf[..8].copy_from_slice(&n.to_le_bytes());
-                            vm.hash(&buf);
-                            n += 1;
+                        if pipe {
+                            vm.hash_first(&buf);
+                            while t.elapsed() < secs {
+                                n += 1;
+                                buf[..8].copy_from_slice(&n.to_le_bytes());
+                                vm.hash_next(&buf);
+                            }
+                        } else {
+                            while t.elapsed() < secs {
+                                buf[..8].copy_from_slice(&n.to_le_bytes());
+                                vm.hash(&buf);
+                                n += 1;
+                            }
                         }
                         n
                     })
@@ -251,10 +261,36 @@ fn fast_timing() {
             hs.into_iter().map(|h| h.join().unwrap()).sum()
         });
         eprintln!(
-            "asked for huge pages: {:5}  got {:11}  dataset built in {build:.1?}  {threads} thread(s): {:.1} H/s",
+            "asked for huge pages: {:5}  got {:11}  pipelined: {pipe:5}  dataset built in {build:.1?}  {threads} thread(s): {:.1} H/s",
             asked != 0,
             format!("{:?}", ds.pages()),
             total as f64 / secs.as_secs_f64()
         );
     }
+}
+
+#[test]
+fn pipelined_hashes_match_one_at_a_time() {
+    let flags = recommended_flags();
+    let cache = Cache::new(flags, b"pipeline key").unwrap();
+    let mut a = Vm::from_cache(&cache).unwrap();
+    let mut b = Vm::from_cache(&cache).unwrap();
+    let inputs: Vec<Vec<u8>> = (0u8..6).map(|i| vec![i; 76]).collect();
+    b.hash_first(&inputs[0]);
+    for i in 0..inputs.len() - 1 {
+        assert_eq!(b.hash_next(&inputs[i + 1]), a.hash(&inputs[i]), "input {i}");
+    }
+    // a plain hash in between throws the begun one away; beginning again works
+    b.hash(&inputs[0]);
+    b.hash_first(&inputs[3]);
+    assert_eq!(b.hash_next(&inputs[4]), a.hash(&inputs[3]));
+}
+
+#[test]
+#[should_panic(expected = "hash_first")]
+fn hash_next_needs_a_begun_hash() {
+    let cache = Cache::new(recommended_flags(), b"pipeline key").unwrap();
+    let mut vm = Vm::from_cache(&cache).unwrap();
+    vm.hash(b"x");
+    vm.hash_next(b"y");
 }

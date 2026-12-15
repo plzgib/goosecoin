@@ -1251,6 +1251,7 @@ button.grp:focus-visible{outline:2px solid var(--ink);outline-offset:-2px}
 .gsub .row{padding:4px 0}
 .gsub .l b{font-size:13.5px;color:var(--mute)}
 .gsub .l{display:block}
+#w-act-note{margin-bottom:10px;font-size:13px}
 
 /* ---- the Leaderboard tab (board.js): "the skein", a V of geese flying up a paper sky; height is team 79's place.
    The sky is the one key block of the screen (the hard shadow); the ladder, the climb and the numbers are plain cards. ---- */

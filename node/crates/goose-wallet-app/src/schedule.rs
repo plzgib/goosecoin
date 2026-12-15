@@ -40,7 +40,8 @@ impl Level {
             .find(|l| l.name() == s)
     }
 
-    /// (CPU threads, GPU work percent), as the Settings presets give them on a PC with `max` threads for mining.
+    /// (CPU threads, GPU work percent), as the Settings presets give them on a PC where `max` threads mine the
+    /// most (`backend::best_threads`: one per 2 MiB of CPU cache, at most the dial's top).
     /// None for Rest.
     pub fn preset(self, max: usize) -> Option<(usize, u64)> {
         let max = max.max(1);

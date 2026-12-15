@@ -695,6 +695,23 @@ pub fn max_threads() -> usize {
         .max(1)
 }
 
+/// This PC's mining profile, read once (goose_node::mine::rx::profile). Only its CPU part is used here: the
+/// memory is read again by the miner each time it builds a dataset.
+fn mining_profile() -> &'static goose_node::mine::rx::Profile {
+    static P: std::sync::OnceLock<goose_node::mine::rx::Profile> = std::sync::OnceLock::new();
+    P.get_or_init(|| goose_node::mine::rx::profile(max_threads()))
+}
+
+/// The thread count that mines the most on this PC: one per 2 MiB of CPU cache, at most `max_threads`.
+/// More threads than that push each other out of the cache and every thread slows down. The dial still
+/// goes up to `max_threads`: the person decides.
+pub fn best_threads() -> usize {
+    if goose_node::mine::rx::classic() {
+        return max_threads(); // 1.0.0: the presets top out at every thread but one
+    }
+    mining_profile().best_threads.clamp(1, max_threads())
+}
+
 /// A number the node gives as a decimal string (or a number).
 fn height_of(st: &serde_json::Map<String, Value>) -> Option<u64> {
     let h = match st.get("height")? {
@@ -875,6 +892,7 @@ impl Backend {
             return Err("without its own node the wallet needs a goose pool: start it with --pool URL".into());
         }
         settings.threads = settings.threads.clamp(1, max_threads());
+        goose_node::mine::rx::set_classic(settings.classic_mining);
         if save {
             settings.save(&cfg.data)?;
         }
@@ -1655,7 +1673,7 @@ impl Backend {
                        "height": x.height, "time": x.time, "status": x.status.text()})
             })
             .collect();
-        Ok(json!({"items": items}))
+        Ok(json!({"items": items, "notice": i.activity.notice}))
     }
 
     // ------------------------------------------------------------------ mining
@@ -2197,7 +2215,10 @@ impl Backend {
         };
         let chain = format!("{}{height}{node}", self.cfg.net);
         put("chain", field40(&chain));
-        put("cpu", format!("{} threads", max_threads() + 1));
+        put("cpu", {
+            let l3 = mining_profile().cpu.l3_bytes.map(|b| format!(" {}MB", b >> 20)).unwrap_or_default();
+            field40(&format!("{} threads{l3} best {}", max_threads() + 1, best_threads()))
+        });
         if with_log {
             // the newest lines that fit, scrubbed before they leave the PC
             let lines = goose_node::net::guard::log::lines();
@@ -2225,9 +2246,9 @@ impl Backend {
         let i = lock(&self.inner);
         let s = &i.settings;
         Ok(
-            json!({"threads": s.threads, "max_threads": max_threads(), "proxy": s.proxy, "pool_url": s.pool_url,
+            json!({"threads": s.threads, "max_threads": max_threads(), "best_threads": best_threads(), "proxy": s.proxy, "pool_url": s.pool_url,
                   "start_mining": s.start_mining, "mining_toasts": s.mining_toasts, "idle_lock": s.idle_lock,
-                  "idle_lock_minutes": IDLE_LOCK_SECONDS / 60, "keep_in_tray": s.keep_in_tray, "language": s.language, "own_node": s.own_node,
+                  "idle_lock_minutes": IDLE_LOCK_SECONDS / 60, "keep_in_tray": s.keep_in_tray, "language": s.language, "own_node": s.own_node, "classic_mining": s.classic_mining,
                   "schedule_on": s.schedule_on, "schedule": crate::schedule::to_json(&s.schedule),
                   "schedule_now": now_l.map(|(l, _)| l.name()), "schedule_next": next_l.map(|(m, l)| json!({"level": l.name(), "at": m}))}),
         )
@@ -2265,7 +2286,7 @@ impl Backend {
             Restore,
         }
         let Some(now_l) = crate::schedule::local_now() else { return };
-        let max = max_threads();
+        let max = best_threads(); // the presets top out at what mines most on this PC
         let mut retry_act = false;
         let act = {
             let mut i = lock(&self.inner);
@@ -2382,6 +2403,7 @@ impl Backend {
             })
             .transpose()?;
         let own_node = flag("own_node")?;
+        let classic_mining = flag("classic_mining")?;
         let schedule_on = flag("schedule_on")?;
         let schedule = a.get("schedule").map(crate::schedule::parse).transpose()?;
         let threads = a
@@ -2433,6 +2455,10 @@ impl Backend {
         }
         if let Some(l) = language {
             lock(&self.inner).settings.language = l;
+        }
+        if let Some(c) = classic_mining {
+            lock(&self.inner).settings.classic_mining = c;
+            goose_node::mine::rx::set_classic(c); // the mining threads switch over at once
         }
         if let Some(t) = threads {
             let on = lock(&self.inner).mining_on;
