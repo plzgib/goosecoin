@@ -531,10 +531,13 @@ impl Updater {
             ));
         }
         if let Some(x) = named.filter(|x| read_launch(&self.dir).refused.contains(x)) {
-            return Err((
-                "refused",
-                format!("Version {x} would not run well on this computer and was put back. The wallet will not install {x} again and waits for a newer version."),
-            ));
+            // the start note of this run already says it was put back and is not installed again: say only the rest
+            let note = if self.start_note.contains(&format!("will not install {x} again")) {
+                "The wallet waits for a newer version.".to_string()
+            } else {
+                format!("Version {x} would not run well on this computer and was put back. The wallet will not install {x} again and waits for a newer version.")
+            };
+            return Err(("refused", note));
         }
         let release = match d {
             Decision::UpToDate => {
