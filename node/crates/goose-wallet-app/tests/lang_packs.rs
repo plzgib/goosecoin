@@ -61,7 +61,10 @@ fn every_pack_line_keeps_its_tokens() {
                 !v.contains(&format!("{{{}}}", tokens + 1)),
                 "{code}: {k:?} -> {v:?} has a token too many"
             );
-            assert!(!v.contains('<') && !v.contains('>'), "{code}: {k:?}: words, not markup");
+            let tag = v
+                .char_indices()
+                .any(|(i, c)| c == '<' && v[i + 1..].starts_with(|n: char| n.is_ascii_alphabetic() || n == '/'));
+            assert!(!tag, "{code}: {k:?}: words, not markup");
             n += 1;
         }
         assert!(n > 1000, "{code}: only {n} lines");

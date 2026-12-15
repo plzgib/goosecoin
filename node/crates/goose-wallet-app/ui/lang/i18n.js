@@ -12,7 +12,7 @@
   const NUM = '\\d[\\d,]*(?:[.:]\\d+)*';
   const reNum = new RegExp(NUM, 'g');
   const LIST = [['en', 'English']];   // [code, the language's own name]: filled in by lang/index.js
-  const SKIP = 'script,style,textarea,input,select[data-noi18n],[translate="no"],[contenteditable],.words,.addr,.st-addr,.gwn,.sx-gl-n';   // names people chose (Kessler, teams) stay as written
+  const SKIP = 'script,style,textarea,input,select[data-noi18n],[translate="no"],[contenteditable],.words,.addr,.st-addr,.gwn,.sx-gl-n,.lb-nm b';   // names people chose (Kessler, teams) stay as written
   const ATTRS = ['placeholder', 'title', 'aria-label', 'alt'];
   const I = { miss: window.GOOSE_I18N_DEBUG ? new Set() : null, code: 'en', exact: null, numed: null, wild: [], done: new WeakMap(), obs: null, dir: 'ltr' };
 
@@ -29,13 +29,13 @@
       if (k.includes('{*}')) {
         // the literal words of a key, so most text can skip its pattern with a cheap includes()
         const parts = k.split(/\{\*\}|#/).map(s => s.trim()).filter(Boolean).sort((a, b) => b.length - a.length);
-        // a {*} right after a letter is an English plural ending ("miner{*}": "s" or nothing): it may be empty, and
+        // a {*} right after a letter may be an English plural ending ("miner{*}": "s" or nothing): when it is,
         // a language with no plural endings drops it
         const bits = k.split(/(\{\*\}|#)/), plural = [];
         const re = new RegExp('^' + bits.map((p, i) => {
           if (p === '#') { plural.push(false); return '(' + NUM + ')'; }
           if (p !== '{*}') return esc(p);
-          const end = i > 0 && /[A-Za-z]$/.test(bits[i - 1]); plural.push(end); return end ? '(e?s?)' : '(.*?)';
+          plural.push(i > 0 && /[A-Za-z]$/.test(bits[i - 1])); return '(.*?)';
         }).join('') + '$');
         I.wild.push({ re, out: v, hint: parts[0] || '', plural });
       } else if (k.includes('#')) I.numed.set(k, v);
@@ -54,7 +54,7 @@
     for (const w of I.wild) {
       if (w.hint && !k.includes(w.hint)) continue;
       const m = w.re.exec(k);
-      if (m) return fill(w.out, m.slice(1).map((x, i) => w.plural[i] ? '' : (x && word(x)) || x));
+      if (m) return fill(w.out, m.slice(1).map((x, i) => w.plural[i] && /^(e?s)?$/.test(x) ? '' : (x && word(x)) || x));
     }
     return null;
   }
