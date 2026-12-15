@@ -3,8 +3,10 @@
 //! hour and only when someone asks, keeps the answer and one sample a day (`team.json` in the pool's folder),
 //! and serves that: wallets and web pages ask the pool and never contact the statistics site.
 //!
-//! Everything read from the file is taken as numbers only (no name or text of a team is kept or served), and
-//! every size is bounded. Nothing here touches the chain, the pool's shares or its file `pool.sqlite3`.
+//! Everything read from the file is taken as numbers, except the public names of the teams on the leaderboard
+//! the answer lists (`ladder`: the top ten and team 79's neighbours), each cleaned as worker names are
+//! ([`super::science::clean_name`]: no control or invisible characters, 40 characters at most). Every size is
+//! bounded. Nothing here touches the chain, the pool's shares or its file `pool.sqlite3`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -24,6 +26,10 @@ const DAYS_KEPT: usize = 800;
 const DAYS_SHOWN: usize = 30;
 /// What a kept sample must have, as whole numbers.
 const DAY_FIELDS: [&str; 7] = ["day", "time", "rank", "rank_recent", "teams", "credit", "recent_credit"];
+/// The leaderboard served beside the team's numbers: the top `LADDER_TOP` places and `LADDER_NEAR` places on
+/// either side of the team.
+const LADDER_TOP: usize = 10;
+const LADDER_NEAR: usize = 2;
 
 // ---------------------------------------------------------------------------------- gzip (RFC 1952, 1951)
 
@@ -253,6 +259,24 @@ pub struct Standing {
     pub recent_credit: u64,
     pub created: Option<u64>,   // when the team was made, as the file says
     pub gap_ahead: Option<u64>, // credit the team one place up has more; None in first place
+    pub ladder: Vec<Rung>,      // the top ten and the team's neighbours, best first
+}
+
+/// One team on the leaderboard: its place, its cleaned public name (None when nothing is left of it), whole
+/// credit, recent average credit a day, and whether it is the watched team.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rung {
+    pub rank: u64,
+    pub name: Option<String>,
+    pub credit: u64,
+    pub recent_credit: u64,
+    pub us: bool,
+}
+
+impl Rung {
+    fn json(&self) -> Value {
+        json!({"rank": self.rank, "name": self.name, "credit": self.credit, "recent_credit": self.recent_credit, "us": self.us})
+    }
 }
 
 fn field<'a>(s: &'a str, name: &str) -> Option<&'a str> {
@@ -260,7 +284,7 @@ fn field<'a>(s: &'a str, name: &str) -> Option<&'a str> {
     Some(s[i..i + s[i..].find(&format!("</{name}>"))?].trim())
 }
 
-/// Reads BOINC's team export (`<team>` entries with `id`, `total_credit`, `expavg_credit`, `create_time`).
+/// Reads BOINC's team export (`<team>` entries with `id`, `name`, `total_credit`, `expavg_credit`, `create_time`).
 /// An entry without an id or a credit that reads as a number is skipped. None when `team` is not in it.
 /// Teams with the same credit share a place.
 pub fn standing(xml: &[u8], team: u64) -> Option<Standing> {
@@ -272,6 +296,7 @@ pub fn standing(xml: &[u8], team: u64) -> Option<Standing> {
             .filter(|c| c.is_finite() && *c >= 0.0)
     };
     let (mut all, mut ours) = (Vec::new(), None);
+    let mut rows: Vec<(f64, f64, u64, &str)> = Vec::new(); // total, recent, id, the part of the file (named later)
     for part in text.split("<team>").skip(1) {
         let part = part.split("</team>").next().unwrap_or("");
         let (Some(id), Some(total)) = (
@@ -289,9 +314,29 @@ pub fn standing(xml: &[u8], team: u64) -> Option<Standing> {
             ));
         }
         all.push((total, recent));
+        rows.push((total, recent, id, part));
     }
     let (total, recent, created) = ours?;
     let ahead = all.iter().map(|t| t.0).filter(|t| *t > total);
+    // the leaderboard: best first (ties by id, so the order is the same on every read); only the listed are named
+    rows.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.2.cmp(&b.2)));
+    let at = rows.iter().position(|r| r.2 == team).unwrap_or(0);
+    let near = at.saturating_sub(LADDER_NEAR)..=at + LADDER_NEAR;
+    let ladder = rows
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i < LADDER_TOP || near.contains(i))
+        .map(|(_, r)| Rung {
+            rank: 1 + all.iter().filter(|t| t.0 > r.0).count() as u64,
+            // the project keeps team names escaped and the file escapes them again ("&amp;amp;"): read back twice
+            name: field(r.3, "name")
+                .and_then(super::science::clean_name)
+                .and_then(|n| super::science::clean_name(&n)),
+            credit: r.0 as u64,
+            recent_credit: r.1 as u64,
+            us: r.2 == team,
+        })
+        .collect();
     Some(Standing {
         rank: 1 + ahead.clone().count() as u64,
         rank_recent: 1 + all.iter().filter(|t| t.1 > recent).count() as u64,
@@ -300,6 +345,7 @@ pub fn standing(xml: &[u8], team: u64) -> Option<Standing> {
         recent_credit: recent as u64,
         created,
         gap_ahead: ahead.min_by(f64::total_cmp).map(|t| (t - total).ceil() as u64),
+        ladder,
     })
 }
 
@@ -312,7 +358,8 @@ pub type Source = (String, String, u16);
 struct Inner {
     source: Option<Source>,
     file: Option<PathBuf>,
-    days: Vec<Value>, // one sample a UTC day, oldest first: {day, time, rank, ...}
+    days: Vec<Value>,   // one sample a UTC day, oldest first: {day, time, rank, ...}
+    ladder: Vec<Value>, // the newest read's leaderboard (kept in the file beside the samples)
     tried: Option<u64>,
     good: bool, // the last read worked
     busy: bool,
@@ -340,8 +387,9 @@ impl TeamStats {
             .unwrap_or_default();
         days.retain(|d| d.is_object() && DAY_FIELDS.iter().all(|k| d[*k].is_u64()));
         days.sort_by_key(|d| d["day"].as_u64());
+        let ladder = read_ladder(&file);
         let mut g = self.lock();
-        (g.source, g.file, g.days) = (Some(source), Some(file), days);
+        (g.source, g.file, g.days, g.ladder) = (Some(source), Some(file), days, ladder);
     }
 
     /// The source to read now, when a read is due and none runs; the caller reads it and calls `done`.
@@ -373,9 +421,13 @@ impl TeamStats {
             json!({"day": day, "time": now, "rank": s.rank, "rank_recent": s.rank_recent, "teams": s.teams,
             "credit": s.credit, "recent_credit": s.recent_credit, "gap_ahead": s.gap_ahead, "created": s.created}),
         );
+        g.ladder = s.ladder.iter().map(Rung::json).collect();
         let extra = g.days.len().saturating_sub(DAYS_KEPT);
         g.days.drain(1..1 + extra); // the first sample stays: it is where the counting began
-        let (file, text) = (g.file.clone(), json!({"team": TEAM, "days": g.days}).to_string());
+        let (file, text) = (
+            g.file.clone(),
+            json!({"team": TEAM, "days": g.days, "ladder": g.ladder}).to_string(),
+        );
         drop(g); // the file is written outside the lock: an answer never waits for the disk
         let Some(file) = file else { return };
         let tmp = file.with_extension("tmp");
@@ -398,8 +450,39 @@ impl TeamStats {
         json!({"ok": true, "team": TEAM, "ready": true, "time": now, "updated": d["time"], "rank": d["rank"],
             "rank_recent": d["rank_recent"], "teams": d["teams"], "credit": d["credit"],
             "recent_credit": d["recent_credit"], "gap_ahead": d["gap_ahead"], "created": d["created"],
-            "first": brief(&g.days[0]), "history": shown.iter().map(brief).collect::<Vec<_>>()})
+            "first": brief(&g.days[0]), "history": shown.iter().map(brief).collect::<Vec<_>>(), "ladder": g.ladder})
     }
+}
+
+/// The leaderboard kept in a samples file: only rows of the right shape, a name only as cleaned text, at most
+/// as many as one read makes. Empty for an older file or a damaged one.
+fn read_ladder(file: &Path) -> Vec<Value> {
+    let v = std::fs::read(file)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .unwrap_or_default();
+    let rows = v.get("ladder").and_then(Value::as_array).cloned().unwrap_or_default();
+    rows.iter()
+        .filter_map(|r| {
+            let n = |k: &str| r[k].as_u64();
+            let name = match &r["name"] {
+                Value::Null => None,
+                Value::String(s) => Some(super::science::clean_name(s)?),
+                _ => return None,
+            };
+            Some(
+                Rung {
+                    rank: n("rank").filter(|k| *k > 0)?,
+                    name,
+                    credit: n("credit")?,
+                    recent_credit: n("recent_credit")?,
+                    us: r["us"].as_bool()?,
+                }
+                .json(),
+            )
+        })
+        .take(LADDER_TOP + 2 * LADDER_NEAR + 1)
+        .collect()
 }
 
 /// One read of the statistics file: fetch, unpack, find the team. None for any failure (logged in words).
@@ -464,8 +547,21 @@ mod tests {
             recent_credit: 910_075,
             created: Some(1_795_981_784),
             gap_ahead: Some(1_231_711),
+            ladder: s.ladder.clone(),
         };
         assert_eq!(s, want);
+        // the leaderboard: every team here (four, under the top ten), best first, names read back and cleaned
+        let names: Vec<_> = s.ladder.iter().map(|r| (r.rank, r.name.as_deref(), r.us)).collect();
+        assert_eq!(
+            names,
+            [
+                (1, Some("Alpha & Co"), false),
+                (2, Some("GOOSECOIN"), true),
+                (3, Some("Beta"), false),
+                (4, Some("Gamma <team>"), false)
+            ]
+        );
+        assert_eq!((s.ladder[1].credit, s.ladder[1].recent_credit), (11_504_327, 910_075));
         // first place has nobody ahead; a team that is not in the file has no standing; an entry that does not read is skipped
         assert_eq!(
             standing(XML.as_bytes(), 3).map(|s| (s.rank, s.gap_ahead)),
@@ -485,6 +581,13 @@ mod tests {
             recent_credit: 5,
             created: None,
             gap_ahead: Some(7),
+            ladder: vec![Rung {
+                rank,
+                name: Some("GOOSECOIN".into()),
+                credit: 1,
+                recent_credit: 5,
+                us: true,
+            }],
         }
     }
 
@@ -529,6 +632,10 @@ mod tests {
             assert_eq!(v["history"].as_array().unwrap().len(), 2, "{v}");
             let rest = (v["time"].clone(), v["created"].clone(), v["gap_ahead"].clone());
             assert_eq!(rest, (json!(3 * day + 60), Value::Null, json!(7)));
+            assert_eq!(
+                v["ladder"],
+                json!([{"rank": 9, "name": "GOOSECOIN", "credit": 1, "recent_credit": 5, "us": true}])
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
