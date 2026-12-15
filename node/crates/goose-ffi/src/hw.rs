@@ -54,6 +54,19 @@ pub fn memory() -> Memory {
     os::memory()
 }
 
+/// CPU time used so far, in seconds: by every program on the computer (all cores added up), and by this
+/// program. Over a short window their difference is what other programs used, which a speed test must
+/// not count as this PC's speed. `None` where it cannot be read.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CpuTimes {
+    pub all_busy: f64,
+    pub own: f64,
+}
+
+pub fn cpu_times() -> Option<CpuTimes> {
+    os::cpu_times()
+}
+
 /// The number of mining threads that gives the most hashes: one per 2 MiB of last-level cache (more
 /// threads push each other's scratchpads out of the cache and every thread slows down), and never more
 /// than `cap`. `None` when the cache size is unknown.
@@ -220,6 +233,32 @@ mod os {
         (!seen.is_empty()).then(|| seen.values().sum())
     }
 
+    /// /proc/stat and /proc/self/stat count in clock ticks, 100 a second on Linux (USER_HZ).
+    pub fn cpu_times() -> Option<super::CpuTimes> {
+        const HZ: f64 = 100.0;
+        let stat = std::fs::read_to_string("/proc/stat").ok()?;
+        let all: Vec<u64> = stat
+            .lines()
+            .next()?
+            .strip_prefix("cpu ")?
+            .split_whitespace()
+            .filter_map(|v| v.parse().ok())
+            .collect();
+        // user nice system idle iowait irq softirq steal: busy is all but idle and iowait
+        if all.len() < 5 {
+            return None;
+        }
+        let busy: u64 = all.iter().take(8).sum::<u64>() - all[3] - all[4];
+        let me = std::fs::read_to_string("/proc/self/stat").ok()?;
+        // after the ")" that ends the program's name: state is field 3, utime 14, stime 15
+        let f: Vec<&str> = me.rsplit_once(')')?.1.split_whitespace().collect();
+        let own = f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?;
+        Some(super::CpuTimes {
+            all_busy: busy as f64 / HZ,
+            own: own as f64 / HZ,
+        })
+    }
+
     pub fn brand() -> Option<String> {
         let c = std::fs::read_to_string("/proc/cpuinfo").ok()?;
         c.lines()
@@ -249,6 +288,31 @@ mod os {
     #[link(name = "kernel32")]
     extern "system" {
         fn GlobalMemoryStatusEx(status: *mut MemoryStatusEx) -> i32;
+        fn GetSystemTimes(idle: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn GetProcessTimes(
+            process: *mut std::ffi::c_void,
+            creation: *mut u64,
+            exit: *mut u64,
+            kernel: *mut u64,
+            user: *mut u64,
+        ) -> i32;
+    }
+
+    /// FILETIMEs count 100 ns. The system's kernel time includes its idle time.
+    pub fn cpu_times() -> Option<super::CpuTimes> {
+        let (mut idle, mut kernel, mut user) = (0u64, 0u64, 0u64);
+        let (mut c, mut e, mut pk, mut pu) = (0u64, 0u64, 0u64, 0u64);
+        // SAFETY: each pointer is to a u64, the size and layout of a FILETIME; the pseudo-handle of the current
+        // process needs no closing.
+        let ok = unsafe {
+            GetSystemTimes(&mut idle, &mut kernel, &mut user) != 0
+                && GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut pk, &mut pu) != 0
+        };
+        ok.then(|| super::CpuTimes {
+            all_busy: (kernel + user).saturating_sub(idle) as f64 / 1e7,
+            own: (pk + pu) as f64 / 1e7,
+        })
     }
 
     pub fn memory() -> Memory {
@@ -325,6 +389,10 @@ mod os {
         u64_of(b"hw.l3cachesize\0").filter(|v| *v > 0)
     }
 
+    pub fn cpu_times() -> Option<super::CpuTimes> {
+        None // not read on macOS yet: the speed test there checks only that its rates hold steady
+    }
+
     pub fn brand() -> Option<String> {
         None
     }
@@ -341,11 +409,30 @@ mod os {
     pub fn brand() -> Option<String> {
         None
     }
+    pub fn cpu_times() -> Option<super::CpuTimes> {
+        None
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn cpu_times_count_this_programs_own_work() {
+        let a = cpu_times().expect("CPU times on this system");
+        let t = std::time::Instant::now();
+        let mut x = 0u64;
+        while t.elapsed() < std::time::Duration::from_millis(300) {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
+        }
+        std::hint::black_box(x);
+        let b = cpu_times().unwrap();
+        let own = b.own - a.own;
+        assert!(own > 0.15 && own < 1.0, "this thread worked about 0.3 s, counted {own}");
+        assert!(b.all_busy - a.all_busy >= own * 0.8, "every program's time includes this one's: {a:?} {b:?}");
+    }
 
     fn cpu_with(l3_mib: u64, threads: usize) -> Cpu {
         Cpu {

@@ -795,6 +795,10 @@ impl crate::tune::Rig for WalletRig {
         goose_node::mine::rx::dataset_builds()
     }
 
+    fn cpu_times(&self) -> Option<(f64, f64)> {
+        goose_node::mine::rx::cpu_times()
+    }
+
     fn now(&self) -> f64 {
         self.t0.elapsed().as_secs_f64()
     }

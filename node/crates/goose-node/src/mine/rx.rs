@@ -215,6 +215,12 @@ pub fn pages_now() -> Option<&'static str> {
     }
 }
 
+/// CPU seconds used so far by every program (all cores added up) and by this one (goose_ffi::hw::cpu_times),
+/// for the speed test: what other programs used in a window is the difference.
+pub fn cpu_times() -> Option<(f64, f64)> {
+    hw::cpu_times().map(|c| (c.all_busy, c.own))
+}
+
 /// How many datasets were built (or tried) so far: the speed test drops a window in which one was.
 pub fn dataset_builds() -> u64 {
     BUILDS.load(Ordering::SeqCst)

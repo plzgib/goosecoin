@@ -32,6 +32,11 @@ const MORE_THREADS_WIN: f64 = 0.05;
 const PIPE_LOSS: f64 = 0.03;
 /// The cache rule measured at the start and at the end may differ this much; more: the PC was busy.
 const DRIFT: f64 = 0.05;
+/// Other programs may use this many cores on average during a window (a browser, the screens), or a
+/// twentieth of the PC's threads if that is more. More: the window says nothing of this PC's speed (with
+/// a steady load more threads take time from it, and seem faster), so it is measured again, then "busy".
+const OTHERS_CORES: f64 = 0.75;
+const OTHERS_SHARE: f64 = 0.05;
 
 /// What the test can see and change in the running miner (the wallet, or a fake one in the tests).
 pub trait Rig {
@@ -44,6 +49,9 @@ pub trait Rig {
     /// Every hash made so far, and how many datasets were built so far (a window with a build is void).
     fn hashes(&self) -> u64;
     fn builds(&self) -> u64;
+    /// CPU seconds used so far by every program (all cores added up) and by this one (hw::cpu_times);
+    /// `None` where they cannot be read.
+    fn cpu_times(&self) -> Option<(f64, f64)>;
     /// Seconds since some fixed moment, and a wait (the tests run on a clock of their own).
     fn now(&self) -> f64;
     fn sleep(&self, secs: f64);
@@ -176,6 +184,7 @@ struct Run<'a, R: Rig> {
     rig: &'a R,
     sh: &'a Shared,
     epoch: u64,
+    others_max: f64, // cores
 }
 
 enum Fail {
@@ -204,15 +213,20 @@ impl<R: Rig> Run<'_, R> {
         }
     }
 
-    /// Hashes a second over `secs`; `None` when a dataset was built meanwhile.
+    /// Hashes a second over `secs`; `None` when a dataset was built meanwhile or other programs used the CPU.
     fn window(&self, secs: f64) -> Result<Option<f64>, Fail> {
-        let (h0, b0, t0) = (self.rig.hashes(), self.rig.builds(), self.rig.now());
+        let (h0, b0, t0, c0) = (self.rig.hashes(), self.rig.builds(), self.rig.now(), self.rig.cpu_times());
         self.wait(secs)?;
-        let (h1, b1, t1) = (self.rig.hashes(), self.rig.builds(), self.rig.now());
-        Ok((b1 == b0 && t1 > t0).then(|| h1.saturating_sub(h0) as f64 / (t1 - t0)))
+        let (h1, b1, t1, c1) = (self.rig.hashes(), self.rig.builds(), self.rig.now(), self.rig.cpu_times());
+        let dt = t1 - t0;
+        let others = match (c0, c1) {
+            (Some((a0, o0)), Some((a1, o1))) if dt > 0.0 => ((a1 - a0) - (o1 - o0)) / dt,
+            _ => 0.0,
+        };
+        Ok((b1 == b0 && dt > 0.0 && others <= self.others_max).then(|| h1.saturating_sub(h0) as f64 / dt))
     }
 
-    /// Mine with `n` threads and `pipe`, and measure: SUBS windows of SUB seconds, or one of `long`.
+    /// Mine with `n` threads and `pipe`, and measure: SUBS windows of SUB seconds, or of `long` / SUBS.
     fn measure(&self, n: usize, pipe: bool, long: Option<f64>) -> Result<f64, Fail> {
         {
             // under the gate, and only while nothing changed: never after the person's stop or dial
@@ -233,14 +247,14 @@ impl<R: Rig> Run<'_, R> {
         self.wait(SETTLE)?;
         for _ in 0..2 {
             let mut rates = Vec::new();
-            for _ in 0..long.map_or(SUBS, |_| 1) {
-                match self.window(long.unwrap_or(SUB))? {
+            for _ in 0..SUBS {
+                match self.window(long.map_or(SUB, |l| l / SUBS as f64))? {
                     Some(r) => rates.push(r),
                     None => break,
                 }
             }
-            if rates.len() < long.map_or(SUBS, |_| 1) {
-                continue; // a dataset was built: measure again
+            if rates.len() < SUBS {
+                continue; // a dataset was built, or other programs were busy: measure again
             }
             let mid = median(rates.clone());
             let lo = rates.iter().copied().fold(f64::MAX, f64::min);
@@ -261,6 +275,7 @@ pub fn run<R: Rig>(rig: &R, sh: &Shared, rule: usize, max: usize, cap: usize, pi
         rig,
         sh,
         epoch: sh.epoch.load(Ordering::SeqCst),
+        others_max: OTHERS_CORES.max(OTHERS_SHARE * (max + 1) as f64),
     };
     let cands = candidates(rule, max, cap);
     let base_n = cands[0];

@@ -1805,13 +1805,15 @@
   function paintTune() {
     const el = $('#st-tune'), s = S.settings; if (!el || !s) return;
     const t = s.tune || {}, r = t.result && typeof t.result === 'object' ? t.result : null, th = r ? Math.max(1, int(r.threads)) : 0;
-    if (s.classic_mining) { el.textContent = 'Classic mining is on, so there is no speed test.'; return; }
-    if (t.state === 'running') { el.textContent = int(t.of) ? `Testing speed… step ${int(t.step)} of ${int(t.of)}. Mining carries on.` : 'Testing speed… Mining carries on.'; return; }
+    // drawn again only when it changes: a click on its button is never lost to a redraw
+    const put = h => { if (el.dataset.h !== h) { el.dataset.h = h; el.innerHTML = h; } };
+    if (s.classic_mining) return put(esc('Classic mining is on, so there is no speed test.'));
+    if (t.state === 'running') return put(esc(int(t.of) ? `Testing speed… step ${int(t.step)} of ${int(t.of)}. Mining carries on.` : 'Testing speed… Mining carries on.'));
     const why = t.state === 'busy' ? 'The PC was busy, so nothing changed. ' : t.state === 'stopped' ? 'The speed test stopped, so nothing changed. ' : '';   // its own text, so a language pack finds each line
     const pg = r && PAGES[r.pages] ? `, ${PAGES[r.pages]}` : '';
-    el.innerHTML = (why ? `<span>${esc(why)}</span>` : '') + `<span>${esc(r ? `Speed test: ${num(r.hs)} H/s with ${threadsW(th)}${pg}.` : 'Speed test: not run yet.')}</span> `
+    put((why ? `<span>${esc(why)}</span>` : '') + `<span>${esc(r ? `Speed test: ${num(r.hs)} H/s with ${threadsW(th)}${pg}.` : 'Speed test: not run yet.')}</span> `
       + `<button type="button" class="link" data-act="st-tune">${r ? 'Test again' : 'Test speed'}</button>`
-      + (r && th !== s.threads ? ` · <button type="button" class="link" data-act="st-tune-use">Use ${esc(threadsW(th))}</button>` : '');
+      + (r && th !== s.threads ? ` · <button type="button" class="link" data-act="st-tune-use">Use ${esc(threadsW(th))}</button>` : ''));
   }
   const tuneCall = async a => { try { S.settings = tidySettings(await call('mining.tune', { do: a })); setUpd(); } catch (e) { oops(e); } };
   ACT['st-tune'] = () => tuneCall('start');
@@ -2306,7 +2308,8 @@
       G.on('balance', b => { if (S.mode !== 'app' || !b) return; S.bal = b; paintWallet(); if (S.tab === 'science') sciUpd(); else if (S.tab === 'mine') mineUpd(); });
       G.on('block', b => { if (S.mode === 'app') onBlock(b); });
       G.on('mining', m => { if (S.mode === 'app' && m) setMining(m); });
-      G.on('tune', t => { if (S.mode === 'app' && t && S.settings) { S.settings.tune = t; paintTune(); } });
+      // a test that kept a result changed what the presets use: read the settings again (busy or stopped keep nothing)
+      G.on('tune', t => { if (S.mode === 'app' && t && S.settings) { S.settings.tune = t; paintTune(); if (t.state === 'done') pullSettings(); } });
       G.on('schedule', () => { if (S.mode === 'app') { pullSettings(); pullMining(); pullScience(); } });
       G.on('landed', l => { if (S.mode === 'app') onLanded(l); });
       G.on('refused', r => { if (S.mode === 'app') onRefused(r); });

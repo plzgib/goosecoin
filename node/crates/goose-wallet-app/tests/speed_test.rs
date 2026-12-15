@@ -15,6 +15,9 @@ struct Fake<'a> {
     t: Cell<f64>,
     h: Cell<f64>,
     max_seen: Cell<usize>,
+    /// Cores other programs use at a time; `None`: CPU times cannot be read (macOS).
+    others: Option<&'a dyn Fn(f64) -> f64>,
+    cpu: Cell<(f64, f64)>,
     /// The person changes something at this time (the shared epoch moves).
     touch_at: Option<(f64, &'a Shared)>,
 }
@@ -29,6 +32,8 @@ impl<'a> Fake<'a> {
             t: Cell::new(0.0),
             h: Cell::new(0.0),
             max_seen: Cell::new(0),
+            others: Some(&|_| 0.2),
+            cpu: Cell::new((0.0, 0.0)),
             touch_at: None,
         }
     }
@@ -54,6 +59,9 @@ impl Rig for Fake<'_> {
     fn builds(&self) -> u64 {
         0
     }
+    fn cpu_times(&self) -> Option<(f64, f64)> {
+        self.others.map(|_| self.cpu.get())
+    }
     fn now(&self) -> f64 {
         self.t.get()
     }
@@ -63,6 +71,10 @@ impl Rig for Fake<'_> {
             let dt = secs / steps as f64;
             let r = (self.rate)(self.threads.get(), self.pipe.get()) * (self.drift)(self.t.get());
             self.h.set(self.h.get() + r * dt);
+            let (all, own) = self.cpu.get();
+            let mine = self.threads.get() as f64;
+            let theirs = self.others.map_or(0.0, |f| f(self.t.get()));
+            self.cpu.set((all + (mine + theirs) * dt, own + mine * dt));
             self.t.set(self.t.get() + dt);
             if let Some((at, sh)) = self.touch_at {
                 if self.t.get() >= at && self.t.get() - dt < at {
@@ -186,4 +198,27 @@ fn a_result_is_kept_for_its_own_cpu_only() {
     };
     assert_eq!(Tuned::from_json(&t.to_json()), Some(t));
     assert_eq!(Tuned::from_json(&serde_json::json!({"threads": 3})), None);
+}
+
+#[test]
+fn a_steady_load_from_other_programs_keeps_nothing() {
+    let sh = Shared::default();
+    // another miner on 4 cores all along: more threads take time from it and seem 10% faster
+    let grab = |n: usize, _p: bool| 280.0 * n as f64;
+    let mut f = Fake::new(&grab);
+    f.others = Some(&|_| 4.0);
+    assert_eq!(tune::run(&f, &sh, 15, 23, 23, true), End::Busy);
+    // a browser and the screens (under a core) are fine
+    let mut f = Fake::new(&flat);
+    f.others = Some(&|_| 0.6);
+    assert_eq!(done(tune::run(&f, &sh, 15, 23, 23, true)).threads, 15);
+    // a load that comes and goes in one window is caught there, even when the rates would hold
+    let mut f = Fake::new(&flat);
+    f.others = Some(&|t| if (100.0..110.0).contains(&t) { 6.0 } else { 0.0 });
+    let r = tune::run(&f, &sh, 15, 23, 23, true); // measured again or busy: never a wrong pick
+    assert!(r == End::Busy || done(r).threads == 15);
+    // where CPU times cannot be read, the steady rates alone decide
+    let mut f = Fake::new(&flat);
+    f.others = None;
+    assert_eq!(done(tune::run(&f, &sh, 15, 23, 23, true)).threads, 15);
 }
