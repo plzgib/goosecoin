@@ -36,16 +36,16 @@ check 2.
 
 ## Check 2: the list is signed, and the release is in the log
 
-Needs `git`, `python3` and `gcc` (to build the signature library from its pinned source):
+First download every file of the release from its page into a new folder, `DIR`, holding those files and nothing
+else. Then, with `git`, `python3` and `gcc` (to build the signature library from its pinned source):
 
     git clone --recurse-submodules https://github.com/plzgib/goosecoin && cd goosecoin
     chain3/native/build.sh
     curl -fsSLO https://raw.githubusercontent.com/plzgib/goosecoin/release-log/goosecoin-wallet.log
     python3 -I node/tools/release_log.py check --dist DIR --log goosecoin-wallet.log
 
-`DIR` is a folder with every file of the release and nothing else (keep the log outside it; add `--partial` if you
-only downloaded some of the files). It
-prints `OK: <version> (<tag>) is line <n> of the release log` when the release is a line of the log, was not
+(The log is downloaded into the clone, outside `DIR`; add `--partial` if you only downloaded some of the files.)
+It prints `OK: <version> (<tag>) is line <n> of the release log` when the release is a line of the log, was not
 withdrawn, and the manifest, `SHA256SUMS.txt`, both signatures and every file check against the key that signed
 that line. Anything else is an error that says what failed: do not run that download.
 
@@ -67,10 +67,13 @@ before trusting a move: `verify` shows any such line.
 
 ## Check 5 (Linux): the program is built from this source
 
+Needs `git`, `curl`, `rustup` and the webview libraries (Ubuntu or Debian:
+`sudo apt-get install libwebkit2gtk-4.1-dev libgtk-3-dev`). Then, in the clone from check 2:
+
     bash node/tools/rebuild-release.sh <version>
 
-clones the release's tag, builds the Linux program the way the release workflow does (the same pinned Rust
-compiler, flags and update switch, read from the workflow at that tag) and compares it with the
+clones the release's tag, builds the Linux program the way the release workflow does (the pinned Rust compiler
+and update switch read from the workflow at that tag, and the same build flags) and compares it with the
 `goosecoin-wallet-linux-x86_64` line of the release's `SHA256SUMS.txt`.
 
 - `SAME`: the program on the release is exactly what this source builds.
