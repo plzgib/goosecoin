@@ -298,6 +298,8 @@ impl FastStore {
                 // one build at a time: an entry replaced while it was still being built (classic mining
                 // switched mid-build) finishes first, and its memory is then waited for like any old one
                 let _one = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+                BUILDS.fetch_add(1, Ordering::SeqCst);
+                PAGES_NOW.store(0, Ordering::SeqCst); // light mode until a dataset is there
                 let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
                 let large = large_pages_wanted();
                 wait_until_let_go(old.and_then(|o| o.watch()), OLD_DATASET_WAIT); // its memory is wanted back first
@@ -306,8 +308,6 @@ impl FastStore {
                 }
                 let flags = randomx::recommended_flags() | if large { randomx::flag::LARGE_PAGES } else { 0 };
                 let t = Instant::now();
-                BUILDS.fetch_add(1, Ordering::SeqCst);
-                PAGES_NOW.store(0, Ordering::SeqCst);
                 match std::panic::catch_unwind(|| Dataset::new(&c, flags, threads)) {
                     Ok(Ok(ds)) => {
                         let code = match ds.pages() {
@@ -356,6 +356,7 @@ impl FastStore {
         });
         if unused {
             g.take();
+            PAGES_NOW.store(0, Ordering::SeqCst);
         }
     }
 }
