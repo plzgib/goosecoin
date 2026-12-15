@@ -25,12 +25,13 @@ RUST="$(sed -n 's/^  RUST: "\(.*\)"$/\1/p' "$ROOT/.github/workflows/goosecoin-wa
 IMAGE="goosecoin-builder:$NAME-rust$RUST"
 
 echo "[info] building the image $IMAGE"
-docker build -q -t "$IMAGE" --build-arg "BASE=$BASE" --build-arg "RUST_VERSION=$RUST" \
+docker build -q --platform linux/amd64 -t "$IMAGE" --build-arg "BASE=$BASE" --build-arg "RUST_VERSION=$RUST" \
     -f "$ROOT/docker/Dockerfile.linux" "$ROOT/docker" >/dev/null
 
 mkdir -p "$ROOT/node/target/docker-$NAME" "$ROOT/node/target/docker-cargo"
-# build.sh asks git about the clone; git refuses a folder owned by another uid unless told it is safe
-exec docker run --rm --user "$(id -u):$(id -g)" \
+# build.sh asks git about the clone; with rootless Docker or user namespaces the files can look owned by someone
+# else, and git then refuses the folder unless told it is safe (this setting lives only in the container)
+exec docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" \
     -v "$ROOT:/src" -w /src \
     -e HOME=/tmp -e CARGO_HOME=/src/node/target/docker-cargo -e "CARGO_TARGET_DIR=/src/node/target/docker-$NAME" \
     -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \

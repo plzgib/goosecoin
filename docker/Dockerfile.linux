@@ -1,10 +1,11 @@
 # The Linux builder: docker/build-linux.sh builds this image and runs build.sh inside it, so you need only
 # Docker (no Rust, CMake or web view libraries on your PC).
-# Everything that comes from the internet is pinned: the Ubuntu image by digest, rustup-init by version and
-# SHA-256, the compiler by the release's version. The apt packages come from Ubuntu's signed archive.
+# What it downloads is pinned or checked: the Ubuntu image by digest, rustup-init by version and SHA-256, the
+# compiler by the release's version (rustup checks it). The apt packages come from Ubuntu's signed archive; the
+# crates (--locked) and the vendored sources (PINS) are checked by build.sh.
 # Based on SidGrip's community build scripts (PR #75).
 #
-# Ubuntu 22.04 by default (glibc 2.35: the program then runs on most current distros).
+# Ubuntu 22.04 by default (glibc 2.35: the program then runs on most current distros). build-linux.sh passes BASE.
 ARG BASE=ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
 FROM ${BASE}
 
