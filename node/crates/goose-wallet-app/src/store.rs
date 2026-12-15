@@ -286,7 +286,16 @@ fn read_activity(path: &Path) -> Read {
     Read::Items(items, seen, bad)
 }
 
-/// The copies of a damaged activity.json beside it, newest first (by when they were written).
+/// The order of copies written in one second: `damaged-<t>` first, then `damaged-<t>-1`, `-2`, ... (by number,
+/// not by text: "-10" comes after "-9").
+fn copy_order(f: &str) -> (u64, u64) {
+    let rest = f.strip_prefix("activity.json.damaged-").unwrap_or("");
+    let mut p = rest.split('-').map(|n| n.parse::<u64>().unwrap_or(0));
+    (p.next().unwrap_or(0), p.next().unwrap_or(0))
+}
+
+/// The copies of a damaged activity.json beside it, newest first (by when they were written; copies with the
+/// same time, as Windows often gives files written in one moment, by their names' numbers).
 fn copies(dir: &Path) -> Vec<(std::time::SystemTime, String)> {
     let mut v: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(dir)
         .map(|r| {
@@ -299,7 +308,7 @@ fn copies(dir: &Path) -> Vec<(std::time::SystemTime, String)> {
                 .collect()
         })
         .unwrap_or_default();
-    v.sort_by(|a, b| b.cmp(a));
+    v.sort_by(|a, b| (b.0, copy_order(&b.1)).cmp(&(a.0, copy_order(&a.1))));
     v
 }
 
@@ -692,6 +701,19 @@ mod tests {
         std::fs::write(dir.join("activity.json"), big).unwrap();
         let c = Activity::load(&dir);
         assert_eq!((c.items.len(), c.notice.is_none()), (1, true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copies_written_at_the_same_time_go_by_their_numbers() {
+        let dir = tmp("same-time");
+        let t = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+        for n in ["activity.json.damaged-9", "activity.json.damaged-9-1", "activity.json.damaged-9-10", "activity.json.damaged-9-2"] {
+            let f = std::fs::File::create(dir.join(n)).unwrap();
+            f.set_modified(t).unwrap(); // as Windows can give files written in one moment
+        }
+        let order: Vec<String> = copies(&dir).into_iter().map(|(_, f)| f).collect();
+        assert_eq!(order, ["activity.json.damaged-9-10", "activity.json.damaged-9-2", "activity.json.damaged-9-1", "activity.json.damaged-9"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
