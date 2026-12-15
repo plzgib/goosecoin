@@ -24,6 +24,8 @@
     I.exact = new Map(); I.numed = new Map(); I.wild = [];
     for (const [k, v] of Object.entries(t)) {
       if (!v || /^\{\*\}[A-Za-z]/.test(k)) continue;   // "{*}Send": an icon before a word, never text
+      // "{*} of {*}": too few words of its own to know it is that line; it would garble others
+      if (/^\{\*\}.*\{\*\}$/.test(k) && k.replace(/\{\*\}|#|[^A-Za-z]/g, '').length < 6) continue;
       if (k.includes('{*}')) {
         // the literal words of a key, so most text can skip its pattern with a cheap includes()
         const parts = k.split(/\{\*\}|#/).map(s => s.trim()).filter(Boolean).sort((a, b) => b.length - a.length);
@@ -57,6 +59,8 @@
     return null;
   }
   const skipped = el => !el || (el.closest && !!el.closest(SKIP));
+  // a box to type in keeps what is typed, but its hint (placeholder) and its label for screen readers are words
+  const HINTED = el => /^(INPUT|TEXTAREA)$/.test(el.tagName) && !el.closest('[translate="no"],.words,.addr');
 
   function doText(n) {
     const s = n.data, d = I.done.get(n);
@@ -78,10 +82,11 @@
   function walk(node) {
     if (I.code === 'en') return;
     if (node.nodeType === 3) { if (!skipped(node.parentElement)) doText(node); return; }
-    if (node.nodeType !== 1 || skipped(node)) return;
+    if (node.nodeType !== 1) return;
+    if (skipped(node)) { if (HINTED(node)) doAttrs(node); return; }
     doAttrs(node);
     const tw = document.createTreeWalker(node, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
-      acceptNode: x => x.nodeType === 1 && x.matches(SKIP) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+      acceptNode: x => { if (x.nodeType !== 1 || !x.matches(SKIP)) return NodeFilter.FILTER_ACCEPT; if (HINTED(x)) doAttrs(x); return NodeFilter.FILTER_REJECT; },
     });
     for (let x = tw.nextNode(); x; x = tw.nextNode()) x.nodeType === 3 ? doText(x) : doAttrs(x);
   }
@@ -90,7 +95,7 @@
     I.obs = new MutationObserver(list => {
       for (const m of list) {
         if (m.type === 'characterData') { if (!skipped(m.target.parentElement)) doText(m.target); }
-        else if (m.type === 'attributes') { if (!skipped(m.target)) doAttrs(m.target); }
+        else if (m.type === 'attributes') { if (!skipped(m.target) || HINTED(m.target)) doAttrs(m.target); }
         else m.addedNodes.forEach(walk);
       }
     });
