@@ -328,11 +328,14 @@ fn copy_aside(path: &Path) -> Result<String, String> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let mut name = format!("activity.json.damaged-{t}");
-    let mut k = 1;
+    // a number past every copy of this second, never one a pruned copy had (a reused name would sort as the oldest
+    // where the times tie)
+    let next = had.iter().filter(|(_, f)| copy_order(f).0 == t).map(|(_, f)| copy_order(f).1 + 1).max();
+    let mut k = next.unwrap_or(0);
+    let mut name = if k == 0 { format!("activity.json.damaged-{t}") } else { format!("activity.json.damaged-{t}-{k}") };
     while dir.join(&name).exists() {
-        name = format!("activity.json.damaged-{t}-{k}");
         k += 1;
+        name = format!("activity.json.damaged-{t}-{k}");
     }
     let to = dir.join(&name);
     std::fs::write(&to, &bytes).map_err(|e| e.to_string())?;
@@ -714,6 +717,21 @@ mod tests {
         }
         let order: Vec<String> = copies(&dir).into_iter().map(|(_, f)| f).collect();
         assert_eq!(order, ["activity.json.damaged-9-10", "activity.json.damaged-9-2", "activity.json.damaged-9-1", "activity.json.damaged-9"]);
+        let _ = std::fs::remove_dir_all(&dir);
+        // many damaged files in one moment (the Windows CI failure): a pruned copy's name is never used again,
+        // so the newest copy stays first and a second start copies nothing
+        let dir = tmp("same-time-prune");
+        for k in 0..(DAMAGED_KEPT + 4) {
+            std::fs::write(dir.join("activity.json"), format!("nonsense {k}")).unwrap();
+            let _ = Activity::load(&dir);
+            for f in damaged(&dir) {
+                std::fs::File::options().write(true).open(dir.join(f)).unwrap().set_modified(t).unwrap();
+            }
+        }
+        let left = damaged(&dir);
+        assert_eq!(left.len(), DAMAGED_KEPT);
+        let _ = Activity::load(&dir);
+        assert_eq!(damaged(&dir), left, "the same damaged file is not copied again");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
