@@ -118,6 +118,11 @@ pub struct Shared {
     pub temp_threads: AtomicUsize,
     /// The dial's thread count, put back when a test ends by itself.
     pub dial: AtomicUsize,
+    /// Held by the wallet while it changes mining for the person (Backend::apply_mining), and by the test while
+    /// it changes the thread count: the test never lands a change after the person's (a stop stays a stop).
+    pub gate: Mutex<()>,
+    /// The test running (or last run) is the automatic one.
+    pub auto: AtomicBool,
     pub running: AtomicBool,
     /// A test ended and the wallet has not yet kept its result.
     pub fresh: AtomicBool,
@@ -136,6 +141,14 @@ impl Shared {
 
     fn set(&self, s: Status) {
         *self.status.lock().unwrap() = Some(s);
+    }
+
+    /// Back to idle once the screens have heard how the test ended.
+    pub fn clear_ended(&self) {
+        let mut g = self.status.lock().unwrap();
+        if matches!(*g, Some(Status::Ended(_))) {
+            *g = Some(Status::Idle);
+        }
     }
 }
 
@@ -201,8 +214,13 @@ impl<R: Rig> Run<'_, R> {
 
     /// Mine with `n` threads and `pipe`, and measure: SUBS windows of SUB seconds, or one of `long`.
     fn measure(&self, n: usize, pipe: bool, long: Option<f64>) -> Result<f64, Fail> {
-        self.sh.temp_threads.store(n, Ordering::SeqCst);
-        self.rig.set_threads(n);
+        {
+            // under the gate, and only while nothing changed: never after the person's stop or dial
+            let _g = self.sh.gate.lock().unwrap_or_else(|e| e.into_inner());
+            self.alive()?;
+            self.sh.temp_threads.store(n, Ordering::SeqCst);
+            self.rig.set_threads(n);
+        }
         self.rig.set_pipelining(pipe);
         // a light-mode wallet takes a new thread count with its next piece of work
         let until = self.rig.now() + 20.0;
@@ -237,7 +255,7 @@ impl<R: Rig> Run<'_, R> {
 
 /// The test: `rule` is the cache rule's thread count, `max` the most the dial allows, `cap` the most this
 /// run may use (the dial for the automatic test). `pipe_was` is put back when nothing is kept. Mining goes
-/// on at the end with the dial's own count (the caller puts it back; see Backend::tune_tick).
+/// on at the end with the dial's own count.
 pub fn run<R: Rig>(rig: &R, sh: &Shared, rule: usize, max: usize, cap: usize, pipe_was: bool) -> End {
     let r = Run {
         rig,
@@ -281,6 +299,7 @@ pub fn run<R: Rig>(rig: &R, sh: &Shared, rule: usize, max: usize, cap: usize, pi
         if (closing - base).abs() > base * DRIFT {
             return Err(Fail::Busy);
         }
+        r.alive()?;
         Ok(Tuned {
             cpu: String::new(),
             threads: pick,
@@ -291,6 +310,20 @@ pub fn run<R: Rig>(rig: &R, sh: &Shared, rule: usize, max: usize, cap: usize, pi
             tested_to: *cands.last().unwrap(),
         })
     })();
+    // the dial's own count back, unless the person changed something (then theirs already stands and nothing
+    // of the test is kept)
+    let out = {
+        let _g = sh.gate.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = sh.epoch.load(Ordering::SeqCst) != r.epoch;
+        if !changed && sh.temp_threads.swap(0, Ordering::SeqCst) != 0 {
+            rig.set_threads(sh.dial.load(Ordering::SeqCst));
+        }
+        if changed {
+            Err(Fail::Stopped)
+        } else {
+            out
+        }
+    };
     let end = match out {
         Ok(t) => {
             rig.set_pipelining(t.pipelining);

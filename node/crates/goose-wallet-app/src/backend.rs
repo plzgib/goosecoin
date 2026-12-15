@@ -1170,6 +1170,7 @@ impl Backend {
         if ed == self.edition() {
             return Ok(());
         }
+        self.tune.touch(); // a speed test measures one engine: switching ends it
         let pool = lock(&self.inner).settings.pool_url.clone();
         if ed == Edition::Mini && pool.is_empty() {
             return Err("light mode needs a goose pool: type its address in the Mine tab first".into());
@@ -1823,6 +1824,8 @@ impl Backend {
 
     fn apply_mining(&self, on: bool, threads: Option<usize>) -> Result<(), String> {
         let keys = self.keys()?;
+        // the speed test changes threads only between the person's changes, never in the middle of one
+        let _gate = self.tune.gate.lock().unwrap_or_else(|e| e.into_inner());
         let (threads, pool_url) = {
             let mut i = lock(&self.inner);
             // the person's own choice (or a stop, the schedule, Rest) ends a speed test at once; the pool
@@ -1969,7 +1972,13 @@ impl Backend {
         match a.get("do").and_then(Value::as_str) {
             Some("start") => self.start_tune(true)?,
             Some("use") => {
-                let t = tuned_here(&lock(&self.inner).settings).ok_or("no speed test result for this PC yet")?;
+                let t = {
+                    let i = lock(&self.inner);
+                    if i.settings.classic_mining {
+                        return Err("Classic mining is on: it mines as 1.0.0 did, with no speed test".into());
+                    }
+                    tuned_here(&i.settings).ok_or("no speed test result for this PC yet")?
+                };
                 let on = lock(&self.inner).mining_on;
                 if on && self.keys().is_ok() {
                     self.apply_mining(true, Some(t.threads))?;
@@ -2010,16 +2019,14 @@ impl Backend {
         let cap = if full { max } else { dial };
         let sh = self.tune.clone();
         sh.dial.store(dial, Ordering::SeqCst);
+        sh.auto.store(!full, Ordering::SeqCst);
         *sh.status.lock().unwrap() = Some(crate::tune::Status::Running { step: 0, of: 0 });
         let pipe_was = rx::pipelining() || rx::classic();
         let spawned = std::thread::Builder::new().name("speed-test".into()).spawn(move || {
+            // run() puts the dial's count back itself, under the gate
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 crate::tune::run(&rig, &sh, rule, max, cap, pipe_was)
             }));
-            // ended by itself (not by a choice of the person's, which already put their own count back)
-            if sh.temp_threads.swap(0, Ordering::SeqCst) != 0 {
-                crate::tune::Rig::set_threads(&rig, sh.dial.load(Ordering::SeqCst));
-            }
             sh.fresh.store(true, Ordering::SeqCst);
             sh.running.store(false, Ordering::SeqCst);
         });
@@ -2037,7 +2044,14 @@ impl Backend {
         use crate::tune::{End, Status};
         let ended = self.tune.fresh.swap(false, Ordering::SeqCst);
         if ended {
-            if let Status::Ended(End::Done(mut t)) = self.tune.status() {
+            let status = self.tune.status();
+            // an automatic test counts as a try only when it got to the end (a change of the person's ends it)
+            if self.tune.auto.load(Ordering::SeqCst) && !matches!(status, Status::Ended(End::Stopped)) {
+                let mut i = lock(&self.inner);
+                i.settings.tune_tries += 1;
+                let _ = i.settings.save(&self.cfg.data);
+            }
+            if let Status::Ended(End::Done(mut t)) = status {
                 t.cpu = tune_fingerprint();
                 t.pages = goose_node::mine::rx::pages_now().map(str::to_string);
                 t.at = now();
@@ -2057,6 +2071,9 @@ impl Backend {
             let j = self.tune_json(&lock(&self.inner).settings);
             self.event("tune", j);
         }
+        if ended {
+            self.tune.clear_ended(); // the screens heard it; settings.get shows the result line again
+        }
         let ran = lock(&self.mining_since).is_some_and(|t| t.elapsed() >= crate::tune::AUTO_AFTER);
         if !ran || self.tune_auto_tried.load(Ordering::SeqCst) {
             return;
@@ -2075,11 +2092,7 @@ impl Backend {
         };
         if due && goose_node::mine::rx::pages_now().is_some() {
             self.tune_auto_tried.store(true, Ordering::SeqCst);
-            if self.start_tune(false).is_ok() {
-                let mut i = lock(&self.inner);
-                i.settings.tune_tries += 1;
-                let _ = i.settings.save(&self.cfg.data);
-            }
+            let _ = self.start_tune(false);
         }
     }
 
@@ -2098,7 +2111,8 @@ impl Backend {
         } else {
             state
         };
-        json!({"state": state, "step": step, "of": of, "result": tuned_here(s).map(|t| t.to_json())})
+        let result = tuned_here(s).filter(|_| !s.classic_mining).map(|t| t.to_json()); // Classic mining uses none
+        json!({"state": state, "step": step, "of": of, "result": result})
     }
 
     // ------------------------------------------------------------------ the chain
@@ -2762,6 +2776,7 @@ impl Backend {
     /// that. The same check as everywhere else: https, or this computer. Mining moves over at once.
     fn set_pool(&self, url: &str) -> Result<(), String> {
         let url = url.trim().trim_end_matches('/');
+        self.tune.touch(); // another pool: a speed test running ends
         if self.edition() == Edition::Mini {
             return Err(
                 "light mode always uses a goose pool. Turn on Run my own node in Settings to change it.".into(),

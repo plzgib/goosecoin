@@ -83,6 +83,8 @@ fn the_speed_test_result_is_used_for_this_cpu_only_and_classic_wins() {
     assert_eq!(s["best_threads"], s["max_threads"], "Classic mining wins: {s}");
     assert!(!rx::pipelining(), "Classic mining never pipelines");
     refused(&b.call("mining.tune", &json!({"do": "start"})), "Classic mining is on");
+    refused(&b.call("mining.tune", &json!({"do": "use"})), "Classic mining is on");
+    assert_eq!(s["tune"]["result"], Value::Null, "Classic mining uses no result: {s}");
     let s = b.call("settings.set", &json!({"classic_mining": false}));
     assert_eq!(s["best_threads"], 1, "{s}");
     b.close();
