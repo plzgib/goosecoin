@@ -6,7 +6,7 @@
 //
 // Only the files that are really imported (followed from the entry points below) are copied.
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -20,16 +20,29 @@ const ENTRIES = [
   '@scure/bip39/index.js',
   '@scure/bip39/wordlists/english.js',
 ];
+const importMap = (pkgs) =>
+  JSON.stringify({ imports: Object.fromEntries(pkgs.map((p) => [p + '/', './vendor/' + p + '/'])) }, null, 1) + '\n';
 const sha256 = (b) => createHash('sha256').update(b).digest('hex');
+
+function walk(dir, base = '') {
+  return readdirSync(join(dir, base), { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? walk(dir, posix.join(base, e.name)) : [posix.join(base, e.name)]);
+}
 
 function check() {
   const v = JSON.parse(readFileSync(join(VENDOR, 'VENDOR.json'), 'utf8'));
   let bad = 0;
+  const listed = new Set(['VENDOR.json', 'importmap.json']);
   for (const [pkg, info] of Object.entries(v.packages)) {
     for (const [f, h] of Object.entries(info.files)) {
+      listed.add(pkg + '/' + f);
       const p = join(VENDOR, pkg, f);
       if (!existsSync(p) || sha256(readFileSync(p)) !== h) { console.error('changed or missing:', pkg + '/' + f); bad++; }
     }
+  }
+  for (const f of walk(VENDOR)) if (!listed.has(f)) { console.error('not in VENDOR.json:', f); bad++; }
+  if (readFileSync(join(VENDOR, 'importmap.json'), 'utf8') !== importMap(Object.keys(v.packages))) {
+    console.error('importmap.json is not the one VENDOR.json gives'); bad++;
   }
   console.log(bad ? `${bad} vendored file(s) do not match VENDOR.json` : 'vendored files match VENDOR.json');
   process.exit(bad ? 1 : 0);
@@ -51,13 +64,18 @@ function copy(nm) {
     const spec = todo.pop();
     if (seen.has(spec)) continue;
     seen.add(spec);
+    if (!/^@[a-z0-9-]+\/[a-z0-9-]+\/[A-Za-z0-9_./-]+\.js$/.test(spec) || spec.split('/').includes('..')) {
+      throw new Error(`refusing an import outside a package: ${spec}`);
+    }
     const src = readFileSync(join(nm, spec), 'utf8');
     for (const i of imports(src)) {
       if (i.startsWith('.')) todo.push(posix.normalize(posix.join(posix.dirname(spec), i)));
       else todo.push(i);
     }
   }
-  rmSync(VENDOR, { recursive: true, force: true });
+  // Everything is copied into a new folder first; the old vendor/ is replaced only when all went well.
+  const OUT = VENDOR + '.new';
+  rmSync(OUT, { recursive: true, force: true });
   const packages = {};
   for (const spec of [...seen].sort()) {
     const parts = spec.split('/');
@@ -66,17 +84,18 @@ function copy(nm) {
     if (!packages[pkg]) {
       const meta = JSON.parse(readFileSync(join(nm, pkg, 'package.json'), 'utf8'));
       packages[pkg] = { version: meta.version, license: meta.license, files: {} };
-      mkdirSync(join(VENDOR, pkg), { recursive: true });
-      cpSync(join(nm, pkg, 'LICENSE'), join(VENDOR, pkg, 'LICENSE'));
+      mkdirSync(join(OUT, pkg), { recursive: true });
+      cpSync(join(nm, pkg, 'LICENSE'), join(OUT, pkg, 'LICENSE'));
       packages[pkg].files.LICENSE = sha256(readFileSync(join(nm, pkg, 'LICENSE')));
     }
-    mkdirSync(dirname(join(VENDOR, pkg, file)), { recursive: true });
-    cpSync(join(nm, spec), join(VENDOR, pkg, file));
+    mkdirSync(dirname(join(OUT, pkg, file)), { recursive: true });
+    cpSync(join(nm, spec), join(OUT, pkg, file));
     packages[pkg].files[file] = sha256(readFileSync(join(nm, spec)));
   }
-  writeFileSync(join(VENDOR, 'VENDOR.json'), JSON.stringify({ packages }, null, 1) + '\n');
-  const map = { imports: Object.fromEntries(Object.keys(packages).map((p) => [p + '/', './vendor/' + p + '/'])) };
-  writeFileSync(join(VENDOR, 'importmap.json'), JSON.stringify(map, null, 1) + '\n');
+  writeFileSync(join(OUT, 'VENDOR.json'), JSON.stringify({ packages }, null, 1) + '\n');
+  writeFileSync(join(OUT, 'importmap.json'), importMap(Object.keys(packages)));
+  rmSync(VENDOR, { recursive: true, force: true });
+  renameSync(OUT, VENDOR);
   console.log(Object.entries(packages).map(([p, i]) => `${p} ${i.version}: ${Object.keys(i.files).length} files`).join('\n'));
 }
 

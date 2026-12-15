@@ -72,6 +72,9 @@ for (const v of rust) {
   if (v.op === 'keyfile') {
     const { head, keys } = W.openKeyfile(v.file, v.password);
     check(keys.address === v.addr && W.hex(keys.secret) === v.secret, 'desktop key file opens');
+    check(W.hex(keys.words) === v.words_bytes, "desktop key file's words");
+    check(!JSON.stringify(head).includes(v.secret) && !Object.values(head).includes(v.secret), 'no secret in the head');
+    check(JSON.stringify(keys) === JSON.stringify({ address: v.addr }) && String(keys) === v.addr, 'keys print as the address only');
     if (v.password) {
       throws(() => W.openKeyfile(v.file, v.password + 'x'), 'wrong password refused');
       const again = W.sealKeyfile(keys, head.net, 'another password 9');
@@ -102,6 +105,33 @@ check(W.parseAmount('1.5', 100000000n) === 150000000n && W.parseAmount('.0000000
 check(W.parseAmount('1.', 100000000) === 100000000n, 'trailing dot');
 for (const t of ['', '.', '-1', '1e3', '0.000000001', '1,5', '18446744073709551616']) throws(() => W.parseAmount(t, 100000000), 'amount ' + t);
 check(W.showAmount(150000000n, 100000000) === '1.5' && W.showAmount(1n, 100000000) === '0.00000001' && W.showAmount(0, 100000000) === '0', 'show amounts');
+
+// ---- numbers out of range are refused, never wrapped
+{
+  const k = W.keysFromSecret(new Uint8Array(32).fill(1));
+  const net = { netId: 'goosecoin-main', chainId: new Uint8Array(32) };
+  const to = new Uint8Array(32).fill(2);
+  for (const [am, fee, nonce] of [[-1n, 1, 1], [2n ** 64n, 1, 1], [1, -1, 1], [1, 1, -1], [1, 1, 2n ** 64n], [1.5, 1, 1], [2 ** 53, 1, 1]]) {
+    throws(() => W.buildSend(net, k, to, am, fee, nonce), `send ${am} ${fee} ${nonce}`);
+  }
+  throws(() => W.buildSend(net, k, null, 1, 1, 1), 'send to null');
+  check(W.buildSend(net, k, to, 2n ** 64n - 1n, 0, 2n ** 64n - 1n).tx.length === 2 * (89 + 2420), 'u64 max send');
+  throws(() => W.showAmount(-5n, 100000000), 'show negative');
+  throws(() => W.showAmount(2n ** 64n, 100000000), 'show too big');
+  check(W.showAmount(2n ** 64n - 1n, 100000000) === '184467440737.09551615', 'show u64 max');
+}
+// ---- a passphrase is NFKD-normalised: composed and decomposed spellings give one key
+{
+  const w = new Uint8Array(32).fill(9);
+  check(W.hex(W.secretWithPassphrase(w, 'g\u00fcnther')) === W.hex(W.secretWithPassphrase(w, 'gu\u0308nther')), 'NFKD passphrase');
+}
+// ---- only real bytes make a key; an empty passphrase is refused
+throws(() => W.keysFromSecret('a'.repeat(32)), 'string secret');
+throws(() => W.keysFromSecret(Array(32).fill(1)), 'array secret');
+throws(() => W.keysFromWords(new Uint8Array(32), ''), 'empty passphrase key');
+throws(() => W.buildSend({ netId: 'goosecoin-main', chainId: '00'.repeat(32) }, W.keysFromSecret(new Uint8Array(32)), new Uint8Array(32), 1, 1, 1), 'hex chain id');
+// ---- a key file without Argon2 settings says so
+throws(() => W.openKeyfile(JSON.stringify({ file: 'goosecoin-3 key', version: 1, net: 'n', addr: 'a', protected: true }), 'pw'), 'no kdf');
 
 console.log(`web wallet core: ${ok} checks passed, ${bad} failed`);
 process.exit(bad ? 1 : 0);

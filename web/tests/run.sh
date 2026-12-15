@@ -3,6 +3,6 @@
 # a link to web/vendor made here (never committed).
 set -e
 cd "$(dirname "$0")/.."
-[ -e node_modules ] || ln -s vendor node_modules
+[ -L node_modules ] || [ -e node_modules ] || ln -s vendor node_modules
 node tools/vendor.mjs --check
 node tests/test_core.mjs

@@ -19,6 +19,7 @@ web/
   tools/vendor.mjs         copies those files from an npm install, or checks them (--check)
   tests/test_core.mjs      the key code against spec/vectors/prim and against the Rust wallet's own output
   tests/vectors/wallet.jsonl   that output: cargo run -q -p goose-wallet --example web_vectors (in node/)
+  tests/vectors/web-keyfiles.json   key files this code wrote, opened by node/crates/goose-wallet/tests/web_keyfile.rs
   tests/run.sh             runs the checks with Node 20 or newer
 ```
 
@@ -58,8 +59,16 @@ node web/tools/vendor.mjs /tmp/v/node_modules && sh web/tests/run.sh
 sh web/tests/run.sh
 ```
 
-It checks the vendored files against `VENDOR.json`, then: every key, ML-DSA, address and hash vector in
-`spec/vectors/prim`; and against the Rust wallet's output: the words, passphrase secrets, addresses, send bytes and
-ids on goosecoin-main and its rehearsal network (each side's signature must verify, since signatures are hedged), and
-desktop key files opening (and wrong passwords and changed files refused). A web key file opening in the desktop
-wallet was checked by hand with `goosewallet --file FILE --net goosecoin-main words`.
+It checks the vendored files against `VENDOR.json` (and that nothing else is in `vendor/`), then: every key,
+ML-DSA, address and hash vector in `spec/vectors/prim`; and against the Rust wallet's output: the words, passphrase
+secrets, addresses, send bytes and ids on goosecoin-main and its rehearsal network (each side's signature must
+verify, since signatures are hedged), and desktop key files opening (wrong passwords and changed files refused).
+Amounts, fees and nonces outside 0 to 2^64-1 are refused, never wrapped.
+
+The other way round, `cargo test -p goose-wallet --test web_keyfile` (in `node/`, so CI runs it) opens key files the
+web wallet wrote (`tests/vectors/web-keyfiles.json`) in the desktop wallet's code.
+
+No CI job runs `web/tests/run.sh` yet: adding one is a CI change, which waits for the maintainer.
+
+A key file may ask for up to 256 MiB and 8 Argon2 passes (the desktop's bounds); in a browser that can take
+minutes, so the page opens key files off its main thread.

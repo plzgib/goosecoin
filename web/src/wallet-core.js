@@ -47,9 +47,19 @@ export function random(n) {
   return b;
 }
 
-function u64le(x) {
+const U64_MAX = 0xffffffffffffffffn;
+
+/** A whole number 0 ..= 2^64-1 as a BigInt (a BigInt or a safe integer goes in), or an error. */
+export function u64(x, what = 'a number') {
+  if (!(typeof x === 'bigint' || Number.isSafeInteger(x))) throw new Error(`${what} is not a whole number`);
+  const v = BigInt(x);
+  if (v < 0n || v > U64_MAX) throw new Error(`${what} is out of range`);
+  return v;
+}
+
+function u64le(x, what) {
   const b = new Uint8Array(8);
-  new DataView(b.buffer).setBigUint64(0, BigInt(x), true);
+  new DataView(b.buffer).setBigUint64(0, u64(x, what), true);
   return b;
 }
 
@@ -146,15 +156,24 @@ export function decodeAddress(text) {
  * `words` are the 32 bytes the 24 words show (the secret itself unless a passphrase was chosen).
  */
 export function keysFromSecret(secret, words = secret, passphrase = false) {
-  if (secret.length !== 32 || words.length !== 32) throw new Error('a secret is 32 bytes');
+  bytes32(secret, 'a secret');
+  bytes32(words, "the words' bytes");
   const xi = sha3_256(concat(enc.encode('goosecoin|mldsa44|'), secret));
   const { publicKey, secretKey } = ml_dsa44.keygen(xi);
   wipe(xi);
   const addr = addressOf(publicKey);
+  const address = encodeAddress(addr);
   return {
-    secret: Uint8Array.from(secret), words: Uint8Array.from(words), passphrase,
-    pk: publicKey, sk: secretKey, addr, address: encodeAddress(addr),
+    secret: Uint8Array.from(secret), words: Uint8Array.from(words), passphrase: passphrase === true,
+    pk: publicKey, sk: secretKey, addr, address,
+    // JSON and logs show the address only, as the desktop's Debug does: a key never reaches a log.
+    toJSON: () => ({ address }), toString: () => address,
   };
+}
+
+function bytes32(b, what) {
+  if (!(b instanceof Uint8Array) || b.length !== 32) throw new Error(`${what} is not 32 bytes`);
+  return b;
 }
 
 export function wipeKeys(k) {
@@ -206,8 +225,9 @@ export function secretWithPassphrase(words32, passphrase) {
   return s;
 }
 
+/** `passphrase` null or undefined: none. An empty passphrase is refused (as on the desktop). */
 export function keysFromWords(words32, passphrase) {
-  if (!passphrase) return keysFromSecret(words32);
+  if (passphrase === null || passphrase === undefined) return keysFromSecret(words32);
   const s = secretWithPassphrase(words32, passphrase);
   const k = keysFromSecret(s, words32, true);
   wipe(s);
@@ -235,10 +255,14 @@ export function sealKeyfile(keys, net, password) {
   if (!password) throw new Error('the web wallet always uses a password');
   const plain = keys.passphrase ? concat(keys.secret, keys.words) : Uint8Array.from(keys.secret);
   const salt = random(16), nonce = random(24);
-  const k = derive(password, salt, M_KIB, T_COST, P_COST);
-  const sealed = xchacha20poly1305(k, nonce, aad(net, keys.address, M_KIB, T_COST, P_COST, salt, keys.passphrase))
-    .encrypt(plain);
-  wipe(k, plain);
+  let k, sealed;
+  try {
+    k = derive(password, salt, M_KIB, T_COST, P_COST);
+    sealed = xchacha20poly1305(k, nonce, aad(net, keys.address, M_KIB, T_COST, P_COST, salt, keys.passphrase))
+      .encrypt(plain);
+  } finally {
+    wipe(k, plain);
+  }
   const v = {
     file: FILE_KIND, version: VERSION, net, addr: keys.address, protected: true,
     kdf: { name: 'argon2id', m_kib: M_KIB, t: T_COST, p: P_COST, salt: hex(salt) },
@@ -261,19 +285,23 @@ export function readHead(text) {
   if (o.passphrase !== undefined && typeof o.passphrase !== 'boolean') {
     throw new Error("the key file's passphrase field is not true or false");
   }
-  return { net: o.net, addr: o.addr, protected: o.protected, passphrase: o.passphrase === true, obj: o };
+  return { net: o.net, addr: o.addr, protected: o.protected, passphrase: o.passphrase === true };
 }
 
-/** Opens a desktop or web key file. Returns { head, keys }. A file without a password opens too. */
+/**
+ * Opens a desktop or web key file. Returns { head, keys }. A file without a password opens too.
+ * The Argon2 bounds are the desktop's (up to 256 MiB, 8 passes): the page runs this off its main thread.
+ */
 export function openKeyfile(text, password) {
   const h = readHead(text);
-  const o = h.obj;
+  const o = JSON.parse(text); // kept here only: a file without a password holds the secret in plain sight
   const n = h.passphrase ? 64 : 32;
   let secret, words;
   if (h.protected) {
     if (!password) throw new Error('this key file is protected by a password');
     const kdf = o.kdf;
-    if (!kdf || kdf.name !== 'argon2id' || o.cipher !== 'xchacha20poly1305') {
+    if (!kdf || typeof kdf !== 'object' || Array.isArray(kdf)) throw new Error('the key file has no Argon2 settings');
+    if (kdf.name !== 'argon2id' || o.cipher !== 'xchacha20poly1305') {
       throw new Error('the key file uses a seal this wallet does not know');
     }
     const num = (k, max) => {
@@ -320,7 +348,8 @@ const TX_SEND = 0x01;
 
 /** type || from || to || amount || fee || nonce (89 bytes) */
 export function sendCore(from, to, amount, fee, nonce) {
-  return concat(Uint8Array.of(TX_SEND), from, to, u64le(amount), u64le(fee), u64le(nonce));
+  return concat(Uint8Array.of(TX_SEND), from, to, u64le(amount, 'the amount'), u64le(fee, 'the fee'),
+    u64le(nonce, 'the nonce'));
 }
 
 /**
@@ -328,10 +357,11 @@ export function sendCore(from, to, amount, fee, nonce) {
  * a safe integer). The public key goes in only with nonce 0 (the account's first send).
  */
 export function buildSend(net, keys, to, amount, fee, nonce, rnd) {
-  if (to.length !== 32) throw new Error('the address to send to is not 32 bytes');
+  bytes32(to, 'the address to send to');
+  bytes32(net.chainId, 'the chain id');
   const core = sendCore(keys.addr, to, amount, fee, nonce);
   const sig = sign(keys, concat(net.chainId, core), enc.encode(`${net.netId}/tx`), rnd);
-  const tx = BigInt(nonce) === 0n ? concat(core, keys.pk, sig) : concat(core, sig);
+  const tx = u64(nonce) === 0n ? concat(core, keys.pk, sig) : concat(core, sig);
   return { txid: hex(taggedHash(net.netId, 'txid', core)), tx: hex(tx) };
 }
 
@@ -340,15 +370,16 @@ export function parseAmount(text, coin) {
   const places = String(coin).length - 1;
   const t = String(text);
   const m = /^(\d*)(?:\.(\d*))?$/.exec(t);
-  if (!m || (!m[1] && !m[2]) || (m[2] || '').length > places) throw new Error(`"${t}" is not an amount of GOOSE`);
+  const bad = () => new Error(`${JSON.stringify(t)} is not an amount of GOOSE`);
+  if (!m || (!m[1] && !m[2]) || (m[2] || '').length > places) throw bad();
   const v = BigInt(m[1] || '0') * BigInt(coin) + BigInt((m[2] || '').padEnd(places, '0') || '0');
-  if (v > 0xffffffffffffffffn) throw new Error(`"${t}" is not an amount of GOOSE`);
+  if (v > U64_MAX) throw bad();
   return v;
 }
 
 /** Base units -> "1.5" GOOSE. */
 export function showAmount(units, coin) {
-  const u = BigInt(units), c = BigInt(coin);
+  const u = u64(units, 'the amount'), c = BigInt(coin);
   const places = String(coin).length - 1;
   const w = u / c, f = u % c;
   if (f === 0n) return w.toString();
