@@ -32,11 +32,11 @@ const MORE_THREADS_WIN: f64 = 0.05;
 const PIPE_LOSS: f64 = 0.03;
 /// The cache rule measured at the start and at the end may differ this much; more: the PC was busy.
 const DRIFT: f64 = 0.05;
-/// Other programs may use this many cores on average during a window (a browser, the screens), or a
-/// twentieth of the PC's threads if that is more. More: the window says nothing of this PC's speed (with
-/// a steady load more threads take time from it, and seem faster), so it is measured again, then "busy".
-const OTHERS_CORES: f64 = 0.75;
-const OTHERS_SHARE: f64 = 0.05;
+/// Other programs' CPU use (the screens, GPU science's feeder, a browser, another miner) is measured with
+/// the cache rule's count first. No thread count is tried that would not leave them their cores (with a
+/// load more threads take time from it, and seem faster), and a window in which their use moves by more
+/// than OTHERS_MOVE cores from that is measured again, then "busy". Over half the PC's threads: "busy".
+const OTHERS_MOVE: f64 = 0.75;
 
 /// What the test can see and change in the running miner (the wallet, or a fake one in the tests).
 pub trait Rig {
@@ -160,18 +160,13 @@ impl Shared {
     }
 }
 
-/// The thread counts to try: the cache rule, halfway to the most, the most; none above `cap`.
+/// The thread counts to try: the cache rule, halfway to the top, the top (the most the dial allows, or `cap`
+/// when that is less).
 pub fn candidates(rule: usize, max: usize, cap: usize) -> Vec<usize> {
-    let (max, cap) = (max.max(1), cap.max(1));
-    let rule = rule.clamp(1, max);
-    let mut c: Vec<usize> = [rule, (rule + max).div_ceil(2), max]
-        .into_iter()
-        .filter(|&n| n <= cap)
-        .collect();
+    let top = max.max(1).min(cap.max(1));
+    let rule = rule.clamp(1, max.max(1)).min(top);
+    let mut c = vec![rule, (rule + top).div_ceil(2), top];
     c.dedup();
-    if c.is_empty() {
-        c.push(rule.min(cap));
-    }
     c
 }
 
@@ -184,7 +179,9 @@ struct Run<'a, R: Rig> {
     rig: &'a R,
     sh: &'a Shared,
     epoch: u64,
-    others_max: f64, // cores
+    /// The cores other programs may use in a window: half the PC's threads until the first step has measured
+    /// them, then that and OTHERS_MOVE more.
+    others_max: std::cell::Cell<f64>,
 }
 
 enum Fail {
@@ -213,8 +210,8 @@ impl<R: Rig> Run<'_, R> {
         }
     }
 
-    /// Hashes a second over `secs`; `None` when a dataset was built meanwhile or other programs used the CPU.
-    fn window(&self, secs: f64) -> Result<Option<f64>, Fail> {
+    /// Hashes a second over `secs`, and the cores other programs used; `None` when a dataset was built meanwhile.
+    fn window(&self, secs: f64) -> Result<Option<(f64, f64)>, Fail> {
         let (h0, b0, t0, c0) = (self.rig.hashes(), self.rig.builds(), self.rig.now(), self.rig.cpu_times());
         self.wait(secs)?;
         let (h1, b1, t1, c1) = (self.rig.hashes(), self.rig.builds(), self.rig.now(), self.rig.cpu_times());
@@ -223,11 +220,12 @@ impl<R: Rig> Run<'_, R> {
             (Some((a0, o0)), Some((a1, o1))) if dt > 0.0 => ((a1 - a0) - (o1 - o0)) / dt,
             _ => 0.0,
         };
-        Ok((b1 == b0 && dt > 0.0 && others <= self.others_max).then(|| h1.saturating_sub(h0) as f64 / dt))
+        Ok((b1 == b0 && dt > 0.0).then(|| (h1.saturating_sub(h0) as f64 / dt, others.max(0.0))))
     }
 
-    /// Mine with `n` threads and `pipe`, and measure: SUBS windows of SUB seconds, or of `long` / SUBS.
-    fn measure(&self, n: usize, pipe: bool, long: Option<f64>) -> Result<f64, Fail> {
+    /// Mine with `n` threads and `pipe`, and measure: SUBS windows of SUB seconds, or of `long` / SUBS. The
+    /// median rate, and the most cores other programs used in a window.
+    fn measure(&self, n: usize, pipe: bool, long: Option<f64>) -> Result<(f64, f64), Fail> {
         {
             // under the gate, and only while nothing changed: never after the person's stop or dial
             let _g = self.sh.gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -246,21 +244,25 @@ impl<R: Rig> Run<'_, R> {
         }
         self.wait(SETTLE)?;
         for _ in 0..2 {
-            let mut rates = Vec::new();
+            let (mut rates, mut others) = (Vec::new(), Vec::new());
             for _ in 0..SUBS {
                 match self.window(long.map_or(SUB, |l| l / SUBS as f64))? {
-                    Some(r) => rates.push(r),
-                    None => break,
+                    Some((r, o)) if o <= self.others_max.get() => {
+                        rates.push(r);
+                        others.push(o);
+                    }
+                    _ => break,
                 }
             }
             if rates.len() < SUBS {
-                continue; // a dataset was built, or other programs were busy: measure again
+                continue; // a dataset was built, or other programs took more: measure again
             }
             let mid = median(rates.clone());
             let lo = rates.iter().copied().fold(f64::MAX, f64::min);
             let hi = rates.iter().copied().fold(0.0, f64::max);
-            if mid > 0.0 && (hi - lo) / mid <= SPREAD {
-                return Ok(mid);
+            let (olo, ohi) = others.iter().fold((f64::MAX, 0.0f64), |(l, h), &o| (l.min(o), h.max(o)));
+            if mid > 0.0 && (hi - lo) / mid <= SPREAD && ohi - olo <= OTHERS_MOVE {
+                return Ok((mid, ohi));
             }
         }
         Err(Fail::Busy)
@@ -271,44 +273,53 @@ impl<R: Rig> Run<'_, R> {
 /// run may use (the dial for the automatic test). `pipe_was` is put back when nothing is kept. Mining goes
 /// on at the end with the dial's own count.
 pub fn run<R: Rig>(rig: &R, sh: &Shared, rule: usize, max: usize, cap: usize, pipe_was: bool) -> End {
+    let logical = max + 1; // the dial leaves one thread free
     let r = Run {
         rig,
         sh,
         epoch: sh.epoch.load(Ordering::SeqCst),
-        others_max: OTHERS_CORES.max(OTHERS_SHARE * (max + 1) as f64),
+        others_max: std::cell::Cell::new(logical as f64 / 2.0),
     };
-    let cands = candidates(rule, max, cap);
+    let mut cands = candidates(rule, max, cap);
     let base_n = cands[0];
-    let of = cands.len() + 2; // pipelining off, and the check at the end
-    let step = |i: usize| sh.set(Status::Running { step: i, of });
+    let mut of = cands.len() + 2; // pipelining off, and the check at the end
+    let step = |i: usize, of: usize| sh.set(Status::Running { step: i, of });
     let out = (|| -> Result<Tuned, Fail> {
-        step(1);
-        let mut base = r.measure(base_n, true, None)?;
-        step(2);
-        let off = r.measure(base_n, false, None)?;
+        step(1, of);
+        let (mut base, others) = r.measure(base_n, true, None)?;
+        r.others_max.set(others + OTHERS_MOVE);
+        // leave other programs their cores: never more threads than the rest
+        let room = logical.saturating_sub((others + 0.49).ceil() as usize); // half a core to spare
+        if room < base_n {
+            return Err(Fail::Busy);
+        }
+        cands = candidates(rule, max, cap.min(room));
+        of = cands.len() + 2;
+        step(2, of);
+        let off = r.measure(base_n, false, None)?.0;
         let pipe = off <= base * (1.0 + PIPE_LOSS);
         if !pipe {
             base = off;
         }
         let (mut best_n, mut best) = (base_n, base);
         for (i, &n) in cands.iter().enumerate().skip(1) {
-            step(2 + i);
-            let rate = r.measure(n, pipe, None)?;
+            step(2 + i, of);
+            let rate = r.measure(n, pipe, None)?.0;
             if rate > best {
                 (best_n, best) = (n, rate);
             }
         }
-        step(of);
+        step(of, of);
         let (pick, hs, closing) = if best_n != base_n && best >= base * (1.0 + MORE_THREADS_WIN) {
-            let won = r.measure(best_n, pipe, Some(CONFIRM))?;
-            let again = r.measure(base_n, pipe, Some(CONFIRM))?;
+            let won = r.measure(best_n, pipe, Some(CONFIRM))?.0;
+            let again = r.measure(base_n, pipe, Some(CONFIRM))?.0;
             if won >= again * (1.0 + MORE_THREADS_WIN) {
                 (best_n, won, again)
             } else {
                 (base_n, again, again)
             }
         } else {
-            let again = r.measure(base_n, pipe, None)?;
+            let again = r.measure(base_n, pipe, None)?.0;
             (base_n, again, again)
         };
         if (closing - base).abs() > base * DRIFT {

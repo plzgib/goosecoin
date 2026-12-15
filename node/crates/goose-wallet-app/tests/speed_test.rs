@@ -174,7 +174,8 @@ fn the_automatic_test_never_goes_above_the_dial() {
     assert_eq!(candidates(15, 23, 15), vec![15]);
     assert_eq!(candidates(15, 23, 23), vec![15, 19, 23]);
     assert_eq!(candidates(8, 8, 8), vec![8]);
-    assert_eq!(candidates(4, 7, 5), vec![4]);
+    assert_eq!(candidates(4, 7, 5), vec![4, 5]);
+    assert_eq!(candidates(15, 23, 20), vec![15, 18, 20]);
     assert_eq!(candidates(1, 1, 1), vec![1]);
 }
 
@@ -201,22 +202,27 @@ fn a_result_is_kept_for_its_own_cpu_only() {
 }
 
 #[test]
-fn a_steady_load_from_other_programs_keeps_nothing() {
+fn other_programs_keep_their_cores() {
     let sh = Shared::default();
-    // another miner on 4 cores all along: more threads take time from it and seem 10% faster
-    let grab = |n: usize, _p: bool| 280.0 * n as f64;
-    let mut f = Fake::new(&grab);
+    // another miner on 4 cores all along (spaceship's case): where more threads would take time from it, it
+    // would seem faster; no count above 24 - 5 = 19 threads is tried, and 15 to 19 are about equal there
+    let mut f = Fake::new(&flat);
     f.others = Some(&|_| 4.0);
+    let t = done(tune::run(&f, &sh, 15, 23, 23, true));
+    assert_eq!((t.threads, t.tested_to), (15, 19));
+    assert_eq!(f.max_seen.get(), 19);
+    // GPU science's feeder and the screens, about 1.5 cores: up to 22 threads
+    let mut f = Fake::new(&flat);
+    f.others = Some(&|_| 1.5);
+    assert_eq!(done(tune::run(&f, &sh, 15, 23, 23, true)).tested_to, 22);
+    // a load that comes in the middle (a game starts): measured again, then busy; never a pick
+    let mut f = Fake::new(&flat);
+    f.others = Some(&|t| if t > 40.0 { 4.0 } else { 0.3 });
     assert_eq!(tune::run(&f, &sh, 15, 23, 23, true), End::Busy);
-    // a browser and the screens (under a core) are fine
+    // most of the PC busy already: busy at once
     let mut f = Fake::new(&flat);
-    f.others = Some(&|_| 0.6);
-    assert_eq!(done(tune::run(&f, &sh, 15, 23, 23, true)).threads, 15);
-    // a load that comes and goes in one window is caught there, even when the rates would hold
-    let mut f = Fake::new(&flat);
-    f.others = Some(&|t| if (100.0..110.0).contains(&t) { 6.0 } else { 0.0 });
-    let r = tune::run(&f, &sh, 15, 23, 23, true); // measured again or busy: never a wrong pick
-    assert!(r == End::Busy || done(r).threads == 15);
+    f.others = Some(&|_| 14.0);
+    assert_eq!(tune::run(&f, &sh, 15, 23, 23, true), End::Busy);
     // where CPU times cannot be read, the steady rates alone decide
     let mut f = Fake::new(&flat);
     f.others = None;
