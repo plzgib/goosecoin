@@ -110,7 +110,7 @@
 
   /* ---------- shell: the rail of tabs and the stage. Every tab starts with the same slim top, one row: its name,
      its one line beside it (shown only where it fits whole), and the chain pills. ---------- */
-  const TABS = [['wallet', 'Wallet'], ['mine', 'Mine'], ['science', 'Science'], ['pool', 'Pool'], ['explorer', 'Explorer'], ['settings', 'Settings']];
+  const TABS = [['wallet', 'Wallet'], ['mine', 'Mine'], ['science', 'Science'], ['pool', 'Pool'], ['leaderboard', 'Leaderboard', 'Board'], ['explorer', 'Explorer'], ['settings', 'Settings']];
   const V = Object.create(null), WIRE = Object.create(null);   // no inherited names: a tab is only what is listed here
   const testnet = () => !!S.info && /test|rehearsal/.test(S.info.net || '');
   const pills = (more = '') => `<div class="status">${more}<span class="pill" id="pill-chain"><i></i><span data-b="chain">Block …</span></span><span class="pill hide-ph" id="pill-src" style="--d:var(--clay)" hidden><i></i><span data-b="peers"></span></span></div>`;
@@ -125,7 +125,7 @@
   const bugBtn = w => `<button class="bug-${w}" type="button" data-act="report" data-from="tab" title="Report a bug" aria-label="Report a bug"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">${A.ICON.bug}</svg><span>Report</span></button>`;
   function shell() {
     document.body.classList.add('in-app');
-    const nav = TABS.map(([t, n]) => `<a class="nav" href="#${t}" data-tab="${t}"><svg viewBox="0 0 24 24" aria-hidden="true">${A.ICON[t]}</svg><span>${n}</span></a>`).join('');
+    const nav = TABS.map(([t, n, short]) => `<a class="nav" href="#${t}" data-tab="${t}"${short ? ` aria-label="${n}"` : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${A.ICON[t]}</svg>${short ? `<span class="long">${n}</span><span class="short" aria-hidden="true">${short}</span>` : `<span>${n}</span>`}</a>`).join('');   // a long name has a short one for a narrow phone
     root.innerHTML = `<div class="app"><nav class="rail" id="rail" aria-label="Tabs"><div class="mark">${A.mark(46)}</div>${nav}
       <div class="rail-foot">${bugBtn('rail')}${testnet() ? '<span class="rtag">TESTNET</span>' : ''}<span class="rtag" data-b="edition"${edLabel() ? '' : ' hidden'}>${edLabel()}</span></div></nav>
       <main class="stage" id="stage"></main></div>
@@ -822,6 +822,9 @@
   V.pool = () => GOOSE_POOL.view(PX);
   WIRE.pool = () => GOOSE_POOL.wire(PX);
   ACT['pool-miner'] = t => GOOSE_POOL.minerSheet(t);
+  /* ================= LEADERBOARD: team 79's place on Kessler@Home and its climb (board.js) ================= */
+  V.leaderboard = () => GOOSE_BOARD.view(PX);
+  WIRE.leaderboard = () => GOOSE_BOARD.wire(PX);
 
   /* ================= SCIENCE: the old wallet's Science tab, ported =================
      The setup steps, the mint band (what the GPU does now, and what the science vault holds for this wallet), the GPU
