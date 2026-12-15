@@ -7,10 +7,10 @@
    app.js hands in its helpers (x) when it draws the tab: nothing here talks to window.goose by itself. */
 'use strict';
 const GOOSE_BOARD = (() => {
-  const B = { x: null, t: null, at: 0, err: false, shown: null, flew: false };
+  const B = { x: null, t: null, at: 0, err: false, shown: null, flew: false, fly: null, tok: 0, shape: '', chartW: 0 };
   const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const dayText = d => { const t = new Date(d * 86400000); return t.getUTCDate() + ' ' + MON[t.getUTCMonth()]; };
-  const big = n => n == null ? '–' : n >= 1e6 ? (n / 1e6).toFixed(n >= 1e8 ? 0 : n >= 1e7 ? 1 : 2) + ' M' : n >= 1e4 ? Math.round(n / 1e3) + ' k' : B.x.num(n);
+  const big = n => n == null ? '–' : n >= 1e9 ? (n / 1e9).toFixed(2) + ' B' : n >= 1e6 ? (n / 1e6).toFixed(n >= 1e8 ? 0 : n >= 1e7 ? 1 : 2) + ' M' : n >= 1e4 ? Math.round(n / 1e3) + ' k' : B.x.num(n);
   const cut = (s, n = 26) => { const a = [...String(s == null ? '' : s).replace(/\s+/g, ' ').trim()]; return a.length > n ? a.slice(0, n - 1).join('') + '…' : a.join(''); };
   // a team's name as text to show; the pool sends null when nothing was left of it after cleaning
   const tn = (r, n) => cut(r && r.name, n) || 'a team with no name';
@@ -18,9 +18,10 @@ const GOOSE_BOARD = (() => {
   const span = d => d < 1 ? 'under a day' : d < 14 ? `${Math.ceil(d)} day${Math.ceil(d) === 1 ? '' : 's'}` : d < 60 ? `about ${Math.round(d / 7)} weeks` : d < 365 ? `about ${Math.round(d / 30.4)} months` : 'over a year';
 
   /* ---------- the numbers ---------- */
-  // the shown rows of the ladder: the top ten, then the team's neighbours; a gap row where ranks are skipped
+  // the shown rows of the ladder: the top ten, then the team's neighbours (the pool may list more: every team
+  // above, for the projections); a gap row where places are skipped
   function rows(t) {
-    const L = Array.isArray(t.ladder) ? t.ladder.filter(r => r && r.rank > 0).sort((a, b) => a.rank - b.rank) : [];
+    const L = Array.isArray(t.ladder) ? t.ladder.filter(r => r && r.rank > 0 && (r.rank <= 10 || Math.abs(r.rank - t.rank) <= 2)).sort((a, b) => a.rank - b.rank) : [];
     const out = []; let last = 0;
     for (const r of L) { if (r.rank > last + 1 && last) out.push({ gap: r.rank - last - 1 }); out.push(r); last = r.rank; }
     return out;
@@ -28,15 +29,19 @@ const GOOSE_BOARD = (() => {
   // days until the team passes r, at today's pace; null when r is not ahead or keeps up
   const pass = (t, r) => { const ours = t.recent_credit, gap = r.credit - t.credit, gain = ours - r.recent_credit; return r.us || gap <= 0 || !(gain > 0) ? null : gap / gain; };
   // the place each day ahead at today's pace: one less for each team above passed by then
+  // the teams above, when the pool listed every one of them (teams on the same credit share a place, so they are
+  // counted, not their places); null when some are missing: then nothing above can be projected
+  const allAbove = t => { const a = (t.ladder || []).filter(r => !r.us && r.rank < t.rank); return a.length === t.rank - 1 ? a : null; };
   function ahead(t, days) {
-    const above = (t.ladder || []).filter(r => !r.us && r.rank < t.rank).map(r => pass(t, r));
-    // ranks above that the pool did not list cannot be projected: stop where the list stops
-    const listed = new Set((t.ladder || []).map(r => r.rank)); for (let k = 1; k < t.rank; k++) if (!listed.has(k)) return null;
-    return Array.from({ length: days + 1 }, (_, d) => t.rank - above.filter(p => p != null && p <= d).length);
+    const A = allAbove(t); if (!A) return null;
+    const above = A.map(r => pass(t, r));
+    return Array.from({ length: days + 1 }, (_, d) => Math.max(1, t.rank - above.filter(p => p != null && p <= d).length));
   }
+  // days to number 1 at today's pace: every team above must be passed, so the slowest pass; null if any keeps up
+  const toTop = t => { const A = allAbove(t); if (!A || !A.length) return null; const p = A.map(r => pass(t, r)); return p.some(d => d == null) ? null : Math.max(...p); };
 
   function view(x) {
-    B.x = x; B.flew = false; B.shown = null;
+    B.x = x; B.flew = false; B.shown = null; B.fly = null; B.tok++; B.shape = ''; B.chartW = 0;
     return x.head('Leaderboard', 'Team 79 on Kessler@Home, and its climb to number 1.', '<a class="pill plink" href="#pool">Pool</a>') + `<div class="page lbview">
       <div class="lb-top">
         <section class="lb-hero" aria-labelledby="lbRank"><div class="lb-sky" id="lbSky"></div>
@@ -46,7 +51,7 @@ const GOOSE_BOARD = (() => {
         <section class="card lb-ladder" aria-labelledby="lbLadK"><div class="k" id="lbLadK"><span>THE LEADERBOARD</span><span>CREDIT A DAY · TOTAL</span></div><ol class="lb-rows" id="lbRows"></ol></section>
       </div>
       <div class="lb-bot">
-        <section class="card lb-chart" aria-labelledby="lbChK"><div class="k" id="lbChK"><span>THE CLIMB · PLACE EACH DAY</span><span class="lb-key"><i class="a"></i>so far<i class="b"></i>at today's pace</span></div><div class="lb-fig" id="lbFig"></div></section>
+        <section class="card lb-chart" aria-labelledby="lbChK"><div class="k" id="lbChK"><span>THE CLIMB · PLACE EACH DAY</span><span class="lb-key"><span><i class="a"></i>so far</span><span id="lbKeyB"><i class="b"></i>at today's pace</span></span></div><div class="lb-fig" id="lbFig"></div></section>
         <div class="lb-stats" id="lbStats"></div>
       </div>
       <p class="lb-foot" id="lbFoot"></p></div>`;
@@ -64,12 +69,12 @@ const GOOSE_BOARD = (() => {
       set('#lbStats', ''); set('#lbFoot', ''); sky(null); chart(null); return;
     }
     const H = Array.isArray(t.history) ? t.history.filter(d => d.rank > 0) : [], from = H.length ? H[0] : null;
-    const up = from ? from.rank - t.rank : 0, days = from ? Math.max(1, (H[H.length - 1].day - from.day)) : 0;
+    const up = from ? from.rank - t.rank : 0, days = from ? Math.max(1, (H[H.length - 1].day - from.day)) : 0, dd = `${x.num(days)} day${days === 1 ? '' : 's'}`;
     const one = t.rank === 1;
     $('#lbRank').classList.toggle('first', one);
     set('#lbOf', `of ${x.num(t.teams)} teams`);
     set('#lbLine', one ? `<b>Number 1.</b> First of ${x.num(t.teams)} teams by total credit.`
-      : [up > 0 ? `<b>Up ${x.num(up)} place${up === 1 ? '' : 's'}</b> in ${x.num(days)} day${days === 1 ? '' : 's'}` : H.length > 1 ? `<b>Holding</b> over ${x.num(days)} days` : '',
+      : [up > 0 ? `<b>Up ${x.num(up)} place${up === 1 ? '' : 's'}</b> in ${dd}` : up < 0 ? `Down ${x.num(-up)} place${up === -1 ? '' : 's'} in ${dd}` : H.length > 1 ? `<b>Holding</b> over ${dd}` : '',
         t.rank_recent === 1 ? 'the <b>fastest team</b> on the board right now' : t.rank_recent > 0 ? `<b>#${x.num(t.rank_recent)}</b> by pace right now` : ''].filter(Boolean).join(', ').replace(/^./, c => c.toUpperCase()) + '.');
     // the ladder
     const R = rows(t), top = Math.max(1, ...R.filter(r => !r.gap).map(r => r.recent_credit || 0)), MED = ['g', 's', 'b'];
@@ -82,11 +87,11 @@ const GOOSE_BOARD = (() => {
       : `<li class="lb-note">This goose pool does not list the other teams yet. Team 79 is <b>#${x.num(t.rank)}</b>.</li>`);
     // the four numbers
     const L = t.ladder || [], next = L.find(r => r.rank === t.rank - 1), first = L.find(r => r.rank === 1), st = (k, v, d, c = '') => `<div class="card lb-st ${c}"><div class="k">${k}</div><div class="sv">${v}</div><div class="sd">${d}</div></div>`;
-    const pN = next && pass(t, next), p1 = first && !one && pass(t, first);
+    const pN = next && pass(t, next), p1 = one ? null : toTop(t), whole = !!allAbove(t);
     const second = L.find(r => r.rank === 2), gain2 = second ? t.recent_credit - second.recent_credit : null;
     set('#lbStats', (one ? st('NUMBER 1', 'Top spot', `first of ${x.num(t.teams)} teams by total credit`, 'gold') + st('THE LEAD', second ? big(t.credit - second.credit) : '–', second ? `credit ahead of <b>${x.esc(tn(second, 22))}</b>, ${gain2 >= 0 ? 'and growing' : 'and they are catching up'}` : 'the pool does not list the team below')
         : st('NEXT TEAM UP', next ? (pN != null ? x.esc(span(pN)) : '–') : '–', next ? (pN != null ? `to pass <b>${x.esc(tn(next, 22))}</b>, at today's pace` : `<b>${x.esc(tn(next, 22))}</b> keeps up at today's pace`) : t.gap_ahead != null ? `${big(t.gap_ahead)} credit to the next team up` : 'the pool does not list the team above')
-        + st('NUMBER 1', first ? (p1 != null ? x.esc(span(p1)) : '–') : '–', first ? (p1 != null ? 'to the top, at today\'s pace' : 'the top team keeps up at today\'s pace') : 'the pool does not list the top team'))
+        + st('NUMBER 1', p1 != null ? x.esc(span(p1)) : '–', p1 != null ? 'to the top, passing every team above, at today\'s pace' : whole ? 'a team above keeps up at today\'s pace' : 'the pool does not list every team above'))
       + st('CREDIT A DAY', big(t.recent_credit), t.rank_recent === 1 ? `fastest of ${x.num(t.teams)} teams` : t.rank_recent > 0 ? `#${x.num(t.rank_recent)} by pace of ${x.num(t.teams)} teams` : 'recent average')
       + st('TOTAL CREDIT', big(t.credit), t.created ? 'since the team began, ' + dayText(Math.floor(t.created / 86400)) : 'all time'));
     const age = t.updated ? Math.max(0, Math.round((Date.now() / 1000 - t.updated) / 60)) : null;
@@ -96,7 +101,7 @@ const GOOSE_BOARD = (() => {
   }
 
   /* ---------- the sky: height is the place. log scale, so the top places get the room; #1 is the sun ---------- */
-  const alt = (rank, teams) => Math.log(Math.max(1, rank)) / Math.log(Math.max(2, teams));   // 0 at #1, 1 at the last place
+  const alt = (rank, teams) => Math.min(1, Math.log(Math.max(1, rank)) / Math.log(Math.max(2, teams)));   // 0 at #1, 1 at the last place
   // one goose in flight, facing right, wings up; paper-cut: white, a shaded far wing, the orange beak, no teeth
   const GOOSE = `<g class="lb-g"><path class="w2" d="M-2-3C-6-12-9-19-16-25C-8-22 0-15 5-5Z" fill="#E6DCC8"/>
     <path d="M-17 0C-22-3-24-4-26-6C-24-1-22 1-18 3Z" fill="#FFFDF7"/><ellipse cx="-1" cy="0" rx="17" ry="7.4" fill="#FFFDF7"/><path d="M-15 3C-6 8 8 8 15 2C9 5-6 6-15 3Z" fill="#E6DCC8"/>
@@ -105,6 +110,7 @@ const GOOSE_BOARD = (() => {
     <path class="w1" d="M-6-4C-10-14-12-24-20-31C-8-28 2-17 8-5Z" fill="#FFFDF7"/></g>`;
   function sky(t) {
     const host = B.x.$('#lbSky'); if (!host) return;
+    B.shape = Math.round(host.clientWidth / 20) + ':' + Math.round(host.clientHeight / 20);   // the box this drawing was made for
     // the drawing takes the shape of its box (never cropped): 520 tall, as wide as the box's shape says
     const Hh = 520, W = Math.round(Math.min(1900, Math.max(400, Hh * (host.clientWidth || 640) / (host.clientHeight || 520)))), k = W / 640, ph = matchMedia('(max-width:760px)').matches, top = 46, base = 418, y = r => top + (base - top) * alt(r, t ? t.teams : 100);
     const teams = t ? t.teams : 100, rank = t ? t.rank : null, H = t && Array.isArray(t.history) ? t.history.filter(d => d.rank > 0) : [];
@@ -113,7 +119,7 @@ const GOOSE_BOARD = (() => {
     // bands of paper, one per stretch of the board: the top three, the top ten, the top quarter, everyone else
     const marks = (ph ? [1, 10, 50] : [1, 3, 10, 25, 50]).filter(r => r < teams).concat(ph ? [] : [teams]);
     const bandC = ['#F3E6D2', 'var(--paper2)', '#E8D7BB', '#E2CDAD'];   // paper to line, in four even steps
-    let bands = '', prev = 0; [3, 10, 25, teams].forEach((r, i) => { if (r <= prev) return; const y0 = prev ? y(prev + 0.5) : 0, y1 = r >= teams ? base : y(r + 0.5); bands += `<rect x="0" y="${y0.toFixed(1)}" width="${W}" height="${(y1 - y0).toFixed(1)}" fill="${bandC[i]}"/>`; prev = r; });
+    let bands = '', prev = 0; [3, 10, 25, teams].forEach((r, i) => { if (r <= prev) return; const y0 = prev ? y(prev + 0.5) : 0, y1 = r >= teams ? base : y(r + 0.5); if (y1 > y0) bands += `<rect x="0" y="${y0.toFixed(1)}" width="${W}" height="${(y1 - y0).toFixed(1)}" fill="${bandC[i]}"/>`; prev = r; });
     const rule = marks.map(r => `<g transform="translate(${W - 14} ${y(r).toFixed(1)})"><path d="M0 0H-12" stroke="var(--line-d)" stroke-width="2"/><text x="-18" y="4" text-anchor="end">#${r}</text></g>`).join('');
     // the place clouds sit at a band's edge, two paper layers each
     const cloud = (cx, cy, s) => `<g transform="translate(${cx} ${cy}) scale(${s})"><path d="M-46 10H46C46 0 38-6 28-5C26-17 14-24 2-20C-6-30-24-28-28-14C-40-14-48-4-46 10Z" fill="var(--line)" transform="translate(4 4)"/><path d="M-46 10H46C46 0 38-6 28-5C26-17 14-24 2-20C-6-30-24-28-28-14C-40-14-48-4-46 10Z" fill="#FFFDF7"/></g>`;
@@ -145,14 +151,18 @@ const GOOSE_BOARD = (() => {
     const flock = host.querySelector('.lb-flock'), tr = host.querySelector('.lb-trail'), N = B.x.$('#lbN');
     if (!rank) { N.textContent = '–'; return; }
     const from = H.length > 1 ? H[0].rank : rank;
-    if (B.flew || B.x.RM || from === rank) { N.textContent = B.x.num(rank); B.flew = true; return; }
+    // a redraw during the flight (the window resized, the ladder came) carries the same flight on: one loop at a time
+    const tok = ++B.tok;
+    if (B.x.RM || from === rank || (B.flew && !B.fly)) { N.textContent = B.x.num(rank); B.flew = true; return; }
+    if (!B.fly) B.fly = { t0: performance.now() };
     B.flew = true;
-    const len = tr ? tr.getTotalLength() : 0, ease = k => 1 - Math.pow(1 - k, 3), t0 = performance.now(), dur = 1300;
+    const len = tr ? tr.getTotalLength() : 0, ease = k => 1 - Math.pow(1 - k, 3), t0 = B.fly.t0, dur = 1300;
     const step = now => {
+      if (tok !== B.tok) return;
       const k = Math.min(1, (now - t0) / dur), e = ease(k);
       if (tr && len) { const p = tr.getPointAtLength(len * e); flock.setAttribute('transform', `translate(${p.x.toFixed(1)} ${p.y.toFixed(1)})`); tr.style.strokeDashoffset = '0'; tr.style.clipPath = `inset(0 ${(100 - 100 * (p.x / W)).toFixed(1)}% 0 0)`; }
       N.textContent = B.x.num(Math.round(from + (rank - from) * e));
-      if (k < 1) requestAnimationFrame(step); else if (tr) tr.style.clipPath = '';
+      if (k < 1) requestAnimationFrame(step); else { B.fly = null; if (tr) tr.style.clipPath = ''; }
     };
     requestAnimationFrame(step);
   }
@@ -162,6 +172,7 @@ const GOOSE_BOARD = (() => {
     const host = B.x.$('#lbFig'); if (!host) return;
     const H = t && Array.isArray(t.history) ? t.history.filter(d => d.rank > 0) : [];
     if (H.length < 3) { host.innerHTML = `<p class="lb-note">${t && H.length ? `Tracking since ${dayText(H[0].day)}: the line grows here, one point a day.` : 'The line of the team\'s place grows here, one point a day.'}</p>`; return; }
+    B.chartW = host.clientWidth;
     const card = host.closest('.lb-chart'), W = Math.max(280, host.clientWidth || 520), Hh = Math.max(170, Math.min(300, (card ? card.clientHeight : 0) - 52)), L = 38, Rp = 14, T = 14, Bm = 24;
     const P = H.length >= 7 && t.rank > 1 ? ahead(t, Math.min(30, Math.max(7, Math.round(H.length * 0.6)))) : null;
     const nAll = H.length - 1 + (P ? P.length - 1 : 0), lo = 1, hi = Math.max(...H.map(d => d.rank));
@@ -170,7 +181,7 @@ const GOOSE_BOARD = (() => {
     const steps = (arr, i0) => arr.map((r, i) => (i ? `H${xv(i0 + i).toFixed(1)}V` : `M${xv(i0).toFixed(1)} `) + yv(r).toFixed(1)).join('');
     const ticks = [1, 3, 10, 25, 50, 100, 250].filter(r => r <= hi && r >= lo && (r === hi || yv(hi) - yv(r) > 16)).concat(hi > 1 && ![1, 3, 10, 25, 50, 100, 250].includes(hi) ? [hi] : []);
     const today = H.length - 1, last = H[today];
-    const pEnd = P ? P[P.length - 1] : null;
+    const pEnd = P ? P[P.length - 1] : null, kb = B.x.$('#lbKeyB'); if (kb) kb.hidden = !P;   // the key names only lines drawn
     host.innerHTML = `<svg viewBox="0 0 ${W} ${Hh}" width="100%" height="${Hh}" role="img" aria-label="Team 79's place each day from ${dayText(H[0].day)}: from number ${H[0].rank} to number ${last.rank}.${P ? ` At today's pace, number ${pEnd} in ${P.length - 1} days.` : ''}">
       ${ticks.map(r => `<g><path d="M${L} ${yv(r).toFixed(1)}H${W - Rp}" stroke="var(--line)" stroke-width="${r === 1 ? 2 : 1}"${r === 1 ? '' : ' stroke-dasharray="2 5"'}/><text x="${L - 8}" y="${(yv(r) + 4).toFixed(1)}" text-anchor="end"${r === 1 ? ' class="one"' : ''}>#${r}</text></g>`).join('')}
       ${P ? `<path d="${steps(P, today)}" fill="none" stroke="var(--clay)" stroke-width="2.5" stroke-dasharray="5 5" stroke-linejoin="round"/>` : ''}
@@ -178,7 +189,7 @@ const GOOSE_BOARD = (() => {
       ${P && pEnd < last.rank ? `<text x="${W - Rp}" y="${(yv(pEnd) - 9).toFixed(1)}" text-anchor="end" class="pj">#${pEnd}</text>` : ''}
       <circle cx="${xv(today).toFixed(1)}" cy="${yv(last.rank).toFixed(1)}" r="6.5" fill="var(--yolk)" stroke="var(--ink)" stroke-width="2.5"/>
       <text x="${xv(today).toFixed(1)}" y="${(yv(last.rank) - 13).toFixed(1)}" text-anchor="middle" class="tn">#${last.rank}</text>
-      <text x="${L}" y="${Hh - 6}" class="d">${dayText(H[0].day)}</text><text x="${xv(today).toFixed(1)}" y="${Hh - 6}" text-anchor="middle" class="d now">today</text>
+      <text x="${L}" y="${Hh - 6}" class="d">${dayText(H[0].day)}</text><text x="${xv(today).toFixed(1)}" y="${Hh - 6}" text-anchor="${P ? 'middle' : 'end'}" class="d now">today</text>
       ${P ? `<text x="${W - Rp}" y="${Hh - 6}" text-anchor="end" class="d">+${P.length - 1} days</text>` : ''}</svg>`;
   }
 
@@ -190,8 +201,10 @@ const GOOSE_BOARD = (() => {
   }
   function wire(x) {
     B.x = x; paint(); pull();
-    let shape = '';
-    const ro = new ResizeObserver(() => { if (!B.t || !B.t.ready) return; chart(B.t); const h = x.$('#lbSky'), now = h ? Math.round(h.clientWidth / 20) + ':' + Math.round(h.clientHeight / 20) : ''; if (now !== shape) { shape = now; sky(B.t); } });
+    // redraw only what changed shape: the sky when its box did, the chart when its width did (its height follows the card)
+    const ro = new ResizeObserver(() => { if (!B.t || !B.t.ready) return; const f = x.$('#lbFig'), h = x.$('#lbSky');
+      if (f && Math.abs(f.clientWidth - B.chartW) > 2) chart(B.t);
+      if (h && Math.round(h.clientWidth / 20) + ':' + Math.round(h.clientHeight / 20) !== B.shape) sky(B.t); });
     ro.observe(x.$('.lb-chart')); ro.observe(x.$('.lb-hero'));
     x.every(() => pull(), 15000);
     x.onLeave(() => ro.disconnect());

@@ -1280,7 +1280,7 @@ button.grp:focus-visible{outline:2px solid var(--ink);outline-offset:-2px}
 .lb-rk{font:500 12.5px/1 var(--mono);color:var(--mute);text-align:right}
 .lb-rk.m{justify-self:end;display:grid;place-items:center;width:22px;height:22px;border-radius:50%;color:var(--ink);font-weight:500}
 .lb-rk.g{background:var(--yolk)} .lb-rk.s{background:var(--line-d)} .lb-rk.b{background:var(--clay-l);color:var(--white)}
-.lb-nm{display:flex;align-items:center;gap:6px;min-width:0}
+.lb-nm{display:flex;flex-wrap:wrap;align-items:center;gap:2px 6px;min-width:0}   /* the pill goes under a long name, never squeezes it */
 .lb-nm b{font:500 14px/1.2 var(--sans);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .lb-nm svg{flex:none;border-radius:50%;background:var(--clay)}
 .lb-nm em{flex:none;font:500 10.5px/1 var(--mono);font-style:normal;letter-spacing:.04em;padding:3px 6px;border-radius:999px;background:var(--mint);color:var(--mint-t);white-space:nowrap}
@@ -1295,7 +1295,7 @@ button.grp:focus-visible{outline:2px solid var(--ink);outline-offset:-2px}
 .lb-gap i{font-style:normal} .lb-gap span{border-top:2px dotted var(--line-d)}
 .lb-note{margin:6px 4px;color:var(--mute);font-size:14px;list-style:none}
 .lb-chart{padding:16px 14px 8px}
-.lb-key{display:flex;align-items:center;gap:6px}
+.lb-key{display:flex;align-items:center;gap:6px} .lb-key>span{display:inline-flex;align-items:center;gap:6px}
 .lb-key i{display:inline-block;width:16px;height:0;border-top:2.5px solid var(--ink)} .lb-key i.b{border-top:2.5px dashed var(--clay);margin-left:8px}
 .lb-fig svg{display:block;overflow:visible}
 .lb-fig text{font:400 11px/1 var(--mono);fill:var(--mute);font-variant-numeric:tabular-nums}

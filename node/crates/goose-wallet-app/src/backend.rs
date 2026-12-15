@@ -321,8 +321,9 @@ pub const POOL_GPU_CHARS: usize = 64;
 pub const POOL_NAME_CHARS: usize = 40;
 /// `pool.team` hands on this many of the newest daily samples.
 pub const POOL_DAYS_MAX: usize = 60;
-/// The most teams `pool.team`'s leaderboard holds (the pool lists the top 10 and 2 on either side of team 79).
-pub const POOL_LADDER_MAX: usize = 20;
+/// The most teams `pool.team`'s leaderboard holds (the pool lists the top 10, 2 on either side of team 79, and
+/// every team above it while it is near the top: 30 at most).
+pub const POOL_LADDER_MAX: usize = 30;
 /// `pool.stats` hands on this many hourly rows (newest last) and this many recent pool blocks (newest first).
 pub const POOL_HOURS_MAX: usize = 25;
 pub const POOL_BLOCKS_MAX: usize = 10;
