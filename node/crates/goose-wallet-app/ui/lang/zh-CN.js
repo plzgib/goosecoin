@@ -5,6 +5,10 @@ GOOSE_I18N.pack('zh-CN', {
   sample: '鹅钱',
   font_help: '这台电脑缺少中文字体，文字可能显示为方框。Linux：请安装 fonts-noto-cjk（例如 sudo apt install fonts-noto-cjk），然后重新打开钱包。 This PC has no Chinese font: on Linux install fonts-noto-cjk.',
   t: {
+    "off": "关",
+    "# °C · {*}": "{1} °C · {2}",
+    "On team since at least # {*} #": "至少自 {3}年{2}{1}日起在团队中",
+    "On team since # {*} #": "自 {3}年{2}{1}日起在团队中",
     "Half the mining power, more PC for you.": "一半的挖矿算力，给你留出更多电脑性能。",
     "The most hashes this PC can make.": "这台电脑能达到的最高算力。",
     "# of #": "{1}/{2}",
