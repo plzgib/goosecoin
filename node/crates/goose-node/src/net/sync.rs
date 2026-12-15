@@ -800,6 +800,9 @@ fn locate(n: &Arc<Node>, url: &str) -> S<u64> {
     for _ in 0..LOCATE_ROUNDS {
         let Some(top) = hi.filter(|&t| t - lh > page(n)) else { break };
         let pairs = gap_ids(n, lh, top)?;
+        if !pairs.iter().any(|p| p.0 == lh) {
+            break; // our own chain moved under us: the next poll locates again
+        }
         let got = ask_locate(n, url, &pairs)?;
         hi = Some(pairs.iter().map(|p| p.0).filter(|&h| h > got).min().unwrap_or(top));
         lh = got;

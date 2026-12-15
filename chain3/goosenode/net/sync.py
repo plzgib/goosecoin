@@ -274,6 +274,8 @@ class Sync:
             if hi is None or hi - lh <= HEADER_BATCH:
                 break
             pairs = self._gap_ids(lh, hi)
+            if not any(h == lh for h, _ in pairs):
+                break                                   # our own chain moved under us: the next poll locates again
             got = self._ask_locate(p, pairs)
             above = [h for h, _ in pairs if h > got]
             hi, lh = (min(above) if above else hi), got
