@@ -423,3 +423,122 @@ export function showAmount(units, coin) {
   if (f === 0n) return w.toString();
   return `${w}.${f.toString().padStart(places, '0').replace(/0+$/, '')}`;
 }
+
+// ------------------------------------------------------------------ signed messages (goose-wallet/src/message.rs)
+// A wallet proves it holds its address by signing one line of text; anyone checks it with the text alone. Not a chain
+// rule. The context `goosecoin|msg` has no `/` (every context of the rules is NET_ID "/" kind) and the bytes start with
+// `goosecoin|signed-message|` (every signed record of the rules starts with the CHAIN_ID): a signed message is never a send.
+
+/** Rust's White_Space, which its str::trim takes off (JavaScript's trim also takes U+FEFF and not U+0085). */
+const RUST_SPACE = new Set([0x9, 0xa, 0xb, 0xc, 0xd, 0x20, 0x85, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005,
+  0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000]);
+export const isRustSpace = (c) => RUST_SPACE.has(c);
+export function rustTrim(s) {
+  const a = Array.from(s);
+  let i = 0, j = a.length;
+  while (i < j && RUST_SPACE.has(a[i].codePointAt(0))) i++;
+  while (j > i && RUST_SPACE.has(a[j - 1].codePointAt(0))) j--;
+  return a.slice(i, j).join('');
+}
+
+export const MSG_CONTEXT = enc.encode('goosecoin|msg');
+const MSG_PREFIX = enc.encode('goosecoin|signed-message|');
+export const MSG_MAX_BYTES = 1024;
+const BEGIN = '-----BEGIN GOOSECOIN SIGNED MESSAGE-----', SIGNATURE = '-----BEGIN SIGNATURE-----', END = '-----END GOOSECOIN SIGNED MESSAGE-----';
+const PK_BYTES = 1312, SIG_BYTES = 2420;
+
+/** One line of 1 to 1024 bytes: no control characters, line or paragraph separators, BOM or direction marks, no blank
+ * at either end, not starting with `-----` (message.rs text_ok). */
+export function messageTextOk(text) {
+  if (typeof text !== 'string' || text === '') throw new Error('the message is empty');
+  if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text)) throw new Error('the message is not plain text');
+  if (enc.encode(text).length > MSG_MAX_BYTES) throw new Error(`the message is longer than ${MSG_MAX_BYTES} bytes`);
+  if (rustTrim(text) !== text) throw new Error('the message starts or ends with a blank');
+  if (text.startsWith('-----')) throw new Error('the message starts with -----');
+  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u061c\ufeff\u202a-\u202e\u2066-\u2069]/.test(text)) {
+    throw new Error('the message is one line of plain text: no line breaks, tabs or hidden direction marks');
+  }
+}
+
+/** PREFIX || u16(len(text)) || text, the length little-endian. */
+export function messageBytes(text) {
+  const t = enc.encode(text);
+  return concat(MSG_PREFIX, Uint8Array.of(t.length & 0xff, t.length >> 8), t);
+}
+
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+export function b64encode(b) {
+  let out = '';
+  for (let i = 0; i < b.length; i += 3) {
+    const n = (b[i] << 16) | ((b[i + 1] ?? 0) << 8) | (b[i + 2] ?? 0), k = Math.min(3, b.length - i);
+    for (let j = 0; j < 4; j++) out += j <= k ? B64[(n >> (18 - 6 * j)) & 63] : '=';
+  }
+  return out;
+}
+/** Strict standard base64: padded, no blanks, padding bits zero (one text for each byte string); null otherwise. */
+export function b64decode(s) {
+  if (s.length % 4) return null;
+  const out = [];
+  for (let q = 0; q < s.length; q += 4) {
+    const quad = s.slice(q, q + 4), pad = quad.length - quad.replace(/=+$/, '').length;
+    if (pad > 2 || (pad && q + 4 !== s.length)) return null;
+    let n = 0;
+    for (const c of quad.slice(0, 4 - pad)) { const v = B64.indexOf(c); if (v < 0) return null; n = (n << 6) | v; }
+    n <<= 6 * pad;
+    const bytes = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    if (bytes.slice(3 - pad).some((x) => x !== 0)) return null;
+    out.push(...bytes.slice(0, 3 - pad));
+  }
+  return Uint8Array.from(out);
+}
+
+export const armorMessage = (text, pk, sig) =>
+  `${BEGIN}\n${text}\n${SIGNATURE}\naddress: ${encodeAddress(addressOf(pk))}\nkey: ${b64encode(pk)}\nsig: ${b64encode(sig)}\n${END}\n`;
+
+/** Signs `text` with the wallet's key: the proof as text, checked before it is given. `rnd` only for tests. */
+export function signMessage(keys, text, rnd) {
+  messageTextOk(text);
+  const proof = armorMessage(text, keys.pk, sign(keys, messageBytes(text), MSG_CONTEXT, rnd));
+  try { verifyMessage(proof); } catch (e) { throw new Error(`the new signature does not check: ${e.message}`); }
+  return proof;
+}
+
+/** Checks a proof: `{address, addr, message}`, or throws in words. Text around it (a chat message) is ignored, and so
+ * are `\r`, blanks at the ends of lines and blank lines in the signature part; the rest is exactly as armorMessage writes. */
+export function verifyMessage(proof) {
+  const lines = String(proof).split('\n').map(rustTrim);
+  const start = lines.indexOf(BEGIN);
+  if (start < 0) throw new Error(`no ${BEGIN} line`);
+  const text = lines[start + 1];
+  if (text === undefined) throw new Error('the message line is missing');
+  if (lines[start + 2] !== SIGNATURE) throw new Error(`the message is one line, followed by ${SIGNATURE}`);
+  messageTextOk(text);
+  const f = {};
+  let ended = false;
+  for (const l of lines.slice(start + 3)) {
+    if (l === END) { ended = true; break; }
+    if (l === '') continue;
+    const at = l.indexOf(':');
+    if (at < 0) throw new Error(`${JSON.stringify(Array.from(l).slice(0, 40).join(''))} is not a field`);
+    const name = l.slice(0, at);
+    if (!['address', 'key', 'sig'].includes(name)) throw new Error(`unknown field ${JSON.stringify(Array.from(name).slice(0, 20).join(''))}`);
+    if (name in f) throw new Error(`the field ${name} is there twice`);
+    f[name] = rustTrim(l.slice(at + 1));
+  }
+  if (!ended) throw new Error(`no ${END} line`);
+  if (f.address === undefined) throw new Error('the address is missing');
+  if (f.key === undefined) throw new Error('the key is missing');
+  const pk = b64decode(f.key);
+  if (!pk) throw new Error('the key is not base64');
+  if (f.sig === undefined) throw new Error('the sig is missing');
+  const sig = b64decode(f.sig);
+  if (!sig) throw new Error('the sig is not base64');
+  if (!f.address.startsWith('goose1')) throw new Error('the address is not a goose1 address');
+  // only the goose1 spelling (decodeAddress would also take hex and blanks, which message.rs does not)
+  const a = /^goose1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]+$/.test(f.address) ? decodeAddress(f.address) : null;
+  if (!a) throw new Error('the address has a typo');
+  if (pk.length !== PK_BYTES || sig.length !== SIG_BYTES) throw new Error('the key or the sig has the wrong length');
+  if (hex(addressOf(pk)) !== hex(a)) throw new Error('the key does not belong to the address');
+  if (!verify(pk, messageBytes(text), sig, MSG_CONTEXT)) throw new Error('the signature does not match the message');
+  return { address: encodeAddress(a), addr: a, message: text };
+}

@@ -1,10 +1,12 @@
 // The web wallet in a real browser (Chromium through Playwright) against a local rehearsal node: make a wallet on the
-// setup screens, get GOOSE by mining to it, send some, see it land, lock and unlock, save a key file copy, and check
-// that nothing secret reaches localStorage and that the page breaks no Content-Security-Policy rule.
+// setup screens, get GOOSE by mining to it, send some, see it land, find it in the Explorer, look at the Pool and
+// Leaderboard tabs, sign and check a message, lock and unlock, save a key file copy, and check that nothing secret
+// reaches localStorage and that the page breaks no Content-Security-Policy rule. Start the node as a goose pool
+// (--pool-name, --pool-operator) so the Pool tab has numbers.
 //
 //   node web/tests/browser.mjs PAGE_URL NODE_URL NODE_COMMAND...
 //
-// PAGE_URL serves a build made with web/build.py --net rehearsal --chain-id ... --node NODE_URL. NODE_COMMAND starts a
+// PAGE_URL serves a build made with web/build.py --net rehearsal --chain-id ... --genesis-time ... --node NODE_URL. NODE_COMMAND starts a
 // goosenode for that rehearsal; "{MINE}" in it becomes the new wallet's address in hex. Never run it on goosecoin-main.
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -54,7 +56,7 @@ try {
   check(info.wallet === 'open' && info.address.startsWith('goose1') && info.protected, 'the wallet is open');
   check(W.keysFromWords(W.fromWords(words.join(' '))).address === info.address, 'the words give the address');
   const tabs = await page.$$eval('#rail .nav', (n) => n.filter((x) => getComputedStyle(x).display !== 'none').map((x) => x.dataset.tab));
-  check(JSON.stringify(tabs) === '["wallet","settings"]', 'tabs on the web: ' + tabs.join(', '));
+  check(JSON.stringify(tabs) === '["wallet","pool","leaderboard","explorer","settings"]', 'tabs on the web: ' + tabs.join(', '));
 
   // ---- nothing secret in the browser's storage: only the sealed key file
   const stored = await page.evaluate(() => Object.keys(localStorage).map((k) => [k, localStorage.getItem(k)]));
@@ -88,6 +90,73 @@ try {
   check(act.items.length === 2 && act.items[1].kind === 'sent' && act.items[1].amount_goose === '0.5', 'activity: ' + act.items.map((x) => x.status).join(', '));
   const toBal = await fetch(`${nodeUrl}/api/account?addr=${W.hex(W.decodeAddress(to))}`).then((x) => x.json());
   check(toBal.balance === '75000000', 'the other address holds 0.75 GOOSE');
+
+  // ---- the Explorer: the node's own blocks, checked in the page, and the send found by its id
+  const shot = (name) => page.screenshot({ path: `${process.env.SHOTS || '/tmp'}/web-${name}.png`, fullPage: true });
+  const list = await call('chain.blocks', { count: 5 });
+  const tip = list.blocks[0];
+  const nodeTip = await fetch(`${nodeUrl}/api/block?height=${tip.height}`).then((x) => x.json());
+  check(list.blocks.length === Math.min(5, tip.height + 1) && tip.id === nodeTip.id && list.next_before === list.blocks[list.blocks.length - 1].height, `chain.blocks: ${list.blocks.length} from ${tip.height}`);
+  const blk = await call('chain.block', { height: Number(st.height) });
+  check(blk.txs.some((t) => t.id === s.id && t.kind === 'send' && t.amount_goose === '0.5' && t.to === to), 'chain.block holds the send');
+  check((await call('chain.block', { id: blk.id })).height === blk.height, 'chain.block by id');
+  const tx = await call('chain.tx', { id: s.id });
+  check(tx.status === 'mined' && tx.from === info.address && tx.confirmations >= 1 && tx.block === blk.id, 'chain.tx: mined, from this wallet');
+  check((await call('chain.tx', { id: 'ab'.repeat(32) })).status === 'unknown', 'chain.tx: an unknown id');
+  const g = await call('chain.block', { height: 0 });
+  check(g.miner === null && g.txs.length === 0 && g.height === 0, 'the first block');
+  let none = '';
+  try { await call('chain.block', { height: tip.height + 1000 }); } catch (e) { none = e.message; }
+  check(none === 'No such block on the chain.', 'a block above the tip: ' + none);
+  await page.goto(pageUrl + '#explorer');
+  await page.waitForFunction(() => /\d/.test(document.querySelector('.page')?.textContent || ''), null, { timeout: 30000 });
+  await page.waitForTimeout(3000);
+  await shot('explorer');
+  await page.goto(pageUrl + '#explorer/tx/' + s.id);
+  await page.waitForFunction((t) => document.body.textContent.includes(t.slice(0, 12)), to, { timeout: 30000 });
+  check(true, 'the Explorer shows the send and its address');
+  await shot('explorer-send');
+
+  // ---- the Pool and Leaderboard tabs: the pool's own numbers through the page
+  const ps = await call('pool.stats');
+  check(typeof ps.hashrate === 'number' && Array.isArray(ps.list) && Array.isArray(ps.hours), `pool.stats: ${ps.miners} miners, ${ps.blocks_found} blocks`);
+  const pt = await call('pool.team');
+  check(typeof pt.ready === 'boolean', 'pool.team answers (ready ' + pt.ready + ')');
+  const pg = await call('pool.science');
+  check(typeof pg.ready === 'boolean', 'pool.science answers (ready ' + pg.ready + ')');
+  await page.goto(pageUrl + '#pool');
+  await page.waitForSelector('#pStrip .sc', { timeout: 30000 });
+  check(!(await page.isVisible('.plink')), 'no link to the Mine tab on the web');
+  await page.waitForTimeout(2000);
+  await shot('pool');
+  await page.goto(pageUrl + '#leaderboard');
+  await page.waitForTimeout(3000);
+  await shot('leaderboard');
+
+  // ---- signed messages: made in the page with the open wallet, checked in the page
+  const m = await call('message.sign', { text: 'web wallet check 42' });
+  check(m.address === info.address && W.verifyMessage(m.proof).address === info.address, 'a signed message checks (also outside the page)');
+  const mv = await call('message.verify', { proof: 'pasted:\r\n' + m.proof.replace(/\n/g, '\r\n') });
+  check(mv.mine === true && mv.message === 'web wallet check 42', 'message.verify: this wallet, this text');
+  let refused = '';
+  try { await call('message.verify', { proof: m.proof.replace('check 42', 'check 43') }); } catch (e) { refused = e.message; }
+  check(refused.includes('does not match'), 'a changed message is refused');
+  await page.goto(pageUrl + '#settings');
+  await page.waitForSelector('[data-act="msg-sign"]');
+  await page.click('[data-act="msg-sign"]');
+  await page.fill('#m-text', 'signed on the screen');
+  await page.click('#m-go');
+  await page.waitForSelector('#m-proof', { timeout: 30000 });
+  const onScreen = await page.textContent('#m-proof');
+  check(W.verifyMessage(onScreen).message === 'signed on the screen', 'the Sign sheet makes a good proof');
+  await shot('message');
+  await page.click('.sheet [data-act="close"]');
+  await page.click('[data-act="msg-check"]');
+  await page.fill('#v-proof', onScreen);
+  await page.click('#v-go');
+  await page.waitForSelector('.sheet .hint.ok', { timeout: 30000 });
+  check(await page.isVisible('.sheet .chip.m'), 'the Check sheet says it is this wallet');
+  await page.click('.sheet [data-act="close"].btn');
 
   // ---- a key file copy downloads
   await page.goto(pageUrl + '#settings');
