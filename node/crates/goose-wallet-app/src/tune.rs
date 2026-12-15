@@ -329,7 +329,7 @@ pub fn run<R: Rig>(rig: &R, sh: &Shared, rule: usize, max: usize, cap: usize, pi
             }
         }
         step(of, of);
-        let (pick, hs, closing) = if best_n != base_n && best >= base * (1.0 + MORE_THREADS_WIN) {
+        let (pick, mut hs, closing) = if best_n != base_n && best >= base * (1.0 + MORE_THREADS_WIN) {
             let won = r.measure(best_n, pipe, Some(CONFIRM))?.0;
             let again = r.measure(base_n, pipe, Some(CONFIRM))?.0;
             if won >= again * (1.0 + MORE_THREADS_WIN) {
@@ -349,6 +349,9 @@ pub fn run<R: Rig>(rig: &R, sh: &Shared, rule: usize, max: usize, cap: usize, pi
                 return Err(Fail::Busy(format!(
                     "{base_n} threads: {base:.0} H/s at the start, {closing:.0} and {last:.0} H/s at the end"
                 )));
+            }
+            if pick == base_n {
+                hs = last; // the speed shown is the steady one, not the dip's
             }
         }
         r.alive()?;

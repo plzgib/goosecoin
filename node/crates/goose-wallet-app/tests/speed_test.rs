@@ -250,7 +250,9 @@ fn the_closing_check_gets_a_second_try_and_says_why_it_was_busy() {
     let mut f = Fake::new(&flat);
     let dip = move |t: f64| if t > end - 17.0 && t < end - 1.0 { 0.93 } else { 1.0 };
     f.drift = &dip;
-    assert_eq!(done(tune::run(&f, &sh, 15, 23, 23, true)).threads, 15);
+    let t = done(tune::run(&f, &sh, 15, 23, 23, true));
+    assert_eq!(t.threads, 15);
+    assert!((t.hs as f64 - 7650.0).abs() < 80.0, "the dip's speed was kept: {}", t.hs);
     // a lasting drop: busy, and the log says why
     let mut f = Fake::new(&flat);
     let drop = move |t: f64| if t > end - 17.0 { 0.93 } else { 1.0 };
