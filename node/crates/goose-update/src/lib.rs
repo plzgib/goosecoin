@@ -1046,6 +1046,11 @@ pub struct Launch {
     pub healthy: bool,
     /// Versions that would not start on this computer: never installed again.
     pub refused: Vec<Version>,
+    /// Times `version` would not even start at an update's restart, so the old program went back
+    /// ([`Launch::failed_start`]). Its own count: a start that crashes is counted in `starts`.
+    pub failed: u32,
+    /// The version whose failed start put the old program back, until the old program's next start has said so.
+    pub put_back: Option<Version>,
 }
 
 impl Launch {
@@ -1064,20 +1069,23 @@ impl Launch {
                 .and_then(Value::as_array)
                 .map(|a| a.iter().filter_map(ver).take(64).collect())
                 .unwrap_or_default(),
+            failed: v.get("failed").and_then(Value::as_u64).unwrap_or(0).min(1000) as u32,
+            put_back: v.get("put_back").and_then(ver),
         }
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
         let j = json!({"version": self.version.map(|v| v.to_string()), "starts": self.starts, "healthy": self.healthy,
-                       "refused": self.refused.iter().map(|v| v.to_string()).collect::<Vec<_>>()});
+                       "refused": self.refused.iter().map(|v| v.to_string()).collect::<Vec<_>>(),
+                       "failed": self.failed, "put_back": self.put_back.map(|v| v.to_string())});
         (serde_json::to_string_pretty(&j).unwrap() + "\n").into_bytes()
     }
 
-    /// A version was just put in place. The same version put in place again after it failed to start keeps its
-    /// count of tries (it never proved itself), so it cannot be retried for ever.
+    /// A version was just put in place: its starts are counted afresh. The same version put in place again after
+    /// it would not start keeps its count of failed starts (`failed`), so that cannot repeat for ever.
     pub fn installed(&mut self, v: Version) {
-        if self.version == Some(v) && !self.healthy {
-            return;
+        if self.version != Some(v) {
+            self.failed = 0;
         }
         self.version = Some(v);
         self.starts = 0;
@@ -1085,17 +1093,19 @@ impl Launch {
     }
 
     /// The program an update put in place (`v`) would not even start at the restart, so the old program was put
-    /// back. That counts as one of its tries: true when they are used up and `v` is now refused, as a version
-    /// that keeps failing at start is. Until then a later look installs `v` again (an antivirus holding the new
-    /// file for a moment, low memory or a busy file must not cost a good release for good).
+    /// back. True when that happened MAX_START_TRIES times and `v` is now refused; until then a later look installs
+    /// `v` again (an antivirus holding the new file for a moment, low memory or a busy file must not cost a good
+    /// release for good). A start that does happen still gets all its MAX_START_TRIES tries.
     pub fn failed_start(&mut self, v: Version) -> bool {
-        if self.version != Some(v) || self.healthy {
+        if self.version != Some(v) {
             self.version = Some(v);
             self.starts = 0;
-            self.healthy = false;
+            self.failed = 0;
         }
-        self.starts += 1;
-        if self.starts > MAX_START_TRIES {
+        self.healthy = false;
+        self.failed += 1;
+        self.put_back = Some(v);
+        if self.failed >= MAX_START_TRIES {
             self.refuse(v);
             return true;
         }
@@ -1129,6 +1139,7 @@ impl Launch {
         if self.version == Some(v) {
             self.version = None;
             self.starts = 0;
+            self.failed = 0;
         }
     }
 }

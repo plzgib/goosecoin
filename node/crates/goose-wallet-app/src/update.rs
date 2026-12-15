@@ -238,10 +238,17 @@ impl Updater {
                         Err(why) => note = format!("Version {current} would not run well and the previous version could not be put back ({why}). Download the wallet from the release page."),
                     }
                 }
-                // the new version would not start at the last restart and this older one was put back
-                if let Some(v) = l.version.filter(|&v| v > current && l.starts > 0 && !l.healthy) {
-                    if note.is_empty() && !l.refused.contains(&v) {
-                        note = format!("Version {v} did not start on this computer, so the wallet put version {current} back. It tries {v} again at a later look.");
+                // the new version would not start at the last restart and this older one was put back: said once
+                if let Some(v) = l.put_back.filter(|&v| v > current) {
+                    if count_start {
+                        l.put_back = None;
+                    }
+                    if note.is_empty() {
+                        note = if l.refused.contains(&v) {
+                            format!("Version {v} did not start on this computer, so the wallet put version {current} back. It will not install {v} again.")
+                        } else {
+                            format!("Version {v} did not start on this computer, so the wallet put version {current} back. It tries {v} again at a later look.")
+                        };
                     }
                 }
                 if count_start {
@@ -341,7 +348,9 @@ impl Updater {
         *lock(&self.installed) = None;
         let mut l = read_launch(&self.dir);
         l.failed_start(v);
-        let _ = goose_update::save(&self.dir.join(LAUNCH_FILE), &l.to_bytes());
+        if let Err(e) = goose_update::save(&self.dir.join(LAUNCH_FILE), &l.to_bytes()) {
+            eprintln!("could not note the failed start ({e})");
+        }
         true
     }
 
@@ -673,13 +682,17 @@ mod tests {
         assert_eq!(std::fs::read(&exe).unwrap(), b"old program");
         let l = read_launch(&dir);
         assert!(l.refused.is_empty(), "one failed start never refuses a version");
-        assert_eq!((l.version, l.starts), (Some(Version(1, 0, 1)), 1));
+        assert_eq!((l.version, l.failed, l.put_back), (Some(Version(1, 0, 1)), 1, Some(Version(1, 0, 1))));
         assert!(lock(&u.installed).is_none() && !u.put_back_after_failed_start(), "only once");
         // the old program's next start says what happened (updates on: a package name and a real version)
         let mut src = Sources::official();
         src.package = Some("goosecoin-wallet-test.zip".into());
-        let old = Updater::with_launch(dir.clone(), src, Some(exe.clone()), "1.0.0", true, true);
+        let old = Updater::with_launch(dir.clone(), src.clone(), Some(exe.clone()), "1.0.0", true, true);
         assert!(lock(&old.st).note.contains("Version 1.0.1 did not start"), "{}", lock(&old.st).note);
+        // said once: the start after that says nothing, and a copy of 1.0.1 that starts never says it
+        assert!(read_launch(&dir).put_back.is_none());
+        let again = Updater::with_launch(dir.clone(), src.clone(), Some(exe.clone()), "1.0.0", true, true);
+        assert!(!lock(&again.st).note.contains("did not start"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
