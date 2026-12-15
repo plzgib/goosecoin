@@ -8,7 +8,7 @@ rem   install.cmd /uninstall  remove the program and the shortcut (your wallet's
 setlocal
 set "DIR=%LOCALAPPDATA%\Programs\Goose3 wallet"
 set "LNK=%APPDATA%\Microsoft\Windows\Start Menu\Programs\GOOSECOIN WALLET (mainnet).lnk"
-rem the shortcut copies from before the rename made (same program folder, so nothing is doubled)
+rem the shortcut made before the rename (same program folder, so nothing is doubled)
 set "OLDLNK2=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Goose3 wallet.lnk"
 rem the shortcut older copies of this file made
 set "OLDLNK=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Goose3 wallet (test network).lnk"

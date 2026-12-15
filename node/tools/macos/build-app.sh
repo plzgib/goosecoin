@@ -121,7 +121,7 @@ commit="$(git -C "$ROOT" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
 dirty=""
 [ -z "$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null)" ] || dirty=" (with local changes)"
 cat > "$STAGE/UNSIGNED-TEST-BUILD.txt" <<NOTE
-Goosecoin Wallet $VER for macOS ($ARCH): UNSIGNED TEST BUILD
+GOOSECOIN WALLET $VER for macOS ($ARCH): UNSIGNED TEST BUILD
 
 This is NOT an official Goosecoin release. It is not signed by Apple or by the Goosecoin release key,
 it is not on the release log, and it never updates itself. Official releases, and how to check one,

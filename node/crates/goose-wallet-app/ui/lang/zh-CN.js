@@ -1379,7 +1379,7 @@ GOOSE_I18N.pack('zh-CN', {
     "there is no Documents or home folder to save the copy in": "没有文档文件夹或主文件夹来保存副本",
     "there is no newer version to install": "没有可安装的更新版本",
     "there is no wallet yet": "还没有钱包",
-    "These screens only work inside the GOOSECOIN WALLET app. To try them in a browser, open ui/dev/index.html.": "这些画面只能在 Goose3 钱包应用里使用。要在浏览器中试用，请打开 ui/dev/index.html。",
+    "These screens only work inside the GOOSECOIN WALLET app. To try them in a browser, open ui/dev/index.html.": "这些画面只能在 GOOSECOIN 钱包应用里使用。要在浏览器中试用，请打开 ui/dev/index.html。",
     "these words and this passphrase open a different wallet, not the one on this PC: nothing changed": "这些助记词和附加密码短语打开的是另一个钱包，不是这台电脑上的钱包：没有任何更改",
     "These words have a passphrase": "这些助记词有附加密码短语",
     "these words open a different wallet, not the one on this PC: nothing changed": "这些助记词打开的是另一个钱包，不是这台电脑上的钱包：没有任何更改",
