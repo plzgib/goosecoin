@@ -130,7 +130,8 @@
     // show the screens in `code`: loads lang/<code>.js once, then swaps all text now and as it is drawn
     use(code) {
       return new Promise(done => {
-        const ok = LIST.some(l => l[0] === code);
+        // the code's form, not the list: lang/index.js may not have run yet (a pack that is not there fails to load)
+        const ok = /^[a-z]{2,3}(-[A-Za-z]{2,4})?$/.test(code);
         if (!ok || code === 'en') { done('en'); return; }
         const go = () => {
           const p = PACKS[code];
@@ -151,11 +152,12 @@
   html.classList.add('i18n-wait');
   const shown = () => html.classList.remove('i18n-wait');
   setTimeout(shown, 1500);
-  const G = window.goose;
-  if (!G || !G.call) { shown(); GOOSE_I18N.ready = Promise.resolve(); return; }
+  // window.goose comes from the app, or on the web page from goose-web.js, which may run just after this file
+  const goose = () => new Promise(done => { const t0 = Date.now(); (function look() { const G = window.goose;
+    if (G && G.call) done(G); else if (Date.now() - t0 > 1500) done(null); else setTimeout(look, 10); })(); });
   // the screens wait for this before they draw (app.js boot), so every button already knows the language on show
   GOOSE_I18N.ready = Promise.race([
-    G.call('settings.get', {}).then(s => GOOSE_I18N.use(String((s && s.language) || 'en')), () => 'en'),
+    goose().then(G => G ? G.call('settings.get', {}) : null).then(s => GOOSE_I18N.use(String((s && s.language) || 'en')), () => 'en'),
     new Promise(done => setTimeout(done, 1500)),
   ]).then(shown, shown);
 })();

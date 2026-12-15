@@ -538,7 +538,17 @@ const COMMANDS = {
   'settings.get': () => ({
     threads: 1, max_threads: 1, proxy: '', pool_url: NET.node, start_mining: false, mining_toasts: false, idle_lock: true,
     idle_lock_minutes: LOCK_MINUTES, keep_in_tray: false, own_node: false, schedule_on: false, schedule: [], schedule_now: null, schedule_next: null,
+    language: store.get('language') || 'en',
   }),
+  // the screens' language (issue #115) is the one setting the web page keeps: in this browser, like the contacts
+  'settings.set': (a) => {
+    const keys = Object.keys(a || {});
+    if (keys.length !== 1 || keys[0] !== 'language') return desktop();
+    const l = String(a.language);
+    if (!/^[a-z]{2,3}(-[A-Za-z]{2,4})?$/.test(l)) throw fail('language is a code like en or zh-CN');
+    store.set('language', l);
+    return COMMANDS['settings.get']();
+  },
   'science.status': () => ({
     gpu: 'off', paused_until: null, pause_on_battery: true, temp_limit_c: 80, gpu_pct: 100, gpu_pct_live: false, on_battery: null,
     temp_c: null, boinc: DESKTOP, stop_unsure: false, running: false, progress: null, link: 'none', linked: false, user: null,

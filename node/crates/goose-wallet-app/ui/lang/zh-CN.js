@@ -5,6 +5,8 @@ GOOSE_I18N.pack('zh-CN', {
   sample: '鹅钱',
   font_help: '这台电脑缺少中文字体，文字可能显示为方框。Linux：请安装 fonts-noto-cjk（例如 sudo apt install fonts-noto-cjk），然后重新打开钱包。 This PC has no Chinese font: on Linux install fonts-noto-cjk.',
   t: {
+    "Full mining speed for this CPU.": "这颗 CPU 的全速挖矿。",
+    "Classic mining, as in #. Try it if mining got slower after an update.": "经典挖矿，与 {1} 版相同。如果更新后挖矿变慢，可以试试。",
     "in {*}, the": "用时 {1}，是",
     "in {*},": "用时 {1}，",
     "on the board right now.": "当前在榜。",
