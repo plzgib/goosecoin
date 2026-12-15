@@ -451,6 +451,44 @@ fn a_new_program_that_never_runs_well_is_put_back_after_its_tries() {
     assert_eq!(Launch::from_bytes(b"{nonsense"), Launch::default());
 }
 
+#[test]
+fn a_new_program_that_will_not_start_at_the_restart_is_tried_again_before_it_is_refused() {
+    let v = |p| Version(1, 0, p);
+    let mut l = Launch::default();
+    l.installed(v(1));
+    // one failed start (an antivirus holding the file, say): the old program goes back, 1.0.1 is not refused
+    assert!(!l.failed_start(v(1)));
+    assert!(l.refused.is_empty() && l.version == Some(v(1)) && l.starts == 1);
+    // put in place again at a later look: it keeps its count, so it cannot be retried for ever
+    l.installed(v(1));
+    assert_eq!(l.starts, 1);
+    for _ in 1..MAX_START_TRIES {
+        assert!(!l.failed_start(v(1)));
+    }
+    assert!(l.failed_start(v(1)), "out of tries: refused");
+    assert!(l.refused.contains(&v(1)) && l.version.is_none());
+    // failed starts and starts that crash share the same tries
+    let mut l = Launch::default();
+    l.installed(v(2));
+    assert!(!l.failed_start(v(2)));
+    l.installed(v(2));
+    for _ in 1..MAX_START_TRIES {
+        assert!(!l.start(v(2)));
+    }
+    assert!(l.start(v(2)));
+    // a version that ran well once starts a fresh count when put in place again
+    let mut l = Launch::default();
+    l.installed(v(3));
+    assert!(l.mark_healthy(v(3)));
+    l.installed(v(3));
+    assert_eq!((l.starts, l.healthy), (0, false));
+    // a failed start of a version the record does not name begins its own count
+    let mut l = Launch::default();
+    l.installed(v(4));
+    assert!(!l.failed_start(v(5)));
+    assert_eq!((l.version, l.starts), (Some(v(5)), 1));
+}
+
 /// Appends signed lines, filling in log, n, prev and (when missing) time.
 #[derive(Default)]
 struct Chain {

@@ -3782,6 +3782,11 @@ impl Backend {
         self.update.program()
     }
 
+    /// The new program would not start at the restart: put the old one back ([`crate::update::Updater::put_back_after_failed_start`]).
+    pub fn put_back_after_failed_start(&self) -> bool {
+        self.update.put_back_after_failed_start()
+    }
+
     /// Quits for a restart into an update: notes whether mining and science were on (`restart.json`, read by
     /// the next start), then quits as [`Backend::close`] does, science stopped first. Science is noted as on only
     /// when this quit is what stopped it: a stop the person made in BOINC Manager stays theirs (#213).

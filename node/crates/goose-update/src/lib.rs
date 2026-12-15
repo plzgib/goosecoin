@@ -1073,11 +1073,33 @@ impl Launch {
         (serde_json::to_string_pretty(&j).unwrap() + "\n").into_bytes()
     }
 
-    /// A version was just put in place.
+    /// A version was just put in place. The same version put in place again after it failed to start keeps its
+    /// count of tries (it never proved itself), so it cannot be retried for ever.
     pub fn installed(&mut self, v: Version) {
+        if self.version == Some(v) && !self.healthy {
+            return;
+        }
         self.version = Some(v);
         self.starts = 0;
         self.healthy = false;
+    }
+
+    /// The program an update put in place (`v`) would not even start at the restart, so the old program was put
+    /// back. That counts as one of its tries: true when they are used up and `v` is now refused, as a version
+    /// that keeps failing at start is. Until then a later look installs `v` again (an antivirus holding the new
+    /// file for a moment, low memory or a busy file must not cost a good release for good).
+    pub fn failed_start(&mut self, v: Version) -> bool {
+        if self.version != Some(v) || self.healthy {
+            self.version = Some(v);
+            self.starts = 0;
+            self.healthy = false;
+        }
+        self.starts += 1;
+        if self.starts > MAX_START_TRIES {
+            self.refuse(v);
+            return true;
+        }
+        false
     }
 
     /// The running program (`current`) starts. True when it is an installed version that never proved itself
