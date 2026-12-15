@@ -1652,7 +1652,7 @@ impl Backend {
                        "height": x.height, "time": x.time, "status": x.status.text()})
             })
             .collect();
-        Ok(json!({"items": items}))
+        Ok(json!({"items": items, "notice": i.activity.notice}))
     }
 
     // ------------------------------------------------------------------ mining

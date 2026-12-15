@@ -1249,3 +1249,4 @@ button.grp:focus-visible{outline:2px solid var(--ink);outline-offset:-2px}
 .gsub .row{padding:4px 0}
 .gsub .l b{font-size:13.5px;color:var(--mute)}
 .gsub .l{display:block}
+#w-act-note{margin-bottom:10px;font-size:13px}

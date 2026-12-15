@@ -195,7 +195,7 @@
   let wPulling = false, wSeq = 0;
   async function pullWallet(force) {
     if ((wPulling && !force) || S.mode !== 'app') return; wPulling = true; const seq = ++wSeq;
-    try { const [b, a] = await Promise.all([call('wallet.balance'), call('wallet.activity')]); if (seq !== wSeq) return; S.bal = b; setItems(Array.isArray(a.items) ? a.items.filter(x => x && typeof x === 'object') : []); paintWallet(); if (S.tab === 'science') sciUpd(); else if (S.tab === 'mine') mineUpd(); }
+    try { const [b, a] = await Promise.all([call('wallet.balance'), call('wallet.activity')]); if (seq !== wSeq) return; S.bal = b; S.actNote = typeof a.notice === 'string' ? a.notice.slice(0, 600) : ''; setItems(Array.isArray(a.items) ? a.items.filter(x => x && typeof x === 'object') : []); paintWallet(); if (S.tab === 'science') sciUpd(); else if (S.tab === 'mine') mineUpd(); }
     catch (e) {} finally { if (seq === wSeq) wPulling = false; }
   }
   async function pullMining() { try { setMining(await call('mining.status')); } catch (e) {} }
@@ -310,7 +310,7 @@
         <div class="card tile" id="w-day"><span class="eyebrow">Earned today</span><b data-b="t-day"></b></div>
         <div class="card tile" id="w-min"><span class="eyebrow">Miner</span><b data-b="t-min"></b></div>
       </div>
-      <section class="card act" aria-label="Activity"><h3>Activity<button class="link" data-act="activity">See all <span>→</span></button></h3><div class="feed" id="w-feed"></div></section>
+      <section class="card act" aria-label="Activity"><h3>Activity<button class="link" data-act="activity">See all <span>→</span></button></h3><div class="warn" id="w-act-note" role="status" hidden></div><div class="feed" id="w-feed"></div></section>
     </div>`;
   // the big number takes the room it has: a long balance gets smaller instead of running out of its column
   function fitBal() {
@@ -393,6 +393,8 @@
     if (p.length) { put('pend-n', '−' + fmt(fromBase(p.reduce((n, a) => n + toBase(a.amount_goose), 0n)))); put('pend-s', (p.length === 1 ? 'on its way' : `on its way in ${p.length} sends`) + ', lands in the next block'); }
     // one line a row: the card scrolls inside (a phone shows seven), and "See all" has every line
     const fd = $('#w-feed'), h = feedHTML(30); if (fd.dataset.h !== h) { fd.dataset.h = h; fd.innerHTML = h; }
+    // something was wrong with the activity file (wallet.activity's notice): one line, the wallet works on
+    const an = $('#w-act-note'); if (an && an.textContent !== (S.actNote || '')) { an.textContent = S.actNote || ''; an.hidden = !S.actNote; }
     S.items.forEach(a => { delete a._new; });
     const ar = $('#act-rows'); if (ar) { const f = actRows(); if (ar.dataset.h !== f) { ar.dataset.h = f; ar.innerHTML = f; } }
     paintRun();
@@ -414,7 +416,7 @@
   ACT['act-open'] = t => { closeSheet(true); location.hash = t.getAttribute('href').slice(1); };
   ACT.link = async t => { const url = link(t.dataset.link); if (!url) return; try { await call('app.open_link', { url }); toast('Opened in your browser', t.textContent, 4000, 'calm'); } catch (e) { oops(e); } };
   ACT['act-filter'] = t => { S.actF = t.dataset.f; document.querySelectorAll('.filt .fbtn').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.f === S.actF))); $('#act-rows').innerHTML = actRows(); };
-  ACT.activity = () => { const b = S.bal || {}; S.actF = 'all'; openSheet('Activity', `<p>Everything that reached or left your wallet, newest first.</p>${actFilterHTML()}<div class="rows" id="act-rows">${actRows()}</div>
+  ACT.activity = () => { const b = S.bal || {}; S.actF = 'all'; openSheet('Activity', `<p>Everything that reached or left your wallet, newest first.</p>${S.actNote ? `<div class="warn" role="status">${esc(S.actNote)}</div>` : ''}${actFilterHTML()}<div class="rows" id="act-rows">${actRows()}</div>
     <p class="eyebrow">Not spendable yet${srcWords() ? ' · ' + esc(srcWords()) : ''}</p><div class="rows"><div class="row"><i class="dot" style="--c:var(--yolk)"></i><div class="l"><b>In the science vault</b><span>released after its hold</span></div><div class="r" data-b="held">${esc(fmt(b.held_goose))}</div></div><div class="row"><i class="dot" style="--c:var(--mint)"></i><div class="l"><b>Unlocking for you</b><span>a little more in every block</span></div><div class="r" data-b="drip">${esc(fmt(b.dripping_goose))}</div></div></div>${link('explorer') ? `<p>Every block and every send is public. ${linkBtn('explorer', 'Open the chain explorer', 'link')}</p>` : ''}`); };
   ACT['copy-addr'] = t => copyText(S.info.address || '', t);
   // the QR code is the plain address, drawn by the wallet itself (qr.js): no network, nothing leaves the page
