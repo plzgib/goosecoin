@@ -40,7 +40,8 @@ impl Level {
             .find(|l| l.name() == s)
     }
 
-    /// (CPU threads, GPU work percent), as the Settings presets give them on a PC with `max` threads for mining.
+    /// (CPU threads, GPU work percent), as the Settings presets give them on a PC where `max` threads mine the
+    /// most (`backend::best_threads`: one per 2 MiB of CPU cache, at most the dial's top).
     /// None for Rest.
     pub fn preset(self, max: usize) -> Option<(usize, u64)> {
         let max = max.max(1);
@@ -121,7 +122,7 @@ fn times(list: &[Change]) -> Vec<(u32, Level)> {
         })
         .collect();
     t.sort_by_key(|x| x.0); // stable: of two changes at the same time, the one lower in the list wins
-    // keep only that one, so that `current` and `next` agree on it
+                            // keep only that one, so that `current` and `next` agree on it
     let mut out: Vec<(u32, Level)> = Vec::with_capacity(t.len());
     for x in t {
         match out.last_mut() {

@@ -25,6 +25,8 @@ mod sys {
         pub fn randomx_create_vm(flags: c_int, cache: *mut c_void, dataset: *mut c_void) -> *mut c_void;
         pub fn randomx_destroy_vm(vm: *mut c_void);
         pub fn randomx_calculate_hash(vm: *mut c_void, input: *const c_void, len: usize, out: *mut c_void);
+        pub fn randomx_calculate_hash_first(vm: *mut c_void, input: *const c_void, len: usize);
+        pub fn randomx_calculate_hash_next(vm: *mut c_void, next: *const c_void, len: usize, out: *mut c_void);
         pub fn randomx_alloc_dataset(flags: c_int) -> *mut c_void;
         pub fn randomx_dataset_item_count() -> std::os::raw::c_ulong;
         pub fn randomx_init_dataset(
@@ -346,7 +348,8 @@ enum Keep {
 /// A RandomX virtual machine bound to one [`Cache`] (light mode) or one [`Dataset`] (fast mode). `Send`, not `Sync`.
 pub struct Vm {
     raw: *mut c_void,
-    _keep: Keep, // keeps the cache or dataset alive for as long as the VM points at it
+    primed: bool, // a hash was begun with `hash_first` and `hash_next` may finish it
+    _keep: Keep,  // keeps the cache or dataset alive for as long as the VM points at it
     _not_sync: PhantomData<std::cell::Cell<()>>,
 }
 
@@ -366,6 +369,7 @@ impl Vm {
         }
         Ok(Vm {
             raw: vm,
+            primed: false,
             _keep: Keep::Cache(cache.clone()),
             _not_sync: PhantomData,
         })
@@ -394,6 +398,7 @@ impl Vm {
         }
         Ok(Vm {
             raw: vm,
+            primed: false,
             _keep: Keep::Dataset(dataset.clone()),
             _not_sync: PhantomData,
         })
@@ -405,10 +410,35 @@ impl Vm {
     }
 
     pub fn hash(&mut self, input: &[u8]) -> [u8; 32] {
+        self.primed = false; // the scratchpad is overwritten: a begun hash is gone
         let mut out = [0u8; 32];
         // SAFETY: `self.raw` is a live VM (exclusive access via &mut), `input` is a valid slice,
         // `out` has the 32 bytes RandomX writes.
         unsafe { sys::randomx_calculate_hash(self.raw, input.as_ptr().cast(), input.len(), out.as_mut_ptr().cast()) };
+        out
+    }
+}
+
+impl Vm {
+    /// Begin hashing `input` for [`Vm::hash_next`], which finishes it while it begins the next input.
+    /// Mining a run of nonces this way overlaps the end of one hash with the start of the next (the
+    /// same hashes as [`Vm::hash`], a few percent faster). Beginning again throws a begun hash away.
+    pub fn hash_first(&mut self, input: &[u8]) {
+        // SAFETY: `self.raw` is a live VM (exclusive access via &mut), `input` is a valid slice.
+        unsafe { sys::randomx_calculate_hash_first(self.raw, input.as_ptr().cast(), input.len()) };
+        self.primed = true;
+    }
+
+    /// The hash of the input begun last (by [`Vm::hash_first`] or the previous `hash_next`), and begin
+    /// `next`. Panics when no hash was begun.
+    pub fn hash_next(&mut self, next: &[u8]) -> [u8; 32] {
+        assert!(self.primed, "hash_next needs a hash begun with hash_first");
+        let mut out = [0u8; 32];
+        // SAFETY: `self.raw` is a live VM whose scratchpad holds a begun hash (`primed`), `next` is a
+        // valid slice, `out` has the 32 bytes RandomX writes.
+        unsafe {
+            sys::randomx_calculate_hash_next(self.raw, next.as_ptr().cast(), next.len(), out.as_mut_ptr().cast())
+        };
         out
     }
 }

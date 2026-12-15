@@ -180,7 +180,7 @@
   /* ---------- pulling data ---------- */
   // what comes from the wallet is made into plain numbers once, here, before any screen uses it
   const tidyMining = m => Object.assign({}, m, { on: !!m.on, threads: int(m.threads), max_threads: Math.max(1, int(m.max_threads)), hashrate: Number(m.hashrate) || 0, shares: int(m.shares), blocks: int(m.blocks), state: String(m.state || '') });
-  const tidySettings = s => Object.assign({}, s, { threads: int(s.threads), max_threads: Math.max(1, int(s.max_threads)), proxy: String(s.proxy || ''), start_mining: !!s.start_mining, mining_toasts: !!s.mining_toasts, idle_lock: !!s.idle_lock, idle_lock_minutes: Math.max(1, int(s.idle_lock_minutes) || 15), keep_in_tray: s.keep_in_tray !== false, own_node: !!s.own_node });
+  const tidySettings = s => Object.assign({}, s, { threads: int(s.threads), max_threads: Math.max(1, int(s.max_threads)), best_threads: Math.max(1, Math.min(int(s.max_threads) || 1, int(s.best_threads) || int(s.max_threads))), proxy: String(s.proxy || ''), start_mining: !!s.start_mining, mining_toasts: !!s.mining_toasts, idle_lock: !!s.idle_lock, idle_lock_minutes: Math.max(1, int(s.idle_lock_minutes) || 15), keep_in_tray: s.keep_in_tray !== false, own_node: !!s.own_node });
   const tidyScience = s => Object.assign({}, s, { temp_limit_c: int(s.temp_limit_c) || 80, gpu_pct: Math.max(30, Math.min(100, int(s.gpu_pct) || 100)), team: s.team == null ? 79 : int(s.team), paused_until: s.paused_until == null ? null : int(s.paused_until),
     temp_c: s.temp_c == null || !Number.isFinite(Number(s.temp_c)) ? null : Math.round(Number(s.temp_c)), boinc: String(s.boinc == null ? 'connected' : s.boinc).slice(0, 90), stop_unsure: s.stop_unsure === true,
     link: LINKS.includes(s.link) ? s.link : s.linked ? 'linked' : 'none', user: s.user == null || s.user === '' ? null : String(s.user).slice(0, 20),
@@ -1521,8 +1521,8 @@
   const ST = { adv: false, sch: false, goUp: false, heatAt: 0, workAt: 0 };   // adv, sch: Advanced and the schedule stay open when the page is drawn again. goUp: come in at the Updates card. heatAt: the heat dial was last moved
   const PRESETS = [
     { id: 'quiet', name: 'Quiet', gpu: 30, txt: 'Fans stay low. Fine while you work or play.', th: () => 1 },
-    { id: 'balanced', name: 'Balanced', gpu: 60, txt: 'Leaves half the PC for you.', th: max => Math.max(1, Math.round(max / 2)) },
-    { id: 'flat', name: 'Flat out', gpu: 100, txt: 'Every thread but one goes to mining.', th: max => max },
+    { id: 'balanced', name: 'Balanced', gpu: 60, txt: 'Half the mining power, more PC for you.', th: best => Math.max(1, Math.ceil(best / 2)) },
+    { id: 'flat', name: 'Flat out', gpu: 100, txt: 'The most hashes this PC can make.', th: best => best },
   ];
   const threadsW = n => n + (n === 1 ? ' thread' : ' threads');
   // the marks in front of each checklist line: a tick, a dark-clay mark, a quiet "waiting", a quiet "i"
@@ -1696,7 +1696,7 @@
   }
   // the preset that matches the CPU dial as it stands is shown selected (ink block, "now"); none when it matches none
   function markPresets() {
-    const s = S.settings, t = s ? s.threads : 0, max = s ? s.max_threads : 0;
+    const s = S.settings, t = s ? s.threads : 0, max = s ? s.best_threads : 0;   // the presets top out at what mines most here (one thread per 2 MB of CPU cache)
     const gp = S.sci && S.sci.client !== 'none' ? S.sci.gpu_pct : null;   // no BOINC: the GPU dial matches nothing
     const on = s ? PRESETS.filter(p => p.th(max) === t && (gp == null || p.gpu === gp)).pop() : null;   // on a PC with few threads two presets are the same: the last one says it best
     $$('.st-preset').forEach(b => { const p = PRESETS.find(x => x.id === b.dataset.preset), is = p === on;
@@ -1780,7 +1780,7 @@
   const sendWork = debounce(v => sciSet({ gpu_pct: v }), 350);
   IN['st-gpu'] = t => { if (!S.sci) return; const v = Math.max(30, Math.min(100, +t.value | 0)); ST.workAt = Date.now(); S.sci.gpu_pct = v; paintDial('p'); markPresets(); sendWork(v); };
   IN['st-heat'] = t => { if (!S.sci) return; const v = Math.max(60, Math.min(95, +t.value | 0)); ST.heatAt = Date.now(); S.sci.temp_limit_c = v; paintDial('g'); paintChecks(); sendTemp(v); };
-  ACT['st-preset'] = t => { const p = PRESETS.find(x => x.id === t.dataset.preset), s = S.settings; if (p && s) { $('#st-th').value = p.th(s.max_threads); setSetThreads(p.th(s.max_threads)); if (S.sci && S.sci.client !== 'none') { ST.workAt = Date.now(); S.sci.gpu_pct = p.gpu; $('#st-gpu').value = p.gpu; paintDial('p'); sendWork(p.gpu); } } };
+  ACT['st-preset'] = t => { const p = PRESETS.find(x => x.id === t.dataset.preset), s = S.settings; if (p && s) { $('#st-th').value = p.th(s.best_threads); setSetThreads(p.th(s.best_threads)); if (S.sci && S.sci.client !== 'none') { ST.workAt = Date.now(); S.sci.gpu_pct = p.gpu; $('#st-gpu').value = p.gpu; paintDial('p'); sendWork(p.gpu); } } };
   /* the weekly schedule (settings.set schedule_on, schedule; issue 81): at set times the wallet switches to a preset, or
      to Rest. The wallet keeps the list and acts on it, also with the window closed; these rows only edit it. */
   const SCH_L = [['quiet', 'Quiet'], ['balanced', 'Balanced'], ['flat', 'Flat out'], ['rest', 'Rest']], DAY = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
