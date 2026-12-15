@@ -104,6 +104,9 @@ pub struct Updater {
     started_ms: u64,
     /// The old program was put back at this start (the new one would not start): restart into it.
     rolled_back: AtomicBool,
+    /// What this start found (a put back, a refused version): shown in front of every later note of this run, so
+    /// that the first look's "Version X is out" does not hide it (spaceship test of PR 132).
+    start_note: String,
     /// This run was marked healthy already.
     healthy: AtomicBool,
 }
@@ -256,6 +259,7 @@ impl Updater {
                 }
             }
         }
+        let start_note = if on { note.clone() } else { String::new() };
         let note = if on {
             note
         } else {
@@ -294,6 +298,7 @@ impl Updater {
             installed: Mutex::new(None),
             started_ms: now_ms(),
             rolled_back: AtomicBool::new(rolled_back),
+            start_note,
             healthy: AtomicBool::new(false),
         })
     }
@@ -316,8 +321,15 @@ impl Updater {
     /// `update.check`'s answer.
     pub fn status(&self) -> Value {
         let s = lock(&self.st).clone();
+        let note = if self.start_note.is_empty() || s.note.contains(&self.start_note) {
+            s.note
+        } else if s.note.is_empty() {
+            self.start_note.clone()
+        } else {
+            format!("{} {}", self.start_note, s.note)
+        };
         json!({"version": self.current.to_string(), "state": s.state, "latest": s.latest, "ready_at": s.ready_at,
-               "note": s.note, "checked_at": s.checked_at, "withdrawn": s.withdrawn,
+               "note": note, "checked_at": s.checked_at, "withdrawn": s.withdrawn,
                "update_now": s.state == "waiting" && s.hand_ok})
     }
 
@@ -689,10 +701,20 @@ mod tests {
         src.package = Some("goosecoin-wallet-test.zip".into());
         let old = Updater::with_launch(dir.clone(), src.clone(), Some(exe.clone()), "1.0.0", true, true);
         assert!(lock(&old.st).note.contains("Version 1.0.1 did not start"), "{}", lock(&old.st).note);
+        // the first look of that run finds 1.0.1 again and writes its own note: the put back is still said first
+        old.set(|s| {
+            s.state = "waiting";
+            s.note = "Version 1.0.1 is in the public release log.".into();
+        });
+        let n = old.status()["note"].as_str().unwrap().to_string();
+        assert!(n.starts_with("Version 1.0.1 did not start") && n.ends_with("is in the public release log."), "{n}");
+        old.set(|s| s.note.clear());
+        assert!(old.status()["note"].as_str().unwrap().starts_with("Version 1.0.1 did not start"));
         // said once: the start after that says nothing, and a copy of 1.0.1 that starts never says it
         assert!(read_launch(&dir).put_back.is_none());
         let again = Updater::with_launch(dir.clone(), src.clone(), Some(exe.clone()), "1.0.0", true, true);
         assert!(!lock(&again.st).note.contains("did not start"));
+        assert!(!again.status()["note"].as_str().unwrap().contains("did not start"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
