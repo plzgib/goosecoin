@@ -328,10 +328,9 @@ pub fn standing(xml: &[u8], team: u64) -> Option<Standing> {
         .filter(|(i, _)| *i < LADDER_TOP || near.contains(i))
         .map(|(_, r)| Rung {
             rank: 1 + all.iter().filter(|t| t.0 > r.0).count() as u64,
-            // the project keeps team names escaped and the file escapes them again ("&amp;amp;"): read back twice
-            name: field(r.3, "name")
-                .and_then(super::science::clean_name)
-                .and_then(|n| super::science::clean_name(&n)),
+            // the project keeps team names escaped and the file escapes them again ("&amp;amp;"): read back once
+            // here and once more in clean_name, then cleaned and cut short
+            name: field(r.3, "name").and_then(|n| super::science::clean_name(&super::science::unescape(n))),
             credit: r.0 as u64,
             recent_credit: r.1 as u64,
             us: r.2 == team,
@@ -465,9 +464,12 @@ fn read_ladder(file: &Path) -> Vec<Value> {
     rows.iter()
         .filter_map(|r| {
             let n = |k: &str| r[k].as_u64();
+            // a kept name was cleaned when it was read: it is checked, never read back again (that would change it)
             let name = match &r["name"] {
                 Value::Null => None,
-                Value::String(s) => Some(super::science::clean_name(s)?),
+                Value::String(s) if !s.is_empty() && s.chars().count() <= 40 && !s.chars().any(char::is_control) => {
+                    Some(s.clone())
+                }
                 _ => return None,
             };
             Some(
@@ -678,6 +680,35 @@ mod tests {
             (DAYS_KEPT, json!(2), json!(42))
         );
         drop(g);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_kept_ladder_reads_back_unchanged_and_only_in_shape() {
+        let dir = folder("ladder");
+        let src: Source = ("http".into(), "127.0.0.1".into(), 9);
+        let day = json!({"day": 3, "time": 3 * 86_400, "rank": 2, "rank_recent": 1, "teams": 9, "credit": 5, "recent_credit": 1});
+        let long = "x".repeat(41);
+        let ladder = json!([
+            {"rank": 1, "name": "AT&amp;T", "credit": 9, "recent_credit": 1, "us": false},
+            {"rank": 2, "name": null, "credit": 5, "recent_credit": 1, "us": true},
+            {"rank": 3, "name": long, "credit": 4, "recent_credit": 1, "us": false},
+            {"rank": 0, "name": "no place", "credit": 4, "recent_credit": 1, "us": false},
+            {"rank": 4, "name": "bad\u{7}bell", "credit": 4, "recent_credit": 1, "us": false},
+            {"rank": 5, "name": "Fine", "credit": "lots", "recent_credit": 1, "us": false}
+        ]);
+        std::fs::write(dir.join(FILE), json!({"days": [day], "ladder": ladder}).to_string()).unwrap();
+        let t = TeamStats::default();
+        t.watch(src, &dir);
+        let v = t.answer(9);
+        let names: Vec<_> = v["ladder"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["rank"].clone(), r["name"].clone()))
+            .collect();
+        // a name once cleaned is not read back again ("AT&amp;T" stays as the team wrote it)
+        assert_eq!(names, [(json!(1), json!("AT&amp;T")), (json!(2), Value::Null)]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

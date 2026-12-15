@@ -289,7 +289,8 @@ in first place), `created` (when the team was made, as the file says; may be nul
 credit}` with `day` the UTC day number, and `ladder` (the newest read's leaderboard: the top 10 teams and the 2
 on either side of team 79, best first, each `{rank, name, credit, recent_credit, us}`; `name` is the team's public
 name read back from the file and cleaned as worker names are (no control or invisible characters, 40 characters at
-most) or null, `us` marks team 79; empty until the first read of a pool that kept no ladder). The pool of the public network reads the project's public statistics
+most) or null, `us` marks team 79; empty until the first read of a pool that kept no ladder). A name is plain
+text that can hold `<`, `>` and `&`: a page escapes it before showing it. The pool of the public network reads the project's public statistics
 file (`/stats/team.gz`) itself, on a thread of its own and at most once an hour while someone asks (again after
 10 minutes when a read failed), and keeps one sample a UTC day in `team.json` in its folder; a pool of a test
 chain asks nobody and answers `ready` false. Wallets and web pages read this call and never ask the statistics
