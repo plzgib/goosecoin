@@ -15,9 +15,9 @@
   --mint:#7FC8B2; --mint-d:#2F7F6C; --mint-t:#1F5E50;
   --yolk:#F4B728; --yolk-d:#C98A0C;
   --white:#FFFDF7;
-  --display:"Bricolage Grotesque","Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;
-  --sans:"DM Sans","Segoe UI",system-ui,sans-serif;
-  --mono:"DM Mono","Cascadia Mono",Consolas,ui-monospace,monospace;
+  --display:"Bricolage Grotesque","Segoe UI Variable Display","Segoe UI","Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Hiragino Sans GB","Noto Sans CJK SC","Noto Sans SC","Source Han Sans SC","WenQuanYi Micro Hei",system-ui,sans-serif;
+  --sans:"DM Sans","Segoe UI","Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Hiragino Sans GB","Noto Sans CJK SC","Noto Sans SC","Source Han Sans SC","WenQuanYi Micro Hei",system-ui,sans-serif;
+  --mono:"DM Mono","Cascadia Mono",Consolas,ui-monospace,"Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Hiragino Sans GB","Noto Sans CJK SC","Noto Sans SC","Source Han Sans SC","WenQuanYi Micro Hei",monospace;
   --shadow:6px 6px 0 var(--line); --shadow-sm:3px 3px 0 var(--line);
   --ease:cubic-bezier(.2,.7,.2,1); --bounce:cubic-bezier(.3,1.5,.5,1);
   color-scheme:light;
@@ -25,6 +25,8 @@
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html,body{height:100%;margin:0}
+/* other languages (lang/i18n.js): the page waits for its words before it shows, at most 1.5 s */
+html.i18n-wait body{visibility:hidden}
 body{background:var(--paper);color:var(--ink);font-family:var(--sans);font-size:15px;line-height:1.45;
   -webkit-font-smoothing:antialiased;overflow:hidden;display:flex;flex-direction:column}
 button,input,textarea{font:inherit;color:inherit}
@@ -1249,3 +1251,10 @@ button.grp:focus-visible{outline:2px solid var(--ink);outline-offset:-2px}
 .gsub .row{padding:4px 0}
 .gsub .l b{font-size:13.5px;color:var(--mute)}
 .gsub .l{display:block}
+
+/* language (issue #115): the globe button on Settings and the first screen, and the list of languages */
+.lang-btn{display:inline-flex;align-items:center;gap:6px}
+.lang-btn svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8}
+header.top .lang-btn{margin-top:10px}
+.gate-lang{margin-top:14px;display:flex;justify-content:center}
+.lang-list .choice b{font-size:16px}

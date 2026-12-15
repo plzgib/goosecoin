@@ -13,6 +13,24 @@ pub const ACTIVITY_MAX: usize = 200;
 /// this much of activity.json: the oldest are let go first, so the file stays well under what is read back.
 const RAW_KEPT_MAX: usize = 400_000;
 
+/// A language code as the screens' packs name them: "en", "zh-CN", "pt-BR" (2 or 3 small letters, then optionally
+/// a dash and 2 to 4 letters). Which packs exist is the screens' business; the wallet only keeps the code.
+pub fn language_ok(l: &str) -> bool {
+    let (a, b) = l.split_once('-').unwrap_or((l, ""));
+    (2..=3).contains(&a.len())
+        && a.bytes().all(|c| c.is_ascii_lowercase())
+        && (b.is_empty() || ((2..=4).contains(&b.len()) && b.bytes().all(|c| c.is_ascii_alphabetic())))
+}
+
+/// The tray menu's two words (Open, Quit) in the screens' language; English for a language with none here.
+/// A new language pack adds its line.
+pub fn tray_words(language: &str) -> (&'static str, &'static str) {
+    match language {
+        "zh-CN" => ("打开", "退出"),
+        _ => ("Open", "Quit"),
+    }
+}
+
 pub struct Settings {
     pub threads: usize,
     pub proxy: String,
@@ -23,6 +41,8 @@ pub struct Settings {
     pub idle_lock: bool,
     /// Closing the window leaves the wallet running in the system tray (on by default); off: closing quits.
     pub keep_in_tray: bool,
+    /// The screens' language (issue #115): "en" (the default) or a language pack's code such as "zh-CN".
+    pub language: String,
     /// The first close to the tray has said, once, that the wallet is still running (never shown again).
     pub tray_hint_seen: bool,
     /// The wallet runs its own node (Full) instead of using the goose pool's (light mode).
@@ -93,6 +113,12 @@ impl Settings {
             mining_toasts: v.get("mining_toasts").and_then(Value::as_bool).unwrap_or(false),
             idle_lock: v.get("idle_lock").and_then(Value::as_bool).unwrap_or(false),
             keep_in_tray: v.get("keep_in_tray").and_then(Value::as_bool).unwrap_or(true),
+            language: v
+                .get("language")
+                .and_then(Value::as_str)
+                .filter(|l| language_ok(l))
+                .unwrap_or("en")
+                .to_string(),
             tray_hint_seen: v.get("tray_hint_seen").and_then(Value::as_bool).unwrap_or(false),
             own_node: v.get("own_node").and_then(Value::as_bool).unwrap_or(false),
             pool_url: v.get("pool_url").and_then(Value::as_str).unwrap_or("").to_string(),
@@ -132,7 +158,7 @@ impl Settings {
     pub fn save(&self, dir: &Path) -> Result<(), String> {
         write(
             &dir.join("settings.json"),
-            &json!({"threads": self.threads, "proxy": self.proxy, "start_mining": self.start_mining, "mining_toasts": self.mining_toasts, "idle_lock": self.idle_lock, "keep_in_tray": self.keep_in_tray, "tray_hint_seen": self.tray_hint_seen, "own_node": self.own_node,
+            &json!({"threads": self.threads, "proxy": self.proxy, "start_mining": self.start_mining, "mining_toasts": self.mining_toasts, "idle_lock": self.idle_lock, "keep_in_tray": self.keep_in_tray, "language": self.language, "tray_hint_seen": self.tray_hint_seen, "own_node": self.own_node,
                     "pool_url": self.pool_url, "solo": self.solo, "gpu_on": self.gpu_on, "paused_until": self.paused_until,
                     "pause_on_battery": self.pause_on_battery, "temp_limit_c": self.temp_limit_c, "gpu_pct": self.gpu_pct,
                     "science_held": self.science_held, "sci_user": self.sci_user, "fetchers": self.fetchers,

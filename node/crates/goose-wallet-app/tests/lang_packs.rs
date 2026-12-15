@@ -1,0 +1,88 @@
+//! The language packs (ui/lang/, issue #115): every pack that the list names is there, every line of a pack keeps
+//! the tokens of its English (a number `#` or other text `{*}` becomes `{1}`, `{2}`, ... in the same count), and the
+//! tray has its words for each pack.
+
+const INDEX: &str = include_str!("../ui/lang/index.js");
+const ENGINE: &str = include_str!("../ui/lang/i18n.js");
+
+fn packs() -> Vec<(String, String)> {
+    INDEX
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("GOOSE_I18N.have('"))
+        .map(|l| {
+            let code = l.split('\'').next().unwrap().to_string();
+            let path = format!("{}/ui/lang/{code}.js", env!("CARGO_MANIFEST_DIR"));
+            (
+                code,
+                std::fs::read_to_string(&path)
+                    .unwrap_or_else(|_| panic!("{path}: the list names it, the file is missing")),
+            )
+        })
+        .collect()
+}
+
+fn unquote(s: &str) -> String {
+    serde_json::from_str::<String>(s).unwrap_or_else(|e| panic!("{s}: {e}"))
+}
+
+#[test]
+fn every_pack_line_keeps_its_tokens() {
+    let packs = packs();
+    assert!(packs.iter().any(|(c, _)| c == "zh-CN"));
+    for (code, text) in packs {
+        assert!(
+            text.contains(&format!("GOOSE_I18N.pack('{code}'")),
+            "{code}: the pack names itself"
+        );
+        let mut n = 0;
+        for line in text
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with('"') && l.ends_with("\","))
+        {
+            let (k, v) = line[..line.len() - 1]
+                .split_once("\": \"")
+                .unwrap_or_else(|| panic!("{code}: {line}"));
+            let (k, v) = (unquote(&format!("{k}\"")), unquote(&format!("\"{v}")));
+            // "today ##": a literal # before a number, one number
+            let tokens = if k == "today ##" {
+                1
+            } else {
+                k.matches('#').count() + k.matches("{*}").count()
+            };
+            for i in 1..=tokens {
+                assert_eq!(
+                    v.matches(&format!("{{{i}}}")).count(),
+                    1,
+                    "{code}: {k:?} -> {v:?} needs {{{i}}} once"
+                );
+            }
+            assert!(
+                !v.contains(&format!("{{{}}}", tokens + 1)),
+                "{code}: {k:?} -> {v:?} has a token too many"
+            );
+            assert!(!v.contains('<') && !v.contains('>'), "{code}: {k:?}: words, not markup");
+            n += 1;
+        }
+        assert!(n > 1000, "{code}: only {n} lines");
+    }
+}
+
+#[test]
+fn the_tray_and_the_screens_know_the_same_languages() {
+    for (code, _) in packs() {
+        assert_ne!(
+            goose_wallet_app::store::tray_words(&code),
+            ("Open", "Quit"),
+            "{code}: the tray has no words for it"
+        );
+        assert!(
+            goose_wallet_app::store::language_ok(&code),
+            "{code}: the setting would refuse it"
+        );
+    }
+    // the engine never touches the recovery words, addresses or what a person types
+    for skip in ["textarea", "input", "[translate=\"no\"]", ".words", ".addr"] {
+        assert!(ENGINE.contains(skip), "{skip}");
+    }
+}

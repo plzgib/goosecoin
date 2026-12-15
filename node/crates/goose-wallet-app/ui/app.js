@@ -114,7 +114,13 @@
   const V = Object.create(null), WIRE = Object.create(null);   // no inherited names: a tab is only what is listed here
   const testnet = () => !!S.info && /test|rehearsal/.test(S.info.net || '');
   const pills = (more = '') => `<div class="status">${more}<span class="pill" id="pill-chain"><i></i><span data-b="chain">Block …</span></span><span class="pill hide-ph" id="pill-src" style="--d:var(--clay)" hidden><i></i><span data-b="peers"></span></span></div>`;
-  const head = (title, lede, more = '') => `<header class="top"><h1 class="title">${title}</h1><p class="lede">${lede}</p>${pills(more)}</header>`;
+  const head = (title, lede, more = '', end = '') => `<header class="top"><h1 class="title">${title}</h1><p class="lede">${lede}</p>${pills(more)}${end}</header>`;
+
+  /* ---------- language (issue #115): lang/i18n.js swaps the words; the choice is the `language` setting ---------- */
+  const I18N = window.GOOSE_I18N;
+  const langName = c => ((I18N ? I18N.list() : []).find(l => l[0] === c) || [c, c])[1];
+  // a globe and the language on show, in its own name: findable in any language
+  const langBtn = (cls = 'btn sm') => !I18N || I18N.list().length < 2 ? '' : `<button type="button" class="${cls} lang-btn" data-act="lang" aria-label="Language" translate="no"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.8 2.6 15.2 0 18M12 3c-2.6 2.8-2.6 15.2 0 18"/></svg><span>${esc(langName(I18N.code()))}</span></button>`;
   // the wallet's own three links (app.info links). The address never goes into the page: only its name does,
   // and the click hands that exact address to app.open_link, which opens it in the person's own browser.
   const link = k => { const l = S.info && S.info.links; return l && typeof l[k] === 'string' && l[k] ? l[k] : null; };
@@ -406,6 +412,15 @@
   const actRows = () => { const list = S.items.filter(actFits); return list.length ? actEntries(list, S.actF === 'all').map(e => e.run ? runHead(e, 'row', g => `<span class="r">+${esc(amtW(g.base))}<span>GOOSE · ${esc(ago(g.time))}</span></span>`) + runSub(e, 'row') : e.items ? grpHead(e, 'row', g => `<span class="r">+${esc(amtW(g.base))}<span>GOOSE · ${esc(ago(g.time))}</span></span>`) + grpSub(e, 'row') : (a => `<div class="row${actNo(a)}"><i class="dot" style="--c:${kindC(a)}"></i><div class="l"><b>${actTitle(a)}</b><span>${actStatus(a)} · ${actAgo(a)}</span></div><div class="r">${actAmt(a)}<span>GOOSE</span></div></div>`)(e.a)).join('') : S.items.length ? `<p>No ${esc(ACT_F.find(f => f[0] === S.actF)[1].toLowerCase())} lines yet.</p>` : '<p>Nothing yet. GOOSE you mine, receive or send shows up here.</p>'; };
   const ACT = Object.create(null), FORMS = Object.create(null), IN = Object.create(null), CH = Object.create(null);
   ACT.close = closeSheet;
+  ACT.lang = () => {
+    const now = I18N.code(), miss = I18N.missing() ? `<p class="warn">${esc(I18N.fontHelp())}</p>` : '';
+    openSheet('Language', `<div class="choices lang-list" translate="no">${I18N.list().map(([c, n]) => `<button type="button" class="choice${c === now ? ' go' : ''}" data-act="lang-pick" data-lang="${esc(c)}" lang="${esc(c)}" aria-pressed="${c === now}"><b>${esc(n)}</b></button>`).join('')}</div>${miss}<p class="err" id="lang-err" role="alert"></p>`);
+  };
+  // the choice is saved first, then the screens start again in it (the wallet itself keeps running: nothing stops)
+  ACT['lang-pick'] = async t => {
+    const c = t.dataset.lang; if (c === I18N.code()) { closeSheet(); return; }
+    try { await call('settings.set', { language: c }); location.reload(); } catch (e) { const er = $('#lang-err'); if (er) er.textContent = dot(e.message); }
+  };
   ACT['act-grp'] = t => { const h = /^r/.test(t.dataset.h) ? t.dataset.h : int(t.dataset.h), o = S.actOpen || (S.actOpen = new Set()), box = t.closest('#act-rows, #w-feed');
     if (typeof h === 'string') { const [lo, hi] = h.slice(1).split('-').map(Number), hit = runHits(lo, hi); if (hit.length) hit.forEach(k => o.delete(k)); else o.add('r' + hi); }
     else if (!o.delete(h)) o.add(h);
@@ -513,8 +528,8 @@
   function bkShow() {
     const rows = BK.list.slice().sort((a, b) => a.name.localeCompare(b.name)).map(c => BK.ask === c.address
       ? `<div class="row"><div class="l"><b>Delete ${esc(c.name)}?</b><span>Only the saved name goes. The address and your GOOSE are not touched.</span></div><div class="r"><button class="btn sm" data-act="bk-keep">Keep</button> <button class="btn sm go" data-act="bk-del" data-a="${esc(c.address)}">Delete</button></div></div>`
-      : BK.pick ? `<button class="row bk-pick" data-act="bk-pick" data-a="${esc(c.address)}"><span class="l"><b>${esc(c.name)}</b><span class="mono">${esc(shortA(c.address))}</span></span></button>`
-      : `<div class="row"><div class="l"><b>${esc(c.name)}</b><span class="mono" title="${esc(c.address)}">${esc(shortA(c.address))}</span></div><div class="r"><button class="btn sm" data-act="bk-edit" data-a="${esc(c.address)}">Edit</button> <button class="btn sm" data-act="bk-ask" data-a="${esc(c.address)}">Delete</button></div></div>`).join('');
+      : BK.pick ? `<button class="row bk-pick" data-act="bk-pick" data-a="${esc(c.address)}"><span class="l"><b translate="no">${esc(c.name)}</b><span class="mono">${esc(shortA(c.address))}</span></span></button>`
+      : `<div class="row"><div class="l"><b translate="no">${esc(c.name)}</b><span class="mono" title="${esc(c.address)}">${esc(shortA(c.address))}</span></div><div class="r"><button class="btn sm" data-act="bk-edit" data-a="${esc(c.address)}">Edit</button> <button class="btn sm" data-act="bk-ask" data-a="${esc(c.address)}">Delete</button></div></div>`).join('');
     sheetBody(`<p>${BK.pick ? 'Pick who to send to.' : 'Names for the addresses you use. They stay on this PC, in the wallet’s own folder.'}</p>
       ${rows ? `<div class="rows bk-rows">${rows}</div>` : '<p class="none">No saved addresses yet.</p>'}
       <div class="btns"><button class="btn go" data-act="bk-add" data-focus>Add an address</button>${BK.pick ? '<button class="btn" data-act="bk-back">Back</button>' : ''}</div>`);
@@ -1547,7 +1562,7 @@
     const kv = (k, b) => `<div class="kv"><span>${k}</span><span class="v" data-b="${b}">…</span></div>`;
     const facts = (name, dot, list) => `<div><p class="eyebrow"><i class="dot" style="background:var(--${dot})"></i>${name}</p><ul>${list.map(t => `<li>${t}</li>`).join('')}</ul></div>`;
     const links = linkBtn('source', 'Source code', 'btn') + linkBtn('explorer', 'Chain explorer', 'btn');
-    return head('Settings', 'One thing to set. The rest is already done.') + `<div class="page st">
+    return head('Settings', 'One thing to set. The rest is already done.', '', langBtn()) + `<div class="page st">
       <p class="eyebrow st-secl" id="st-wallet-h">Your wallet</p>
       <section class="card st-links st-tiles" aria-labelledby="st-wallet-h">
         <div class="st-link"><h3 class="st-tile-h">Backup</h3><p class="mut">24 words that bring this wallet back on any PC. Write them on paper. Anyone who has them can take your GOOSE.${i.passphrase ? ' This wallet also has a passphrase: the words alone do not open it.' : ''}</p>
@@ -2089,6 +2104,7 @@
     const H = {
       welcome: () => `${tag}<h1>A wallet for your GOOSE.</h1><p class="why">It lives in one small file on this PC. You hold the keys, and nobody else does.</p>
         <div class="card key gcard"><div class="choices"><button class="choice go" data-act="g-new"><b>Make a new wallet</b><span>You get 24 words to write down.</span></button><button class="choice" data-act="g-restore"><b>I have my 24 words</b><span>Bring back a wallet you already own.</span></button></div><div><button type="button" class="link" data-act="g-kfile">I have a key file copy</button></div></div>
+        <div class="gate-lang">${langBtn()}</div>
         <p class="fine">${esc(i.version || '')} · ${esc(i.net || '')}</p>`,
       rwords: () => `${tag}<h1>Type your 24 words</h1><p class="why">${forgot ? 'They bring back the wallet on this PC with a new password. Words for another wallet change nothing.' : 'In the order you wrote them, one after another.'}</p>
         <form class="card key gcard" data-form="g-rwords"><label class="lab" for="g-rw">The 24 words</label><textarea class="field" id="g-rw" rows="4" autocomplete="off" autocapitalize="none" spellcheck="false"></textarea>
@@ -2297,7 +2313,7 @@
     // the first close to the tray: the window stays a few seconds, and the wallet says it is still running
     if (G && G.on) G.on('tray', () => { const st = S.settings || {}; toast('Still running in the tray', (st.idle_lock && S.info && S.info.protected ? `Science carries on. Mining stops when the wallet locks after ${st.idle_lock_minutes} minutes. ` : 'Mining and science carry on. ') + 'To stop everything, choose Quit from the goose icon’s menu.', 5000, 'calm', 'tray'); });
     if (!G || !G.call) { root.innerHTML = `<div class="gate"><div class="gate-wrap"><div class="gate-art">${A.gateArt()}</div><main class="gate-in"><h1>The wallet is not here.</h1><p class="why">These screens only work inside the Goose3 wallet app. To try them in a browser, open ui/dev/index.html.</p></main></div></div>`; return; }
-    try { S.info = await call('app.info'); route(); if (!S.up) bootUp(0); }
+    try { S.info = await call('app.info'); route(); if (!S.up) bootUp(0); if (I18N && I18N.missing()) toast(I18N.fontHelp(), '', 15000, 'calm', 'lang-font'); }
     catch (e) { root.innerHTML = `<div class="gate"><div class="gate-wrap"><div class="gate-art">${A.gateArt()}</div><main class="gate-in"><h1>The wallet did not answer.</h1><p class="why">${esc(dot(e.message))}</p><div><button class="btn go" data-act="reload">Try again</button></div></main></div></div>`; }
   }
   // what the wallet knows about updates already (an update event sent before this page listened is not lost). While its
