@@ -53,6 +53,9 @@ package command for each distribution and what GPU science needs.
 
 `goosenode --help` lists every node option.
 
+Or, from the top folder, `./build.sh --test` (Linux, or Git Bash on Windows) checks the compiler and the pinned
+sources, builds with the release's flags and tests the result: [docs/BUILDING.md](docs/BUILDING.md).
+
 ## The wallet's promises
 
 - It never blacklists, blocks or censors an address or a send.

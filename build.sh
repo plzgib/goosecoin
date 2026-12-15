@@ -1,0 +1,244 @@
+#!/usr/bin/env bash
+# Build the wallet yourself, in one command, on Linux or on Windows (Git Bash).
+#
+#   ./build.sh                 build the desktop wallet (goosecoin-wallet)
+#   ./build.sh --all           also build goosenode and goosewallet (the node and the command line wallet)
+#   ./build.sh --node          only goosenode and goosewallet (no web view libraries needed)
+#   ./build.sh --test          after the build: the programs start, the wallet says "updates": "off",
+#                              and RandomX (the mining hash) gives the chain's known answers
+#   ./build.sh --package       also make an archive, named SELFBUILT-UNSIGNED so nobody takes it for a release
+#   ./build.sh --check-only    only check the compiler, the tools and the pinned sources, then stop
+#   ./build.sh --clean         start from an empty build folder
+#   ./build.sh --strip         make the programs smaller (Linux)
+#   ./build.sh --jobs N        build with N parallel jobs
+#
+# What you get is in outputs/<os>-x86_64/. It is a self-built, UNSIGNED copy: it never updates itself, and it is
+# not an official release. Official releases are signed and in the release log; see docs/VERIFY.md to check one,
+# and docs/BUILDING.md for everything this script does by hand.
+#
+# Based on SidGrip's community build scripts (PR #75).
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+NODE="$ROOT/node"
+OUT="$ROOT/outputs"
+WORKFLOW="$ROOT/.github/workflows/goosecoin-wallet-release.yml"
+
+# A self-built wallet never updates itself: only the release workflow builds with GOOSE_UPDATES=on.
+if [ -n "${GOOSE_UPDATES:-}" ]; then
+    echo "[note] GOOSE_UPDATES was set; this script ignores it (a self-built wallet never updates itself)." >&2
+fi
+unset GOOSE_UPDATES
+
+info() { printf '[info] %s\n' "$*"; }
+ok()   { printf '[ok]   %s\n' "$*"; }
+die()  { printf '[stop] %s\n' "$*" >&2; exit 1; }
+
+usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+
+WHAT=wallet TEST=0 PACKAGE=0 CHECK_ONLY=0 CLEAN=0 STRIP=0 JOBS=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --all) WHAT=all ;;
+        --node) WHAT=node ;;
+        --wallet) WHAT=wallet ;;
+        --test) TEST=1 ;;
+        --package) PACKAGE=1 ;;
+        --check-only) CHECK_ONLY=1 ;;
+        --clean) CLEAN=1 ;;
+        --strip) STRIP=1 ;;
+        --jobs) [ $# -ge 2 ] || die "--jobs needs a number"; JOBS="$2"; shift
+                case "$JOBS" in ''|*[!0-9]*) die "--jobs needs a number, not '$JOBS'" ;; esac ;;
+        -h|--help) usage 0 ;;
+        *) echo "Unknown option: $1" >&2; usage 1 ;;
+    esac
+    shift
+done
+
+case "$(uname -s)" in
+    Linux*) OS=linux EXE="" ;;
+    MINGW*|MSYS*|CYGWIN*) OS=windows EXE=".exe" ;;
+    Darwin*) die "macOS is not supported: there is no macOS release and nobody tests it (docs/BUILDING.md)." ;;
+    *) die "Unknown system $(uname -s). This script builds on Linux and on Windows (Git Bash)." ;;
+esac
+[ "$(uname -m)" = x86_64 ] || [ "$(uname -m)" = amd64 ] || die "Only x86_64 is built and tested (this is $(uname -m))."
+
+# on Windows, rustc and CMake see C:\... paths, not Git Bash's /c/...
+native_path() { if [ "$OS" = windows ] && command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s\n' "$1"; fi; }
+
+# ---- the compiler: exactly the one the release uses ------------------------------------------------------------
+RUST="$(sed -n 's/^  RUST: "\(.*\)"$/\1/p' "$WORKFLOW" 2>/dev/null | head -n 1)"
+[ -n "$RUST" ] || die "Could not read the release's Rust version from $WORKFLOW."
+if command -v rustup >/dev/null 2>&1; then
+    rustup run "$RUST" rustc -V >/dev/null 2>&1 || die "Rust $RUST is not installed. Run: rustup toolchain install $RUST --profile minimal"
+    CARGO=(rustup run "$RUST" cargo)
+    RUSTC_V="$(rustup run "$RUST" rustc -V)"
+else
+    command -v cargo >/dev/null 2>&1 || die "No Rust found. Install it from https://rustup.rs, then: rustup toolchain install $RUST"
+    CARGO=(cargo)
+    RUSTC_V="$(rustc -V)"
+fi
+case "$RUSTC_V" in
+    "rustc $RUST "*) ok "compiler: $RUSTC_V" ;;
+    *) die "The release is built with Rust $RUST, but this compiler is: $RUSTC_V" ;;
+esac
+
+# ---- tools -----------------------------------------------------------------------------------------------------
+command -v cmake >/dev/null 2>&1 || die "CMake is missing (RandomX is built with it). See docs/BUILDING.md."
+command -v git >/dev/null 2>&1 || die "git is missing. See docs/BUILDING.md."
+if [ "$OS" = linux ]; then
+    command -v cc >/dev/null 2>&1 && command -v c++ >/dev/null 2>&1 || die "A C and C++ compiler are missing (build-essential / gcc-c++)."
+    if [ "$WHAT" != node ]; then
+        command -v pkg-config >/dev/null 2>&1 || die "pkg-config is missing. The packages for each distro are in docs/LINUX.md."
+        pkg-config --exists webkit2gtk-4.1 gtk+-3.0 \
+            || die "The web view libraries (webkit2gtk-4.1, gtk3, development files) are missing. See docs/LINUX.md, or build with --node."
+    fi
+fi
+
+# ---- the pinned sources ----------------------------------------------------------------------------------------
+git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1 \
+    || die "This is not a git clone, so the pinned sources cannot be checked. Clone with: git clone --recurse-submodules https://github.com/plzgib/goosecoin"
+if [ ! -f "$NODE/vendor/randomx/CMakeLists.txt" ] || [ ! -f "$NODE/vendor/mldsa-native/mldsa/mldsa_native.c" ]; then
+    info "fetching the pinned sources (git submodules)"
+    git -C "$ROOT" submodule update --init --recursive
+fi
+(cd "$NODE" && bash ./vendor/check-pins.sh) || die "The vendored sources are not at their pinned commits (node/vendor/check-pins.sh)."
+ok "vendored sources are at their pinned commits"
+
+COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
+DIRTY=""; git -C "$ROOT" diff --quiet HEAD -- 2>/dev/null || DIRTY=" (with local changes)"
+VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$NODE/crates/goose-wallet-app/Cargo.toml" | head -n 1)"
+
+# ---- Windows: MSVC, and the 260-character path limit ------------------------------------------------------------
+CMAKE_ENV=()
+if [ "$OS" = windows ]; then
+    # The release is built in Visual Studio's own way (CMake finds MSVC by itself). From a long folder that way
+    # can pass Windows' 260-character path limit. When this shell already has MSVC loaded (a "Developer" prompt,
+    # cl.exe on PATH) and Ninja is installed, build RandomX with Ninja instead, with the static C runtime the
+    # release uses (SidGrip's fix). --test then proves RandomX still gives the chain's known answers.
+    if command -v cl.exe >/dev/null 2>&1 && command -v ninja >/dev/null 2>&1 && [ -z "${CMAKE_GENERATOR:-}" ]; then
+        mkdir -p "$NODE/target"
+        cat > "$NODE/target/goose-static-crt.cmake" <<'EOF'
+set(CMAKE_POLICY_DEFAULT_CMP0091 NEW CACHE STRING "" FORCE)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded" CACHE STRING "" FORCE)
+set(CMAKE_C_FLAGS_RELEASE "/MT /O2 /Ob2 /DNDEBUG" CACHE STRING "" FORCE)
+set(CMAKE_CXX_FLAGS_RELEASE "/MT /EHsc /O2 /Ob2 /DNDEBUG" CACHE STRING "" FORCE)
+EOF
+        CMAKE_ENV=("CMAKE_GENERATOR=Ninja" "CMAKE_TOOLCHAIN_FILE_x86_64-pc-windows-msvc=$(native_path "$NODE/target/goose-static-crt.cmake")")
+        # CMake refuses to switch generators in a build folder it has used: drop an earlier Visual Studio one
+        for cache in "$NODE"/target/release/build/goose-ffi-*/out/build/CMakeCache.txt; do
+            [ -f "$cache" ] || continue
+            grep -q '^CMAKE_GENERATOR:INTERNAL=Ninja' "$cache" || rm -rf "${cache%/out/build/CMakeCache.txt}"
+        done
+        info "MSVC is loaded and Ninja is installed: RandomX is built with Ninja (short paths)"
+    elif [ "${#ROOT}" -gt 40 ]; then
+        printf '[warn] %s\n' "This folder's path is long ($ROOT). If the build fails with 'path too long' or 'file not found'," \
+            "        clone into a short folder such as C:/src/goosecoin, or run from a Developer prompt with Ninja installed." >&2
+    fi
+fi
+
+[ "$CHECK_ONLY" -eq 0 ] || { ok "checks passed; nothing built (--check-only)"; exit 0; }
+
+# ---- the build: the release's own flags ------------------------------------------------------------------------
+# Folder names that differ between machines are mapped away, as in the release. The flags go in
+# CARGO_ENCODED_RUSTFLAGS (one per line, split on \x1f), so a folder with a space in its name still works.
+FLAGS=("--remap-path-prefix=$(native_path "$ROOT")=/src" "--remap-path-prefix=$(native_path "${CARGO_HOME:-$HOME/.cargo}")=/cargo")
+if [ "$OS" = windows ]; then
+    FLAGS+=(-C target-feature=+crt-static -C link-arg=/Brepro -C link-arg=/PDBALTPATH:goosecoin_wallet.pdb
+            -C linker=rust-lld -C link-arg=/OPT:NOICF -C link-arg=/DEBUG:NONE)
+fi
+ENCODED="$(IFS=$'\x1f'; printf '%s' "${FLAGS[*]}")"
+
+case "$WHAT" in
+    wallet) PKGS=(-p goose-wallet-app --bin goosecoin-wallet); BINS=(goosecoin-wallet) ;;
+    node)   PKGS=(-p goose-node --bin goosenode -p goose-wallet --bin goosewallet); BINS=(goosenode goosewallet) ;;
+    all)    PKGS=(-p goose-wallet-app --bin goosecoin-wallet -p goose-node --bin goosenode -p goose-wallet --bin goosewallet)
+            BINS=(goosecoin-wallet goosenode goosewallet) ;;
+esac
+BUILD_ENV=(-u RUSTFLAGS -u CARGO_BUILD_TARGET -u CARGO_TARGET_DIR -u CARGO_BUILD_RUSTFLAGS
+           "CARGO_ENCODED_RUSTFLAGS=$ENCODED" ${CMAKE_ENV[@]+"${CMAKE_ENV[@]}"})
+[ -z "$JOBS" ] || BUILD_ENV+=("CARGO_BUILD_JOBS=$JOBS")
+
+cd "$NODE"
+[ "$CLEAN" -eq 0 ] || { info "cleaning the build folder"; env "${BUILD_ENV[@]}" "${CARGO[@]}" clean; }
+info "building $WHAT ($VERSION, commit ${COMMIT:0:12}$DIRTY)"
+env "${BUILD_ENV[@]}" "${CARGO[@]}" build --release --locked "${PKGS[@]}"
+
+DEST="$OUT/$OS-x86_64"
+rm -rf "$DEST"
+mkdir -p "$DEST"
+for b in "${BINS[@]}"; do
+    cp "target/release/$b$EXE" "$DEST/"
+    if [ "$STRIP" -eq 1 ] && [ "$OS" = linux ]; then strip "$DEST/$b"; fi
+done
+if [ "$WHAT" != node ]; then
+    if [ "$OS" = linux ]; then
+        cp tools/install/install.sh "$DEST/"; chmod 755 "$DEST/install.sh"
+        cp crates/goose-wallet-app/icons/icon-256.png "$DEST/goosecoin-wallet.png"
+    else
+        cp tools/install/install.cmd "$DEST/"
+    fi
+fi
+{
+    echo "SELF-BUILT, UNSIGNED. This is not an official Goosecoin release: it is not signed and not in the release log."
+    echo "It never updates itself. To check an official download, see docs/VERIFY.md in the source."
+    echo
+    echo "version:  $VERSION"
+    echo "commit:   $COMMIT$DIRTY"
+    echo "compiler: $RUSTC_V"
+    echo "system:   $OS x86_64"
+    echo "built:    $WHAT, cargo build --release --locked, release flags (build.sh)"
+} > "$DEST/BUILD-INFO.txt"
+ok "built: $DEST"
+
+# ---- --test ----------------------------------------------------------------------------------------------------
+if [ "$TEST" -eq 1 ]; then
+    for b in goosenode goosewallet; do
+        [ -f "$DEST/$b$EXE" ] || continue
+        out="$("$DEST/$b$EXE" --help 2>&1 || true)"
+        case "$out" in *"usage: $b"*) ok "$b starts" ;; *) die "$b did not start: $out" ;; esac
+    done
+    if [ -f "$DEST/goosecoin-wallet$EXE" ]; then
+        tmp="$(mktemp -d)"
+        out="$("$DEST/goosecoin-wallet$EXE" --data "$(native_path "$tmp")" --light --pool http://127.0.0.1:9 --check)" \
+            || { rm -rf "$tmp"; die "goosecoin-wallet --check failed: $out"; }
+        rm -rf "$tmp"
+        echo "$out"
+        echo "$out" | grep -Eq '"ok": ?true' || die "the wallet's --check did not say ok"
+        echo "$out" | grep -Eq '"updates": ?"off"' || die "the wallet would update itself; a self-built wallet must not"
+        echo "$out" | grep -Fq "\"$VERSION\"" || die "the wallet does not say version $VERSION"
+        ok "the wallet starts, says $VERSION and \"updates\": \"off\""
+    fi
+    # RandomX is the mining hash and the block check. Built with these settings it must give RandomX's own known
+    # answers and the chain's golden vectors, in the interpreter and the JIT, or this wallet would fork.
+    info "RandomX known answers (built the same way as the programs)"
+    env "${BUILD_ENV[@]}" "${CARGO[@]}" test --release --locked -p goose-ffi --test randomx
+    ok "RandomX gives the chain's known answers"
+fi
+
+# ---- --package -------------------------------------------------------------------------------------------------
+if [ "$PACKAGE" -eq 1 ]; then
+    # Never the release names (goosecoin-wallet-<version>-..., SHA256SUMS.txt): people look for exactly those.
+    name="goosecoin-SELFBUILT-UNSIGNED-$VERSION-$OS-x86_64"
+    mkdir -p "$OUT/package"
+    if [ "$OS" = linux ]; then
+        archive="$OUT/package/$name.tar.gz"
+        tar -C "$OUT" --transform "s|^$OS-x86_64|$name|" -czf "$archive" "$OS-x86_64"
+    else
+        archive="$OUT/package/$name.zip"
+        rm -f "$archive"
+        if command -v python >/dev/null 2>&1 && python -c 'import zipfile' >/dev/null 2>&1; then
+            python -I -c 'import os,sys,zipfile
+src,out,top=sys.argv[1:]
+with zipfile.ZipFile(out,"w",zipfile.ZIP_DEFLATED) as z:
+    for f in sorted(os.listdir(src)): z.write(os.path.join(src,f), top+"/"+f)' "$(native_path "$DEST")" "$(native_path "$archive")" "$name"
+        else
+            SRC="$(native_path "$DEST")" ZIP="$(native_path "$archive")" powershell.exe -NoProfile -Command \
+                '$ErrorActionPreference="Stop"; Compress-Archive -Path (Join-Path $env:SRC "*") -DestinationPath $env:ZIP -Force'
+        fi
+    fi
+    (cd "$OUT/package" && for f in goosecoin-SELFBUILT-UNSIGNED-*; do sha256sum "$f" 2>/dev/null || shasum -a 256 "$f"; done \
+        > SHA256SUMS-selfbuilt-unsigned.txt)
+    ok "package: $archive (self-built, unsigned: not an official release)"
+fi
