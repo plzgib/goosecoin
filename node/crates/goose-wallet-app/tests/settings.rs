@@ -1871,3 +1871,32 @@ fn a_schedule_change_sets_the_dials_once() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The screens' language (issue #115) is English by default, takes only a language code (a wrong value changes
+/// nothing), is saved, and a settings file with a bad code reads as English. The tray menu's words follow it.
+#[test]
+fn the_language_is_english_by_default_takes_a_code_and_is_saved() {
+    let dir = std::env::temp_dir().join(format!("goose-app-lang-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let b = mini(&dir);
+    assert_eq!(b.call("settings.get", &json!({}))["language"], json!("en"));
+    for bad in [json!(true), json!("Chinese"), json!("zh_CN"), json!("../x"), json!("zh-CN-x"), json!("")] {
+        assert_eq!(b.call("settings.set", &json!({ "language": bad }))["ok"], Value::Bool(false), "{bad}");
+    }
+    assert_eq!(b.language(), "en");
+    assert_eq!(b.call("settings.set", &json!({"language": "zh-CN"}))["language"], json!("zh-CN"));
+    assert_eq!(goose_wallet_app::store::tray_words(&b.language()), ("打开", "退出"));
+    b.close();
+    drop(b);
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(saved["language"], json!("zh-CN"));
+    let b = mini(&dir);
+    assert_eq!(b.language(), "zh-CN");
+    b.close();
+    drop(b);
+    std::fs::write(dir.join("settings.json"), "{\"threads\": 1, \"language\": \"<b>\"}\n").unwrap();
+    let b = mini(&dir);
+    assert_eq!(b.language(), "en");
+    assert_eq!(goose_wallet_app::store::tray_words("xx"), ("Open", "Quit"));
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}

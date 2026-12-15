@@ -111,7 +111,7 @@
       { kind: 'sent', amount_goose: '30', other: others[2], id: 'tx-09f3', height: 42990, time: now() - 172800, status: 'in block 42990' },
     ],
     mining: { on: !fresh && q.get('mining') !== 'off', threads: 12, max_threads: 23, mode: O.mode, shares: 412, blocks: O.mode === 'alone' ? 3 : 0 },
-    settings: { proxy: '', start_mining: true, mining_toasts: false, idle_lock: false, keep_in_tray: true },
+    settings: { proxy: '', start_mining: true, mining_toasts: false, idle_lock: false, keep_in_tray: true, language: q.get('lang') || sessionStorage.getItem('mock-lang') || 'en' },
     sci: { gpu: O.gpu, paused_until: O.gpu === 'paused' ? now() + 3 * 3600 : null, pause_on_battery: true, temp_limit_c: 80, gpu_pct: 100, gpu_pct_live: true, on_battery: O.battery,
       want: O.link === 'waiting' ? 4242 : O.link === 'switch' ? 777 : 0, seen: ['linked', 'move', 'switch'].includes(O.link) ? 4242 : null, moveTo: O.link === 'move' ? others[0] : null, allow: q.get('allow') === '1' ? others[1] : '', heard: '', timers: [],
       acct: O.client === 'bundled' && O.kessler !== 'none' ? 'signed in' : 'none', acctName: O.client === 'bundled' && O.kessler !== 'none' ? 'goose-fan' : null, team: O.kessler === 'in' ? 'joined' : 'not joined', setup: '' },
@@ -138,7 +138,7 @@
   const syncing = () => !mini() && Date.now() < st.syncUntil;
   const mstate = () => !st.mining.on ? 'stopped' : O.mstate || (syncing() ? 'waiting for the chain' : 'mining');
   const mining = () => { const m = st.mining, live = m.on && mstate() === 'mining'; return { on: m.on, threads: m.threads, max_threads: m.max_threads, hashrate: live ? Math.round(m.threads * 820 * (.97 + Math.random() * .06)) : 0, mode: m.mode, pool: m.mode === 'pool' ? POOL : null, shares: m.shares, blocks: m.blocks, state: mstate() }; };
-  const settings = () => ({ threads: st.mining.threads, max_threads: st.mining.max_threads, proxy: st.settings.proxy, pool_url: mini() ? POOL_URL : st.settings.pool_url, start_mining: st.settings.start_mining, mining_toasts: !!st.settings.mining_toasts, idle_lock: !!st.settings.idle_lock, idle_lock_minutes: 15, keep_in_tray: st.settings.keep_in_tray !== false, own_node: !mini(), best_threads: st.settings.classic_mining ? st.mining.max_threads : 15, classic_mining: !!st.settings.classic_mining, tune: st.settings.classic_mining ? { state: 'idle', result: null } : { state: 'done', step: 0, of: 0, result: { threads: 15, pipelining: true, hs: 7795, pages: 'huge pages', at: 0, tested_to: 23 } },
+  const settings = () => ({ threads: st.mining.threads, max_threads: st.mining.max_threads, proxy: st.settings.proxy, pool_url: mini() ? POOL_URL : st.settings.pool_url, start_mining: st.settings.start_mining, mining_toasts: !!st.settings.mining_toasts, idle_lock: !!st.settings.idle_lock, idle_lock_minutes: 15, keep_in_tray: st.settings.keep_in_tray !== false, language: st.settings.language, own_node: !mini(), best_threads: st.settings.classic_mining ? st.mining.max_threads : 15, classic_mining: !!st.settings.classic_mining, tune: st.settings.classic_mining ? { state: 'idle', result: null } : { state: 'done', step: 0, of: 0, result: { threads: 15, pipelining: true, hs: 7795, pages: 'huge pages', at: 0, tested_to: 23 } },
     schedule_on: !!st.settings.schedule_on, schedule: st.settings.schedule || [], schedule_now: st.settings.schedule_on && (st.settings.schedule || []).length ? 'flat' : null, schedule_next: st.settings.schedule_on && (st.settings.schedule || []).length ? { level: 'quiet', at: 4 * 1440 + 420 } : null });
   function science() {
     const s = st.sci; if (s.gpu === 'paused' && s.paused_until && s.paused_until <= now()) { s.gpu = 'off'; s.paused_until = null; }   // a pause that runs out reads "off" (UI-CONTRACT.md): science never starts again by itself
@@ -336,6 +336,7 @@
       if (a.start_mining != null) st.settings.start_mining = !!a.start_mining;
       if (a.mining_toasts != null) { if (typeof a.mining_toasts !== 'boolean') throw err('mining_toasts is true or false.'); st.settings.mining_toasts = a.mining_toasts; }
       if (a.idle_lock != null) { if (typeof a.idle_lock !== 'boolean') throw err('idle_lock is true or false.'); st.settings.idle_lock = a.idle_lock; }
+      if (a.language != null) { if (!/^[a-z]{2,3}(-[A-Za-z]{2,4})?$/.test(String(a.language))) throw err('language is a code like en or zh-CN.'); st.settings.language = a.language; sessionStorage.setItem('mock-lang', a.language); }
       if (a.classic_mining != null) { if (typeof a.classic_mining !== 'boolean') throw err('classic_mining is true or false.'); st.settings.classic_mining = a.classic_mining; }
       if (a.keep_in_tray != null) { if (typeof a.keep_in_tray !== 'boolean') throw err('keep_in_tray is true or false.'); st.settings.keep_in_tray = a.keep_in_tray; }
       if (a.own_node != null) { if (typeof a.own_node !== 'boolean') throw err('own_node is true or false.');

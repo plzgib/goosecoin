@@ -122,13 +122,15 @@ impl Tray {
     pub fn open(
         icon_rgba: &[u8],
         icons_dir: &std::path::Path,
+        language: &str,
         pick: impl Fn(Pick) + Send + Sync + 'static,
     ) -> Option<Tray> {
         if !library_here() {
             return None;
         }
         let icon = Icon::from_rgba(icon_rgba.to_vec(), 64, 64).ok()?;
-        let (open, quit) = (MenuItem::new("Open", true, None), MenuItem::new("Quit", true, None));
+        let (open_w, quit_w) = crate::store::tray_words(language);
+        let (open, quit) = (MenuItem::new(open_w, true, None), MenuItem::new(quit_w, true, None));
         let menu = Menu::new();
         menu.append_items(&[&open, &quit]).ok()?;
         let (open_id, quit_id) = (open.id().clone(), quit.id().clone());

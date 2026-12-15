@@ -2516,7 +2516,7 @@ impl Backend {
         Ok(
             json!({"threads": s.threads, "max_threads": max_threads(), "best_threads": best_threads(), "proxy": s.proxy, "pool_url": s.pool_url,
                   "start_mining": s.start_mining, "mining_toasts": s.mining_toasts, "idle_lock": s.idle_lock,
-                  "idle_lock_minutes": IDLE_LOCK_SECONDS / 60, "keep_in_tray": s.keep_in_tray, "own_node": s.own_node, "classic_mining": s.classic_mining, "tune": self.tune_json(s),
+                  "idle_lock_minutes": IDLE_LOCK_SECONDS / 60, "keep_in_tray": s.keep_in_tray, "language": s.language, "own_node": s.own_node, "classic_mining": s.classic_mining, "tune": self.tune_json(s),
                   "schedule_on": s.schedule_on, "schedule": crate::schedule::to_json(&s.schedule),
                   "schedule_now": now_l.map(|(l, _)| l.name()), "schedule_next": next_l.map(|(m, l)| json!({"level": l.name(), "at": m}))}),
         )
@@ -2661,6 +2661,15 @@ impl Backend {
         let mining_toasts = flag("mining_toasts")?;
         let idle_lock = flag("idle_lock")?;
         let keep_in_tray = flag("keep_in_tray")?;
+        let language = a
+            .get("language")
+            .map(|v| {
+                v.as_str()
+                    .filter(|l| crate::store::language_ok(l))
+                    .map(String::from)
+                    .ok_or("language is a code like en or zh-CN")
+            })
+            .transpose()?;
         let own_node = flag("own_node")?;
         let classic_mining = flag("classic_mining")?;
         let schedule_on = flag("schedule_on")?;
@@ -2711,6 +2720,9 @@ impl Backend {
         }
         if let Some(k) = keep_in_tray {
             lock(&self.inner).settings.keep_in_tray = k;
+        }
+        if let Some(l) = language {
+            lock(&self.inner).settings.language = l;
         }
         if let Some(c) = classic_mining {
             self.tune.touch(); // Classic mining ends a speed test
@@ -4055,6 +4067,11 @@ impl Backend {
     /// Closing the window leaves the wallet running in the tray (Settings: `keep_in_tray`, on by default).
     pub fn keep_in_tray(&self) -> bool {
         lock(&self.inner).settings.keep_in_tray
+    }
+
+    /// The screens' language (Settings: `language`): the tray menu's words follow it.
+    pub fn language(&self) -> String {
+        lock(&self.inner).settings.language.clone()
     }
 
     /// True once, the first time the window closes to the tray: the screens then say, in a toast, that the wallet
