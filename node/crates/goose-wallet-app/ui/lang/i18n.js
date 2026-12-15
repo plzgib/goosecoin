@@ -23,7 +23,7 @@
   function load(t) {
     I.exact = new Map(); I.numed = new Map(); I.wild = [];
     for (const [k, v] of Object.entries(t)) {
-      if (!v) continue;
+      if (!v || /^\{\*\}[A-Za-z]/.test(k)) continue;   // "{*}Send": an icon before a word, never text
       if (k.includes('{*}')) {
         // the literal words of a key, so most text can skip its pattern with a cheap includes()
         const parts = k.split(/\{\*\}|#/).map(s => s.trim()).filter(Boolean).sort((a, b) => b.length - a.length);
@@ -39,6 +39,7 @@
       } else if (k.includes('#')) I.numed.set(k, v);
       else I.exact.set(k, v);
     }
+    I.wild.sort((a, b) => b.re.source.length - a.re.source.length);   // the longest pattern first: a short one never wins over it
   }
   // the words for one piece of English, or null
   function word(s) {
@@ -146,6 +147,10 @@
   const shown = () => html.classList.remove('i18n-wait');
   setTimeout(shown, 1500);
   const G = window.goose;
-  if (!G || !G.call) { shown(); return; }
-  G.call('settings.get', {}).then(s => GOOSE_I18N.use(String((s && s.language) || 'en'))).then(shown, shown);
+  if (!G || !G.call) { shown(); GOOSE_I18N.ready = Promise.resolve(); return; }
+  // the screens wait for this before they draw (app.js boot), so every button already knows the language on show
+  GOOSE_I18N.ready = Promise.race([
+    G.call('settings.get', {}).then(s => GOOSE_I18N.use(String((s && s.language) || 'en')), () => 'en'),
+    new Promise(done => setTimeout(done, 1500)),
+  ]).then(shown, shown);
 })();

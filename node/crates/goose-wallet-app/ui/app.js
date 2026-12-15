@@ -1392,9 +1392,10 @@
     const btn = (on, to, label, aria) => on ? `<a class="btn sm" href="#${to}" aria-label="${aria}">${label}</a>` : `<button class="btn sm" aria-label="${aria}" disabled>${label}</button>`;
     const h = btn(newer, newer && hi + EX_PAGE < tip ? 'explorer/blocks/' + (hi + EX_PAGE) : 'explorer/blocks', '‹ Newer', 'Newer blocks') + btn(older, 'explorer/blocks/' + (EX.next - 1), 'Older ›', 'Older blocks');
     // a pager button that has the keyboard keeps it when the buttons are drawn again (a new block moves "Older")
-    const f = document.activeElement, box = f && f.closest('#ex-pg1,#ex-pg2'), held = box ? `#${box.id} [aria-label="${f.getAttribute('aria-label')}"]` : '';
+    // (found by its place, not its label: the label may be in another language by then)
+    const f = document.activeElement, box = f && f.closest('#ex-pg1,#ex-pg2'), at = box ? $$('a, button', box).indexOf(f) : -1;
     setHTML($('#ex-pg1'), h); setHTML($('#ex-pg2'), h); const p2 = $('#ex-pg2'); if (p2) p2.hidden = bs.length < 10;
-    if (held && !f.isConnected && $(held)) $(held).focus({ preventScroll: true });
+    const back = at >= 0 && !f.isConnected && $$('a, button', $('#' + box.id))[at]; if (back) back.focus({ preventScroll: true });
     put('ex-range', bs.length ? `Blocks ${num(lo)} to ${num(hi)}` : 'Blocks');
     put('ex-of', tip == null ? '' : `of ${num(tip + 1)}, newest first${exLive() ? ', following the tip' : ''}`);
   }
@@ -2313,6 +2314,7 @@
     // the first close to the tray: the window stays a few seconds, and the wallet says it is still running
     if (G && G.on) G.on('tray', () => { const st = S.settings || {}; toast('Still running in the tray', (st.idle_lock && S.info && S.info.protected ? `Science carries on. Mining stops when the wallet locks after ${st.idle_lock_minutes} minutes. ` : 'Mining and science carry on. ') + 'To stop everything, choose Quit from the goose icon’s menu.', 5000, 'calm', 'tray'); });
     if (!G || !G.call) { root.innerHTML = `<div class="gate"><div class="gate-wrap"><div class="gate-art">${A.gateArt()}</div><main class="gate-in"><h1>The wallet is not here.</h1><p class="why">These screens only work inside the Goose3 wallet app. To try them in a browser, open ui/dev/index.html.</p></main></div></div>`; return; }
+    if (I18N && I18N.ready) await I18N.ready;   // the saved language first (at most 1.5 s)
     try { S.info = await call('app.info'); route(); if (!S.up) bootUp(0); if (I18N && I18N.missing()) toast(I18N.fontHelp(), '', 15000, 'calm', 'lang-font'); }
     catch (e) { root.innerHTML = `<div class="gate"><div class="gate-wrap"><div class="gate-art">${A.gateArt()}</div><main class="gate-in"><h1>The wallet did not answer.</h1><p class="why">${esc(dot(e.message))}</p><div><button class="btn go" data-act="reload">Try again</button></div></main></div></div>`; }
   }
