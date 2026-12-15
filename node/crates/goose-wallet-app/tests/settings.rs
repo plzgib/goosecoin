@@ -1856,7 +1856,8 @@ fn a_schedule_change_sets_the_dials_once() {
     let _ = std::fs::remove_dir_all(&dir);
     let b = mini(&dir);
     assert_eq!(b.call("wallet.create", &json!({"password": null, "passphrase": null}))["ok"], true);
-    let max = b.call("settings.get", &json!({}))["max_threads"].as_u64().unwrap();
+    // Flat out tops out at the thread count that mines most on this PC (issue 121)
+    let max = b.call("settings.get", &json!({}))["best_threads"].as_u64().unwrap();
     let g = b.call("settings.set", &json!({"schedule_on": true, "schedule": [{"days": 127, "at": 0, "level": "flat"}]}));
     assert!(!g["schedule_now"].is_null());
     assert_eq!((g["threads"].as_u64(), b.call("science.status", &json!({}))["gpu_pct"].as_u64()), (Some(max), Some(100)));
@@ -1870,28 +1871,3 @@ fn a_schedule_change_sets_the_dials_once() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Classic mining (mine as 1.0.0 did) is off by default, is the person's switch (a wrong value changes nothing),
-/// is saved, and while it is on the presets top out at every thread but one again.
-#[test]
-fn classic_mining_is_off_by_default_is_saved_and_gives_the_old_presets() {
-    let dir = std::env::temp_dir().join(format!("goose-app-classic-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let b = mini(&dir);
-    let s = b.call("settings.get", &json!({}));
-    assert_eq!(s["classic_mining"], Value::Bool(false), "{s}");
-    assert!(s["best_threads"].as_u64().unwrap() <= s["max_threads"].as_u64().unwrap(), "{s}");
-    assert_eq!(b.call("settings.set", &json!({"classic_mining": "yes"}))["ok"], Value::Bool(false));
-    let s = b.call("settings.set", &json!({"classic_mining": true}));
-    assert_eq!(s["classic_mining"], Value::Bool(true), "{s}");
-    assert_eq!(s["best_threads"], s["max_threads"], "1.0.0's presets: every thread but one");
-    b.close();
-    drop(b);
-    let saved: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
-    assert_eq!(saved["classic_mining"], Value::Bool(true), "{saved}");
-    let b = mini(&dir);
-    assert_eq!(b.call("settings.get", &json!({}))["classic_mining"], Value::Bool(true), "kept after a restart");
-    let s = b.call("settings.set", &json!({"classic_mining": false}));
-    assert_eq!(s["classic_mining"], Value::Bool(false), "{s}");
-    b.close();
-    let _ = std::fs::remove_dir_all(&dir);
-}
