@@ -139,7 +139,7 @@ jobs:
               Add-Type -AssemblyName System.Drawing
               $v = (Get-Item $env:EXE).VersionInfo
               "$($v.ProductName) $($v.ProductVersion) / $($v.FileDescription) / $($v.OriginalFilename)"
-              if ($v.ProductVersion -ne $env:VER -or $v.ProductName -ne "Goose3 wallet") { exit 1 }
+              if ($v.ProductVersion -ne $env:VER -or $v.ProductName -ne "GOOSECOIN WALLET") { exit 1 }
               $i = [System.Drawing.Icon]::ExtractAssociatedIcon((Resolve-Path $env:EXE))
               $b = $i.ToBitmap(); $c = $b.GetPixel(16, 16)
               $r = [IO.File]::ReadAllBytes("crates/goose-wallet-app/icons/icon-32.rgba"); $o = (16 * 32 + 16) * 4

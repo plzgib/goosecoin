@@ -365,7 +365,7 @@ fn run(backend: Arc<Backend>, smoke: bool) -> i32 {
     stop_science_on_signal(&backend);
     let event_loop = EventLoopBuilder::<Ui>::with_user_event().build();
     let proxy = event_loop.create_proxy();
-    let title = "Goose3 wallet";
+    let title = "GOOSECOIN WALLET";
     let window = match WindowBuilder::new()
         .with_title(title)
         .with_inner_size(tao::dpi::LogicalSize::new(1100.0, 720.0))

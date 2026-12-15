@@ -58,7 +58,7 @@ def test_install_sh():
             assert r.returncode == 0, r.stderr
             entry = open(os.path.join(home, ".local", "share", "applications", "goosecoin3-wallet.desktop")).read()
             lines = dict(l.split("=", 1) for l in entry.splitlines() if "=" in l)
-            assert lines["Name"] == "Goose3 wallet" and lines["StartupWMClass"] == "goosecoin-wallet", entry
+            assert lines["Name"] == "GOOSECOIN WALLET" and lines["StartupWMClass"] == "goosecoin-wallet", entry
             # Desktop Entry spec: string escapes first (\\ -> \), then the quoted argument's \" \` \$ \\
             exec_ = re.sub(r"\\(.)", lambda m: m.group(1) if m.group(1) == "\\" else m.group(0), lines["Exec"])
             assert exec_.startswith('"') and exec_.endswith('"'), exec_

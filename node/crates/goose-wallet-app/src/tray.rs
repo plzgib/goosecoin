@@ -166,7 +166,7 @@ impl Tray {
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
             .with_icon(icon)
-            .with_tooltip("Goose3 wallet")
+            .with_tooltip("GOOSECOIN WALLET")
             .with_temp_dir_path(icons_dir)
             .build();
         match built {
@@ -192,15 +192,15 @@ impl Tray {
 pub fn mac_menu_bar(version: &str, pick: impl Fn(Pick) + Send + Sync + 'static) -> Option<Menu> {
     use tray_icon::menu::{AboutMetadata, PredefinedMenuItem as P, Submenu};
     let about = AboutMetadata {
-        name: Some("Goosecoin Wallet".into()),
+        name: Some("GOOSECOIN WALLET".into()),
         version: Some(version.into()),
         // every Mac build is a test build until Apple signs one (no Mac package on the release log)
         credits: Some("Unsigned test build: not an official release, and it never updates itself.".into()),
         ..Default::default()
     };
-    let quit = MenuItem::with_id(APP_QUIT, "Quit Goosecoin Wallet", true, "CmdOrCtrl+Q".parse().ok());
+    let quit = MenuItem::with_id(APP_QUIT, "Quit GOOSECOIN WALLET", true, "CmdOrCtrl+Q".parse().ok());
     let app = Submenu::with_items(
-        "Goosecoin Wallet",
+        "GOOSECOIN WALLET",
         true,
         &[&P::about(None, Some(about)), &P::separator(), &P::hide(None), &P::hide_others(None), &P::show_all(None), &P::separator(), &quit],
     )
