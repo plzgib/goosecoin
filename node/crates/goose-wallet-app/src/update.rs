@@ -321,7 +321,8 @@ impl Updater {
     /// `update.check`'s answer.
     pub fn status(&self) -> Value {
         let s = lock(&self.st).clone();
-        let note = if self.start_note.is_empty() || s.note.contains(&self.start_note) {
+        // once a newer version is in place the old story is over: its own note says what happens next
+        let note = if self.start_note.is_empty() || s.state == "installed" || s.note.contains(&self.start_note) {
             s.note
         } else if s.note.is_empty() {
             self.start_note.clone()
@@ -710,6 +711,11 @@ mod tests {
         assert!(n.starts_with("Version 1.0.1 did not start") && n.ends_with("is in the public release log."), "{n}");
         old.set(|s| s.note.clear());
         assert!(old.status()["note"].as_str().unwrap().starts_with("Version 1.0.1 did not start"));
+        old.set(|s| {
+            s.state = "installed";
+            s.note = "Version 1.0.2 is installed and checked.".into();
+        });
+        assert_eq!(old.status()["note"], "Version 1.0.2 is installed and checked.");
         // said once: the start after that says nothing, and a copy of 1.0.1 that starts never says it
         assert!(read_launch(&dir).put_back.is_none());
         let again = Updater::with_launch(dir.clone(), src.clone(), Some(exe.clone()), "1.0.0", true, true);
