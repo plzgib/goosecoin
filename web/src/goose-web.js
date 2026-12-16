@@ -46,7 +46,14 @@ const KEY = (k) => `goose-web/${NET.net}/${k}`;
 const store = {
   get: (k) => localStorage.getItem(KEY(k)),
   set: (k, v) => localStorage.setItem(KEY(k), v),
-  json: (k, d) => { try { const v = JSON.parse(store.get(k)); return v ?? d; } catch { return d; } },
+  json: (k, d) => {
+    try {
+      const v = JSON.parse(store.get(k));
+      if (v === null || v === undefined) return d;
+      if (Array.isArray(d) && !Array.isArray(v)) return d;
+      return v;
+    } catch { return d; }
+  },
 };
 const keyfile = () => store.get('keyfile');
 // asks the browser not to clear this site's storage when space runs short (some browsers clear it anyway after weeks
@@ -102,8 +109,13 @@ function newPassword(a, k = 'password', what = 'password') {
 // ------------------------------------------------------------------ the node (one, NET.node: the goose pool's)
 // The answer's bytes as text, read only up to `max` bytes (a longer answer is stopped there and reads as null).
 async function capped(r, max) {
-  if (Number(r.headers.get('content-length')) > max) { r.body?.cancel().catch(() => {}); return null; }
-  if (!r.body) { const t = await r.text(); return t.length <= max ? t : null; }
+  const cl = r.headers.get('content-length');
+  if (cl !== null && Number(cl) > max) { r.body?.cancel().catch(() => {}); return null; }
+  if (!r.body) {
+    if (cl === null || !/^\d+$/.test(cl.trim())) return null;
+    const t = await r.text();
+    return new TextEncoder().encode(t).length <= max ? t : null;
+  }
   const reader = r.body.getReader(), parts = [];
   let n = 0;
   for (;;) {
