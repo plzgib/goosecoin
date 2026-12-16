@@ -425,7 +425,7 @@ impl Account {
         // an answer is needed: a client that cannot be asked is not a client without the account
         if has(rpc).map_err(|_| unsure.to_string())? {
             rpc.project_op(kessler::URL, "detach")
-                .map_err(|_| "BOINC would not let go of the Kessler@Home account".to_string())?;
+                .map_err(|e| { eprintln!("TEMP-DEBUG detach: {e}"); "BOINC would not let go of the Kessler@Home account".to_string() })?;
             if !self.wait_for(|| has(rpc) == Ok(false), 40) {
                 return Err("BOINC has not let go of the Kessler@Home account yet: look again in a minute".into());
             }
