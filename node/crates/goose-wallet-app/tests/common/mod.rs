@@ -62,11 +62,12 @@ impl Fake {
         std::fs::write(root.join("state/cpu"), "according to prefs").unwrap();
         let ends = if kind == Kind::Stuck { 0 } else { 1 };
         let client = format!(
-            "#!/bin/sh\necho \"$PWD|$*\" >> '{r}/client.log'\nrm -f '{r}/quit'\necho $$ > '{r}/pid'\n\
+            "#!/bin/sh\necho \"$PWD|$*\" >> '{r}/client.log'\nrm -f '{r}/quit' '{r}/up'\necho $$ > '{r}/pid'\n\
              if [ ! -s gui_rpc_auth.cfg ]; then echo made-by-the-client-itself > gui_rpc_auth.cfg; fi\n\
              cp gui_rpc_auth.cfg '{r}/state/pw'\ntouch '{r}/up'\n\
              if [ -f '{r}/family' ]; then sleep 600 & echo $! > '{r}/grand'; fi\n\
-             while [ ! -f '{r}/quit' ] || [ {ends} = 0 ]; do sleep 0.05; done\nrm -f '{r}/up'\n"
+             while [ ! -f '{r}/quit' ] || [ {ends} = 0 ]; do sleep 0.05; done\n\
+             if [ \"$(cat '{r}/pid')\" = \"$$\" ]; then rm -f '{r}/up'; fi\n"
         );
         std::fs::write(root.join("boinc"), client).unwrap();
         std::fs::set_permissions(root.join("boinc"), std::fs::Permissions::from_mode(0o755)).unwrap();
