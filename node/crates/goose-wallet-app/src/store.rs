@@ -53,11 +53,8 @@ pub struct Settings {
     pub tray_hint_seen: bool,
     /// The wallet runs its own node (Full) instead of using the goose pool's (light mode).
     pub own_node: bool,
-    /// Classic mining: mine as wallet 1.0.0 did (no huge pages, no hardware profile, no pipelining). Off by default.
+    /// Classic mining: mine as wallet 1.0.0 did (no huge pages, no pipelining). Off by default.
     pub classic_mining: bool,
-    /// The speed test's result (crate::tune::Tuned as JSON), and how many automatic tests have run.
-    pub tuned: Option<Value>,
-    pub tune_tries: u32,
     pub pool_url: String,
     /// The person chose to mine solo: the default goose pool is not filled in again at the next start.
     pub solo: bool,
@@ -121,7 +118,7 @@ impl Settings {
         // file from before this setting existed keeps what it always had (on).
         // (a file that cannot be read is not a new wallet: it keeps the old default)
         let mining_default = dir.join("settings.json").exists();
-        Settings {
+        let s = Settings {
             threads: v.get("threads").and_then(Value::as_u64).unwrap_or(1) as usize,
             proxy: v.get("proxy").and_then(Value::as_str).unwrap_or("").to_string(),
             start_mining: v.get("start_mining").and_then(Value::as_bool).unwrap_or(mining_default),
@@ -137,11 +134,6 @@ impl Settings {
             tray_hint_seen: v.get("tray_hint_seen").and_then(Value::as_bool).unwrap_or(false),
             own_node: v.get("own_node").and_then(Value::as_bool).unwrap_or(false),
             classic_mining: v.get("classic_mining").and_then(Value::as_bool).unwrap_or(false),
-            tuned: v
-                .get("tuned")
-                .filter(|t| crate::tune::Tuned::from_json(t).is_some())
-                .cloned(),
-            tune_tries: v.get("tune_tries").and_then(Value::as_u64).unwrap_or(0).min(99) as u32,
             pool_url: v.get("pool_url").and_then(Value::as_str).unwrap_or("").to_string(),
             solo: v.get("solo").and_then(Value::as_bool).unwrap_or(false),
             gpu_on: v.get("gpu_on").and_then(Value::as_bool).unwrap_or(false),
@@ -173,13 +165,18 @@ impl Settings {
             schedule_on: v.get("schedule_on").and_then(Value::as_bool).unwrap_or(false),
             schedule: crate::schedule::load(v.get("schedule")),
             schedule_done: v.get("schedule_done").and_then(Value::as_i64).unwrap_or(0),
+        };
+        // keys no wallet uses any more are not kept in the file
+        if ["tuned", "tune_tries"].iter().any(|k| v.get(k).is_some()) {
+            let _ = s.save(dir);
         }
+        s
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {
         write(
             &dir.join("settings.json"),
-            &json!({"threads": self.threads, "proxy": self.proxy, "start_mining": self.start_mining, "mining_toasts": self.mining_toasts, "idle_lock": self.idle_lock, "keep_in_tray": self.keep_in_tray, "language": self.language, "tray_hint_seen": self.tray_hint_seen, "own_node": self.own_node, "classic_mining": self.classic_mining, "tuned": self.tuned, "tune_tries": self.tune_tries,
+            &json!({"threads": self.threads, "proxy": self.proxy, "start_mining": self.start_mining, "mining_toasts": self.mining_toasts, "idle_lock": self.idle_lock, "keep_in_tray": self.keep_in_tray, "language": self.language, "tray_hint_seen": self.tray_hint_seen, "own_node": self.own_node, "classic_mining": self.classic_mining,
                     "pool_url": self.pool_url, "solo": self.solo, "gpu_on": self.gpu_on, "paused_until": self.paused_until,
                     "pause_on_battery": self.pause_on_battery, "temp_limit_c": self.temp_limit_c, "gpu_pct": self.gpu_pct,
                     "science_held": self.science_held, "sci_user": self.sci_user, "fetchers": self.fetchers,
@@ -542,6 +539,19 @@ mod tests {
         assert!(Settings::load(&dir).start_mining);
         std::fs::write(dir.join("settings.json"), r#"{"start_mining": false}"#).unwrap();
         assert!(!Settings::load(&dir).start_mining);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keys_no_wallet_uses_are_dropped_from_the_file() {
+        let dir = std::env::temp_dir().join(format!("goose-store-old-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("settings.json"), r#"{"threads": 3, "tuned": {"threads": 2}, "tune_tries": 1}"#).unwrap();
+        assert_eq!(Settings::load(&dir).threads, 3);
+        let v: Value = serde_json::from_slice(&std::fs::read(dir.join("settings.json")).unwrap()).unwrap();
+        assert!(v.get("tuned").is_none() && v.get("tune_tries").is_none(), "{v}");
+        assert_eq!(v["threads"], 3, "the rest is kept");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

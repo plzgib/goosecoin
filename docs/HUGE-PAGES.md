@@ -12,18 +12,6 @@ The log says which it got, in the line `RandomX fast mode: dataset built in ...`
 - `transparent huge pages asked of the kernel` (Linux): usually most of the gain already; the steps below give the rest.
 - `huge pages off`: follow the steps below for your system, then restart the wallet.
 
-On a computer with under 6 GB of memory the wallet does not ask for huge pages (2 GiB the system can never page out
-would squeeze every other program), and when less than about 3 GB is free it mines in light mode (the line
-`too little free memory for fast mode`): a dataset partly paged out to disk mines slower than light mode.
-`GOOSE_RANDOMX=fast` skips that check.
-
-## How many threads
-
-Each RandomX thread keeps a 2 MiB scratchpad in the CPU's last-level (L3) cache. More threads than the cache holds
-push each other out and every thread slows down, so the most hashes usually come from one thread per 2 MiB of L3
-(a Ryzen 7 5825U with 16 MiB: 8 threads, not 15). The wallet reads the cache size and its Settings presets top out at
-that number ("Flat out"); the thread dial still goes to every thread but one, so you can try more.
-
 Measured (fast mode, `cargo test --release -p goose-ffi --test randomx fast_timing -- --ignored --nocapture`):
 
 | Computer | Threads | Normal memory | Huge pages | Gain |

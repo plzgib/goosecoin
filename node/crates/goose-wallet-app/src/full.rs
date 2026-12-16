@@ -199,11 +199,6 @@ impl FullNode {
         r.map_err(|e| e.detail)
     }
 
-    /// Mine with `n` threads for now (the speed test), to the same pool or address.
-    pub fn set_threads(&self, n: usize) -> Result<(), String> {
-        self.node.set_mining(true, n, None).map_err(|e| e.detail)
-    }
-
     pub fn status(&self) -> Map<String, Value> {
         let mut d = Map::new();
         self.node.mining_status(&mut d);

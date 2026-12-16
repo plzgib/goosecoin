@@ -25,19 +25,17 @@ fn mini(dir: &std::path::Path) -> std::sync::Arc<Backend> {
 }
 
 /// Classic mining (mine as 1.0.0 did) is off by default, is the person's switch (a wrong value changes nothing),
-/// is saved, and while it is on the presets top out at every thread but one again.
+/// and is saved.
 #[test]
-fn classic_mining_is_off_by_default_is_saved_and_gives_the_old_presets() {
+fn classic_mining_is_off_by_default_and_is_saved() {
     let dir = std::env::temp_dir().join(format!("goose-app-classic-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let b = mini(&dir);
     let s = b.call("settings.get", &json!({}));
     assert_eq!(s["classic_mining"], Value::Bool(false), "{s}");
-    assert!(s["best_threads"].as_u64().unwrap() <= s["max_threads"].as_u64().unwrap(), "{s}");
     assert_eq!(b.call("settings.set", &json!({"classic_mining": "yes"}))["ok"], Value::Bool(false));
     let s = b.call("settings.set", &json!({"classic_mining": true}));
     assert_eq!(s["classic_mining"], Value::Bool(true), "{s}");
-    assert_eq!(s["best_threads"], s["max_threads"], "1.0.0's presets: every thread but one");
     b.close();
     drop(b);
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();

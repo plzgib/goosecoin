@@ -3,18 +3,16 @@
 //!
 //! A miner hashes in fast mode (a 2 GiB dataset, built once for the key and shared by all its
 //! threads) and falls back to light mode (256 MiB cache) when the memory is not there or when the
-//! environment variable GOOSE_RANDOMX is `light`, or when the dataset does not fit in free memory
-//! (GOOSE_RANDOMX=fast skips that check). Both give the same hashes. The dataset tries huge
+//! environment variable GOOSE_RANDOMX is `light`. Both give the same hashes. The dataset tries huge
 //! pages first (a fifth to a third more hashes where the computer allows them) and uses normal memory
 //! when it does not; GOOSE_RANDOMX_LARGE_PAGES=off skips them. The pool's share checks
 //! stay in light mode. The core's own checks use `goose_rules::pow`, which keeps caches of its own, as
 //! the Python reference does (two caches of 256 MiB for the tip's key while the node mines).
 
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use goose_ffi::hw;
 use goose_ffi::randomx::{self, Cache, Dataset, DatasetWatch, Pages, Vm};
 use goose_rules::hash::Hash;
 use goose_rules::params::{Params, POW_TEST};
@@ -134,46 +132,21 @@ static FAST: FastStore = FastStore { cur: Mutex::new(None) };
 /// Held while a dataset is built: never two 2 GiB builds at once.
 static BUILD: Mutex<()> = Mutex::new(());
 
-/// Fast mode is off when GOOSE_RANDOMX=light (tests), and when the 2 GiB dataset does not fit in the
-/// memory that is free now (a dataset partly paged out to disk mines far slower than light mode).
-/// GOOSE_RANDOMX=fast skips the memory check.
+/// Fast mode is off when GOOSE_RANDOMX=light (low memory, tests).
 fn fast_wanted() -> bool {
     std::env::var("GOOSE_RANDOMX").map_or(true, |v| v != "light")
 }
 
-/// Checked just before a dataset is built (the old one already let go), never while one is in use:
-/// the dataset's own 2 GiB would make the memory look short.
-fn fast_fits_now() -> bool {
-    if classic() || std::env::var("GOOSE_RANDOMX").is_ok_and(|v| v == "fast") {
-        return true;
-    }
-    let fits = hw::fast_mode_fits(&hw::memory());
-    if !fits {
-        log_once(
-            &LOW_MEMORY_LOGGED,
-            "RandomX: too little free memory for fast mode (about 3 GB needed): mining in light mode",
-        );
-    }
-    fits
-}
-
-/// Huge pages are tried unless GOOSE_RANDOMX_LARGE_PAGES=off, classic mining is on, or the computer has
-/// under 6 GB of memory (2 GiB the system can never page out would squeeze every other program).
+/// Huge pages are tried unless GOOSE_RANDOMX_LARGE_PAGES=off or classic mining is on.
 fn large_pages_wanted() -> bool {
-    !classic()
-        && std::env::var("GOOSE_RANDOMX_LARGE_PAGES").map_or(true, |v| v != "off")
-        && hw::huge_pages_suit(&hw::memory())
+    !classic() && std::env::var("GOOSE_RANDOMX_LARGE_PAGES").map_or(true, |v| v != "off")
 }
 
 static CLASSIC: AtomicBool = AtomicBool::new(false);
 static CLASSIC_GEN: AtomicU64 = AtomicU64::new(0);
-static PIPELINING: AtomicBool = AtomicBool::new(true);
-/// What the newest dataset got: 0 none yet or light mode, 1 normal memory, 2 transparent huge pages, 3 huge pages.
-static PAGES_NOW: AtomicU8 = AtomicU8::new(0);
-static BUILDS: AtomicU64 = AtomicU64::new(0);
 
 /// Classic mining: mine as wallet 1.0.0 did, for a computer where the newer ways do not help. No huge
-/// pages, no free-memory check before fast mode, no pipelined hashing, and the dataset is kept while the
+/// pages, no pipelined hashing, and the dataset is kept while the
 /// program runs. The mining threads switch over at once (the dataset is built again).
 pub fn set_classic(on: bool) {
     if CLASSIC.swap(on, Ordering::SeqCst) != on {
@@ -193,73 +166,8 @@ pub fn classic_gen() -> u64 {
     CLASSIC_GEN.load(Ordering::SeqCst)
 }
 
-/// Pipelined hashing on or off (the speed test's choice, issue 139). The threads switch within one hash
-/// and keep their VMs and the dataset. Classic mining never pipelines.
-pub fn set_pipelining(on: bool) {
-    PIPELINING.store(on, Ordering::SeqCst);
-}
-
-/// Hashes are pipelined: the end of one overlaps the start of the next.
-pub fn pipelining() -> bool {
-    !classic() && PIPELINING.load(Ordering::SeqCst)
-}
-
-/// The memory of the newest dataset: "huge pages", "transparent huge pages", "normal memory", or `None`
-/// (no dataset yet, or light mode). For the speed test's result line.
-pub fn pages_now() -> Option<&'static str> {
-    match PAGES_NOW.load(Ordering::SeqCst) {
-        3 => Some("huge pages"),
-        2 => Some("transparent huge pages"),
-        1 => Some("normal memory"),
-        _ => None,
-    }
-}
-
-/// CPU seconds used so far by every program (all cores added up) and by this one (goose_ffi::hw::cpu_times),
-/// for the speed test: what other programs used in a window is the difference.
-pub fn cpu_times() -> Option<(f64, f64)> {
-    hw::cpu_times().map(|c| (c.all_busy, c.own))
-}
-
-/// How many datasets were built (or tried) so far: the speed test drops a window in which one was.
-pub fn dataset_builds() -> u64 {
-    BUILDS.load(Ordering::SeqCst)
-}
-
-static LOW_MEMORY_LOGGED: AtomicBool = AtomicBool::new(false);
-
-fn log_once(flag: &AtomicBool, line: &str) {
-    if !flag.swap(true, Ordering::Relaxed) {
-        log::info(line);
-    }
-}
-
-/// What this computer offers for mining, and the best way to mine on it.
-#[derive(Clone, Debug)]
-pub struct Profile {
-    pub cpu: hw::Cpu,
-    pub memory: hw::Memory,
-    /// The thread count that gives the most hashes (one per 2 MiB of CPU cache), at most `cap`;
-    /// `cap` when the cache size is unknown.
-    pub best_threads: usize,
-    /// Fast mode (the 2 GiB dataset) fits in free memory.
-    pub fast: bool,
-}
-
-/// The mining profile of this computer, for a miner allowed at most `cap` threads.
-pub fn profile(cap: usize) -> Profile {
-    let (cpu, memory) = (hw::cpu(), hw::memory());
-    let cap = cap.max(1);
-    Profile {
-        best_threads: hw::best_threads(&cpu, cap).unwrap_or(cap),
-        fast: hw::fast_mode_fits(&memory),
-        cpu,
-        memory,
-    }
-}
-
-/// How long a new dataset waits for the old one's memory to be let go (huge pages are few, two
-/// datasets rarely fit in them, and the free-memory check must not count the old one). The mining threads drop their old VMs within one hash of a new job.
+/// How long a new dataset waits for the old one's memory to be let go (huge pages are few, and two
+/// datasets rarely fit in them). The mining threads drop their old VMs within one hash of a new job.
 const OLD_DATASET_WAIT: Duration = Duration::from_secs(5);
 
 /// The log line for a dataset's memory, with how to turn huge pages on when they are off.
@@ -304,24 +212,13 @@ impl FastStore {
                 // one build at a time: an entry replaced while it was still being built (classic mining
                 // switched mid-build) finishes first, and its memory is then waited for like any old one
                 let _one = BUILD.lock().unwrap_or_else(|e| e.into_inner());
-                BUILDS.fetch_add(1, Ordering::SeqCst);
-                PAGES_NOW.store(0, Ordering::SeqCst); // light mode until a dataset is there
                 let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
                 let large = large_pages_wanted();
                 wait_until_let_go(old.and_then(|o| o.watch()), OLD_DATASET_WAIT); // its memory is wanted back first
-                if !fast_fits_now() {
-                    return None;
-                }
                 let flags = randomx::recommended_flags() | if large { randomx::flag::LARGE_PAGES } else { 0 };
                 let t = Instant::now();
                 match std::panic::catch_unwind(|| Dataset::new(&c, flags, threads)) {
                     Ok(Ok(ds)) => {
-                        let code = match ds.pages() {
-                            Pages::Large => 3,
-                            Pages::Transparent => 2,
-                            Pages::Normal => 1,
-                        };
-                        PAGES_NOW.store(code, Ordering::SeqCst);
                         log::info(&format!(
                             "RandomX fast mode: dataset built in {:.1} s, {}",
                             t.elapsed().as_secs_f64(),
@@ -362,7 +259,6 @@ impl FastStore {
         });
         if unused {
             g.take();
-            PAGES_NOW.store(0, Ordering::SeqCst);
         }
     }
 }

@@ -186,7 +186,7 @@
   /* ---------- pulling data ---------- */
   // what comes from the wallet is made into plain numbers once, here, before any screen uses it
   const tidyMining = m => Object.assign({}, m, { on: !!m.on, threads: int(m.threads), max_threads: Math.max(1, int(m.max_threads)), hashrate: Number(m.hashrate) || 0, shares: int(m.shares), blocks: int(m.blocks), state: String(m.state || '') });
-  const tidySettings = s => Object.assign({}, s, { threads: int(s.threads), max_threads: Math.max(1, int(s.max_threads)), best_threads: Math.max(1, Math.min(int(s.max_threads) || 1, int(s.best_threads) || int(s.max_threads))), proxy: String(s.proxy || ''), start_mining: !!s.start_mining, mining_toasts: !!s.mining_toasts, idle_lock: !!s.idle_lock, idle_lock_minutes: Math.max(1, int(s.idle_lock_minutes) || 15), keep_in_tray: s.keep_in_tray !== false, own_node: !!s.own_node, classic_mining: !!s.classic_mining, tune: s.tune && typeof s.tune === 'object' ? s.tune : { state: 'idle' } });
+  const tidySettings = s => Object.assign({}, s, { threads: int(s.threads), max_threads: Math.max(1, int(s.max_threads)), proxy: String(s.proxy || ''), start_mining: !!s.start_mining, mining_toasts: !!s.mining_toasts, idle_lock: !!s.idle_lock, idle_lock_minutes: Math.max(1, int(s.idle_lock_minutes) || 15), keep_in_tray: s.keep_in_tray !== false, own_node: !!s.own_node, classic_mining: !!s.classic_mining });
   const tidyScience = s => Object.assign({}, s, { temp_limit_c: int(s.temp_limit_c) || 80, gpu_pct: Math.max(30, Math.min(100, int(s.gpu_pct) || 100)), team: s.team == null ? 79 : int(s.team), paused_until: s.paused_until == null ? null : int(s.paused_until),
     temp_c: s.temp_c == null || !Number.isFinite(Number(s.temp_c)) ? null : Math.round(Number(s.temp_c)), boinc: String(s.boinc == null ? 'connected' : s.boinc).slice(0, 90), stop_unsure: s.stop_unsure === true,
     link: LINKS.includes(s.link) ? s.link : s.linked ? 'linked' : 'none', user: s.user == null || s.user === '' ? null : String(s.user).slice(0, 20),
@@ -1542,8 +1542,8 @@
   const ST = { adv: false, sch: false, goUp: false, heatAt: 0, workAt: 0 };   // adv, sch: Advanced and the schedule stay open when the page is drawn again. goUp: come in at the Updates card. heatAt: the heat dial was last moved
   const PRESETS = [
     { id: 'quiet', name: 'Quiet', gpu: 30, txt: 'Fans stay low. Fine while you work or play.', th: () => 1 },
-    { id: 'balanced', name: 'Balanced', gpu: 60, txt: 'Half the mining power, more PC for you.', th: best => Math.max(1, Math.ceil(best / 2)) },
-    { id: 'flat', name: 'Flat out', gpu: 100, txt: 'Full mining speed for this CPU.', th: best => best },
+    { id: 'balanced', name: 'Balanced', gpu: 60, txt: 'Leaves half the PC for you.', th: max => Math.max(1, Math.ceil(max / 2)) },
+    { id: 'flat', name: 'Flat out', gpu: 100, txt: 'Every thread but one goes to mining.', th: max => max },
   ];
   const threadsW = n => n + (n === 1 ? ' thread' : ' threads');
   // the marks in front of each checklist line: a tick, a dark-clay mark, a quiet "waiting", a quiet "i"
@@ -1600,8 +1600,7 @@
         </div>
         <div class="st-presets-wrap"><p class="eyebrow" id="st-presets-h">Presets</p>
           <div class="st-presets" role="group" aria-labelledby="st-presets-h">${PRESETS.map(p => `<button type="button" class="st-preset" data-act="st-preset" data-preset="${p.id}" aria-pressed="false">
-            <span class="st-preset-h"><b>${p.name}</b><span class="st-now" hidden>now</span></span><span class="st-preset-d">${p.txt}</span><span class="st-preset-v" data-b="st-p-${p.id}">CPU …</span></button>`).join('')}</div>
-          <p class="mut st-tune" id="st-tune" aria-live="polite"></p></div>
+            <span class="st-preset-h"><b>${p.name}</b><span class="st-now" hidden>now</span></span><span class="st-preset-d">${p.txt}</span><span class="st-preset-v" data-b="st-p-${p.id}">CPU …</span></button>`).join('')}</div></div>
         <details class="st-sch" id="st-sch"${ST.sch ? ' open' : ''}>
           <summary><span class="st-adv-t"><b>Schedule</b><span class="st-sch-sub" data-b="st-sch-sum">Switch to a preset at set times, like a thermostat.</span></span>
             <span class="st-adv-chev" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></span></summary>
@@ -1719,7 +1718,7 @@
   }
   // the preset that matches the CPU dial as it stands is shown selected (ink block, "now"); none when it matches none
   function markPresets() {
-    const s = S.settings, t = s ? s.threads : 0, max = s ? s.best_threads : 0;   // the presets top out at what mines most here (one thread per 2 MB of CPU cache)
+    const s = S.settings, t = s ? s.threads : 0, max = s ? s.max_threads : 0;
     const gp = S.sci && S.sci.client !== 'none' ? S.sci.gpu_pct : null;   // no BOINC: the GPU dial matches nothing
     const on = s ? PRESETS.filter(p => p.th(max) === t && (gp == null || p.gpu === gp)).pop() : null;   // on a PC with few threads two presets are the same: the last one says it best
     $$('.st-preset').forEach(b => { const p = PRESETS.find(x => x.id === b.dataset.preset), is = p === on;
@@ -1782,7 +1781,7 @@
     // while the heat dial is being moved it leads: an answer that was asked before the move must not pull it back
     const hr = $('#st-heat'); hr.disabled = !sc || sc.client === 'none'; if (sc) { if (Date.now() - ST.heatAt < 2500) sc.temp_limit_c = Math.max(60, Math.min(95, +hr.value | 0)); else hr.value = sc.temp_limit_c; } paintDial('g');
     const wr = $('#st-gpu'); wr.disabled = !sc || sc.client === 'none'; if (sc) { if (Date.now() - ST.workAt < 2500) sc.gpu_pct = Math.max(30, Math.min(100, +wr.value | 0)); else wr.value = sc.gpu_pct; } paintDial('p');
-    const tr = $('#st-th'); tr.disabled = !s; if (s) { tr.max = Math.max(1, s.max_threads); if (document.activeElement !== tr) tr.value = s.threads; } paintDial('c'); markPresets(); paintTune();
+    const tr = $('#st-th'); tr.disabled = !s; if (s) { tr.max = Math.max(1, s.max_threads); if (document.activeElement !== tr) tr.value = s.threads; } paintDial('c'); markPresets();
     paintChecks(); schPaint();
     if (sc) { setupPaint(sc); sxSheetPaint(); }
     if (!s) return;
@@ -1800,28 +1799,10 @@
   const sendSetThreads = debounce(() => setSet({ threads: S.settings.threads }), 300);
   function setSetThreads(v) { const s = S.settings; if (!s) return; v = Math.max(1, Math.min(s.max_threads, v | 0)); if (v === s.threads) return; s.threads = v; setUpd(); sendSetThreads(); }
   IN['st-th'] = t => setSetThreads(+t.value);
-  /* the speed test (mining.tune, issue 139): mining tries a few thread counts and keeps the fastest; the dial stays the person's */
-  const PAGES = { 'huge pages': 'huge pages on', 'transparent huge pages': 'transparent huge pages', 'normal memory': 'huge pages off' };
-  function paintTune() {
-    const el = $('#st-tune'), s = S.settings; if (!el || !s) return;
-    const t = s.tune || {}, r = t.result && typeof t.result === 'object' ? t.result : null, th = r ? Math.max(1, int(r.threads)) : 0;
-    // drawn again only when it changes: a click on its button is never lost to a redraw
-    const put = h => { if (el.dataset.h !== h) { el.dataset.h = h; el.innerHTML = h; } };
-    if (s.classic_mining) return put(esc('Classic mining is on, so there is no speed test.'));
-    if (t.state === 'running') return put(esc(int(t.of) ? `Testing speed… step ${int(t.step)} of ${int(t.of)}. Mining carries on.` : 'Testing speed… Mining carries on.'));
-    const why = t.state === 'busy' ? 'The PC was busy, so nothing changed. ' : t.state === 'stopped' ? 'The speed test stopped, so nothing changed. ' : '';   // its own text, so a language pack finds each line
-    const pg = r && PAGES[r.pages] ? `, ${PAGES[r.pages]}` : '';
-    put((why ? `<span>${esc(why)}</span>` : '') + `<span>${esc(r ? `Speed test: ${num(r.hs)} H/s with ${threadsW(th)}${pg}.` : 'Speed test: not run yet.')}</span> `
-      + `<button type="button" class="link" data-act="st-tune">${r ? 'Test again' : 'Test speed'}</button>`
-      + (r && th !== s.threads ? ` · <button type="button" class="link" data-act="st-tune-use">Use ${esc(threadsW(th))}</button>` : ''));
-  }
-  const tuneCall = async a => { try { S.settings = tidySettings(await call('mining.tune', { do: a })); setUpd(); } catch (e) { oops(e); } };
-  ACT['st-tune'] = () => tuneCall('start');
-  ACT['st-tune-use'] = () => tuneCall('use');
   const sendWork = debounce(v => sciSet({ gpu_pct: v }), 350);
   IN['st-gpu'] = t => { if (!S.sci) return; const v = Math.max(30, Math.min(100, +t.value | 0)); ST.workAt = Date.now(); S.sci.gpu_pct = v; paintDial('p'); markPresets(); sendWork(v); };
   IN['st-heat'] = t => { if (!S.sci) return; const v = Math.max(60, Math.min(95, +t.value | 0)); ST.heatAt = Date.now(); S.sci.temp_limit_c = v; paintDial('g'); paintChecks(); sendTemp(v); };
-  ACT['st-preset'] = t => { const p = PRESETS.find(x => x.id === t.dataset.preset), s = S.settings; if (p && s) { $('#st-th').value = p.th(s.best_threads); setSetThreads(p.th(s.best_threads)); if (S.sci && S.sci.client !== 'none') { ST.workAt = Date.now(); S.sci.gpu_pct = p.gpu; $('#st-gpu').value = p.gpu; paintDial('p'); sendWork(p.gpu); } } };
+  ACT['st-preset'] = t => { const p = PRESETS.find(x => x.id === t.dataset.preset), s = S.settings; if (p && s) { $('#st-th').value = p.th(s.max_threads); setSetThreads(p.th(s.max_threads)); if (S.sci && S.sci.client !== 'none') { ST.workAt = Date.now(); S.sci.gpu_pct = p.gpu; $('#st-gpu').value = p.gpu; paintDial('p'); sendWork(p.gpu); } } };
   /* the weekly schedule (settings.set schedule_on, schedule; issue 81): at set times the wallet switches to a preset, or
      to Rest. The wallet keeps the list and acts on it, also with the window closed; these rows only edit it. */
   const SCH_L = [['quiet', 'Quiet'], ['balanced', 'Balanced'], ['flat', 'Flat out'], ['rest', 'Rest']], DAY = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -2308,8 +2289,6 @@
       G.on('balance', b => { if (S.mode !== 'app' || !b) return; S.bal = b; paintWallet(); if (S.tab === 'science') sciUpd(); else if (S.tab === 'mine') mineUpd(); });
       G.on('block', b => { if (S.mode === 'app') onBlock(b); });
       G.on('mining', m => { if (S.mode === 'app' && m) setMining(m); });
-      // a test that kept a result changed what the presets use: read the settings again (busy or stopped keep nothing)
-      G.on('tune', t => { if (S.mode === 'app' && t && S.settings) { S.settings.tune = t; paintTune(); if (t.state === 'done') pullSettings(); } });
       G.on('schedule', () => { if (S.mode === 'app') { pullSettings(); pullMining(); pullScience(); } });
       G.on('landed', l => { if (S.mode === 'app') onLanded(l); });
       G.on('refused', r => { if (S.mode === 'app') onRefused(r); });

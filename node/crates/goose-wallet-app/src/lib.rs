@@ -25,7 +25,6 @@ pub mod throttle;
 pub mod tracker;
 #[cfg(feature = "gui")]
 pub mod tray;
-pub mod tune;
 pub mod update;
 
 pub mod assets {

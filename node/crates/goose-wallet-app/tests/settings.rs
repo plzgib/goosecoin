@@ -1856,8 +1856,7 @@ fn a_schedule_change_sets_the_dials_once() {
     let _ = std::fs::remove_dir_all(&dir);
     let b = mini(&dir);
     assert_eq!(b.call("wallet.create", &json!({"password": null, "passphrase": null}))["ok"], true);
-    // Flat out tops out at the thread count that mines most on this PC (issue 121)
-    let max = b.call("settings.get", &json!({}))["best_threads"].as_u64().unwrap();
+    let max = b.call("settings.get", &json!({}))["max_threads"].as_u64().unwrap();
     let g = b.call("settings.set", &json!({"schedule_on": true, "schedule": [{"days": 127, "at": 0, "level": "flat"}]}));
     assert!(!g["schedule_now"].is_null());
     assert_eq!((g["threads"].as_u64(), b.call("science.status", &json!({}))["gpu_pct"].as_u64()), (Some(max), Some(100)));
