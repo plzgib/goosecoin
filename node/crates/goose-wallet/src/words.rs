@@ -45,13 +45,19 @@ pub fn to_words(secret: &[u8; 32]) -> Zeroizing<String> {
 
 /// The 32 bytes of 24 words (spaces, case and extra blanks do not matter). An error says what is wrong.
 pub fn from_words(text: &str) -> Result<Zeroizing<[u8; 32]>, String> {
-    let norm = Zeroizing::new(
-        text.split_whitespace()
-            .map(str::to_lowercase)
-            .collect::<Vec<_>>()
-            .join(" "),
-    );
-    let n = norm.split(' ').filter(|w| !w.is_empty()).count();
+    let mut norm = Zeroizing::new(String::with_capacity(text.len()));
+    let mut n = 0usize;
+    for w in text.split_whitespace() {
+        if n > 0 {
+            norm.push(' ');
+        }
+        for c in w.chars() {
+            for lc in c.to_lowercase() {
+                norm.push(lc);
+            }
+        }
+        n += 1;
+    }
     if n != 24 {
         return Err(format!("24 words are needed, not {n}"));
     }

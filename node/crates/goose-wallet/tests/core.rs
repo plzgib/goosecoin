@@ -179,8 +179,10 @@ fn a_key_file_is_sealed_again_only_for_its_own_key() {
     // nothing to seal again before there is a file
     assert!(keyfile::replace(&f, &keyfile::seal(&k, "goosecoin-3-test", None).unwrap()).is_err());
     keyfile::write_new(&f, &keyfile::seal(&k, "goosecoin-3-test", Some(b"old")).unwrap()).unwrap();
-    // a new password for the same key takes the old file's place, also over a side file left by a cut-short write
-    std::fs::write(f.with_extension("new"), "junk").unwrap();
+    // a new password for the same key takes the old file's place without touching a sibling `.new` file
+    let sibling_new = f.with_extension("new");
+    let sibling_body = keyfile::seal(&Keys::from_secret(&secret(9)), "goosecoin-3-test", None).unwrap();
+    std::fs::write(&sibling_new, &sibling_body).unwrap();
     keyfile::replace(&f, &keyfile::seal(&k, "goosecoin-3-test", Some(b"new")).unwrap()).unwrap();
     let t = std::fs::read_to_string(&f).unwrap();
     assert!(keyfile::open(&t, Some(b"old")).is_err());
@@ -195,8 +197,13 @@ fn a_key_file_is_sealed_again_only_for_its_own_key() {
     let flagged = keyfile::seal(&k, "goosecoin-3-test", Some(b"x")).unwrap().replace("\"protected\": true", "\"protected\": true,\n  \"passphrase\": true");
     assert!(keyfile::replace(&f, &flagged).is_err());
     assert_eq!(std::fs::read_to_string(&f).unwrap(), t);
-    // no side file is left behind
-    assert!(!f.with_extension("new").exists());
+    // the unrelated sibling `.new` wallet is untouched and no temporary side file is left behind
+    assert_eq!(std::fs::read_to_string(&sibling_new).unwrap(), sibling_body);
+    let left_tmp = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .any(|e| e.file_name().to_string_lossy().starts_with(".goose-key.tmp."));
+    assert!(!left_tmp, "no temporary side file may be left behind");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
