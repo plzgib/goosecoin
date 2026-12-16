@@ -180,14 +180,16 @@ impl Fake {
     }
 }
 
+/// A process still running: asked of the system itself, so it works on Linux and macOS alike (`/proc` is Linux's
+/// only). A zombie (ended, not yet waited for) does not count.
+pub fn pid_running(pid: u32) -> bool {
+    use std::process::{Command, Stdio};
+    let out = Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).stderr(Stdio::null()).output();
+    out.is_ok_and(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty() && !String::from_utf8_lossy(&o.stdout).trim().starts_with('Z'))
+}
+
 fn alive(root: &std::path::Path) -> bool {
-    std::fs::read_to_string(root.join("pid"))
-        .ok()
-        .and_then(|p| p.trim().parse::<u32>().ok())
-        .is_some_and(|p| {
-            // a zombie (ended, not yet waited for) does not count
-            std::fs::read_to_string(format!("/proc/{p}/stat")).is_ok_and(|s| !s.contains(") Z "))
-        })
+    std::fs::read_to_string(root.join("pid")).ok().and_then(|p| p.trim().parse::<u32>().ok()).is_some_and(pid_running)
 }
 
 fn up(root: &std::path::Path) -> bool {

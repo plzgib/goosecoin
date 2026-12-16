@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{Fake, Kind};
+use common::{pid_running, Fake, Kind};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Arc;
@@ -214,10 +214,7 @@ fn a_client_that_will_not_leave_is_ended_when_the_wallet_quits() {
 
 /// A process still running (a process that was killed and not yet collected by its parent is not).
 fn running(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .ok()
-        .and_then(|t| t.rsplit_once(')').and_then(|(_, rest)| rest.trim().chars().next()))
-        .is_some_and(|state| state != 'Z')
+    pid_running(pid)
 }
 
 /// Quit (the tray's Quit, the Quit button: `app.quit`) leaves no goose process behind: the client and the programs
@@ -237,9 +234,12 @@ fn quitting_ends_the_client_and_everything_it_started() {
             f.grand_pid().expect("the program's number"),
         );
         assert!(running(client) && running(grand), "{tag}: both run before the quit");
+        // Linux ends the client's whole process group with it. A Mac has no client of the wallet's own yet (issue
+        // 157), so there the client itself is the one that must go.
+        let all_gone = |client, grand| !running(client) && (cfg!(not(target_os = "linux")) || !running(grand));
         settled(&b, &f);
         assert_eq!(b.call("app.quit", &json!({}))["ok"], true);
-        until("everything it started is gone", || !running(client) && !running(grand));
+        until("everything it started is gone", || all_gone(client, grand));
         assert_eq!(f.read("state/gpu"), "never", "{tag}: and the GPU is left stopped");
         let _ = std::fs::remove_dir_all(&dir);
     }

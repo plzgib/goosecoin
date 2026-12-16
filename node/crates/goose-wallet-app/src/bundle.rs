@@ -755,7 +755,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("goose-bundle-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        dir
+        // macOS: the temp folder is a link (`/var` is `/private/var`); the check looks at real paths
+        std::fs::canonicalize(&dir).unwrap()
     }
 
     /// Linux and the like: a client is run only if root owns the file and nobody else can write it. The owner is

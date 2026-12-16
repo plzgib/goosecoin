@@ -1997,6 +1997,8 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
             let data = dir.join("data");
             std::fs::create_dir_all(&data).unwrap();
+            // macOS: the temp folder is a link; the stand-in logs its real folder (`$PWD`)
+            let (dir, data) = (std::fs::canonicalize(&dir).unwrap(), std::fs::canonicalize(&data).unwrap());
             std::fs::write(data.join("client_state.xml"), "<client_state/>").unwrap();
             std::fs::write(data.join("gui_rpc_auth.cfg"), "CANARY-PASSWORD-NOT-FOR-THE-WALLET\n").unwrap();
             let (log, mode) = (dir.join("log.txt"), dir.join("mode.txt"));

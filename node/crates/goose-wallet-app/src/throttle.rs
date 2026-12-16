@@ -651,7 +651,11 @@ mod tests {
         std::thread::sleep(Duration::from_millis(150));
         assert_eq!(f.freezes.load(Ordering::SeqCst), 0, "100 percent never freezes");
         t.set(30, Some(1));
-        std::thread::sleep(Duration::from_millis(250));
+        // polled, not a fixed sleep: a busy runner (a Mac CI machine) can be slow to run the worker
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while f.freezes.load(Ordering::SeqCst) < 3 && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert!(f.freezes.load(Ordering::SeqCst) >= 3, "30 percent freezes in slices");
         t.set(100, Some(1)); // back to 100 at any moment: thawed at once
         std::thread::sleep(Duration::from_millis(100));
