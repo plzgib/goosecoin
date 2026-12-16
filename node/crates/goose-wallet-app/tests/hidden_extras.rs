@@ -23,6 +23,8 @@ fn leaderboard_tab_is_not_listed_or_registered() {
 #[test]
 fn language_packs_are_off() {
     assert!(I18N.contains("const PACKS_SHOWN = false"));
+    let have = live_lines(I18N).find(|l| l.contains("have:")).expect("have line");
+    assert!(have.contains("PACKS_SHOWN &&"), "{have}");
     let u = live_lines(I18N).find(|l| l.contains("code === 'en'") && l.contains("done('en')")).expect("use line");
     assert!(u.trim_start().starts_with("if (!PACKS_SHOWN"), "{u}");
 }
