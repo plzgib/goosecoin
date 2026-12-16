@@ -55,8 +55,6 @@ impl Fake {
         let root = std::env::temp_dir().join(format!("goose-fakeboinc-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("state")).unwrap();
-        // macOS: the temp folder is a link (`/var` is `/private/var`); the client reports its real folder (`$PWD`)
-        let root = std::fs::canonicalize(&root).unwrap();
         let r = root.display();
         std::fs::write(root.join("state/gpu"), "according to prefs").unwrap();
         std::fs::write(root.join("state/cpu"), "according to prefs").unwrap();
@@ -182,29 +180,12 @@ impl Fake {
     }
 }
 
-/// A process still running. Linux reads `/proc` (as before). Elsewhere (macOS has no `/proc`) a signal 0 says whether
-/// the number is in use, and only then `ps` is asked for its state, so that a zombie (ended, not yet waited for) does
-/// not count; `ps` is only started for a process that exists, which keeps the stand-in's port quick to answer.
+/// A process still running: asked of the system itself, so it works on Linux and macOS alike (`/proc` is Linux's
+/// only). A zombie (ended, not yet waited for) does not count.
 pub fn pid_running(pid: u32) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        extern "C" {
-            fn kill(pid: i32, sig: i32) -> i32;
-        }
-        // SAFETY: signal 0 only asks whether the process exists; it is never delivered
-        if unsafe { kill(pid as i32, 0) } != 0 {
-            return false;
-        }
-        let out = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).stderr(std::process::Stdio::null()).output();
-        out.is_ok_and(|o| {
-            let s = String::from_utf8_lossy(&o.stdout);
-            o.status.success() && !s.trim().is_empty() && !s.trim().starts_with('Z')
-        })
-    }
+    use std::process::{Command, Stdio};
+    let out = Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).stderr(Stdio::null()).output();
+    out.is_ok_and(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty() && !String::from_utf8_lossy(&o.stdout).trim().starts_with('Z'))
 }
 
 fn alive(root: &std::path::Path) -> bool {
