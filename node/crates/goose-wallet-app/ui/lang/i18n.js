@@ -11,6 +11,7 @@
 (() => {
   const NUM = '\\d[\\d,]*(?:[.:]\\d+)*';
   const reNum = new RegExp(NUM, 'g');
+  const PACKS_SHOWN = false;   // HIDDEN-1.0.2: language packs off for this release; 1.0.3 sets true
   const LIST = [['en', 'English']];   // [code, the language's own name]: filled in by lang/index.js
   const SKIP = 'script,style,textarea,input,select[data-noi18n],[translate="no"],[contenteditable],.words,.addr,.st-addr,.gwn,.sx-gl-n,.lb-nm b';   // names people chose (Kessler, teams) stay as written
   const ATTRS = ['placeholder', 'title', 'aria-label', 'alt'];
@@ -117,7 +118,7 @@
   window.GOOSE_I18N = {
     // the languages the wallet has, each in its own name: [[code, name], ...]
     list: () => LIST.slice(),
-    have: (code, name) => { if (!LIST.some(l => l[0] === code)) LIST.push([code, name]); },
+    have: (code, name) => { if (PACKS_SHOWN && !LIST.some(l => l[0] === code)) LIST.push([code, name]); },
     pack: (code, p) => { PACKS[code] = p; },
     code: () => I.code,
     misses: () => (I.miss ? [...I.miss] : []),   // with window.GOOSE_I18N_DEBUG set first: the English that had no words
@@ -132,7 +133,7 @@
       return new Promise(done => {
         // the code's form, not the list: lang/index.js may not have run yet (a pack that is not there fails to load)
         const ok = /^[a-z]{2,3}(-[A-Za-z]{2,4})?$/.test(code);
-        if (!ok || code === 'en') { done('en'); return; }
+        if (!PACKS_SHOWN || !ok || code === 'en') { done('en'); return; }
         const go = () => {
           const p = PACKS[code];
           if (!p) { done('en'); return; }

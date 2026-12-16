@@ -110,7 +110,8 @@
 
   /* ---------- shell: the rail of tabs and the stage. Every tab starts with the same slim top, one row: its name,
      its one line beside it (shown only where it fits whole), and the chain pills. ---------- */
-  const TABS = [['wallet', 'Wallet'], ['mine', 'Mine'], ['science', 'Science'], ['pool', 'Pool'], ['leaderboard', 'Leaderboard', 'Board'], ['explorer', 'Explorer'], ['settings', 'Settings']];
+  // HIDDEN-1.0.2: was ['leaderboard', 'Leaderboard', 'Board'] between Pool and Explorer
+  const TABS = [['wallet', 'Wallet'], ['mine', 'Mine'], ['science', 'Science'], ['pool', 'Pool'], ['explorer', 'Explorer'], ['settings', 'Settings']];
   const V = Object.create(null), WIRE = Object.create(null);   // no inherited names: a tab is only what is listed here
   const testnet = () => !!S.info && /test|rehearsal/.test(S.info.net || '');
   const pills = (more = '') => `<div class="status">${more}<span class="pill" id="pill-chain"><i></i><span data-b="chain">Block …</span></span><span class="pill hide-ph" id="pill-src" style="--d:var(--clay)" hidden><i></i><span data-b="peers"></span></span></div>`;
@@ -840,8 +841,9 @@
   WIRE.pool = () => GOOSE_POOL.wire(PX);
   ACT['pool-miner'] = t => GOOSE_POOL.minerSheet(t);
   /* ================= LEADERBOARD: team 79's place on Kessler@Home and its climb (board.js) ================= */
-  V.leaderboard = () => GOOSE_BOARD.view(PX);
-  WIRE.leaderboard = () => GOOSE_BOARD.wire(PX);
+  // HIDDEN-1.0.2: Leaderboard tab off for this release
+  // V.leaderboard = () => GOOSE_BOARD.view(PX);
+  // WIRE.leaderboard = () => GOOSE_BOARD.wire(PX);
 
   /* ================= SCIENCE: the old wallet's Science tab, ported =================
      The setup steps, the mint band (what the GPU does now, and what the science vault holds for this wallet), the GPU

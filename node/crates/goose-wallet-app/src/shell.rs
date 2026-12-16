@@ -608,7 +608,7 @@ fn run(backend: Arc<Backend>, smoke: bool) -> i32 {
                         Pick::Open => Ui::Show,
                         Pick::Quit => Ui::Quit(0),
                     });
-                    tray = Tray::open(ICON_64, &backend.cfg.data.join("tray"), &backend.language(), pick);
+                    tray = Tray::open(ICON_64, &backend.cfg.data.join("tray"), "en" /* HIDDEN-1.0.2: was &backend.language() */, pick);
                 }
                 // a smoke test may have no tray host: it stands in for one, to try the window's side
                 let shows = tray.as_ref().is_some_and(Tray::shows) || (smoke && keep);
