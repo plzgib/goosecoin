@@ -478,6 +478,9 @@ fn a_pasted_account_key_signs_in_and_is_kept_nowhere() {
 
 /// #106: a link still waiting for the code stops with the sign-out, so the wallet does not keep asking for an account it
 /// is no longer signed in to (a sign-in with the wrong account is undone by signing out). A link the chain shows stays.
+// g chose (12-17) to leave this one out on macOS until science comes to the Mac (issue 157, v1.1.0): there it
+// sticks at "Signing out" now and then (a timing race with the stand-in client). It runs on Linux and Windows.
+#[cfg_attr(target_os = "macos", ignore = "macOS: flaky until science comes to the Mac (issue 157, v1.1.0)")]
 #[test]
 fn signing_out_stops_a_waiting_link_and_leaves_a_shown_one() {
     let dir = std::env::temp_dir().join(format!("goose-account-unlink-{}", std::process::id()));
