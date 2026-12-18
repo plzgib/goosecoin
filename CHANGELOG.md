@@ -1,5 +1,42 @@
 # Changelog
 
+## 1.0.2 (2026-12-DD)
+
+A plain update: no chain rule changes. Wallets install it by themselves about a day after they first see it in the release log, or right
+away with "Update now".
+
+Wallet
+- Mining is faster: the miner starts the next hash while it finishes the last one (about 20% more hashes on a Windows
+  test PC). (#121, #127)
+- A new switch, Settings > Advanced > "Classic mining, as in 1.0.0", for a computer where mining got slower after an
+  update. (#121, #127)
+- The mining presets follow the thread dial; Balanced uses half the threads, rounded up. (#163, #164)
+- After mining stops for a moment (a preset, the schedule) the wallet keeps its mining data for 3 minutes, so starting
+  again is quick. (#121, #127)
+- A Leaderboard tab: team 79's climb up the Kessler@Home team list, drawn as a skein of geese. Display only; projections
+  say "at today's pace". (#123, #124, #126, #129)
+- The wallet in ten more languages: Chinese, Hindi, Spanish, French, Arabic, Bengali, Portuguese (Brazil), Russian,
+  Urdu and Indonesian, picked with the globe button in Settings. Arabic and Urdu read right to left. English stays the
+  default. (#115, #122, #148, #169, #170, #171, #172, #173)
+- If a new version will not start after an update, the wallet puts the old one back and says so once. (#128, #132,
+  #140, #142, #155, #156)
+- A damaged activity list is set aside safely and never stops you from sending. (#131, #133)
+- The wallet is named GOOSECOIN WALLET everywhere: window, tray, installers and file properties. (#161, #162)
+
+Node and pool
+- A solo miner hands in a found block and takes new work at once. (#134, #135)
+- Sync gets past a deep fork and fetches the heaviest branch first. (#125, #130)
+- The goose pool checks its file's chain before it changes it, and the wallet runs the node's start check on its
+  pinned values. (#136, #137)
+- The goose pool lists the top Kessler teams for the Leaderboard (already live on the pool). (#123, #126)
+
+Install and fetchers
+- A page that says how to check a wallet download (docs/VERIFY.md), and a one-command build for Linux and Windows
+  (docs/BUILDING.md) that marks its result as unsigned. (#141, #143, #146, #150, #152, #153)
+- Fetcher A keeps its progress when a sync stops midway. (#117, #120)
+
+Thanks to SidGrip for the community review behind the updater and start-check fixes.
+
 ## 1.0.1 (2026-12-14)
 
 A plain update: no chain rule changes. Wallets install it by themselves about a day after they first see it in the release log, or right
