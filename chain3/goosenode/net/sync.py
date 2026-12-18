@@ -266,20 +266,32 @@ class Sync:
         next offered block above. After a fork more than a page deep that gap is wider than a page and
         the first page would be blocks both hold: offer blocks spread through the gap until it fits
         (as the Rust node; found by SidGrip, community PR #74)."""
+        lh, _, _ = self._locate_gap(p, HEADER_BATCH)
+        return lh + 1
+
+    def _locate_gap(self, p, max_gap):
         pairs = self._locate_ids(self.node.core.tip)
-        lh = self._ask_locate(p, pairs)
+        lh, lid = self._ask_locate(p, pairs)
         above = [h for h, _ in pairs if h > lh]
         hi = min(above) if above else None
+        return self._refine_gap(p, lh, lid, hi, max_gap)
+
+    def _refine_gap(self, p, lh, lid, hi, max_gap):
         for _ in range(LOCATE_ROUNDS):
-            if hi is None or hi - lh <= HEADER_BATCH:
+            if hi is None or hi - lh <= max_gap:
                 break
             pairs = self._gap_ids(lh, hi)
-            if not any(h == lh for h, _ in pairs):
-                break                                   # our own chain moved under us: the next poll locates again
-            got = self._ask_locate(p, pairs)
-            above = [h for h, _ in pairs if h > got]
-            hi, lh = (min(above) if above else hi), got
-        return lh + 1
+            if (lh, lid) not in pairs:
+                raise Skip()                            # our own chain moved under us: abort and locate afresh next poll
+            got_h, got_id = self._ask_locate(p, pairs)
+            above = [h for h, _ in pairs if h > got_h]
+            hi, lh, lid = (min(above) if above else hi), got_h, got_id
+        if hi is not None and hi - lh > max_gap:
+            raise Skip()
+        cur = self._job(READS, lambda c: c.id_at(lh))
+        if cur is None or bytes(cur) != lid:
+            raise Skip()
+        return lh, lid, hi
 
     def _gap_ids(self, lo, hi):
         """Blocks of our chain spread evenly between heights lo and hi (both left out), highest first,
@@ -299,7 +311,7 @@ class Sync:
             raise PeerError("bad_answer", "locate") from None
         if (lh, lid) not in pairs:
             raise PeerError("bad_answer", "locate answers with a block that was not offered")
-        return lh
+        return lh, lid
 
     def _catch_up(self, p):
         """INTERFACE §2, "Catching up". The headers from the height after the `locate` answer are
@@ -312,6 +324,7 @@ class Sync:
         deadline = self.clock.mono() + 40.0
         frm = self._locate(p)
         refetched = False
+        backed = False
         while not self._stop and self.clock.mono() < deadline:
             out = self._call(p, "GET", f"/p2p/headers?from={frm}&count={HEADER_BATCH}", None, HEADERS_ANSWER_MAX)
             hs = out.get("headers")
@@ -319,11 +332,11 @@ class Sync:
                 raise PeerError("bad_answer", "headers")
             if not hs:
                 # a peer that states more work than ours and has no headers to show for it: points, and
-                # it is asked less often (a named peer is never dropped for it, INTERFACE §2)
-                p.empty += 1
-                self._penalise(p, 20)
+                # it is asked less often (not after a full page this call already took)
+                if not backed:
+                    p.empty += 1
+                    self._penalise(p, 20)
                 return
-            p.empty = 0
             try:
                 hbs = [wire.hexbytes(x, "header", exact=194) for x in hs]
             except Refused:
@@ -331,6 +344,23 @@ class Sync:
             now = self.clock.now()
             res = self._job(BLOCKS, lambda c: c.offer_headers(p.url, hbs, now))
             self._after_peer(p, res, None, None)
+            if res.status == "accepted":
+                backed = True
+                p.empty = 0
+            elif res.status == "known":
+                pending = self._job(
+                    READS,
+                    lambda c: any(
+                        p.url in c.missing.get(codec.block_id(c.params, h), {}).get("from", ())
+                        for h in hbs
+                    ),
+                )
+                if not pending:
+                    if not backed:
+                        p.empty += 1
+                    return
+                backed = True
+                p.empty = 0
             if res.status not in ("accepted", "known"):
                 # `dropped`: what of the branch is in this batch has no more work than the tip. If the
                 # batch was full and began with headers the node holds, the branch starts later: ask
@@ -340,6 +370,8 @@ class Sync:
                     refetched = True
                     frm += known
                     continue
+                if not backed:
+                    p.empty += 1
                 return                                  # the core does not follow this sequence (now)
             self._bodies(p)
             frm += len(hbs)
@@ -369,7 +401,8 @@ class Sync:
         peer's chain is not what `locate` said; nothing more now, the next round locates again.
         Anything else (`dropped`, `refused_deep`, ...): the peer does not follow this chain."""
         deadline = self.clock.mono() + 40.0
-        frm = self._locate(p)
+        lh, _, _ = self._locate_gap(p, 1)
+        frm = lh + 1
         log.debug("peer %s is behind: sending headers from height %d", esc(p.url), frm)
         while not self._stop and self.clock.mono() < deadline:
             hbs = self._job(READS, lambda c: c.headers_from(frm, HEADER_BATCH))

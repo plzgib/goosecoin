@@ -787,27 +787,53 @@ fn locate_ids(n: &Arc<Node>) -> S<Vec<(u64, Id)>> {
 }
 
 /// Ask the peer where our chain and its chain part. Returns the height after the answer.
-///
-/// The answer is the highest offered block the peer holds, so the part lies between it and the next offered
-/// block above it. Offered blocks thin out going down (1, 2, 4, ... apart), so after a fork more than a page
-/// of headers deep that gap is wider than a page: the first page would be blocks both hold, and the peer's
-/// branch would never be seen. So blocks spread through the gap are offered again until the gap fits in one
-/// page (each round makes it about 64 times smaller). Found by SidGrip (community PR #74).
 fn locate(n: &Arc<Node>, url: &str) -> S<u64> {
+    Ok(locate_gap(n, url, page(n))?.0 + 1)
+}
+
+/// Ask the peer where our chain and its chain part, narrowing the gap `(lh, hi)` until `hi - lh <= max_gap`.
+/// Returns `(lh, lid, hi)` where `lh`/`lid` is the highest common block found and `hi` (if any) is the lowest
+/// offered height strictly above `lh`.
+fn locate_gap(n: &Arc<Node>, url: &str, max_gap: u64) -> S<(u64, Id, Option<u64>)> {
     let pairs = locate_ids(n)?;
-    let mut lh = ask_locate(n, url, &pairs)?;
-    let mut hi = pairs.iter().map(|p| p.0).filter(|&h| h > lh).min();
+    let (lh, lid) = ask_locate(n, url, &pairs)?;
+    let hi = pairs.iter().map(|p| p.0).filter(|&h| h > lh).min();
+    refine_gap(n, url, lh, lid, hi, max_gap)
+}
+
+/// Narrows a known `(lh, lid)`..`hi` locate gap until `hi - lh <= max_gap` (at most `LOCATE_ROUNDS` rounds).
+/// Returns `Err(Stop::Skip)` if our own chain reorged at `lh` (exact `(lh, lid)` no longer present at any
+/// step, including after the final locate response) or if the gap could not be narrowed to `max_gap`, so
+/// callers never act on a stale or under-narrowed fork point.
+fn refine_gap(
+    n: &Arc<Node>,
+    url: &str,
+    mut lh: u64,
+    mut lid: Id,
+    mut hi: Option<u64>,
+    max_gap: u64,
+) -> S<(u64, Id, Option<u64>)> {
     for _ in 0..LOCATE_ROUNDS {
-        let Some(top) = hi.filter(|&t| t - lh > page(n)) else { break };
+        let Some(top) = hi.filter(|&t| t.saturating_sub(lh) > max_gap) else { break };
         let pairs = gap_ids(n, lh, top)?;
-        if !pairs.iter().any(|p| p.0 == lh) {
-            break; // our own chain moved under us: the next poll locates again
+        if !pairs.iter().any(|&(h, i)| h == lh && i == lid) {
+            return Err(Stop::Skip); // our own chain moved under us: abort and locate afresh next poll
         }
-        let got = ask_locate(n, url, &pairs)?;
-        hi = Some(pairs.iter().map(|p| p.0).filter(|&h| h > got).min().unwrap_or(top));
-        lh = got;
+        let (got_h, got_id) = ask_locate(n, url, &pairs)?;
+        hi = Some(pairs.iter().map(|p| p.0).filter(|&h| h > got_h).min().unwrap_or(top));
+        lh = got_h;
+        lid = got_id;
     }
-    Ok(lh + 1)
+    if hi.is_some_and(|t| t.saturating_sub(lh) > max_gap) {
+        return Err(Stop::Skip);
+    }
+    // Verify the final (lh, lid) still sits on our active chain before returning it (catches a reorg
+    // that happened while the initial or final locate response was in flight).
+    let still_ours = job(n, Class::Reads, move |c| Ok(c.id_at(lh)? == Some(lid)))?;
+    if !still_ours {
+        return Err(Stop::Skip);
+    }
+    Ok((lh, lid, hi))
 }
 
 /// Headers asked for in one page: HEADER_BATCH, or fewer where this node's limits say so (tests).
@@ -828,17 +854,18 @@ fn gap_ids(n: &Arc<Node>, lo: u64, hi: u64) -> S<Vec<(u64, Id)>> {
     Ok(hs.into_iter().zip(got).filter_map(|(x, i)| i.map(|i| (x, i))).collect())
 }
 
-/// One `locate` call: the height of the answer, which must be one of the blocks offered.
-fn ask_locate(n: &Arc<Node>, url: &str, pairs: &[(u64, Id)]) -> S<u64> {
+/// One `locate` call: the height and id of the answer, which must be one of the blocks offered.
+fn ask_locate(n: &Arc<Node>, url: &str, pairs: &[(u64, Id)]) -> S<(u64, Id)> {
     let ids: Vec<String> = pairs.iter().map(|(_, i)| crate::hex(i)).collect();
     let out = post(n, url, "/p2p/locate", json!({"ids": ids}), INFO_MAX)?;
     let g = |k: &str| out.get(k).cloned().unwrap_or(Value::Null);
     let lid = wire::hexbytes(&g("id"), "id", Some(32), None, 1).map_err(|_| bad_answer("locate"))?;
     let lh = wire::decimal(&g("height"), "height", 20, None).map_err(|_| bad_answer("locate"))?;
-    if !pairs.iter().any(|(h, i)| *h == lh && i[..] == lid[..]) {
+    let lid: Id = lid.try_into().map_err(|_| bad_answer("locate"))?;
+    if !pairs.iter().any(|&(h, i)| h == lh && i == lid) {
         return Err(bad_answer("locate answers with a block that was not offered"));
     }
-    Ok(lh)
+    Ok((lh, lid))
 }
 
 /// The list of this key of an answer, as bytes (its bounds were given when the answer was parsed).
@@ -935,12 +962,14 @@ fn catch_up(n: &Arc<Node>, url: &str) -> S<()> {
     Ok(())
 }
 
-/// INTERFACE §2, "A peer that is behind": locate, post our headers from the height after the answer
-/// (at most 3,000 a call, in order), then the blocks whose bodies it lacks.
+/// INTERFACE §2, "A peer that is behind": locate the exact fork point (so shared headers before a deep fork
+/// never eat into the first 3,000-header batch and cause it to be dropped), post our headers from the height
+/// after the answer (at most 3,000 a call, in order), then the blocks whose bodies it lacks.
 fn push_behind(n: &Arc<Node>, url: &str) -> S<()> {
     let s = n.sync.as_ref().unwrap();
     let deadline = n.clock.mono() + 40.0;
-    let mut frm = locate(n, url)?;
+    let (lh, _, _) = locate_gap(n, url, 1)?;
+    let mut frm = lh + 1;
     log::debug(&format!("peer {} is behind: sending headers from height {frm}", log::esc(url, 200)));
     while !s.stopping() && n.clock.mono() < deadline {
         let f2 = frm;
@@ -960,8 +989,7 @@ fn push_behind(n: &Arc<Node>, url: &str) -> S<()> {
             .map(|w| wire::id32(w, "want"))
             .collect::<Result<_, _>>()
             .map_err(|_| bad_answer("want"))?;
-        let st = out.get("status").and_then(Value::as_str).unwrap_or("");
-        if !matches!(st, "accepted" | "known") {
+        if !matches!(out.get("status").and_then(Value::as_str), Some("accepted" | "known")) {
             return Ok(());
         }
         if ids.is_empty() {
@@ -1028,7 +1056,8 @@ fn bodies(n: &Arc<Node>, url: &str) -> S<()> {
                     c.asked(&peer, &bid, now);
                 }
             }
-            out.sort();
+            // Keep wanted_for()'s branch-work priority order (heaviest branch first, lowest height first)
+            // instead of sorting all heights together across competing branches.
             Ok(out)
         })?;
         if want.is_empty() {

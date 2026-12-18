@@ -2068,12 +2068,13 @@ impl Core {
         let skip: HashSet<Id> = if has_other { ahead.iter().copied().collect() } else { HashSet::new() };
         ahead.truncate(lim.wanted_scan);
         let reserve = if has_other { lim.wanted_batch / 4 } else { 0 };
-        let mut out = Vec::new();
+        let mut ahead_out = Vec::new();
+        let mut other_out = Vec::new();
         let mut next = 0;
         // 1. the branch with the most work, leaving the reserve for the rest
-        while next < ahead.len() && out.len() < lim.wanted_batch.saturating_sub(reserve) {
+        while next < ahead.len() && ahead_out.len() < lim.wanted_batch.saturating_sub(reserve) {
             if self.want_one(&ahead[next], peer, now, &connected, &lim) {
-                out.push(ahead[next]);
+                ahead_out.push(ahead[next]);
             }
             next += 1;
         }
@@ -2081,24 +2082,25 @@ impl Core {
         if has_other {
             let start = self.peers[peer].wanted_at % total;
             let mut steps = 0;
-            while steps < total && steps < 2 * lim.wanted_scan && out.len() < lim.wanted_batch {
+            while steps < total && steps < 2 * lim.wanted_scan && ahead_out.len() + other_out.len() < lim.wanted_batch {
                 // `want_one` never takes an id out of `missing`, so `total` and the indexes hold
                 let bid = *self.missing.get_index((start + steps) % total).unwrap().0;
                 steps += 1;
                 if !skip.contains(&bid) && self.want_one(&bid, peer, now, &connected, &lim) {
-                    out.push(bid);
+                    other_out.push(bid);
                 }
             }
             self.peers.get_mut(peer).unwrap().wanted_at = (start + steps) % total;
         }
-        // 3. room left: more of the branch with the most work
-        while next < ahead.len() && out.len() < lim.wanted_batch {
+        // 3. room left: more of the branch with the most work (kept contiguous with step 1)
+        while next < ahead.len() && ahead_out.len() + other_out.len() < lim.wanted_batch {
             if self.want_one(&ahead[next], peer, now, &connected, &lim) {
-                out.push(ahead[next]);
+                ahead_out.push(ahead[next]);
             }
             next += 1;
         }
-        out
+        ahead_out.extend(other_out);
+        ahead_out
     }
 
     /// Ends the asks for `bid` that timed out, then says whether `peer` is one of the peers to ask for it now:
