@@ -2,9 +2,10 @@
 // (web/tests/vectors/wallet.jsonl, written by `cargo run -p goose-wallet --example web_vectors`).
 //
 //   sh web/tests/run.sh
-import { readFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as W from '../src/wallet-core.js';
 import { argon2id } from '@noble/hashes/argon2.js';
 
@@ -149,6 +150,109 @@ throws(() => W.openKeyfile(JSON.stringify({ file: 'goosecoin-3 key', version: 1,
   refused = false;
   try { await W.openKeyfileWith(async () => new Uint8Array(31), a, 'a long password 1'); } catch { refused = true; }
   check(refused, 'a short Argon2 key refused');
+}
+
+// ---- malformed localStorage JSON shapes in goose-web.js fall back safely instead of crashing
+{
+  const lsData = new Map();
+  const netName = 'goosecoin-3-test';
+  const kKey = (k) => `goose-web/${netName}/${k}`;
+  globalThis.window = globalThis;
+  globalThis.top = globalThis;
+  globalThis.self = globalThis;
+  globalThis.document = { documentElement: { classList: { add() {} } } };
+  globalThis.localStorage = {
+    getItem: (k) => (lsData.has(k) ? lsData.get(k) : null),
+    setItem: (k, v) => { lsData.set(k, String(v)); },
+    removeItem: (k) => { lsData.delete(k); },
+  };
+  globalThis.addEventListener = () => {};
+  globalThis.setInterval = () => 0;
+  // Node 20 does not define global `navigator` (introduced in Node 21); provide a minimal stub.
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {} });
+  globalThis.Worker = class MockKdfWorker {
+    postMessage(data) {
+      queueMicrotask(() => {
+        try {
+          const key = argon2id(data.pw, data.salt, { m: data.m, t: data.t, p: data.p, dkLen: 32 });
+          if (this.onmessage) this.onmessage({ data: { key } });
+        } catch (err) {
+          if (this.onmessage) this.onmessage({ data: { error: String(err) } });
+        }
+      });
+    }
+    terminate() {}
+  };
+  let omitContentLength = false;
+  globalThis.fetch = async () => {
+    const raw = JSON.stringify({ height: '1', time: '1800000000', ready: true, net_id: netName, chain_id: '11'.repeat(32) });
+    return {
+      ok: true,
+      status: 200,
+      headers: omitContentLength ? new Headers() : new Headers({ 'content-length': String(new TextEncoder().encode(raw).length) }),
+      body: null,
+      text: async () => raw,
+    };
+  };
+
+  const stage = mkdtempSync(join(tmpdir(), 'goose-web-shapes-test-'));
+  try {
+    writeFileSync(join(stage, 'package.json'), '{"type":"module"}\n');
+    for (const f of ['goose-web.js', 'wallet-core.js', 'reads.js']) {
+      cpSync(join(HERE, '..', 'src', f), join(stage, f));
+    }
+    writeFileSync(
+      join(stage, 'net.js'),
+      `export default ${JSON.stringify({
+        net: netName,
+        chainId: '11'.repeat(32),
+        node: 'http://127.0.0.1:9',
+        minFee: '1000',
+        genesisTime: 1700000000,
+        version: '1.0.1',
+      })};\n`
+    );
+    try {
+      symlinkSync(join(HERE, '..', 'vendor'), join(stage, 'node_modules'), 'junction');
+    } catch {
+      cpSync(join(HERE, '..', 'vendor'), join(stage, 'node_modules'), { recursive: true });
+    }
+    await import(pathToFileURL(join(stage, 'goose-web.js')).href);
+    const G = globalThis.window.goose;
+
+    // Non-array JSON shapes (null, object, number, string, corrupt JSON) must fall back to [] cleanly.
+    for (const raw of ['null', '{}', '42', '"str"', 'not-json']) {
+      lsData.set(kKey('contacts'), raw);
+      const r = await G.call('contacts.list');
+      check(Array.isArray(r.contacts) && r.contacts.length === 0, `contacts.list handles malformed storage ${raw}`);
+    }
+    // Array containing malformed elements filters cleanly without throwing.
+    const validAddr = W.keysFromSecret(new Uint8Array(32).fill(4)).address;
+    lsData.set(kKey('contacts'), JSON.stringify([null, 123, { name: 9, address: validAddr }, { name: 'Good', address: validAddr }]));
+    const rValid = await G.call('contacts.list');
+    check(rValid.contacts.length === 1 && rValid.contacts[0].name === 'Good', 'contacts.list keeps only valid entries');
+
+    // Malformed sends storage shape also falls back cleanly instead of throwing TypeError.
+    const pw = 'test-password-1234';
+    const kf = W.sealKeyfile(W.keysFromSecret(new Uint8Array(32).fill(6)), netName, pw);
+    lsData.set(kKey('keyfile'), kf);
+    await G.call('wallet.unlock', { password: pw });
+    for (const raw of ['null', '{"bad":1}', '99', 'not-json']) {
+      lsData.set(kKey('sends'), raw);
+      const act = await G.call('wallet.activity');
+      check(Array.isArray(act.items) && act.items.length === 0, `wallet.activity handles malformed sends ${raw}`);
+    }
+    // capped() without streaming body must refuse missing Content-Length and accept valid Content-Length.
+    omitContentLength = false;
+    const okStatus = await G.call('chain.status');
+    check(okStatus.height === 1, 'chain.status succeeds with valid Content-Length');
+    omitContentLength = true;
+    let missingClRefused = false;
+    try { await G.call('chain.status'); } catch { missingClRefused = true; }
+    check(missingClRefused, 'chain.status refuses non-streaming response missing Content-Length');
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
 }
 
 console.log(`web wallet core: ${ok} checks passed, ${bad} failed`);

@@ -1454,7 +1454,7 @@ impl Backend {
         let address = checked["address"].as_str().ok_or("this address cannot be saved")?.to_string();
         let was = a.get("was").and_then(Value::as_str);
         let mut i = lock(&self.inner);
-        let mut book = crate::contacts::Book { list: i.contacts.list.clone() };
+        let mut book = i.contacts.clone();
         book.put(name, &address, was)?;
         book.save(&self.cfg.data)?;
         i.contacts = book;
@@ -1464,7 +1464,7 @@ impl Backend {
     fn contacts_delete(&self, a: &Value) -> R {
         let address = arg_str(a, "address")?;
         let mut i = lock(&self.inner);
-        let mut book = crate::contacts::Book { list: i.contacts.list.clone() };
+        let mut book = i.contacts.clone();
         book.remove(address)?;
         book.save(&self.cfg.data)?;
         i.contacts = book;
