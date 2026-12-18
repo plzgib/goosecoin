@@ -22,11 +22,14 @@ use crate::net::guard::log;
 
 /// 07 §5: the data of epochs e - 1, e and e + 1.
 pub const KEEP_KEYS: usize = 3;
+/// A failed RandomX cache build is retried after this long so a transient allocation or thread error
+/// never poisons an epoch key for the rest of the process lifetime.
+pub const CACHE_RETRY: Duration = Duration::from_secs(30);
 
-/// The cache of one key, or why it could not be built; `None` while it is being built.
+/// The cache of one key, or why it could not be built (and when); `None` while it is being built.
 struct KeyData {
     key: Hash,
-    got: Mutex<Option<Result<Cache, String>>>,
+    got: Mutex<Option<Result<Cache, (String, Instant)>>>,
     cv: Condvar,
 }
 
@@ -44,11 +47,43 @@ impl KeyStore {
     }
 
     fn entry(&self, key: &Hash) -> Arc<KeyData> {
+        self.entry_with_retry(key, CACHE_RETRY)
+    }
+
+    fn entry_with_retry(&self, key: &Hash, retry: Duration) -> Arc<KeyData> {
+        self.entry_with_spawner(key, retry, |b| {
+            std::thread::Builder::new().name("rx-build".into()).spawn(move || {
+                // a panic in the build is an error too: whoever waits always wakes
+                let r = std::panic::catch_unwind(|| Cache::new(randomx::recommended_flags(), &b.key))
+                    .unwrap_or(Err(randomx::Error::Cache))
+                    .map_err(|e| (format!("{e:?}"), Instant::now()));
+                if let Err((e, _)) = &r {
+                    log::error(&format!("RandomX data could not be built: {e}"));
+                }
+                *b.got.lock().unwrap() = Some(r);
+                b.cv.notify_all();
+            })
+            .map(|_| ())
+            .map_err(|_| ())
+        })
+    }
+
+    fn entry_with_spawner<F>(&self, key: &Hash, retry: Duration, spawn: F) -> Arc<KeyData>
+    where
+        F: FnOnce(Arc<KeyData>) -> Result<(), ()>,
+    {
         let mut g = self.items.lock().unwrap();
         if let Some(i) = g.iter().position(|d| &d.key == key) {
-            let d = g.remove(i);
-            g.push(d.clone());
-            return d;
+            let stale_err = matches!(
+                *g[i].got.lock().unwrap(),
+                Some(Err((_, at))) if at.elapsed() >= retry
+            );
+            if !stale_err {
+                let d = g.remove(i);
+                g.push(d.clone());
+                return d;
+            }
+            g.remove(i);
         }
         let d = Arc::new(KeyData {
             key: *key,
@@ -60,20 +95,12 @@ impl KeyStore {
             g.remove(0);
         }
         drop(g);
-        let b = d.clone();
-        let spawned = std::thread::Builder::new().name("rx-build".into()).spawn(move || {
-            // a panic in the build is an error too: whoever waits always wakes
-            let r = std::panic::catch_unwind(|| Cache::new(randomx::recommended_flags(), &b.key))
-                .unwrap_or(Err(randomx::Error::Cache))
-                .map_err(|e| format!("{e:?}"));
-            if let Err(e) = &r {
-                log::error(&format!("RandomX data could not be built: {e}"));
-            }
-            *b.got.lock().unwrap() = Some(r);
-            b.cv.notify_all();
-        });
-        if spawned.is_err() {
-            *d.got.lock().unwrap() = Some(Err("no thread to build the RandomX data".into()));
+        if spawn(d.clone()).is_err() {
+            *d.got.lock().unwrap() = Some(Err((
+                "no thread to build the RandomX data".into(),
+                Instant::now(),
+            )));
+            d.cv.notify_all();
         }
         d
     }
@@ -390,5 +417,71 @@ impl Checker {
 
     pub fn vm_count(&self) -> usize {
         self.vms.iter().map(|(_, r)| r.len()).sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Barrier;
+
+    #[test]
+    fn failed_cache_entry_is_retried_and_recovers_after_retry_window() {
+        let store = KeyStore::new();
+        let key = [0x42u8; 32];
+        // 1. Controlled spawn failure poisons the entry initially.
+        let first = store.entry_with_spawner(&key, Duration::from_secs(30), |_| Err(()));
+        assert!(matches!(*first.got.lock().unwrap(), Some(Err(_))));
+        // 2. Within a long retry window, the failed entry stays cached (bounded backoff).
+        let still_cached = store.entry_with_spawner(&key, Duration::from_secs(3600), |_| {
+            panic!("must not retry before retry window expires");
+        });
+        assert!(Arc::ptr_eq(&still_cached, &first));
+        // 3. Past the retry window, the poisoned entry is evicted and replaced with a real Cache build that succeeds.
+        std::thread::sleep(Duration::from_millis(10));
+        let recovered = store.entry_with_retry(&key, Duration::from_millis(5));
+        assert!(!Arc::ptr_eq(&recovered, &first), "poisoned key must be retried after retry window");
+        let mut g = recovered.got.lock().unwrap();
+        while g.is_none() {
+            g = recovered.cv.wait(g).unwrap();
+        }
+        assert!(matches!(g.as_ref(), Some(Ok(_))), "retried cache build must recover cleanly");
+    }
+
+    #[test]
+    fn production_spawn_failure_wakes_concurrent_waiter() {
+        let store = Arc::new(KeyStore::new());
+        let key = [0x99u8; 32];
+        let entered_spawn = Arc::new(Barrier::new(2));
+        let waiter_ready = Arc::new(Barrier::new(2));
+
+        let s1 = store.clone();
+        let b1 = entered_spawn.clone();
+        let b2 = waiter_ready.clone();
+        // Thread 1 inserts `d` into `store.items`, then pauses inside `spawn` before returning `Err(())`,
+        // allowing Thread 2 to fetch the exact same `d` and enter `d.cv.wait()`.
+        let t1 = std::thread::spawn(move || {
+            s1.entry_with_spawner(&key, Duration::from_secs(30), move |_d| {
+                b1.wait();
+                b2.wait();
+                Err(())
+            })
+        });
+
+        // Wait until `d` is published in `store.items`, then grab it and wait on its Condvar while holding its lock
+        // until right before `t1` returns `Err(())`.
+        entered_spawn.wait();
+        let d = store.entry_with_spawner(&key, Duration::from_secs(30), |_| {
+            panic!("concurrent caller must share in-flight KeyData");
+        });
+        let mut g = d.got.lock().unwrap();
+        assert!(g.is_none());
+        waiter_ready.wait();
+        while g.is_none() {
+            g = d.cv.wait(g).unwrap();
+        }
+        assert!(matches!(g.as_ref(), Some(Err(_))));
+        drop(g);
+        let _ = t1.join().unwrap();
     }
 }
