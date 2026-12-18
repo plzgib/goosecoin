@@ -675,16 +675,30 @@ impl Peers {
         if g.me.contains_key(&key) || g.removed.get(&key).is_some_and(|until| now < *until) {
             return "refused";
         }
+        let mut upgrade_url: Option<String> = None;
         if let Some(q) = g.known.values().find(|q| q.key == key) {
             // what the asker may learn of its own address: whether the check is still to come, or whether it is
             // handed out now (issue 108); anyone can see the latter in the answers anyway
-            return if q.announced.is_some() && !q.vouched {
-                "waiting"
-            } else if self.handed_out(q, now) {
-                "listed"
+            if q.announced.is_some() && !q.vouched {
+                return "waiting";
+            }
+            if self.handed_out(q, now) {
+                return "listed";
+            }
+            // A gossip-learned peer that has never been reached and is not currently in the active poll set
+            // (e.g. peers_out is full) would otherwise stay stuck in "known" forever when it calls announce:
+            // upgrade it into the bounded announce check queue under all four announce quotas.
+            if q.announced.is_none()
+                && !q.named
+                && !q.busy
+                && q.points == 0
+                && q.last_ok.is_none()
+                && !g.active.contains(&q.url)
+            {
+                upgrade_url = Some(q.url.clone());
             } else {
-                "known"
-            };
+                return "known";
+            }
         }
         let p = Peer::new(&key, false, parsed, now);
         let listed: Vec<&Peer> = g.known.values().filter(|q| q.announced.is_some()).collect();
@@ -699,6 +713,14 @@ impl Peers {
             || listed.iter().filter(|q| q.net_key() == p.net_key() && !alias(q)).count() >= ANNOUNCED_PER_NET
         {
             return "full";
+        }
+        if let Some(existing_url) = upgrade_url {
+            if let Some(q) = g.known.get_mut(&existing_url) {
+                q.source = Some("announce".to_string());
+                q.announced = Some(caller.to_string());
+                q.vouched = false;
+                return "accepted";
+            }
         }
         if !g.room(now, self.lim.peers_known) {
             return "full";

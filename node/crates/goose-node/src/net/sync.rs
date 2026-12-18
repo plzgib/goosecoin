@@ -404,7 +404,14 @@ fn listing(n: &Arc<Node>) {
             let r = call(n, &u, "POST", "/p2p/peers", Some(json!({"url": me})), 4096, true);
             let status = match &r {
                 Ok(Some(o)) => o.get("status").and_then(Value::as_str).unwrap_or("?").to_string(),
-                Ok(None) | Err(Stop::Peer(PeerError { kind: "status", .. })) => "unknown call".to_string(),
+                // 404 (Ok(None)), 405, and 400 (returned by older GET-only Python nodes) mean the peer does not
+                // support POST /p2p/peers; transient 5xx responses are retryable "no answer" rather than 24 h waits.
+                Ok(None) => "unknown call".to_string(),
+                Err(Stop::Peer(PeerError { kind: "status", detail, .. }))
+                    if matches!(detail.as_str(), "answer 400" | "answer 405") =>
+                {
+                    "unknown call".to_string()
+                }
                 Err(_) => "no answer".to_string(),
             };
             // "known" too: a peer that learned this node from another one before it asked may not have reached it yet

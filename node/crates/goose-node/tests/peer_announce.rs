@@ -469,3 +469,154 @@ fn a_node_that_learns_no_peers_has_no_listing_call() {
     n.stop();
     let _ = std::fs::remove_dir_all(d);
 }
+
+
+#[test]
+fn gossip_learned_inactive_peer_upgrades_to_announce_check_queue() {
+    let peers = Peers::new(NetLimits::default(), false, 0);
+    // Fill all peers_out (8) active slots
+    for i in 1..=8u8 {
+        let u = format!("http://30.0.{i}.1:8470");
+        assert!(peers.learn(&u, "http://seed0.example:8470"));
+        peers.ok(&u, Some(&format!("30.0.{i}.1")));
+    }
+    assert_eq!(peers.active_urls().len(), 8);
+
+    // Community node learned via gossip while active slots are full
+    let community = "http://44.1.2.3:8470";
+    assert!(peers.learn(community, "http://30.0.1.1:8470"));
+    assert_eq!(peers.announce(community, "44.1", true), "accepted");
+    assert_eq!(peers.announce(community, "44.1", true), "waiting");
+    let c = peers.take_check().expect("upgraded peer must enter take_check()");
+    assert_eq!(c, community);
+    peers.ok(&c, Some("44.1.2.3"));
+    assert!(peers.vouch(&c));
+    assert_eq!(peers.announce(community, "44.1", true), "listed");
+    assert!(peers.addresses_for_answer().contains(&community.to_string()));
+
+    // A peer with penalty points is never upgraded via announce
+    let bad = "http://45.1.2.3:8470";
+    assert!(peers.learn(bad, "http://30.0.1.1:8470"));
+    peers.with(bad, |p| p.points = 10);
+    assert_eq!(peers.announce(bad, "45.1", true), "known");
+    assert!(peers.take_check().is_none());
+}
+
+fn run_announce_status_case(tag: &str, post_status: u16, want_status: &str) {
+    let p = params();
+    let (core, dir) = core(tag, &[]);
+    let chain_hex = goose_node::hex(&p.chain_id());
+    let versions_hex = goose_node::hex(&goose_node::net::node::versions_hash(&p));
+    let tip_hex = goose_node::hex(&core.tip.id);
+
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let peer_url = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_c = stop.clone();
+    let announce_posts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let ap_c = announce_posts.clone();
+    let srv = std::thread::spawn(move || {
+        let _ = l.set_nonblocking(true);
+        while !stop_c.load(std::sync::atomic::Ordering::Relaxed) {
+            let Ok((mut s, _)) = l.accept() else {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            };
+            let _ = s.set_nonblocking(false);
+            let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut buf = Vec::with_capacity(4096);
+            let mut tmp = [0u8; 1024];
+            let mut head_end = None;
+            while buf.len() < 16384 {
+                let Ok(n) = s.read(&mut tmp) else { break };
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    head_end = Some(pos + 4);
+                    break;
+                }
+            }
+            let Some(he) = head_end else { continue };
+            let head = String::from_utf8_lossy(&buf[..he]).into_owned();
+            let first = head.lines().next().unwrap_or("").to_string();
+            let cl: usize = head
+                .lines()
+                .find_map(|ln| {
+                    let (k, v) = ln.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse().ok()).flatten()
+                })
+                .unwrap_or(0);
+            while buf.len() < he + cl {
+                let Ok(n) = s.read(&mut tmp) else { break };
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+            }
+            let (st, body) = if first.starts_with("GET /p2p/info ") {
+                (
+                    200,
+                    json!({
+                        "chain_id": chain_hex, "proto": 1, "height": "0", "work": "0",
+                        "tip": tip_hex, "time": GENESIS.to_string(),
+                        "versions": versions_hex, "nonce": "22223333444455556666777788889999"
+                    })
+                    .to_string(),
+                )
+            } else if first.starts_with("POST /p2p/peers ") {
+                ap_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                (post_status, json!({"error": "test"}).to_string())
+            } else {
+                (200, json!({"peers": [], "txs": [], "snapshot": null}).to_string())
+            };
+            let _ = write!(
+                s,
+                "HTTP/1.1 {st} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+
+    let real = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let n = Node::new(
+        core,
+        NetLimits { sync_every: 0.05, announce_soon: 0.2, ..NetLimits::default() },
+        Options {
+            host: "127.0.0.1".into(),
+            port: 0,
+            public: true,
+            peers: vec![peer_url.clone()],
+            proxies: vec![],
+            allow_private: true,
+            origins: vec![],
+            alone: false,
+            discovery: true,
+            start_sync: true,
+            clock_offset: GENESIS as i64 - real as i64,
+        },
+        Some(&dir),
+    )
+    .unwrap();
+    let _ = n.advertise.set("http://127.0.0.1:18471".into());
+    n.start();
+
+    wait_for(tag, || n.listed_by.lock().unwrap().contains_key(&peer_url));
+    let got = n.listed_by.lock().unwrap().get(&peer_url).cloned();
+    let posts = announce_posts.load(std::sync::atomic::Ordering::SeqCst);
+    n.stop();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = srv.join();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(posts >= 1, "mock server must have actually received POST /p2p/peers");
+    assert_eq!(got.as_deref(), Some(want_status), "HTTP {post_status} classified wrong");
+}
+
+#[test]
+fn announce_classifies_502_as_retryable_and_400_405_as_unknown_call() {
+    run_announce_status_case("announce-502", 502, "no answer");
+    run_announce_status_case("announce-400", 400, "unknown call");
+    run_announce_status_case("announce-405", 405, "unknown call");
+}
