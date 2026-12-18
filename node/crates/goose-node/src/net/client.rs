@@ -111,8 +111,11 @@ pub fn within<T: Send + 'static>(wait: Duration, f: impl FnOnce() -> T + Send + 
     rx.recv_timeout(wait).ok()
 }
 
-/// Resolve once; return the address to connect to (checked when `public_only`).
-fn resolve(host: &str, port: u16, public_only: bool) -> P<SocketAddr> {
+/// Maximum resolved addresses tried per connect attempt (bounded so large DNS sets cannot stall a call).
+const MAX_CONNECT_ADDRS: usize = 8;
+
+/// Resolve once; return up to `MAX_CONNECT_ADDRS` usable addresses in resolver order (checked when `public_only`).
+fn resolve_all(host: &str, port: u16, public_only: bool) -> P<Vec<SocketAddr>> {
     let found = match host.parse::<IpAddr>() {
         Ok(ip) => Some(Ok(vec![SocketAddr::new(ip, port)])),
         Err(_) => {
@@ -128,13 +131,59 @@ fn resolve(host: &str, port: u16, public_only: bool) -> P<SocketAddr> {
         // as a name that does not resolve (no points): it may be this machine's own DNS that is slow
         None => return Err(PeerError::new("connect", "the name lookup took too long")),
     };
+    let mut usable = Vec::new();
     for sa in &addrs {
         if public_only && !is_public(&sa.ip()) {
             continue;
         }
-        return Ok(*sa);
+        if !usable.contains(sa) {
+            usable.push(*sa);
+            if usable.len() >= MAX_CONNECT_ADDRS {
+                break;
+            }
+        }
     }
-    Err(PeerError::new(if addrs.is_empty() { "connect" } else { "private" }, "no usable address"))
+    if usable.is_empty() {
+        return Err(PeerError::new(
+            if addrs.is_empty() { "connect" } else { "private" },
+            "no usable address",
+        ));
+    }
+    Ok(usable)
+}
+
+/// Tries each resolved address in order within one shared `budget`, so dual-stack hosts (such as
+/// `localhost` resolving `[::1, 127.0.0.1]` or public `AAAA`+`A` peers on an IPv4-only link) fall
+/// back cleanly when the first address refuses or times out.
+fn connect_any(
+    addrs: &[SocketAddr],
+    budget: Duration,
+    timeout_detail: &'static str,
+    refused_detail: &'static str,
+) -> P<(SocketAddr, TcpStream)> {
+    let deadline = Instant::now() + budget;
+    let mut last_timeout = false;
+    for (idx, &sa) in addrs.iter().enumerate() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(PeerError::new("timeout", timeout_detail));
+        }
+        let remaining = (addrs.len() - idx) as u32;
+        let slice = if remaining > 1 {
+            (left / remaining).max(Duration::from_millis(1)).min(left)
+        } else {
+            left
+        };
+        match TcpStream::connect_timeout(&sa, slice) {
+            Ok(s) => return Ok((sa, s)),
+            Err(e) => last_timeout = timed_out(&e),
+        }
+    }
+    if last_timeout {
+        Err(PeerError::new("timeout", timeout_detail))
+    } else {
+        Err(PeerError::new("connect", refused_detail))
+    }
 }
 
 /// A proxy that every request goes through: SOCKS5 (the proxy resolves the name, so a Tor proxy
@@ -212,16 +261,14 @@ fn via_proxy(px: &Proxy, host: &str, port: u16, public_only: bool, wait: Duratio
         _ => {}
     }
     let (ph, pp) = px.addr();
-    let sa = (ph, pp)
-        .to_socket_addrs()
-        .ok()
-        .and_then(|mut a| a.next())
-        .ok_or_else(|| PeerError::new("connect", "the proxy's name does not resolve"))?;
-    let mut s = match TcpStream::connect_timeout(&sa, wait) {
-        Ok(s) => s,
-        Err(e) if timed_out(&e) => return Err(PeerError::new("timeout", "connect to the proxy")),
-        Err(_) => return Err(PeerError::new("connect", "the proxy refused or is unreachable")),
-    };
+    let addrs = resolve_all(ph, pp, false)
+        .map_err(|_| PeerError::new("connect", "the proxy's name does not resolve"))?;
+    let (_, mut s) = connect_any(
+        &addrs,
+        wait,
+        "connect to the proxy",
+        "the proxy refused or is unreachable",
+    )?;
     let _ = s.set_read_timeout(Some(wait));
     let _ = s.set_write_timeout(Some(wait));
     let w = |s: &mut TcpStream, b: &[u8]| s.write_all(b).map_err(|_| PeerError::new("connect", "the proxy closed"));
@@ -539,12 +586,9 @@ fn exchange(
         // through the proxy: the name is not resolved here (the peer's address is then unknown)
         Some(px) => (None, via_proxy(&px, host, port, public_only, wait)?),
         None => {
-            let sa = resolve(host, port, public_only)?;
-            match TcpStream::connect_timeout(&sa, wait) {
-                Ok(s) => (Some(sa), s),
-                Err(e) if timed_out(&e) => return Err(PeerError::new("timeout", "connect")),
-                Err(_) => return Err(PeerError::new("connect", "refused or unreachable")),
-            }
+            let addrs = resolve_all(host, port, public_only)?;
+            let (sa, s) = connect_any(&addrs, wait, "connect", "refused or unreachable")?;
+            (Some(sa), s)
         }
     };
     let _ = tcp.set_nodelay(true);
@@ -778,5 +822,31 @@ mod tests {
         for a in ["8.8.8.8", "1.1.1.1", "2606:4700::1111", "::ffff:8.8.8.8"] {
             assert!(is_public_str(a), "{a}");
         }
+    }
+
+    #[test]
+    fn connect_any_falls_back_from_refused_addr_to_live_listener() {
+        let live = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let live_addr = live.local_addr().unwrap();
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+
+        let (got, _stream) = connect_any(
+            &[closed_addr, live_addr],
+            Duration::from_secs(3),
+            "connect",
+            "refused or unreachable",
+        )
+        .expect("should fall back from refused address to live listener");
+        assert_eq!(got, live_addr);
+    }
+
+    #[test]
+    fn resolve_all_enforces_public_only_filter() {
+        let err = resolve_all("127.0.0.1", 80, true).unwrap_err();
+        assert_eq!(err.kind, "private");
+        let ok = resolve_all("127.0.0.1", 80, false).unwrap();
+        assert_eq!(ok, vec!["127.0.0.1:80".parse().unwrap()]);
     }
 }
