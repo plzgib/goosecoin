@@ -213,13 +213,30 @@ fn installed_account_file_in(dirs: &[PathBuf]) -> Option<PathBuf> {
 /// `boinccmd` by its full path only (a bare name would also find a program of that name in the wallet's
 /// folder).
 fn boinccmd_exe() -> Option<PathBuf> {
-    let c: Vec<PathBuf> = if cfg!(windows) {
+    #[cfg(windows)]
+    {
         let pf = std::env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
-        vec![pf.join("BOINC").join("boinccmd.exe"), PathBuf::from(r"C:\Program Files\BOINC\boinccmd.exe")]
-    } else {
-        vec![PathBuf::from("/usr/bin/boinccmd"), PathBuf::from("/usr/local/bin/boinccmd")]
-    };
-    c.into_iter().find(|e| e.is_file())
+        [pf.join("BOINC").join("boinccmd.exe"), PathBuf::from(r"C:\Program Files\BOINC\boinccmd.exe")]
+            .into_iter()
+            .find(|e| e.is_file())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // On Linux require a root-owned non-writable path (matches bundle.rs: Debian/Ubuntu /usr/local/bin
+        // is group-writable, while a root-only /usr/local/bin install remains usable).
+        ["/usr/bin/boinccmd", "/usr/local/bin/boinccmd"]
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|e| crate::bundle::trusted(e).is_ok())
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        // Keep macOS/BSD installed-BOINC discovery intact (no bundled client on macOS).
+        ["/usr/bin/boinccmd", "/usr/local/bin/boinccmd"]
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|e| e.is_file())
+    }
 }
 
 /// How the wallet reaches a BOINC client.
@@ -828,6 +845,7 @@ fn run_for(exe: &std::path::Path, args: &[&str]) -> Option<String> {
 
 /// The hottest GPU's temperature in °C, or None when it cannot be read.
 pub fn gpu_temp_c() -> Option<u64> {
+    let mut best: Option<u64> = None;
     // full paths only: a bare name would also find a program of that name in the wallet's folder
     let smi: Vec<PathBuf> = if cfg!(windows) {
         let sys = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
@@ -842,13 +860,14 @@ pub fn gpu_temp_c() -> Option<u64> {
         if let Some(t) = run_for(exe, &["--query-gpu=temperature.gpu", "--format=csv,noheader,nounits"])
             .and_then(|out| out.lines().filter_map(|l| l.trim().parse::<u64>().ok()).max())
         {
-            return Some(t);
+            best = Some(best.map_or(t, |b| b.max(t)));
+            break;
         }
     }
-    // Linux, any GPU with a kernel driver (AMD, Intel): millidegrees in hwmon
+    // Linux, any GPU with a kernel driver (AMD, Intel): millidegrees in hwmon. Checked even when NVIDIA
+    // answered so mixed-GPU systems protect the hottest card.
     #[cfg(target_os = "linux")]
     {
-        let mut best: Option<u64> = None;
         if let Ok(cards) = std::fs::read_dir("/sys/class/drm") {
             for c in cards.flatten() {
                 let n = c.file_name().to_string_lossy().to_string();
@@ -866,11 +885,8 @@ pub fn gpu_temp_c() -> Option<u64> {
                 }
             }
         }
-        if best.is_some() {
-            return best;
-        }
     }
-    None
+    best
 }
 
 // ------------------------------------------------------------------ the rule
@@ -1208,21 +1224,35 @@ impl Watch {
     /// changed for off and a pause (the lasting mode counts: a stop in force now may be a hold that ends by
     /// itself), as the timed hold for battery and heat unless a longer stop of the person's is in force. `cc` is
     /// brought up to date with what was set.
-    fn first_answer(&mut self, rpc: &Boinc, cc: &mut Cc, w: Want) {
-        self.fresh = false;
-        let _ = rpc.set_cpu_mode("never", 0);
+    fn first_answer(&mut self, rpc: &Boinc, cc: &mut Cc, w: Want) -> Result<(), String> {
+        let mut err = None;
+        if let Err(e) = rpc.set_cpu_mode("never", 0) {
+            err = Some(e);
+        }
         match w {
             Want::Run => {}
             Want::Off | Want::Paused => {
-                if !cc.stopped_for_good() && rpc.set_gpu_mode("never", 0).is_ok() {
-                    (cc.gpu_mode, cc.gpu_perm, cc.gpu_left) = (3, 3, 0);
+                if !cc.stopped_for_good() {
+                    match rpc.set_gpu_mode("never", 0) {
+                        Ok(()) => (cc.gpu_mode, cc.gpu_perm, cc.gpu_left) = (3, 3, 0),
+                        Err(e) => err = Some(e),
+                    }
                 }
             }
             Want::Battery | Want::Hot | Want::Rest => {
-                if !cc.stopped_longer_than(HOLD_SECONDS) && rpc.set_gpu_mode("never", HOLD_SECONDS).is_ok() {
-                    (cc.gpu_mode, cc.gpu_left) = (3, HOLD_SECONDS);
+                if !cc.stopped_longer_than(HOLD_SECONDS) {
+                    match rpc.set_gpu_mode("never", HOLD_SECONDS) {
+                        Ok(()) => (cc.gpu_mode, cc.gpu_left) = (3, HOLD_SECONDS),
+                        Err(e) => err = Some(e),
+                    }
                 }
             }
+        }
+        if let Some(e) = err {
+            Err(e)
+        } else {
+            self.fresh = false;
+            Ok(())
         }
     }
 
@@ -1263,8 +1293,8 @@ impl Watch {
         self.last = Some(Instant::now());
         self.temp_c = gpu_temp_c();
         let w = self.rested(want(gpu_on, paused_until, now, pause_on_battery, on_battery, self.temp_c, limit_c, self.hot));
-        // a battery spell (or a Rest) does not end a heat pause: only a reading that shows the card cooled does
-        self.hot = w == Want::Hot || (self.hot && matches!(w, Want::Battery | Want::Rest));
+        // a battery spell, Rest, or manual pause does not end a heat pause: only a reading that shows the card cooled does
+        self.hot = w == Want::Hot || (self.hot && matches!(w, Want::Battery | Want::Rest | Want::Paused));
         self.last_want = Some(w);
         if w == Want::Off {
             self.resume_pending = false; // turned off again before BOINC answered
@@ -1312,28 +1342,32 @@ impl Watch {
                 cc
             }
         };
-        self.silent_since = None;
-        self.boinc = "connected".into();
         let resume = self.resume_pending;
         // A client this wallet has just started: CPU (and GPU unless science is on) "never" first; then the GPU
         // follows the rule and the CPU the guard, below.
         let mut cc = cc;
-        if self.fresh {
-            self.first_answer(&rpc, &mut cc, w);
-        }
-        let r = match w {
+        let first_r = if self.fresh {
+            self.first_answer(&rpc, &mut cc, w)
+        } else {
+            Ok(())
+        };
+        let first_failed = first_r.is_err();
+        let r = first_r.and_then(|()| match w {
             // Only the person's own "turn on" or "resume" gives the GPU back. Nothing else
             // sends "auto": a stop made in BOINC Manager is left alone, and the wallet's own
             // holds for battery and heat were timed and have ended by themselves.
             Want::Run => {
                 if resume {
-                    *held = false;
-                    self.resume_pending = false;
-                    if cc.gpu_mode == 3 || cc.gpu_perm == 3 {
+                    let res = if cc.gpu_mode == 3 || cc.gpu_perm == 3 {
                         rpc.set_gpu_mode("auto", 0)
                     } else {
                         Ok(())
+                    };
+                    if res.is_ok() {
+                        *held = false;
+                        self.resume_pending = false;
                     }
+                    res
                 } else {
                     Ok(())
                 }
@@ -1358,12 +1392,33 @@ impl Watch {
                     rpc.set_gpu_mode("never", 0).map(|_| *held = true)
                 }
             }
-        };
+        });
+        let stop_ok = r.is_ok();
         if let Err(e) = r {
-            self.boinc = e;
+            self.boinc = e.clone();
+            // A failed mandatory init command (CPU/GPU "never" on a fresh client, even when Want::Run) or
+            // a failed required GPU stop must escalate on the bundled client rather than resetting silence.
+            if (w != Want::Run || first_failed) && self.proc.is_some() {
+                if w == Want::Off && !self.setup_hold {
+                    self.end_client(&rpc);
+                    self.boinc = "stopped: science is off".into();
+                    return w;
+                }
+                let silent = *self.silent_since.get_or_insert_with(Instant::now);
+                if silent.elapsed() >= self.silent_limit(w, &e) {
+                    self.give_up(silent_words(&e));
+                    return w;
+                }
+            }
+        } else {
+            self.silent_since = None;
+            self.boinc = "connected".into();
         }
         let tasks = rpc.tasks().ok();
-        self.cpu_guard(&rpc, tasks.as_ref());
+        // Never let cpu_guard release CPU mode to "auto" when initial hold or required GPU stop failed.
+        if stop_ok {
+            self.cpu_guard(&rpc, tasks.as_ref());
+        }
         if let Some(t) = tasks.as_ref() {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
             self.note_done(t, now);
@@ -1475,13 +1530,24 @@ impl Watch {
                 return Ok(None);
             }
         };
-        self.silent_since = None;
         if self.fresh {
             // the GPU stays stopped while the switch is not on (the next look keeps it so), and is stopped BEFORE
             // the CPU guard lets the CPU mode go to "auto"
-            self.first_answer(&rpc, &mut cc, self.last_want.unwrap_or(Want::Off));
+            let want = self.last_want.unwrap_or(Want::Off);
+            if let Err(e) = self.first_answer(&rpc, &mut cc, want) {
+                self.boinc = e.clone();
+                let silent = *self.silent_since.get_or_insert_with(Instant::now);
+                if silent.elapsed() >= self.silent_limit(want, &e) {
+                    self.give_up(silent_words(&e));
+                    return Err(self.boinc.clone());
+                }
+                return Ok(None);
+            }
+            self.silent_since = None;
             let tasks = rpc.tasks().ok();
             self.cpu_guard(&rpc, tasks.as_ref());
+        } else {
+            self.silent_since = None;
         }
         Ok(Some(rpc))
     }
@@ -2069,5 +2135,52 @@ mod tests {
         assert_eq!(b.cmd(&["--sleep"]).unwrap_err(), "BOINC did not answer in time");
         assert!(t.elapsed() < Duration::from_secs(3), "the call took {:?}", t.elapsed());
         let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn failed_first_answer_gpu_stop_propagates_error_and_keeps_fresh() {
+        use std::net::TcpListener;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let password = "first-answer-pw";
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { continue };
+                let mut authed = false;
+                loop {
+                    let mut buf = Vec::new();
+                    let mut b = [0u8; 1];
+                    while b[0] != END {
+                        if c.read(&mut b).unwrap_or(0) == 0 {
+                            break;
+                        }
+                        buf.push(b[0]);
+                    }
+                    if buf.is_empty() {
+                        break;
+                    }
+                    let req = String::from_utf8_lossy(&buf).to_string();
+                    let ans = if req.contains("<auth1/>") {
+                        "<nonce>99.1</nonce>".to_string()
+                    } else if req.contains("<auth2>") {
+                        authed = tag(&req, "nonce_hash") == Some(md5_hex(format!("99.1{password}").as_bytes()).as_str());
+                        if authed { "<authorized/>" } else { "<unauthorized/>" }.to_string()
+                    } else if !authed {
+                        "<unauthorized/>".to_string()
+                    } else if req.contains("<set_gpu_mode>") {
+                        "<error>refused</error>".to_string()
+                    } else {
+                        "<success/>".to_string()
+                    };
+                    let _ = c.write_all(format!("<boinc_gui_rpc_reply>\n{ans}\n</boinc_gui_rpc_reply>\n\u{3}").as_bytes());
+                }
+            }
+        });
+        let rpc = Boinc::bundled(port, Arc::new(Zeroizing::new(password.to_string())));
+        let mut w = Watch { fresh: true, ..Watch::default() };
+        let mut cc = Cc { gpu_mode: 2, gpu_perm: 2, gpu_left: 0, hold: None };
+        assert!(w.first_answer(&rpc, &mut cc, Want::Off).is_err());
+        assert!(w.fresh, "fresh must remain set when initial GPU stop fails");
+        assert_eq!(cc.gpu_mode, 2, "failed GPU stop must not mark cc stopped");
     }
 }

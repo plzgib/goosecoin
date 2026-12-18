@@ -3032,14 +3032,17 @@ impl Backend {
     /// ID with a Goose3 test code left in the name); once its code is in that account's name it stops asking.
     /// Nothing here starts the science client.
     fn auto_link_step(&self, paid_by: Option<u32>) {
-        let want = lock(&self.inner).settings.sci_user;
-        if let Some(id) = self.account.take_found() {
-            // only for the account the client is signed in to now: never one it was signed out of (#106)
+        if self.account.apply_found(|id| {
+            // Re-read want, check signed_in, and persist sci_user while account.state is held so no
+            // concurrent account switch can interleave between taking `found` and saving settings (#106).
+            let want = lock(&self.inner).settings.sci_user;
             if want == 0 && paid_by.is_none() && self.signed_in() {
                 let _ = self.set_sci_user(id);
             }
+        }) {
             return;
         }
+        let want = lock(&self.inner).settings.sci_user;
         let Ok(keys) = self.keys() else { return };
         if paid_by.is_some() || self.account.busy() || !self.signed_in() {
             return;

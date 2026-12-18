@@ -214,7 +214,7 @@ fn trusted_in(path: &Path, owner: u32, top: &Path) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-fn trusted(path: &Path) -> Result<(), String> {
+pub(crate) fn trusted(path: &Path) -> Result<(), String> {
     trusted_as(path, 0)
 }
 
@@ -275,6 +275,18 @@ fn with_wsl_libs(current: Option<std::ffi::OsString>, wsl: bool) -> Option<std::
     Some(v)
 }
 
+/// Decide whether to keep a candidate `setpriv` guard without ever executing an untrusted binary.
+/// An untrusted candidate is preserved so `Bundle::verify` refuses startup instead of falling back
+/// to an installed BOINC client.
+#[cfg(target_os = "linux")]
+fn select_guard<T, P>(candidate: Option<PathBuf>, is_trusted: T, probe: P) -> Option<PathBuf>
+where
+    T: FnOnce(&Path) -> bool,
+    P: FnOnce(&Path) -> bool,
+{
+    candidate.filter(|g| !is_trusted(g) || probe(g))
+}
+
 impl Bundle {
     /// Whether the client is started through `setpriv` (so that it ends with the wallet).
     pub fn guarded(&self) -> bool {
@@ -299,7 +311,9 @@ impl Bundle {
 
     #[cfg(target_os = "linux")]
     fn find_here(net: &str) -> Option<Bundle> {
-        let guard = first_trusted(&SETPRIV).filter(|g| has_pdeathsig(g))?;
+        // Never execute an untrusted setpriv binary even for `--help`, and keep an untrusted candidate in
+        // the returned bundle so `verify()` refuses startup instead of falling back to an installed BOINC.
+        let guard = select_guard(first_trusted(&SETPRIV), |g| trusted(g).is_ok(), has_pdeathsig)?;
         // a client that is there but not trusted is still the client (its start refuses it with words)
         let boinc = first_trusted(&DISTRO_CLIENTS)?;
         let boinccmd = boinc.with_file_name("boinccmd");
@@ -821,6 +835,52 @@ mod tests {
         assert!(b.verify().unwrap_err().contains("will run"));
         assert!(b.start().is_err());
         assert!(!dir.join("data").exists(), "nothing is written for a client that will not run");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn untrusted_setpriv_is_not_probed_and_bundle_still_refuses() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = temp("untrusted-guard");
+        let guard = dir.join("setpriv");
+        std::fs::write(&guard, b"#!/bin/sh\necho --pdeathsig\n").unwrap();
+        std::fs::set_permissions(&guard, std::fs::Permissions::from_mode(0o777)).unwrap();
+
+        let probed = AtomicBool::new(false);
+        let picked = select_guard(Some(guard.clone()), |_| false, |_| {
+            probed.store(true, Ordering::SeqCst);
+            true
+        });
+        assert!(!probed.load(Ordering::SeqCst), "untrusted setpriv must never be executed for --help");
+        assert_eq!(picked.as_deref(), Some(guard.as_path()), "untrusted setpriv must be kept for verify() refusal");
+
+        // Trusted setpriv still requires --pdeathsig support.
+        assert_eq!(select_guard(Some(guard.clone()), |_| true, |_| false), None);
+        assert_eq!(select_guard(Some(guard.clone()), |_| true, |_| true), Some(guard.clone()));
+
+        // Use a real root-owned system executable for `boinc` so `verify()` passes the client check and
+        // specifically fails on the untrusted `guard` (cannot pass for the wrong reason).
+        let trusted_client = ["/bin/sh", "/usr/bin/sh", "/usr/bin/env"]
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|p| trusted(p).is_ok())
+            .expect("a root-owned system executable must exist on Linux");
+        let b = Bundle {
+            boinc: trusted_client,
+            boinccmd: dir.join("boinccmd"),
+            data: dir.join("data"),
+            check: true,
+            guard: Some(guard.clone()),
+            port: PORT,
+        };
+        let err = b.verify().unwrap_err();
+        assert!(err.contains("will run"), "unexpected verify error: {err}");
+        assert!(
+            err.contains(&guard.display().to_string()),
+            "verify() must reject the untrusted guard specifically, got: {err}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

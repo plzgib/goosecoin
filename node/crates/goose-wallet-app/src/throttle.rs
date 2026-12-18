@@ -72,6 +72,9 @@ pub struct Throttle {
     failed: Arc<AtomicBool>,
 }
 
+/// Shared cap on frozen and journalled processes so recovery can always thaw every frozen entry.
+const MAX_JOURNAL_PROGS: usize = 256;
+
 fn read_journal(path: &Path) -> Vec<Prog> {
     let Ok(t) = std::fs::read_to_string(path) else {
         return Vec::new();
@@ -84,7 +87,7 @@ fn read_journal(path: &Path) -> Vec<Prog> {
                 started: w.next()?.parse().ok()?,
             })
         })
-        .take(256)
+        .take(MAX_JOURNAL_PROGS)
         .collect()
 }
 
@@ -195,11 +198,20 @@ impl<F: Freezer> Worker<F> {
     }
 
     fn freeze_round(&mut self, root: u32) {
-        let progs = self.f.programs(root);
+        let mut progs = self.f.programs(root);
+        if progs.is_empty() {
+            return;
+        }
+        progs.truncate(MAX_JOURNAL_PROGS);
         if let Some(j) = &self.journal {
-            // before anything is frozen: a wallet killed now is still thawed by the next start
+            // before anything is frozen: a wallet killed now is still thawed by the next start; write
+            // atomically so a crash mid-rewrite never truncates an existing recovery journal, and if the
+            // write fails refuse to SIGSTOP children so none can be stranded.
             let t: String = progs.iter().map(|p| format!("{} {}\n", p.pid, p.started)).collect();
-            let _ = std::fs::write(j, t);
+            if goose_update::save(j, t.as_bytes()).is_err() {
+                self.failed.store(true, Ordering::SeqCst);
+                return;
+            }
         }
         let (mut tried, mut done) = (0, 0);
         for p in progs {
@@ -207,6 +219,11 @@ impl<F: Freezer> Worker<F> {
             if self.f.freeze(p) {
                 self.frozen.push(p);
                 done += 1;
+            }
+        }
+        if done == 0 {
+            if let Some(j) = &self.journal {
+                let _ = std::fs::remove_file(j);
             }
         }
         // A program that ended between the look and the freeze is no failure: only a round in which nothing
@@ -755,5 +772,67 @@ mod tests {
         std::thread::sleep(Duration::from_millis(250));
         assert!(!f.frozen.load(Ordering::SeqCst));
         drop(t);
+    }
+
+    #[test]
+    fn failed_journal_write_refuses_to_freeze_children() {
+        let d = tmp("bad-journal");
+        // Point the journal at an existing directory so saving it fails.
+        let bad_journal = d.join("journal-is-a-dir");
+        std::fs::create_dir_all(&bad_journal).unwrap();
+        let f = Fake::default();
+        let mut t = Throttle::with(f.clone(), Duration::from_millis(40), Some(bad_journal));
+        t.set(30, Some(1));
+        // Poll the underlying failure flag with a bounded deadline (busy CI runners can be slow,
+        // and `working()` is always false on macOS where `LIVE` is false).
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while !t.failed.load(Ordering::SeqCst) && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(t.failed.load(Ordering::SeqCst), "journal write failure must set failed flag");
+        assert_eq!(f.freezes.load(Ordering::SeqCst), 0, "must not freeze when journal write fails");
+        assert!(!t.working(), "journal write failure must be reported");
+        t.release();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn freeze_round_caps_progs_at_journal_recovery_limit() {
+        #[derive(Clone, Default)]
+        struct Many {
+            frozen: Arc<Mutex<Vec<Prog>>>,
+        }
+        impl Freezer for Many {
+            fn programs(&mut self, _: u32) -> Vec<Prog> {
+                (1..=(MAX_JOURNAL_PROGS as u32 + 40))
+                    .map(|pid| Prog { pid, started: 100 })
+                    .collect()
+            }
+            fn freeze(&mut self, p: Prog) -> bool {
+                self.frozen.lock().unwrap().push(p);
+                true
+            }
+            fn thaw(&mut self, _: Prog) {}
+        }
+
+        let d = tmp("cap-journal");
+        let journal = d.join("journal");
+        let m = Many::default();
+        let mut w = Worker {
+            f: m.clone(),
+            shared: Arc::new((
+                Mutex::new(Shared { pct: 30, root: Some(1), stop: false }),
+                Condvar::new(),
+            )),
+            period: Duration::from_millis(40),
+            journal: Some(journal.clone()),
+            frozen: Vec::new(),
+            failed: Arc::new(AtomicBool::new(false)),
+        };
+        w.freeze_round(1);
+        assert_eq!(m.frozen.lock().unwrap().len(), MAX_JOURNAL_PROGS);
+        assert_eq!(w.frozen.len(), MAX_JOURNAL_PROGS);
+        assert_eq!(read_journal(&journal).len(), MAX_JOURNAL_PROGS);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

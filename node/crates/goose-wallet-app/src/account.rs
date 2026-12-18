@@ -104,7 +104,10 @@ fn auto_link_while(web: &dyn Web, key: &str, code: &str, want: u32, replaced: &A
                      want paid, then put {code} in place of the other code"
                 ));
             }
-            set_name(&new)?
+            if let Err(e) = set_name(&new) {
+                replaced.store(false, Ordering::SeqCst);
+                return Err(e);
+            }
         }
     }
     Ok(info.id)
@@ -132,8 +135,9 @@ pub struct Account {
     web: Mutex<Arc<dyn Web>>,
     /// A [`LinkJob`] is running.
     linking: AtomicBool,
-    /// The user ID that the last linking found, for the backend to take ([`Account::take_found`]).
-    found: Mutex<Option<u32>>,
+    /// The user ID that the last linking found, tagged with the account generation (`outs`) when found,
+    /// for the backend to take ([`Account::take_found`]).
+    found: Mutex<Option<(u32, u64)>>,
     /// The user ID whose name holds this wallet's code, as linking by itself last saw it (this run).
     linked_as: Mutex<Option<u32>>,
     /// Linking by itself replaced an older code in the name this run ([`auto_link`]).
@@ -170,8 +174,22 @@ impl Account {
 
     /// The user ID a linking found since the last call (the backend turns it into the link request).
     pub fn take_found(&self) -> Option<u32> {
+        let mut out = None;
+        self.apply_found(|id| out = Some(id));
+        out
+    }
+
+    /// Takes a valid found user ID and runs `apply` while still holding `state`, serializing adoption
+    /// (and settings persistence) against concurrent `begin()` account switches.
+    pub fn apply_found<F: FnOnce(u32)>(&self, apply: F) -> bool {
+        let _s = lock(&self.state);
         let found = lock(&self.found).take();
-        found.filter(|_| !self.signing_out.load(Ordering::SeqCst))
+        let outs_gen = self.outs.load(Ordering::SeqCst);
+        let Some(id) = found.and_then(|(id, g)| (g == outs_gen && !self.signing_out.load(Ordering::SeqCst)).then_some(id)) else {
+            return false;
+        };
+        apply(id);
+        true
     }
 
     /// The user ID whose name linking by itself last put this wallet's code in (or found it in), this run.
@@ -180,15 +198,17 @@ impl Account {
     }
 
     fn found_user(&self, id: u32) {
-        *lock(&self.found) = Some(id);
+        let outs_gen = self.outs.load(Ordering::SeqCst);
+        *lock(&self.found) = Some((id, outs_gen));
         *lock(&self.linked_as) = Some(id);
     }
 
     /// After a sign-out: no user ID found by linking is waiting, and none is known to hold this wallet's code.
     fn forget_link(&self) {
+        let mut s = lock(&self.state);
         *lock(&self.found) = None;
         *lock(&self.linked_as) = None;
-        lock(&self.state).link_note.clear();
+        s.link_note.clear();
     }
 
     pub fn busy(&self) -> bool {
@@ -209,23 +229,29 @@ impl Account {
         };
         let me = self.clone();
         std::thread::spawn(move || {
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<u32, String> {
                 let key = me.key_of_this_client(&watch)?;
                 let web = lock(&me.web).clone();
-                // a sign-out since this began (it may have outwaited the sign-out's wait): the name of the account
-                // left is not changed, and what was found is not kept
+                // a sign-out or account switch since this began: the name of the account left is not changed,
+                // and what was found is not kept
                 let same = || me.outs.load(Ordering::SeqCst) == outs && !me.signing_out.load(Ordering::SeqCst);
-                let id = auto_link_while(&*web, &key, &code, want, &me.replaced, &same)?;
-                if same() {
-                    me.found_user(id);
-                }
-                Ok(())
+                auto_link_while(&*web, &key, &code, want, &me.replaced, &same)
             }));
-            lock(&me.state).link_note = match r {
-                Ok(Ok(())) => String::new(),
-                Ok(Err(e)) => e,
-                Err(_) => "the wallet hit a bug while linking; it tries again later".into(),
-            };
+            // Validate generation and publish found_user + link_note atomically under `state` (the same
+            // mutex `begin()` holds when advancing `outs`), discarding stale results and errors alike.
+            {
+                let mut s = lock(&me.state);
+                if me.outs.load(Ordering::SeqCst) == outs && !me.signing_out.load(Ordering::SeqCst) {
+                    match r {
+                        Ok(Ok(id)) => {
+                            me.found_user(id);
+                            s.link_note.clear();
+                        }
+                        Ok(Err(e)) => s.link_note = e,
+                        Err(_) => s.link_note = "the wallet hit a bug while linking; it tries again later".into(),
+                    }
+                }
+            }
             me.linking.store(false, Ordering::SeqCst);
         });
         true
@@ -246,6 +272,10 @@ impl Account {
     /// Starts a job. Errs at once (words) when one is running.
     pub fn begin(self: &Arc<Self>, watch: Arc<Mutex<Watch>>, job: Job) -> Result<(), String> {
         let out = matches!(job, Job::SignOut);
+        let changes_account = matches!(
+            job,
+            Job::SignOut | Job::SignIn { .. } | Job::UseInstalled { .. } | Job::SignInKey { .. }
+        );
         {
             let mut s = lock(&self.state);
             // a linking job running in the background does not hold this up: the sign-in only ever adds this
@@ -255,10 +285,14 @@ impl Account {
             }
             s.phase = "working";
             s.note = "Starting the science client...".into();
-            // under the lock a linking reads `outs` with (begin_link): a sign-out never starts unseen by it
+            // under the lock a linking reads `outs` with (begin_link): any account switch invalidates an older link
+            // and discards any previously queued found/linked_as state from the prior account
             self.signing_out.store(out, Ordering::SeqCst);
-            if out {
+            if changes_account {
                 self.outs.fetch_add(1, Ordering::SeqCst);
+                *lock(&self.found) = None;
+                *lock(&self.linked_as) = None;
+                s.link_note.clear();
             }
         }
         // from now on the client is not asked to leave (not even by a science switch turned off at the same moment)
@@ -544,5 +578,20 @@ mod link_tests {
         let k = site(&format!("goosey {CODE} [goose:zzzzzzzzzzzzzzzz]"), true);
         assert!(auto_link(&k, KEY, CODE, 0, &AtomicBool::new(false)).is_err());
         assert_eq!(*lock(&k.posts), 0);
+    }
+
+    #[test]
+    fn failed_code_replacement_does_not_burn_one_time_retry_allowance() {
+        let k = site("goosey [goose:zzzzzzzzzzzzzzzz]", false);
+        let once = AtomicBool::new(false);
+        assert!(auto_link(&k, KEY, CODE, 570, &once).is_err());
+        assert!(
+            !once.load(Ordering::SeqCst),
+            "transient rename failure must not consume the one-time replace flag"
+        );
+        // Once the site accepts the rename, the replacement succeeds.
+        let k_ok = site("goosey [goose:zzzzzzzzzzzzzzzz]", true);
+        assert_eq!(auto_link(&k_ok, KEY, CODE, 570, &once).unwrap(), 570);
+        assert!(once.load(Ordering::SeqCst));
     }
 }
