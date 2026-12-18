@@ -206,14 +206,62 @@ pub fn open(text: &str, password: Option<&[u8]>) -> Result<(Head, Keys), String>
     Ok((h, keys))
 }
 
-/// Writes `text` next to `path` (as `<name>.new`), readable by its owner only, flushed to the disk.
-/// Returns the side file's path; on an error nothing is left there.
+/// Validates that the key file body (sealed or unprotected) is structurally well-formed and
+/// within bounds, without needing the password when protected.
+fn validate_body(h: &Head) -> Result<(), String> {
+    let o = &h.obj;
+    let n = if h.passphrase { 64 } else { 32 };
+    if h.protected {
+        let kdf = o
+            .get("kdf")
+            .and_then(Value::as_object)
+            .ok_or("the key file has no Argon2 settings")?;
+        if kdf.get("name").and_then(Value::as_str) != Some("argon2id")
+            || o.get("cipher").and_then(Value::as_str) != Some("xchacha20poly1305")
+        {
+            return Err("the key file uses a seal this wallet does not know".into());
+        }
+        let num = |k: &str, max: u32| -> Result<u32, String> {
+            match kdf.get(k).and_then(Value::as_u64) {
+                Some(x) if x >= 1 && x <= max as u64 => Ok(x as u32),
+                _ => Err(format!("the key file's Argon2 setting {k} is out of bounds")),
+            }
+        };
+        let (m, t, p) = (num("m_kib", M_MAX)?, num("t", T_MAX)?, num("p", P_MAX)?);
+        // Enforce the exact Argon2 parameter invariants (including m_kib >= 8 * p) used by open().
+        Params::new(m, t, p, Some(32)).map_err(|e| format!("Argon2 settings: {e}"))?;
+        let _ = unhex(kdf.get("salt"), 16, "salt")?;
+        let _ = unhex(o.get("nonce"), 24, "nonce")?;
+        let _ = unhex(o.get("sealed"), n + 16, "sealed secret")?;
+    } else {
+        let s = Zeroizing::new(unhex(o.get("secret"), 32, "secret")?);
+        let mut secret = Zeroizing::new([0u8; 32]);
+        secret.copy_from_slice(&s);
+        let mut words = Zeroizing::new([0u8; 32]);
+        let w = Zeroizing::new(if h.passphrase {
+            unhex(o.get("words"), 32, "words")?
+        } else {
+            s.to_vec()
+        });
+        words.copy_from_slice(&w);
+        let keys = Keys::from_parts(&secret, &words, h.passphrase);
+        if keys.address() != h.addr {
+            return Err("the key file's address is not the address of its secret".into());
+        }
+    }
+    Ok(())
+}
+
+/// Writes `text` next to `path` under a fresh unique sibling name, readable by its owner only,
+/// flushed to the disk. Never deletes `path` (even if `path` ends in `.new`) and never collides
+/// with concurrent writers. Returns the side file's path; on an error nothing is left there.
 fn write_aside(path: &Path, text: &str) -> Result<std::path::PathBuf, String> {
-    let tmp = path.with_extension("new");
-    // a leftover from a write that was cut short (a crash, a power cut) is never the key file: it goes,
-    // or a new wallet could never be made here (and an unprotected one would leave a secret lying there)
-    let _ = std::fs::remove_file(&tmp);
     use std::io::Write;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let pid = std::process::id();
+    let rnd = random32()?;
+    let tag = hex(&rnd[..8]);
+    let tmp = parent.join(format!(".goose-key.tmp.{pid}.{tag}"));
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
     #[cfg(unix)]
@@ -271,6 +319,7 @@ pub fn replace(path: &Path, text: &str) -> Result<(), String> {
     if old.addr != new.addr || old.net != new.net || old.passphrase != new.passphrase {
         return Err("that key is not the key in this PC's key file: nothing changed".into());
     }
+    validate_body(&new)?;
     let tmp = write_aside(path, text)?;
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
@@ -287,5 +336,41 @@ pub fn replace(path: &Path, text: &str) -> Result<(), String> {
 impl std::fmt::Debug for Head {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Head({}, {}, protected {})", self.net, self.addr, self.protected)
+    }
+}
+
+#[cfg(test)]
+mod safety_tests {
+    use super::*;
+    use crate::keys::Keys;
+
+    #[test]
+    fn write_and_replace_on_dot_new_filename_never_deletes_keyfile() {
+        let dir = std::env::temp_dir().join(format!("goose-keyfile-dotnew-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("wallet.new");
+
+        let k = Keys::from_secret(&[0x11; 32]);
+        let t1 = seal(&k, "goosecoin-3-test", None).unwrap();
+        write_new(&path, &t1).unwrap();
+        assert!(path.exists(), "wallet.new must be created safely");
+
+        // Replacing wallet.new with invalid body must fail and leave the original file intact.
+        let bad = json!({
+            "file": FILE_KIND, "version": VERSION, "net": "goosecoin-3-test",
+            "addr": k.address(), "protected": true, "sealed": "not-valid"
+        })
+        .to_string();
+        assert!(replace(&path, &bad).is_err(), "replace must reject structurally invalid keyfile");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), t1, "original wallet.new must stay intact");
+
+        // Replacing wallet.new with a valid sealed copy succeeds without deleting itself first.
+        let t2 = seal(&k, "goosecoin-3-test", Some(b"strong-pass-123")).unwrap();
+        replace(&path, &t2).unwrap();
+        let (_, opened) = open(&std::fs::read_to_string(&path).unwrap(), Some(b"strong-pass-123")).unwrap();
+        assert_eq!(opened.address(), k.address());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

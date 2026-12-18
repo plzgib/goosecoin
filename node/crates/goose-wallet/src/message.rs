@@ -99,10 +99,16 @@ pub fn armor(text: &str, pk: &[u8], sig: &[u8]) -> String {
     )
 }
 
+/// Upper bound on proof input size accepted by [`verify`] (a normal proof is ~5 KiB).
+pub const MAX_PROOF_BYTES: usize = 64 * 1024;
+
 /// Checks a proof. Text before the first line and after the last is ignored (a pasted chat message
 /// or a file), and so are `\r` and blanks at the ends of lines and blank lines inside the signature
 /// part; everything else must be exactly as [`armor`] writes it.
 pub fn verify(proof: &str) -> Result<Verified, String> {
+    if proof.len() > MAX_PROOF_BYTES {
+        return Err("the proof is too long".into());
+    }
     let lines: Vec<&str> = proof.lines().map(str::trim).collect();
     let start = lines
         .iter()
@@ -256,5 +262,12 @@ mod tests {
         // every rule and sign-in context is NET_ID || "/" || kind
         assert!(!CONTEXT.contains(&b'/'));
         assert_ne!(PREFIX, b"pool-signin");
+    }
+
+    #[test]
+    fn verify_rejects_oversized_proof_before_line_splitting() {
+        let huge = "\n".repeat(MAX_PROOF_BYTES + 1);
+        let err = verify(&huge).unwrap_err();
+        assert!(err.contains("too long"), "{err}");
     }
 }
