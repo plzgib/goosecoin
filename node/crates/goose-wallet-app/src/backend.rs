@@ -3071,6 +3071,7 @@ impl Backend {
     /// `science.allow_move {to}`: the person's other wallet (goose1...) that this wallet's Kessler
     /// account may move to without this wallet cancelling it; null clears it.
     fn science_allow_move(&self, a: &Value) -> R {
+        self.keys()?;
         let hex = match a.get("to") {
             None | Some(Value::Null) => String::new(),
             Some(_) => {
@@ -3335,15 +3336,28 @@ impl Backend {
                 let _ = i.activity.save(&self.cfg.data);
             }
         }
-        let (asks, inb, consumed) = {
+        let key = height.map(|h| tracker::Key {
+            height: h,
+            tip: st.get("tip").and_then(Value::as_str).map(str::to_string),
+            nonce: acc.nonce,
+        });
+        let (asks, rechecks, has_recheck, inb, consumed) = {
             let i = lock(&self.inner);
-            let mut sched = lock(&self.looks);
+            let sched = lock(&self.looks);
             let tip = height.unwrap_or(0);
             let inb = sched.in_block(&i.activity.items, tip);
             let mut asks = tracker::watched(&i.activity.items, &sched, tip);
             // the highest block this wallet has seen for itself: a node below it is still syncing
             let floor = tracker::own_send_floor(&i.activity.items);
-            let rechecks = sched.recheck(&i.activity.items, height, floor);
+            let due_now = key.as_ref().is_some_and(|k| sched.due(k));
+            let (rechecks, has_recheck) = if due_now {
+                let r = sched.recheck_peek(&i.activity.items, height, floor);
+                let any = !r.is_empty();
+                asks.extend(r.iter().cloned());
+                (r, any)
+            } else {
+                (Vec::new(), sched.has_recheck(&i.activity.items, height, floor))
+            };
             // the sends whose number the account has used: the only ones an older pool is looked through for
             let consumed: std::collections::HashSet<String> = i
                 .activity
@@ -3352,23 +3366,17 @@ impl Backend {
                 .filter(|x| x.kind == "sent" && x.nonce.is_some_and(|n| n < acc.nonce))
                 .filter_map(|x| x.id.clone())
                 .collect();
-            asks.extend(rechecks.iter().cloned());
-            (asks, inb, consumed)
+            (asks, rechecks, has_recheck, inb, consumed)
         };
         let mut moves = tracker::Moves::default();
         // a look that left something undecided: nothing it found is used, and the balance it is measured
         // from stays
         let mut undecided = false;
         let mut looked_whole = false;
-        if !asks.is_empty() {
-            match height {
-                None => undecided = true,
-                Some(h) => {
-                    let key = tracker::Key {
-                        height: h,
-                        tip: st.get("tip").and_then(Value::as_str).map(str::to_string),
-                        nonce: acc.nonce,
-                    };
+        if !asks.is_empty() || has_recheck {
+            match (height, key) {
+                (None, _) | (_, None) => undecided = true,
+                (Some(h), Some(key)) => {
                     if lock(&self.looks).due(&key) {
                         let full = self.full();
                         let eyes = tracker::Eyes {
@@ -3388,6 +3396,7 @@ impl Backend {
                             let mut sched = lock(&self.looks);
                             sched.scanned(&looked);
                             sched.looked_in_block(&i.activity.items, h, &inb);
+                            sched.recheck_commit(&i.activity.items, h, &rechecks);
                             sched.done(key, !moves.deferred && !moves.conflict);
                         } else {
                             undecided = true;

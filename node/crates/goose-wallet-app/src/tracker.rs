@@ -24,9 +24,10 @@ use serde_json::Value;
 
 use crate::store::Item;
 
-/// A send is "settled" when its block is this many blocks down, the most a node reorganises (07 §5): its
-/// signed bytes are let go.
-pub const DEEP: u64 = goose_rules::params::REORG_LIMIT;
+/// A send is "settled" when its block is strictly deeper than the steady-difficulty reorg limit
+/// (`REORG_LIMIT + 1`, 07 §2 uses strict `own > REORG_LIMIT * work(fork)`): its signed bytes are let go
+/// once confirmed at or beyond this depth.
+pub const DEEP: u64 = goose_rules::params::REORG_LIMIT + 1;
 /// A height above this is no real chain's: an answer not to trust.
 pub const HEIGHT_BELIEVABLE: u64 = 1 << 48;
 /// The most blocks an older pool is looked through, one request each, when a block comes.
@@ -403,20 +404,26 @@ pub fn apply(items: &mut [Item], looked: &Looked, acc_nonce: u64) -> Moves {
                     x.raw = None;
                 }
             }
-            (Status::InBlock(at), Answer::Waiting | Answer::Unknown) if depth(looked.tip, at) >= DEEP => {
-                // no chain is replaced this far down (and a node that has not kept it, or is still syncing,
-                // proves nothing): the send stays in its block, and its bytes are let go
-                x.raw = None;
-            }
-            (Status::InBlock(at), Answer::Waiting | Answer::Unknown) if looked.exact && looked.tip >= at => {
-                // its block left the best chain: the node has reached the block's height and does not have
-                // it. It is on its way again, and offered again; if the number was taken by another send,
-                // the offer is refused by the node and the send is marked so (Backend::resend). A node that
-                // has not reached the block undoes nothing.
+            (Status::InBlock(at), Answer::Waiting | Answer::Unknown)
+                if looked.exact
+                    && looked.tip >= at
+                    && (depth(looked.tip, at) < DEEP
+                        || x.nonce.is_some_and(|n| n >= acc_nonce)) =>
+            {
+                // its block left the best chain: either within DEEP, or the account's confirmed nonce
+                // has not passed this send (e.g. a shallow reorg happened while the wallet was closed
+                // and reopened past DEEP). It is on its way again, and offered again; if the number was
+                // taken by another send, the offer is refused by the node and the send is marked so
+                // (Backend::resend). A node that has not reached the block undoes nothing.
                 x.status = Status::OnItsWay;
                 x.height = None;
                 m.out -= cost;
                 m.undone.push(x.id.clone().unwrap_or_default());
+            }
+            (Status::InBlock(at), Answer::Waiting | Answer::Unknown) if depth(looked.tip, at) >= DEEP => {
+                // deeply settled and the account's nonce already passed this send (or an inexact/older node
+                // no longer keeps the old transaction index): the send stays in its block, and its bytes are let go
+                x.raw = None;
             }
             (Status::InBlock(_), Answer::Waiting | Answer::Unknown) if looked.exact => m.conflict = true,
             (Status::Refused(_), Answer::Mined { height, .. }) if x.status.refused_over_number() => {
@@ -459,6 +466,8 @@ pub struct Schedule {
     scans: HashMap<String, u32>,
     /// Refused sends (over their number) and the tip height until which each is asked about at every block.
     recheck_until: HashMap<String, u64>,
+    /// Round-robin cursor over eligible refused sends so older entries are not starved behind newer ones.
+    recheck_cursor: usize,
     /// The tip height, tip id and account number the last tick saw.
     seen: Option<(u64, Option<String>, u64)>,
     /// The highest tip this run has seen.
@@ -546,9 +555,73 @@ impl Schedule {
         }
     }
 
+    /// Read-only check: whether any refused send is eligible for recheck without starting windows or
+    /// advancing the rotation cursor (used on ticks where a lookup is not due yet).
+    pub fn has_recheck(&self, items: &[Item], tip: Option<u64>, floor: u64) -> bool {
+        let Some(tip) = tip.filter(|t| *t >= floor) else {
+            return false;
+        };
+        items.iter().any(|x| {
+            x.kind == "sent"
+                && x.status.refused_over_number()
+                && x.id
+                    .as_ref()
+                    .is_some_and(|id| self.recheck_until.get(id).is_none_or(|&u| tip <= u))
+        })
+    }
+
+    /// Read-only selection of refused sends eligible for recheck (does not mutate `recheck_until`
+    /// or `recheck_cursor` until [`Schedule::recheck_commit`] is called after a completed lookup).
+    pub fn recheck_peek(&self, items: &[Item], tip: Option<u64>, floor: u64) -> Vec<(String, u64)> {
+        let Some(tip) = tip.filter(|t| *t >= floor) else {
+            return Vec::new();
+        };
+        let mut eligible: Vec<(String, u64)> = items
+            .iter()
+            .filter(|x| x.kind == "sent" && x.status.refused_over_number())
+            .filter_map(|x| Some((x.id.clone()?, x.time)))
+            .filter(|(id, _)| self.recheck_until.get(id).is_none_or(|&u| tip <= u))
+            .collect();
+        if eligible.is_empty() {
+            return Vec::new();
+        }
+        eligible.reverse();
+        let take = RECHECK_PER_LOOK.min(eligible.len());
+        let start = self.recheck_cursor % eligible.len();
+        (0..take)
+            .map(|offset| eligible[(start + offset) % eligible.len()].clone())
+            .collect()
+    }
+
+    /// Commits a completed recheck batch: prunes obsolete windows, starts expiry windows only for
+    /// entries actually queried, and advances the rotation cursor.
+    pub fn recheck_commit(&mut self, items: &[Item], tip: u64, asked: &[(String, u64)]) {
+        self.recheck_until.retain(|id, _| {
+            items
+                .iter()
+                .any(|x| x.kind == "sent" && x.status.refused_over_number() && x.id.as_ref() == Some(id))
+        });
+        if asked.is_empty() {
+            return;
+        }
+        let eligible_len = items
+            .iter()
+            .filter(|x| x.kind == "sent" && x.status.refused_over_number())
+            .filter_map(|x| x.id.as_ref())
+            .filter(|id| self.recheck_until.get(*id).is_none_or(|&u| tip <= u))
+            .count();
+        let until = self.high.max(tip).saturating_add(RECHECK_BLOCKS);
+        for (id, _) in asked {
+            self.recheck_until.entry(id.clone()).or_insert(until);
+        }
+        if eligible_len > 0 {
+            self.recheck_cursor = (self.recheck_cursor % eligible_len + asked.len()) % eligible_len;
+        }
+    }
+
     /// Sends refused over their number ("number used elsewhere", or a gap) or for lack of funds that are still within
-    /// [`RECHECK_BLOCKS`] of the highest tip this run saw when it first asked (a few at a look, the newest
-    /// first): the node is asked where they are, so one that lands after all is corrected. Nothing is asked,
+    /// [`RECHECK_BLOCKS`] of the highest tip this run saw when it first asked (a few at a look, rotating
+    /// fairly): the node is asked where they are, so one that lands after all is corrected. Nothing is asked,
     /// and no window starts, while the node's tip (`tip`, None when it does not say) is below `floor`, the
     /// highest block this wallet has seen for itself: a node that is still syncing has not reached the place
     /// a send would be.
@@ -562,16 +635,9 @@ impl Schedule {
         let Some(tip) = tip.filter(|t| *t >= floor) else {
             return Vec::new();
         };
-        let until = self.high.max(tip).saturating_add(RECHECK_BLOCKS);
-        let mut v: Vec<(String, u64)> = items
-            .iter()
-            .filter(|x| x.kind == "sent" && x.status.refused_over_number())
-            .filter_map(|x| Some((x.id.clone()?, x.time)))
-            .filter(|(id, _)| tip <= *self.recheck_until.entry(id.clone()).or_insert(until))
-            .collect();
-        v.reverse();
-        v.truncate(RECHECK_PER_LOOK);
-        v
+        let out = self.recheck_peek(items, Some(tip), floor);
+        self.recheck_commit(items, tip, &out);
+        out
     }
 }
 
@@ -668,22 +734,55 @@ mod tests {
 
     #[test]
     fn a_deep_send_is_never_undone_by_a_node_that_does_not_have_it() {
-        for a in [Answer::Unknown, Answer::Waiting] {
-            for exact in [true, false] {
-                let mut v = vec![item(Status::InBlock(9), 3, true)];
-                let m = apply(&mut v, &looked_at(a, exact, 9 + DEEP), 3);
-                assert!(m.undone.is_empty() && !m.conflict && m.out == 0);
-                assert_eq!(v[0].status, Status::InBlock(9));
-                assert!(v[0].raw.is_none(), "only its bytes are let go");
-                assert!(m.changed, "and that is saved");
-                // and it is not offered again
-                assert!(watched(&v, &Schedule::default(), 9 + DEEP).is_empty());
-            }
+        // When the account nonce has already advanced past the send (nonce 3 < acc_nonce 4), an Unknown
+        // answer past DEEP (e.g. an older node without a deep tx index) keeps the send in its block and drops raw.
+        for exact in [true, false] {
+            let mut v = vec![item(Status::InBlock(9), 3, true)];
+            let m = apply(&mut v, &looked_at(Answer::Unknown, exact, 9 + DEEP), 4);
+            assert!(m.undone.is_empty() && !m.conflict && m.out == 0);
+            assert_eq!(v[0].status, Status::InBlock(9));
+            assert!(v[0].raw.is_none(), "only its bytes are let go");
+            assert!(m.changed, "and that is saved");
+            // and it is not offered again
+            assert!(watched(&v, &Schedule::default(), 9 + DEEP).is_empty());
         }
-        // one that is not deep is still undone by a node that has reached its block
+        // Inexact answers past DEEP also do not undo even if acc_nonce did not advance.
+        for a in [Answer::Unknown, Answer::Waiting] {
+            let mut v = vec![item(Status::InBlock(9), 3, true)];
+            let m = apply(&mut v, &looked_at(a, false, 9 + DEEP), 3);
+            assert!(m.undone.is_empty() && !m.conflict && m.out == 0);
+            assert_eq!(v[0].status, Status::InBlock(9));
+            assert!(v[0].raw.is_none());
+        }
+        // One that is not deep is still undone by an exact node that has reached its block.
         let mut v = vec![item(Status::InBlock(9), 3, true)];
         let m = apply(&mut v, &looked_at(Answer::Unknown, true, 9 + DEEP - 2), 3);
         assert_eq!(m.undone.len(), 1);
+    }
+
+    #[test]
+    fn a_shallow_reorged_send_reopened_past_deep_is_undone_when_nonce_did_not_advance() {
+        // Send at nonce 3 confirmed in block 9, shallowly reorged out while wallet was closed,
+        // wallet reopens past DEEP with exact node reporting Waiting or Unknown and acc_nonce == 3.
+        for a in [Answer::Waiting, Answer::Unknown] {
+            let mut v = vec![item(Status::InBlock(9), 3, true)];
+            let m = apply(&mut v, &looked_at(a, true, 9 + DEEP + 50), 3);
+            assert_eq!(m.undone.len(), 1, "reorged-out send must return to pending");
+            assert_eq!(v[0].status, Status::OnItsWay);
+            assert!(v[0].raw.is_some(), "signed bytes must be retained for resend");
+            assert_eq!(m.out, -101);
+        }
+        // When acc_nonce already moved past the send (3 < 4), past-DEEP Waiting/Unknown stays InBlock and drops raw.
+        let mut v = vec![item(Status::InBlock(9), 3, true)];
+        let m = apply(&mut v, &looked_at(Answer::Waiting, true, 9 + DEEP + 50), 4);
+        assert!(m.undone.is_empty());
+        assert_eq!(v[0].status, Status::InBlock(9));
+        assert!(v[0].raw.is_none());
+        // Steady-difficulty off-by-one: at depth == REORG_LIMIT (2,880), raw must still be kept.
+        let mut v2 = vec![item(Status::InBlock(9), 3, true)];
+        let mined = Answer::Mined { height: 9, confirmations: DEEP };
+        apply(&mut v2, &looked_at(mined, true, 9 + goose_rules::params::REORG_LIMIT - 1), 4);
+        assert!(v2[0].raw.is_some(), "raw must remain while own == REORG_LIMIT * work(fork)");
     }
 
     #[test]
@@ -942,5 +1041,33 @@ mod tests {
         let mut v = vec![sent(10_000)];
         assert!(let_go_unreached(&mut v, 5, Some(20_000), 20_000, 30));
         assert!(v[0].height.is_none());
+    }
+
+    #[test]
+    fn refused_recheck_rotates_fairly_without_starving_older_entries() {
+        let total = RECHECK_PER_LOOK + 5;
+        let items: Vec<Item> = (0..total)
+            .map(|k| {
+                let mut x = item(Status::Refused("E_TX_NONCE".into()), k as u64, false);
+                x.id = Some(format!("{k:064x}"));
+                x
+            })
+            .collect();
+        let mut s = Schedule::default();
+        // Peeking without committing (e.g. an incomplete lookup) must NOT start windows or rotate cursor.
+        let peeked = s.recheck_peek(&items, Some(100), 0);
+        assert_eq!(peeked.len(), RECHECK_PER_LOOK);
+        assert!(s.recheck_until.is_empty(), "incomplete lookup must not consume expiry windows");
+        assert_eq!(s.recheck_peek(&items, Some(100), 0), peeked, "cursor must not move before commit");
+        // First committed look: selects only RECHECK_PER_LOOK items and starts windows ONLY for selected entries.
+        let first = s.recheck(&items, Some(100), 0);
+        assert_eq!(first.len(), RECHECK_PER_LOOK);
+        assert_eq!(s.recheck_until.len(), RECHECK_PER_LOOK, "unselected entries must not start expiring");
+        // Second look: rotates through the remaining older entries so none are starved.
+        let second = s.recheck(&items, Some(101), 0);
+        let mut seen: HashSet<String> = first.into_iter().map(|(id, _)| id).collect();
+        seen.extend(second.into_iter().map(|(id, _)| id));
+        assert_eq!(seen.len(), total, "every refused send must be checked within two looks");
+        assert_eq!(s.recheck_until.len(), total);
     }
 }
