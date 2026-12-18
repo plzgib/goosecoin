@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.2 (2026-12-DD)
+## 1.0.2 (2026-12-18)
 
 A plain update: no chain rule changes. Wallets install it by themselves about a day after they first see it in the release log, or right
 away with "Update now".
@@ -17,7 +17,7 @@ Wallet
   say "at today's pace". (#123, #124, #126, #129)
 - The wallet in ten more languages: Chinese, Hindi, Spanish, French, Arabic, Bengali, Portuguese (Brazil), Russian,
   Urdu and Indonesian, picked with the globe button in Settings. Arabic and Urdu read right to left. English stays the
-  default. (#115, #122, #148, #169, #170, #171, #172, #173)
+  default. (#115, #122, #148, #169, #170, #171, #172, #173, #176)
 - If a new version will not start after an update, the wallet puts the old one back and says so once. (#128, #132,
   #140, #142, #155, #156)
 - A damaged activity list is set aside safely and never stops you from sending. (#131, #133)
