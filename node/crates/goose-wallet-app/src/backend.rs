@@ -1416,13 +1416,25 @@ impl Backend {
                 })
                 .unwrap_or(0)
         };
+        let pending_out = self.pending_out_from(acc.nonce);
+        let spendable = acc.balance.saturating_sub(pending_out);
         Ok(
             json!({"balance_base": acc.balance.to_string(), "balance_goose": send::show_amount(acc.balance, coin),
+                  "pending_out_goose": send::show_amount(pending_out, coin),
+                  "spendable_goose": send::show_amount(spendable, coin),
                   "held_goose": send::show_amount(income::vault_held(&acc.raw, height_of(&st), self.p.vault_drip_blocks), coin),
                   "dripping_goose": send::show_amount(sum("vesting", "left"), coin),
                   "nonce": acc.nonce.to_string(), "height": json!(height_of(&st)),
                   "source": self.source()}),
         )
+    }
+
+    /// Total base units reserved by this wallet's unconfirmed sends (`OnItsWay`) whose nonce has not yet
+    /// been confirmed on chain (`nonce >= acc_nonce`). Deduplicates by nonce (taking the largest cost) so
+    /// replaced sends never double-count.
+    fn pending_out_from(&self, acc_nonce: u64) -> u64 {
+        let i = lock(&self.inner);
+        pending_out_for_items(&i.activity.items, acc_nonce)
     }
 
     /// A signed message (node/docs/SIGNED-MESSAGES.md): proof that this wallet holds its address.
@@ -1515,14 +1527,30 @@ impl Backend {
             Some(_) => return Err("fee is text, like \"0.01\"".into()),
         };
         let keys = self.keys()?;
-        let q = self.client()?.quote(&keys.addr, amount, fee)?;
-        let enough = q.get("enough") == Some(&Value::Bool(true));
-        let why = if enough {
+        let c = self.client()?;
+        let q = c.quote(&keys.addr, amount, fee)?;
+        let total = amount.checked_add(fee).ok_or("too large")?;
+        let mut enough = q.get("enough") == Some(&Value::Bool(true));
+        let mut why = if enough {
             Value::Null
         } else {
             Value::from(refusal_words(&node_word(q.get("code"))))
         };
-        let total = amount.checked_add(fee).ok_or("too large")?;
+        if enough {
+            let has_pending = lock(&self.inner)
+                .activity
+                .items
+                .iter()
+                .any(|x| x.kind == "sent" && x.status == tracker::Status::OnItsWay);
+            if has_pending {
+                let acc = c.account(&keys.addr)?;
+                let spendable = acc.balance.saturating_sub(self.pending_out_from(acc.nonce));
+                if total > spendable {
+                    enough = false;
+                    why = Value::from(refusal_words("E_TX_FUNDS"));
+                }
+            }
+        }
         let fee_high = fee > self.p.min_fee.saturating_mul(FEE_HIGH_TIMES);
         Ok((
             json!({"to": addr::encode(&to), "amount_goose": send::show_amount(amount, coin),
@@ -1638,6 +1666,9 @@ impl Backend {
         v["id"] = Value::from(id);
         v["status"] = Value::from("on its way");
         v["warnings"] = json!(warnings);
+        if let Ok(b) = self.balance() {
+            self.event("balance", b);
+        }
         Ok(v)
     }
 
@@ -3314,6 +3345,8 @@ impl Backend {
         let Ok(c) = self.client() else { return };
         let Ok(st) = c.status() else { return };
         let Ok(acc) = c.account(&keys.addr) else { return };
+        let prev_nonce = lock(&self.inner).last.map(|l| l.1).unwrap_or(acc.nonce);
+        let pending_before = self.pending_out_from(prev_nonce);
         let height = height_of(&st);
         // the drips are worked out from the account at a known block: when a block came between the two
         // answers, the next tick asks again
@@ -3591,7 +3624,8 @@ impl Backend {
         }
         self.resend(&c, &keys.addr, acc.nonce, height);
         self.link_step(&keys, height, &acc);
-        if changed {
+        let pending_changed = self.pending_out_from(acc.nonce) != pending_before;
+        if changed || pending_changed {
             if let Ok(b) = self.balance() {
                 self.event("balance", b);
             }
@@ -3923,5 +3957,68 @@ mod team_state_tests {
         assert_eq!(team_from_client(" goosecoin "), "joined");
         assert_eq!(team_from_client("Another team"), "not joined");
         assert_eq!(team_from_client(""), "unknown");
+    }
+}
+
+/// Sum base units reserved by unconfirmed sends (`OnItsWay`) with `nonce >= acc_nonce`, taking the
+/// highest cost per nonce so replaced sends sharing a nonce never double-count.
+fn pending_out_for_items(items: &[Item], acc_nonce: u64) -> u64 {
+    let mut by_nonce: std::collections::HashMap<u64, u128> = std::collections::HashMap::new();
+    let mut unnumbered: u128 = 0;
+    for x in items {
+        if x.kind != "sent" || x.status != tracker::Status::OnItsWay {
+            continue;
+        }
+        let cost = (x.amount as u128).saturating_add(x.fee as u128);
+        match x.nonce {
+            Some(n) if n < acc_nonce => continue,
+            Some(n) => {
+                let e = by_nonce.entry(n).or_insert(0);
+                if cost > *e {
+                    *e = cost;
+                }
+            }
+            None => unnumbered = unnumbered.saturating_add(cost),
+        }
+    }
+    let sum = by_nonce.values().fold(unnumbered, |acc, v| acc.saturating_add(*v));
+    u64::try_from(sum).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod pending_out_tests {
+    use super::pending_out_for_items;
+    use crate::store::Item;
+    use crate::tracker::Status;
+
+    fn mk(status: Status, nonce: Option<u64>, amount: u64, fee: u64) -> Item {
+        Item {
+            kind: "sent".into(),
+            amount,
+            fee,
+            other: None,
+            id: None,
+            nonce,
+            height: None,
+            time: 0,
+            status,
+            raw: None,
+            absorbed: false,
+        }
+    }
+
+    #[test]
+    fn pending_out_deduplicates_same_nonce_and_skips_confirmed_nonces() {
+        let items = vec![
+            mk(Status::OnItsWay, Some(0), 500, 10),   // already confirmed once acc_nonce == 1
+            mk(Status::OnItsWay, Some(1), 1000, 10),  // original nonce 1
+            mk(Status::OnItsWay, Some(1), 1000, 50),  // RBF replacement at nonce 1 (higher cost)
+            mk(Status::OnItsWay, Some(2), 200, 10),   // distinct nonce 2
+            mk(Status::InBlock(5), Some(3), 900, 10), // already marked InBlock -> ignored
+        ];
+        // At acc_nonce = 0: 510 + max(1010, 1050) + 210 = 1770
+        assert_eq!(pending_out_for_items(&items, 0), 1770);
+        // At acc_nonce = 1: nonce 0 excluded -> 1050 + 210 = 1260
+        assert_eq!(pending_out_for_items(&items, 1), 1260);
     }
 }

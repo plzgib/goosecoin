@@ -461,7 +461,7 @@
       <button class="btn go big" id="s-review" disabled>Review</button></form>${dots(1)}`);
     sendAmtHint(); if (SEND.to) checkTo(); $(SEND.amt && !SEND.to ? '#s-to' : '#s-amt').focus();
   }
-  const sendAmtHint = (bad) => { const m = $('#s-amt-msg'); if (!m) return; m.className = 'hint' + (bad ? ' bad' : ''); m.textContent = bad || `You can spend ${fmt(S.bal ? S.bal.balance_goose : '0', 2, 8)} GOOSE${srcWords() ? ', ' + srcWords() : ''}.`; };
+  const sendAmtHint = (bad) => { const m = $('#s-amt-msg'); if (!m) return; const avail = S.bal ? (S.bal.spendable_goose ?? S.bal.balance_goose) : '0'; m.className = 'hint' + (bad ? ' bad' : ''); m.textContent = bad || `You can spend ${fmt(avail, 2, 8)} GOOSE${srcWords() ? ', ' + srcWords() : ''}.`; };
   ACT.send = async () => { Object.assign(SEND, { to: '', addr: null, amt: '', quote: null, qfor: null }); await bkLoad(); openSheet('Send', ''); sendForm(); };
   async function checkTo() {
     const seq = ++SEND.seq, to = SEND.to.trim(), f = $('#s-to'), m = $('#s-to-msg'); SEND.addr = null; SEND.quote = null; sendGate();
