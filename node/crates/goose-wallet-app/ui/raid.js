@@ -200,9 +200,11 @@ function createRaid(canvas) {
   function drawEgg() { const p = clamp((T - egg.t) / 1.05, 0, 1), x = mix(egg.x, VAULT_SPOT.u, p), y = mix(egg.y, VAULT_SPOT.v - 8, p), z = Math.abs(Math.sin(p * Math.PI * 3)) * 40 * (1 - p * 0.55) + 10 * p; g.fillStyle = COL.ground; ell(g, CX + x, CY + y + 1, 8, 2.6); eggShape(CX + x, CY + y - z - 10, outBack(p * 6)); }
   function vaultLines() {
     const v = data.vault || {}, n = (x, d) => Number(x || 0).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
-    const top = v.total > 0 ? `SCIENCE VAULT · ${n(v.total, 2)} ${data.unit}` : "THE SCIENCE VAULT";
-    const note = String(v.note || "released after its hold");
-    const sub = v.held > 0 ? `yours: ${n(v.held, 2)} · ${note}` : note;
+    // drawn, not on the page: the words come from the language pack (lang/i18n.js); amounts stay as they are
+    const TR = s => (window.GOOSE_I18N ? window.GOOSE_I18N.t(s) : s);
+    const top = v.total > 0 ? `${TR("Science vault").toUpperCase()} · ${n(v.total, 2)} ${data.unit}` : TR("The science vault").toUpperCase();
+    const note = TR(String(v.note || "released after its hold"));
+    const sub = v.held > 0 ? `${TR("yours:")} ${n(v.held, 2)} · ${note}` : note;
     return [top, sub];
   }
   function drawVault() {

@@ -33,6 +33,13 @@ pub fn language_ok(l: &str) -> bool {
 pub fn tray_words(language: &str) -> (&'static str, &'static str) {
     match language {
         "zh-CN" => ("打开", "退出"),
+        "ar" => ("فتح", "خروج"),
+        "ur" => ("کھولیں", "باہر نکلیں"),
+        "es" => ("Abrir", "Salir"),
+        "fr" => ("Ouvrir", "Quitter"),
+        "pt-BR" => ("Abrir", "Sair"),
+        "ru" => ("Открыть", "Выйти"),
+        "id" => ("Buka", "Keluar"),
         "hi" => ("खोलें", "बाहर निकलें"),
         "bn" => ("খুলুন", "প্রস্থান"),
         _ => ("Open", "Quit"),
