@@ -72,8 +72,9 @@ class Outbox:
                 hdr = {"Content-Type": "application/json"}
                 hdr.update(extra or {})
                 req = urllib.request.Request(url, data=body, method="POST", headers=hdr)
-                with urllib.request.urlopen(req, timeout=20) as r:
-                    wire.read_capped(r, 65536)
+                end = time.monotonic() + 20
+                with wire.NO_REDIRECT.open(req, timeout=20) as r:
+                    wire.read_capped(r, 65536, end)
             except Exception:
                 pass
 
@@ -403,8 +404,17 @@ class Fetcher:
         self.add_sig(core, pos, sig)
 
     def add_sig(self, core, pos, sig):
+        if core in self.finished_cores:
+            return
         d = self.sigs.setdefault(core, {})
         d[pos] = sig
+        unfinished = [c for c in self.sigs if c not in self.finished_cores]
+        if len(unfinished) > 64:
+            # Evict oldest low-sig-count unfinished cores first so 1-sig spam cannot evict a k-1-sig core.
+            drop_n = len(unfinished) - 32
+            for idx, c in sorted(enumerate(unfinished), key=lambda x: (len(self.sigs[x[1]]), x[0]))[:drop_n]:
+                if c != core:
+                    del self.sigs[c]
         self.try_finish(core)
 
     def try_finish(self, core):
@@ -423,6 +433,7 @@ class Fetcher:
              "raw": raw, "signers": len(poss)}
         self.finished.append(f)
         self.finished_cores.add(core)
+        self.sigs.pop(core, None)
         self.prune_finished()
         sh = hashlib.sha3_256(core).hexdigest()
         self.log.ev("finished", export_time=pc[0], core_sha3=sh, signers=sum(1 << p for p in poss),
@@ -468,6 +479,7 @@ class Fetcher:
             if not crypto.verify(keys[p], msg, self.params.CTX_SNAP, sg):
                 return
         self.finished_cores.add(core)
+        self.sigs.pop(core, None)
         self.finished.append({"snap": snap, "core": core, "E": pc[0], "assembled": False,
                               "handed_tip": 0, "raw": raw, "signers": len(poss)})
         self.prune_finished()
@@ -504,6 +516,7 @@ class Fetcher:
         pr.proposer = pos
         sh = hashlib.sha3_256(pr.core).hexdigest()
         if pr.parsed is None or pr.parsed[0] != pr.E or pos < 0 or pos == self.my_idx \
+                or (frm is not None and frm != pos) \
                 or not crypto.verify(keys[pos], self.params.CHAIN_ID + pr.core, self.params.CTX_SNAP, pr.sig):
             self.log.ev("check", export_time=pr.E, t=pr.t, proposer=pos, core_sha3=sh, result="drop", item=1)
             return
@@ -556,8 +569,12 @@ class Fetcher:
             self._res(pr, "drop", 2)
             self._drop_pending(pos, pr)
             return
-        # the copy (the signer's fixed set)
+        # the copy (the signer's fixed set): never let an older proposal turn replace a newer one
         c = self.copies.get(pos)
+        if c is not None and (pr.E, pr.t) < (c.E, c.t):
+            self._res(pr, "drop", 1)
+            self._drop_pending(pos, pr)
+            return
         if c is None or (c.E, c.t) != (pr.E, pr.t):
             if c is not None:
                 self.log.ev("copy_dropped", export_time=c.E, t=c.t, proposer=pos, why="new turn")
@@ -691,8 +708,10 @@ class Fetcher:
             pt.built_tip = None
             self.log.ev("copy", role="proposer", export_time=pt.E, t=pt.t, proposer=self.pos,
                         records=len(pt.fixed))
-        # base_height: keep it while B is on the best chain and nothing above it is a snapshot
+        # base_height: keep it while B is on the best chain, deep enough, fresh enough, and nothing above it is a snapshot
         if pt.base is not None and not (pt.base <= pub.tip and self.chain.id_at(pt.base) == pt.bid
+                                        and pub.tip - pt.base >= self.knobs["base_depth"]
+                                        and pub.tip - pt.base < self.params.SNAP_AGE_BLOCKS
                                         and not self.chain.flagged_above(pt.base)):
             pt.base = None
         if pt.base is None:

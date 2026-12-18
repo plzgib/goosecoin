@@ -59,16 +59,35 @@ async def http(method, url, body=None, headers=None, timeout=10.0, limit=wire.MA
     for ln in lines[1:]:
         k, _, v = ln.partition(":")
         hd[k.strip().lower()] = v.strip()
-    if hd.get("transfer-encoding", "").lower() == "chunked":
-        out, pos = b"", 0
+    te = hd.get("transfer-encoding", "").split(";")[0].strip().lower()
+    if te == "chunked":
+        out, pos = bytearray(), 0
         while True:
             e = rest.index(b"\r\n", pos)
             n = int(rest[pos:e].split(b";")[0], 16)
+            if n < 0:
+                raise IOError("invalid chunk size")
             if n == 0:
+                tail = rest[e + 2:]
+                if not (tail.startswith(b"\r\n") or b"\r\n\r\n" in tail):
+                    raise IOError("truncated chunked trailer")
                 break
-            out += rest[e + 2:e + 2 + n]
-            pos = e + 2 + n + 2
-        rest = out
+            chunk_start = e + 2
+            chunk_end = chunk_start + n
+            if chunk_end + 2 > len(rest) or rest[chunk_end:chunk_end + 2] != b"\r\n":
+                raise IOError("malformed chunk framing")
+            out += rest[chunk_start:chunk_end]
+            if len(out) > limit:
+                raise wire.TooLarge("answer over %d bytes" % limit)
+            pos = chunk_end + 2
+        rest = bytes(out)
+    elif "content-length" in hd:
+        cl = int(hd["content-length"])
+        if cl < 0 or cl > limit:
+            raise wire.TooLarge("answer over %d bytes" % limit)
+        if len(rest) < cl:
+            raise IOError("truncated HTTP body")
+        rest = rest[:cl]
     return status, hd, rest
 
 

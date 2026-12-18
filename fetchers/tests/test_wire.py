@@ -332,7 +332,7 @@ def test_fetcher_c_front_door():
     f = object.__new__(Fetcher)
     f.conf, f.params, f.position, f.peers = {}, PARAMS, 0, {1: "", 2: ""}
     f.oracle_set = lambda: (2, PKS)
-    f.on_proposal = lambda obj: seen.msgs.append(("proposal", None))
+    f.on_proposal = lambda obj, frm: seen.msgs.append(("proposal", frm))
     f.on_answer = lambda obj, frm: seen.msgs.append(("answer", frm))
     f.on_records = lambda obj, frm: seen.msgs.append(("records", frm))
 
@@ -354,7 +354,7 @@ def test_fetcher_c_front_door():
         time.sleep(0.05)                                       # C hands the message on with call_soon
         return r
 
-    # C passes a proposal on without a sender: its proposer is checked inside, by item 1
+    # C passes the verified wire sender into on_proposal (matching A, B, on_answer, and on_records)
     path = "/oracle/proposal"
     try:
         good = wire.sign_headers(PARAMS, KEYS[1][1], 1, 0, path, PROPOSAL)
@@ -363,7 +363,7 @@ def test_fetcher_c_front_door():
         assert post(path, body(dict(PROPOSAL, t=5)), good)[0] == 403
         assert seen.msgs == []
         assert post(path, body(PROPOSAL), good)[0] == 200
-        assert seen.msgs == [("proposal", None)]
+        assert seen.msgs == [("proposal", 1)]
         ans = {"export_time": 1, "t": 1, "core": "00", "user_ids": [], "records": []}
         assert post("/oracle/answer", body(ans), {"X-Goose-From": "2"})[0] == 403
         assert post("/oracle/answer", body(ans),

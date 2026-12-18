@@ -55,8 +55,9 @@ class Copy:
 
 
 class Proposal:
-    def __init__(self, body, arrived):
+    def __init__(self, body, arrived, frm=None):
         self.E, self.t = int(body["export_time"]), int(body["t"])
+        self.frm = frm
         self.core = bytes.fromhex(body["core"])
         self.sig = bytes.fromhex(body["sig"])
         self.b_hash = bytes.fromhex(body["b_hash"])
@@ -119,6 +120,7 @@ class Fetcher:
         self.sigs = {}                     # core -> {position: sig}
         self.signed = set()
         self.fin = {}                      # core -> Finished
+        self.pending_snaps = {}            # core -> Snapshot received while chain lagged behind base_height
         self.abuse_done = set()
         self.tasks = set()
         self.last_tip = None
@@ -261,12 +263,24 @@ class Fetcher:
         return any(f.E == E and self.passes(f.snap) for f in self.fin.values())
 
     def add_sig(self, core, pos, sig, verified=False):
+        if core in self.fin:
+            return
         k, keys = self.oracle_set()
         if not (0 <= pos < len(keys)):
+            return
+        try:
+            snapbuild.parse_core(core)
+        except ValueError:
             return
         if not verified and not crypto.verify(keys[pos], self.params.CHAIN_ID + core, self.params.CTX_SNAP, sig):
             return
         self.sigs.setdefault(core, {})[pos] = sig
+        unfinished = [c for c in self.sigs if c not in self.fin]
+        if len(unfinished) > 64:
+            drop_n = len(unfinished) - 32
+            for _, c in sorted(enumerate(unfinished), key=lambda x: (len(self.sigs[x[1]]), x[0]))[:drop_n]:
+                if c != core:
+                    del self.sigs[c]
         self.try_finish(core)
 
     def try_finish(self, core):
@@ -282,6 +296,7 @@ class Fetcher:
         assert snap.core == core
         f = Finished(snap, core, True)
         self.fin[core] = f
+        self.sigs.pop(core, None)
         self.ev("finished", export_time=E, core_sha3=self.sha3(core), signers=snap.signers,
                 confirms=len(confirms), entries=len(entries))
         self.hand_in(f)
@@ -293,6 +308,22 @@ class Fetcher:
         self.ev("handed_in", export_time=f.E, core_sha3=self.sha3(f.core))
 
     def rehand(self):
+        # Retry any finished snapshots received while this fetcher's chain view lagged behind base_height.
+        for core, snap in list(self.pending_snaps.items()):
+            if core in self.fin:
+                del self.pending_snaps[core]
+                continue
+            try:
+                check_snapshot(self.params, self.chain.state(), snap, self.chain.tip + 1, self.snap_time())
+            except BlockError:
+                if snap.export_time <= self.chain.last_export():
+                    del self.pending_snaps[core]
+                continue
+            del self.pending_snaps[core]
+            f = Finished(snap, core, False)
+            f.handed = None
+            self.fin[core] = f
+            self.sigs.pop(core, None)
         for f in list(self.fin.values()):
             if f.handed is None or self.chain.tip - f.handed >= 3:
                 if self.passes(f.snap):
@@ -306,11 +337,16 @@ class Fetcher:
         try:
             check_snapshot(self.params, self.chain.state(), snap, self.chain.tip + 1, self.snap_time())
         except BlockError:
+            if snap.base_height > self.chain.tip and snap.core not in self.fin:
+                self.pending_snaps[snap.core] = snap
+                while len(self.pending_snaps) > 16:
+                    self.pending_snaps.pop(next(iter(self.pending_snaps)))
             return
         if snap.core not in self.fin:
             f = Finished(snap, snap.core, False)
             f.handed = self.chain.tip
             self.fin[snap.core] = f
+            self.sigs.pop(snap.core, None)
 
     def on_signature(self, body):
         self.add_sig(bytes.fromhex(body["core"]), int(body["position"]), bytes.fromhex(body["sig"]))
@@ -356,7 +392,9 @@ class Fetcher:
             return
         ch = self.chain
         if pt.base is not None:
-            if ch.id_at(pt.base) != pt.base_id or ch.flagged_above(pt.base):
+            if (ch.id_at(pt.base) != pt.base_id or ch.flagged_above(pt.base)
+                    or ch.tip - pt.base < self.knobs["base_depth"]
+                    or ch.tip - pt.base >= self.params.SNAP_AGE_BLOCKS):
                 pt.base = None
         if pt.base is None:
             b = ch.choose_base(self.knobs["base_step"], self.knobs["base_depth"])
@@ -408,8 +446,8 @@ class Fetcher:
         self.proposer_work(back_to=frm, ids=set(int(x) for x in body.get("user_ids", [])))
 
     # ------------------------------------------------------------ check and sign
-    def on_proposal(self, body):
-        pr = Proposal(body, self.now())
+    def on_proposal(self, body, frm=None):
+        pr = Proposal(body, self.now(), frm=frm)
         self.pending.append(pr)
         if len(self.pending) > 200:
             self.pending = self.pending[-200:]
@@ -451,11 +489,14 @@ class Fetcher:
         # item 1
         if not pr.item1:
             pos = (pr.E // self.knobs["export_period"] + pr.t) % n
-            if pos == self.position or not crypto.verify(keys[pos], self.params.CHAIN_ID + pr.core,
-                                                         self.params.CTX_SNAP, pr.sig):
+            if pos == self.position or (pr.frm is not None and pr.frm != pos) \
+                    or not crypto.verify(keys[pos], self.params.CHAIN_ID + pr.core,
+                                         self.params.CTX_SNAP, pr.sig):
+                return self._check_ev(pr, "drop", 1)
+            c = self.scopes_get(pos, pr.E, pr.t, now)
+            if c is None:
                 return self._check_ev(pr, "drop", 1)
             pr.proposer, pr.item1 = pos, True
-            c = self.scopes_get(pos, pr.E, pr.t, now)
             pr.copy = c
             for rec in pr.recs:
                 c.extra[rec.h] = rec
@@ -525,10 +566,12 @@ class Fetcher:
 
     def scopes_get(self, pos, E, t, now):
         """The signer's copy for this proposer: taken when a proposal passed item 1 and there is none for this
-        export_time and t; a copy it had for that proposer is dropped at that moment."""
+        export_time and t; a copy it had for that proposer is dropped only when the incoming turn is newer."""
         c = self.scopies.get(pos)
         if c is not None and (c.E, c.t) == (E, t):
             return c
+        if c is not None and (E, t) < (c.E, c.t):
+            return None
         if c is not None:
             c.dead = True
             self.ev("copy_dropped", export_time=c.E, t=c.t, proposer=pos, why="replaced")
@@ -560,7 +603,7 @@ class Fetcher:
                                        headers.get("x-goose-from"), headers.get("x-goose-wire"))
             if frm is None or frm not in self.peers:
                 return 403, {"error": "not signed by an oracle of the list"}
-            fn = {"/oracle/proposal": lambda: self.on_proposal(obj),
+            fn = {"/oracle/proposal": lambda: self.on_proposal(obj, frm),
                   "/oracle/answer": lambda: self.on_answer(obj, frm),
                   "/oracle/signature": lambda: self.on_signature(obj),
                   "/oracle/snapshot": lambda: self.on_snapshot(obj),

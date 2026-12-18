@@ -31,13 +31,13 @@ def request(method, url, body=None, headers=None, timeout=8, limit=wire.MAX_ORAC
     answer is longer than limit bytes, or when the whole answer took more than deadline seconds.
     Redirects are not followed: a 30x answer comes back as its status."""
     req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
-    end = None if deadline is None else time.monotonic() + deadline
+    end = time.monotonic() + (timeout if deadline is None else deadline)
     try:
         with wire.NO_REDIRECT.open(req, timeout=timeout) as r:
             return r.status, {k.lower(): v for k, v in r.headers.items()}, wire.read_capped(r, limit, end)
     except urllib.error.HTTPError as e:
         try:
-            data = wire.read_capped(e, 64 * 1024)
+            data = wire.read_capped(e, 64 * 1024, end)
         except Exception:
             data = b""
         return e.code, {k.lower(): v for k, v in e.headers.items()}, data

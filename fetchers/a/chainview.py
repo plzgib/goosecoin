@@ -1,5 +1,6 @@
 """Fetcher A: its own copy of the chain, kept from the node (PROTOCOL 4)."""
 import json
+import time
 import urllib.error
 import urllib.request
 from collections import namedtuple
@@ -14,8 +15,9 @@ Pub = namedtuple("Pub", "tip tip_id tip_time state")
 
 
 def http_json(url, timeout=10):
-    with urllib.request.urlopen(url, timeout=timeout) as r:
-        return json.loads(wire.read_capped(r, wire.MAX_NODE_ANSWER))
+    end = time.monotonic() + timeout
+    with wire.NO_REDIRECT.open(url, timeout=timeout) as r:
+        return json.loads(wire.read_capped(r, wire.MAX_NODE_ANSWER, end))
 
 
 class ChainView:

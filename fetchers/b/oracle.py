@@ -341,6 +341,7 @@ class Oracle:
         b = pt["base"]
         if b is not None and ch.id_at(b) == pt["base_id"] and ch.state_at(b) is not None \
                 and (ch.last_mark() is None or ch.last_mark() <= b) \
+                and ch.tip - b >= self.knobs["base_depth"] \
                 and ch.tip - b < self.params.SNAP_AGE_BLOCKS:
             return b
         b = ch.choose_base(self.knobs["base_step"], self.knobs["base_depth"])
@@ -435,6 +436,7 @@ class Oracle:
         if isinstance(t, int) and t >= 0 and keys and msg.get("export_time") == pc[3]:
             owner = (pc[3] // self.knobs["export_period"] + t) % len(keys)
         if owner is None or owner == self.my_position() \
+                or (frm is not None and frm != owner) \
                 or not crypto.verify(keys[owner], self.params.CHAIN_ID + core, self.params.CTX_SNAP, p.sig):
             self.log("check", export_time=pc[3], t=t, proposer=owner, core_sha3=build.sha3(core).hex(),
                      result="drop", item=1)
@@ -495,6 +497,10 @@ class Oracle:
         p.owner = owner
         key = (E, t)
         cp = self.copies.get(owner)
+        if cp is not None and key < cp.key:
+            self.log("check", export_time=E, t=t, proposer=owner, core_sha3=build.sha3(p.core).hex(),
+                     result="drop", item=1)
+            return True
         if cp is None or cp.key != key:
             if cp is not None:
                 self._drop_copy(cp, "replaced")
@@ -628,13 +634,16 @@ class Oracle:
         self._add_sig(core, pos, sig)
 
     def _add_sig(self, core, pos, sig):
-        if pos is None:
+        if pos is None or core in self.finished:
             return
         d = self.sigs.setdefault(core, {})
         d[pos] = sig
-        if len(self.sigs) > 64:
-            for c in list(self.sigs)[:-32]:
-                if c not in self.finished:
+        unfinished = [c for c in self.sigs if c not in self.finished]
+        if len(unfinished) > 64:
+            # Evict oldest low-sig-count unfinished cores first so 1-sig spam cannot evict a k-1-sig core.
+            drop_n = len(unfinished) - 32
+            for _, c in sorted(enumerate(unfinished), key=lambda x: (len(self.sigs[x[1]]), x[0]))[:drop_n]:
+                if c != core:
                     del self.sigs[c]
         k, keys = self.chain.oracles()
         if len(d) >= k and core not in self.finished:
@@ -648,6 +657,7 @@ class Oracle:
                 return
             fin = Fin(sn, core)
             self.finished[core] = fin
+            self.sigs.pop(core, None)
             self.log("finished", export_time=sn.export_time, core_sha3=build.sha3(core).hex(),
                      signers=sn.signers, confirms=len(sn.confirms), entries=len(sn.entries))
             self._hand_in(fin, first=True)
@@ -670,6 +680,7 @@ class Oracle:
         fin.sent_tip = self.tip
         fin.peers_sent = True
         self.finished[sn.core] = fin
+        self.sigs.pop(sn.core, None)
         self.log("finished", export_time=sn.export_time, core_sha3=build.sha3(sn.core).hex(),
                  signers=sn.signers, confirms=len(sn.confirms), entries=len(sn.entries), received=True)
 
