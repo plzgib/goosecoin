@@ -467,3 +467,128 @@ fn a_refused_version_is_said_once_after_the_first_look() {
     assert!(n.contains("would not run well") && n.contains("will not install 1.0.1 again"), "{n}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn a_second_deferred_update_never_overwrites_prev_backup() {
+    let signer = Signer::new(b"app second deferred test key");
+    let (base, files) = serve();
+    let dir = fresh_dir("second-deferred");
+    let exe = dir.join("goosecoin-wallet");
+    std::fs::write(&exe, b"program 1.0.0").unwrap();
+    let mut src = test_sources(&base, &signer);
+    src.auto_install_seconds = 0;
+
+    let p101 = b"program 1.0.1".to_vec();
+    let m101 = manifest(&base, "1.0.1", &p101);
+    let e0 = json!({"kind": "release", "log": "goosecoin-wallet", "manifest_sha256": hex(&sha256(&m101)), "n": 0,
+        "prev": hex(&[0; 32]), "sums_sha256": hex(&[2; 32]), "tag": "goosecoin-wallet-1.0.1", "time": 1_700_000_000u64, "version": "1.0.1"});
+    let b0 = serde_json::to_string(&e0).unwrap();
+    let l0 = format!("{} {b0}", hex(&signer.sign(&signed_bytes(&b0))));
+    let h0 = sha256(l0.as_bytes());
+    {
+        let mut f = files.lock().unwrap();
+        f.insert("/log".into(), (200, format!("{l0}\n").into_bytes(), None));
+        f.insert("/dl/goosecoin-wallet-1.0.1/goosecoin-wallet-manifest.json".into(), (200, m101.clone(), None));
+        f.insert("/dl/goosecoin-wallet-1.0.1/goosecoin-wallet-manifest.json.sig".into(), (200, hex(&signer.sign(&m101)).into_bytes(), None));
+        f.insert("/dl/goosecoin-wallet-1.0.1/goosecoin-wallet-test".into(), (200, p101.clone(), None));
+    }
+
+    let u = Updater::new(dir.clone(), src, Some(exe.clone()), "1.0.0", true);
+    u.run(false, 1_797_400_000).unwrap();
+    assert_eq!(std::fs::read(&exe).unwrap(), b"program 1.0.1");
+    assert_eq!(std::fs::read(dir.join("goosecoin-wallet.prev")).unwrap(), b"program 1.0.0");
+
+    // 1.0.2 arrives before the wallet restarts: `.prev` MUST keep known-good 1.0.0, not untested 1.0.1!
+    let p102 = b"program 1.0.2".to_vec();
+    let m102 = manifest(&base, "1.0.2", &p102);
+    let e1 = json!({"kind": "release", "log": "goosecoin-wallet", "manifest_sha256": hex(&sha256(&m102)), "n": 1,
+        "prev": hex(&h0), "sums_sha256": hex(&[2; 32]), "tag": "goosecoin-wallet-1.0.2", "time": 1_700_000_001u64, "version": "1.0.2"});
+    let b1 = serde_json::to_string(&e1).unwrap();
+    let l1 = format!("{} {b1}", hex(&signer.sign(&signed_bytes(&b1))));
+    {
+        let mut f = files.lock().unwrap();
+        f.insert("/log".into(), (200, format!("{l0}\n{l1}\n").into_bytes(), None));
+        f.insert("/dl/goosecoin-wallet-1.0.2/goosecoin-wallet-manifest.json".into(), (200, m102.clone(), None));
+        f.insert("/dl/goosecoin-wallet-1.0.2/goosecoin-wallet-manifest.json.sig".into(), (200, hex(&signer.sign(&m102)).into_bytes(), None));
+        f.insert("/dl/goosecoin-wallet-1.0.2/goosecoin-wallet-test".into(), (200, p102.clone(), None));
+    }
+
+    u.run(false, 1_797_400_010).unwrap();
+    let st = u.status();
+    assert_eq!(st["state"], "installed");
+    assert_eq!(st["latest"], "1.0.1", "must report pending installed 1.0.1, not un-installed 1.0.2");
+    assert_eq!(st["update_now"], false, "must not offer Update now while another release awaits restart");
+    assert!(st["note"].as_str().unwrap_or("").contains("1.0.2"), "{}", st["note"]);
+    assert_eq!(std::fs::read(&exe).unwrap(), b"program 1.0.1", "second update must wait until after restart");
+    assert_eq!(std::fs::read(dir.join("goosecoin-wallet.prev")).unwrap(), b"program 1.0.0", ".prev must stay known-good 1.0.0");
+    assert!(u.put_back_after_failed_start());
+    assert_eq!(std::fs::read(&exe).unwrap(), b"program 1.0.0");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unwritable_launch_json_blocks_reinstall_loop() {
+    let signer = Signer::new(b"app launch blocked test key");
+    let (base, files) = serve();
+    let dir = fresh_dir("launch-blocked");
+    let exe = dir.join("goosecoin-wallet");
+    std::fs::write(&exe, b"program 1.0.0").unwrap();
+    let mut src = test_sources(&base, &signer);
+    src.auto_install_seconds = 0;
+
+    let p101 = b"program 1.0.1".to_vec();
+    let m101 = manifest(&base, "1.0.1", &p101);
+    let e0 = json!({"kind": "release", "log": "goosecoin-wallet", "manifest_sha256": hex(&sha256(&m101)), "n": 0,
+        "prev": hex(&[0; 32]), "sums_sha256": hex(&[2; 32]), "tag": "goosecoin-wallet-1.0.1", "time": 1_700_000_000u64, "version": "1.0.1"});
+    let b0 = serde_json::to_string(&e0).unwrap();
+    let l0 = format!("{} {b0}", hex(&signer.sign(&signed_bytes(&b0))));
+    {
+        let mut f = files.lock().unwrap();
+        f.insert("/log".into(), (200, format!("{l0}\n").into_bytes(), None));
+        f.insert("/dl/goosecoin-wallet-1.0.1/goosecoin-wallet-manifest.json".into(), (200, m101.clone(), None));
+        f.insert("/dl/goosecoin-wallet-1.0.1/goosecoin-wallet-manifest.json.sig".into(), (200, hex(&signer.sign(&m101)).into_bytes(), None));
+        f.insert("/dl/goosecoin-wallet-1.0.1/goosecoin-wallet-test".into(), (200, p101.clone(), None));
+    }
+
+    // Replace launch.json with a directory so reading/saving launch.json fails.
+    std::fs::create_dir(dir.join("launch.json")).unwrap();
+    let u = Updater::new(dir.clone(), src, Some(exe.clone()), "1.0.0", true);
+    let err = u.run(false, 1_797_400_000).unwrap_err();
+    assert_eq!(err.0, "failed");
+    assert_eq!(std::fs::read(&exe).unwrap(), b"program 1.0.0", "must refuse to install when launch.json cannot be read/saved");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn corrupt_launch_json_blocks_install_without_overwriting() {
+    let signer = Signer::new(b"app corrupt launch test key");
+    let (base, files) = serve();
+    let dir = fresh_dir("launch-corrupt");
+    let exe = dir.join("goosecoin-wallet");
+    std::fs::write(&exe, b"program 1.0.0").unwrap();
+    std::fs::write(dir.join("launch.json"), b"{corrupt json").unwrap();
+    let mut src = test_sources(&base, &signer);
+    src.auto_install_seconds = 0;
+
+    let p101 = b"program 1.0.1".to_vec();
+    let m101 = manifest(&base, "1.0.1", &p101);
+    let e0 = json!({"kind": "release", "log": "goosecoin-wallet", "manifest_sha256": hex(&sha256(&m101)), "n": 0,
+        "prev": hex(&[0; 32]), "sums_sha256": hex(&[2; 32]), "tag": "goosecoin-wallet-1.0.1", "time": 1_700_000_000u64, "version": "1.0.1"});
+    let b0 = serde_json::to_string(&e0).unwrap();
+    let l0 = format!("{} {b0}", hex(&signer.sign(&signed_bytes(&b0))));
+    {
+        let mut f = files.lock().unwrap();
+        f.insert("/log".into(), (200, format!("{l0}\n").into_bytes(), None));
+        f.insert("/dl/goosecoin-wallet-1.0.1/goosecoin-wallet-manifest.json".into(), (200, m101.clone(), None));
+        f.insert("/dl/goosecoin-wallet-1.0.1/goosecoin-wallet-manifest.json.sig".into(), (200, hex(&signer.sign(&m101)).into_bytes(), None));
+        f.insert("/dl/goosecoin-wallet-1.0.1/goosecoin-wallet-test".into(), (200, p101.clone(), None));
+    }
+
+    let u = Updater::new(dir.clone(), src, Some(exe.clone()), "1.0.0", true);
+    let err = u.run(false, 1_797_400_000).unwrap_err();
+    assert_eq!(err.0, "failed");
+    assert_eq!(std::fs::read(&exe).unwrap(), b"program 1.0.0", "corrupt launch.json must block install");
+    assert_eq!(std::fs::read(dir.join("launch.json")).unwrap(), b"{corrupt json", "corrupt launch.json must not be overwritten");
+    let _ = std::fs::remove_dir_all(&dir);
+}

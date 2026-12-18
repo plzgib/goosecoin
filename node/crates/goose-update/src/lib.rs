@@ -1020,9 +1020,16 @@ pub fn put_back(exe: &Path) -> Result<(), String> {
     if cfg!(windows) {
         let old = beside_as(exe, "old");
         let _ = std::fs::remove_file(&old);
-        std::fs::rename(exe, &old).map_err(|e| err("move the new program aside", e))?;
+        // If antivirus removed or quarantined the broken replacement exe, proceed directly to restoring `.prev`.
+        let moved_aside = match std::fs::rename(exe, &old) {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(err("move the new program aside", e)),
+        };
         if let Err(e) = std::fs::rename(&prev, exe) {
-            let _ = std::fs::rename(&old, exe);
+            if moved_aside {
+                let _ = std::fs::rename(&old, exe);
+            }
             return Err(err("put the old program back", e));
         }
     } else {
@@ -1054,24 +1061,63 @@ pub struct Launch {
 }
 
 impl Launch {
+    /// Strict decoder for `launch.json` that keeps compatibility with optional missing fields from older
+    /// versions while rejecting malformed JSON or invalid field types so callers can fail closed.
+    pub fn try_from_bytes(b: &[u8]) -> Result<Launch, String> {
+        let v: Value = serde_json::from_slice(b).map_err(|e| format!("invalid launch record JSON: {e}"))?;
+        let obj = v.as_object().ok_or_else(|| "launch record is not a JSON object".to_string())?;
+        let parse_opt_ver = |key: &str| -> Result<Option<Version>, String> {
+            match obj.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::String(s)) => Version::parse(s)
+                    .map(Some)
+                    .ok_or_else(|| format!("launch record has invalid {key}")),
+                Some(_) => Err(format!("launch record has invalid {key}")),
+            }
+        };
+        let parse_u32 = |key: &str| -> Result<u32, String> {
+            match obj.get(key) {
+                None | Some(Value::Null) => Ok(0),
+                Some(x) => x
+                    .as_u64()
+                    .map(|n| n.min(1000) as u32)
+                    .ok_or_else(|| format!("launch record has invalid {key}")),
+            }
+        };
+        let healthy = match obj.get("healthy") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err("launch record has invalid healthy".into()),
+        };
+        let refused = match obj.get("refused") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(a)) => {
+                let mut out = Vec::with_capacity(a.len().min(64));
+                for item in a.iter().take(64) {
+                    let s = item
+                        .as_str()
+                        .ok_or_else(|| "launch record has invalid refused entry".to_string())?;
+                    let ver = Version::parse(s)
+                        .ok_or_else(|| "launch record has invalid refused entry".to_string())?;
+                    out.push(ver);
+                }
+                out
+            }
+            Some(_) => return Err("launch record has invalid refused".into()),
+        };
+        Ok(Launch {
+            version: parse_opt_ver("version")?,
+            starts: parse_u32("starts")?,
+            healthy,
+            refused,
+            failed: parse_u32("failed")?,
+            put_back: parse_opt_ver("put_back")?,
+        })
+    }
+
     /// A missing or unreadable file is a fresh start (it only ever loses a count, never makes a refusal up).
     pub fn from_bytes(b: &[u8]) -> Launch {
-        let Ok(v) = serde_json::from_slice::<Value>(b) else {
-            return Launch::default();
-        };
-        let ver = |x: &Value| x.as_str().and_then(Version::parse);
-        Launch {
-            version: v.get("version").and_then(ver),
-            starts: v.get("starts").and_then(Value::as_u64).unwrap_or(0).min(1000) as u32,
-            healthy: v.get("healthy").and_then(Value::as_bool).unwrap_or(false),
-            refused: v
-                .get("refused")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(ver).take(64).collect())
-                .unwrap_or_default(),
-            failed: v.get("failed").and_then(Value::as_u64).unwrap_or(0).min(1000) as u32,
-            put_back: v.get("put_back").and_then(ver),
-        }
+        Launch::try_from_bytes(b).unwrap_or_default()
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {

@@ -109,14 +109,25 @@ pub struct Updater {
     start_note: String,
     /// This run was marked healthy already.
     healthy: AtomicBool,
+    /// `launch.json` could not be read or saved: refuse new installs instead of looping without a refusal record.
+    launch_blocked: AtomicBool,
 }
 
 const LAUNCH_FILE: &str = "launch.json";
 
+/// Reads and strictly decodes `launch.json`, distinguishing a missing file (fresh start) from an unreadable
+/// or malformed file, which must fail closed rather than losing refusal or failure counts.
+fn read_launch_checked(dir: &std::path::Path) -> Result<Launch, String> {
+    match std::fs::read(dir.join(LAUNCH_FILE)) {
+        Ok(b) => Launch::try_from_bytes(&b).map_err(|e| format!("cannot read {LAUNCH_FILE}: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Launch::default()),
+        Err(e) => Err(format!("cannot read {LAUNCH_FILE}: {e}")),
+    }
+}
+
+#[cfg(test)]
 fn read_launch(dir: &std::path::Path) -> Launch {
-    std::fs::read(dir.join(LAUNCH_FILE))
-        .map(|b| Launch::from_bytes(&b))
-        .unwrap_or_default()
+    read_launch_checked(dir).unwrap_or_default()
 }
 
 /// A lock that a panic elsewhere never poisons for good (as backend.rs does).
@@ -225,37 +236,44 @@ impl Updater {
         // GOOSE_UPDATES=on (a plain `cargo build`)
         let on = on && src.package.is_some() && exe.is_some() && current != Version(0, 0, 0);
         let mut rolled_back = false;
+        let mut launch_blocked = false;
         let mut note = String::new();
         if on {
             if let Some(e) = &exe {
                 goose_update::clean_old(e);
                 // an installed version that never ran well, start after start: the old program goes back
-                let mut l = read_launch(&dir);
-                if count_start && l.start(current) {
-                    match goose_update::put_back(e) {
-                        Ok(()) => {
-                            l.refuse(current);
-                            rolled_back = true;
-                            note = format!("Version {current} would not run well on this computer, so the wallet put the previous version back. It will not install {current} again.");
+                match read_launch_checked(&dir) {
+                    Ok(mut l) => {
+                        if count_start && l.start(current) {
+                            match goose_update::put_back(e) {
+                                Ok(()) => {
+                                    l.refuse(current);
+                                    rolled_back = true;
+                                    note = format!("Version {current} would not run well on this computer, so the wallet put the previous version back. It will not install {current} again.");
+                                }
+                                Err(why) => note = format!("Version {current} would not run well and the previous version could not be put back ({why}). Download the wallet from the release page."),
+                            }
                         }
-                        Err(why) => note = format!("Version {current} would not run well and the previous version could not be put back ({why}). Download the wallet from the release page."),
+                        // the new version would not start at the last restart and this older one was put back: said once
+                        if let Some(v) = l.put_back.filter(|&v| v > current) {
+                            if count_start {
+                                l.put_back = None;
+                            }
+                            if note.is_empty() {
+                                note = if l.refused.contains(&v) {
+                                    format!("Version {v} did not start on this computer, so the wallet put version {current} back. It will not install {v} again.")
+                                } else {
+                                    format!("Version {v} did not start on this computer, so the wallet put version {current} back. It tries {v} again at a later look.")
+                                };
+                            }
+                        }
+                        if count_start && goose_update::save(&dir.join(LAUNCH_FILE), &l.to_bytes()).is_err() {
+                            launch_blocked = true;
+                        }
                     }
-                }
-                // the new version would not start at the last restart and this older one was put back: said once
-                if let Some(v) = l.put_back.filter(|&v| v > current) {
-                    if count_start {
-                        l.put_back = None;
+                    Err(_) => {
+                        launch_blocked = true;
                     }
-                    if note.is_empty() {
-                        note = if l.refused.contains(&v) {
-                            format!("Version {v} did not start on this computer, so the wallet put version {current} back. It will not install {v} again.")
-                        } else {
-                            format!("Version {v} did not start on this computer, so the wallet put version {current} back. It tries {v} again at a later look.")
-                        };
-                    }
-                }
-                if count_start {
-                    let _ = goose_update::save(&dir.join(LAUNCH_FILE), &l.to_bytes());
                 }
             }
         }
@@ -300,15 +318,24 @@ impl Updater {
             rolled_back: AtomicBool::new(rolled_back),
             start_note,
             healthy: AtomicBool::new(false),
+            launch_blocked: AtomicBool::new(launch_blocked),
         })
     }
 
     /// This program has run well: a start that comes after a crash loop no longer counts toward a roll back.
     fn mark_healthy(&self) {
         if self.on && !self.healthy.swap(true, Ordering::AcqRel) {
-            let mut l = read_launch(&self.dir);
-            if l.mark_healthy(self.current) {
-                let _ = goose_update::save(&self.dir.join(LAUNCH_FILE), &l.to_bytes());
+            match read_launch_checked(&self.dir) {
+                Ok(mut l) => {
+                    if l.mark_healthy(self.current)
+                        && goose_update::save(&self.dir.join(LAUNCH_FILE), &l.to_bytes()).is_err()
+                    {
+                        self.launch_blocked.store(true, Ordering::Release);
+                    }
+                }
+                Err(_) => {
+                    self.launch_blocked.store(true, Ordering::Release);
+                }
             }
         }
     }
@@ -359,10 +386,18 @@ impl Updater {
             return false;
         }
         *lock(&self.installed) = None;
-        let mut l = read_launch(&self.dir);
+        let mut l = match read_launch_checked(&self.dir) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("could not note the failed start ({e})");
+                self.launch_blocked.store(true, Ordering::Release);
+                return true;
+            }
+        };
         l.failed_start(v);
         if let Err(e) = goose_update::save(&self.dir.join(LAUNCH_FILE), &l.to_bytes()) {
             eprintln!("could not note the failed start ({e})");
+            self.launch_blocked.store(true, Ordering::Release);
         }
         true
     }
@@ -417,10 +452,10 @@ impl Updater {
                     .into(),
             );
         }
-        if latest.is_some() && latest == lock(&self.installed).map(|v| v.to_string()) {
-            return Err(
-                "that version is already installed: the wallet restarts into it when no send is on its way".into(),
-            );
+        if let Some(pending) = *lock(&self.installed) {
+            return Err(format!(
+                "version {pending} is already installed: the wallet restarts into it when no send is on its way"
+            ));
         }
         match latest {
             Some(v) => *lock(&self.by_hand) = Some(v),
@@ -462,9 +497,17 @@ impl Updater {
         }
         *lock(&self.installed) = None;
         seen.installed = None;
-        let mut l = read_launch(&self.dir);
-        l.refuse(v);
-        let _ = goose_update::save(&self.dir.join(LAUNCH_FILE), &l.to_bytes());
+        match read_launch_checked(&self.dir) {
+            Ok(mut l) => {
+                l.refuse(v);
+                if goose_update::save(&self.dir.join(LAUNCH_FILE), &l.to_bytes()).is_err() {
+                    self.launch_blocked.store(true, Ordering::Release);
+                }
+            }
+            Err(_) => {
+                self.launch_blocked.store(true, Ordering::Release);
+            }
+        }
     }
 
     /// One look at the log, and an install when the rules say so. Runs on its own thread.
@@ -530,7 +573,11 @@ impl Updater {
                 ),
             ));
         }
-        if let Some(x) = named.filter(|x| read_launch(&self.dir).refused.contains(x)) {
+        let launch = read_launch_checked(&self.dir).map_err(|e| {
+            self.launch_blocked.store(true, Ordering::Release);
+            ("failed", e)
+        })?;
+        if let Some(x) = named.filter(|x| launch.refused.contains(x)) {
             // the start note of this run already says it was put back and is not installed again: say only the rest
             let note = if self.start_note.contains(&format!("will not install {x} again")) {
                 "The wallet waits for a newer version.".to_string()
@@ -538,6 +585,32 @@ impl Updater {
                 format!("Version {x} would not run well on this computer and was put back. The wallet will not install {x} again and waits for a newer version.")
             };
             return Err(("refused", note));
+        }
+        // If an update was already installed in this run and awaits a restart, report that pending version
+        // before handling Waiting/Install for any newer release: never overwrite `.prev` (known-good running
+        // binary) with an untested intermediate binary, and never claim a newer release is already installed.
+        if let Some(pending) = *lock(&self.installed) {
+            let p_str = pending.to_string();
+            let note = match named {
+                Some(newer) if newer != pending => format!(
+                    "Version {p_str} is already installed and waiting for a restart (version {newer} is also out and installs after the restart)."
+                ),
+                _ => format!(
+                    "Version {p_str} is installed and checked. The wallet restarts into it when no send is on its way (mining and science carry on as they were)."
+                ),
+            };
+            self.set(|s| {
+                *s = Status {
+                    state: "installed",
+                    latest: Some(p_str.clone()),
+                    ready_at: None,
+                    note,
+                    checked_at: s.checked_at,
+                    withdrawn,
+                    hand_ok: false,
+                };
+            });
+            return Ok(());
         }
         let release = match d {
             Decision::UpToDate => {
@@ -587,14 +660,11 @@ impl Updater {
             Decision::Install { release, .. } => release,
         };
         let v = release.version.to_string();
-        if *lock(&self.installed) == Some(release.version) {
-            self.set(|s| {
-                s.state = "installed";
-                s.latest = Some(v.clone());
-                s.ready_at = None;
-                s.note = format!("Version {v} is installed and checked. The wallet restarts into it when no send is on its way (mining and science carry on as they were).");
-            });
-            return Ok(());
+        if self.launch_blocked.load(Ordering::Acquire) {
+            return Err((
+                "failed",
+                format!("Version {v} was not installed: {LAUNCH_FILE} could not be saved"),
+            ));
         }
         // "Update now" installs only the version the person saw on the screen
         if by_hand && wanted.as_deref() != Some(v.as_str()) {
@@ -622,11 +692,27 @@ impl Updater {
         let p = goose_update::check_manifest(&man, &sig, &release, pkg, &self.src.releases_url).map_err(refused)?;
         let bytes = get(&p.url, p.size as usize, local).map_err(&fail)?;
         goose_update::check_package(&bytes, &p).map_err(refused)?;
-        goose_update::install(exe, &bytes).map_err(&fail)?;
-        *lock(&self.installed) = Some(release.version);
-        let mut l = read_launch(&self.dir);
+        let launch_path = self.dir.join(LAUNCH_FILE);
+        let mut l = read_launch_checked(&self.dir).map_err(|e| {
+            self.launch_blocked.store(true, Ordering::Release);
+            fail(e)
+        })?;
+        // Persist the updated launch record BEFORE swapping the executable so rollback tracking is already
+        // durable on disk at the instant the swap lands; restore the previous record if install() fails.
+        let prev_launch = l.clone();
         l.installed(release.version);
-        let _ = goose_update::save(&self.dir.join(LAUNCH_FILE), &l.to_bytes());
+        goose_update::save(&launch_path, &l.to_bytes()).map_err(|e| {
+            self.launch_blocked.store(true, Ordering::Release);
+            fail(e)
+        })?;
+        if let Err(e) = goose_update::install(exe, &bytes) {
+            if let Err(re) = goose_update::save(&launch_path, &prev_launch.to_bytes()) {
+                self.launch_blocked.store(true, Ordering::Release);
+                return Err(fail(format!("{e} (and could not restore {LAUNCH_FILE}: {re})")));
+            }
+            return Err(fail(e));
+        }
+        *lock(&self.installed) = Some(release.version);
         // checked at the next start's first look; a failed write only loses that check
         seen.installed = Some(Installed {
             version: release.version,

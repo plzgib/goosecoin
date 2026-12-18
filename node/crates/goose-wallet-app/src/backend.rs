@@ -844,8 +844,19 @@ impl Backend {
     }
 
     fn open_with(cfg: Config, save: bool) -> Result<Arc<Backend>, String> {
-        let p = Arc::new(goose_wallet::params_for(&cfg.net, &cfg.test_params, cfg.genesis_time)?);
         make_data_dir(&cfg.data)?;
+        // Record the launch count before fallible startup steps (params, settings, proxy, engine) so an update
+        // that crashes or fails early during startup still counts toward automatic rollback (`--check` passes
+        // `save = false` and counts nothing).
+        let update = crate::update::Updater::with_launch(
+            cfg.data.clone(),
+            crate::update::Sources::official(),
+            std::env::current_exe().ok(),
+            VERSION,
+            crate::update::enabled(),
+            save,
+        );
+        let p = Arc::new(goose_wallet::params_for(&cfg.net, &cfg.test_params, cfg.genesis_time)?);
         let mut settings = Settings::load(&cfg.data);
         if let Some(u) = &cfg.pool_url {
             settings.pool_url = u.clone();
@@ -881,14 +892,6 @@ impl Backend {
         }
         crate::proxy::set(&settings.proxy)?;
         let engine = start_engine(&cfg, &p, edition, &settings.pool_url)?;
-        let update = crate::update::Updater::with_launch(
-            cfg.data.clone(),
-            crate::update::Sources::official(),
-            std::env::current_exe().ok(),
-            VERSION,
-            crate::update::enabled(),
-            save, // a look (--check) is no start of the program: it counts nothing
-        );
         let watch = crate::science::Watch::with_bundle(crate::bundle::Bundle::find(&cfg.net));
         // a restart into an update: mining and science carry on as they were. Science resumes only if the
         // person's own switch still says on (never a pause, never science that was off).
