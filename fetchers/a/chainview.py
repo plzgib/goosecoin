@@ -62,8 +62,10 @@ class ChainView:
             return self.hc.id_at(h)
         try:
             return bytes.fromhex(self._get("/block/%d" % h)["id"])
-        except urllib.error.HTTPError:
-            return None
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            raise
 
     def truncate(self, h):
         if h not in self.states:

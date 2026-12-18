@@ -136,3 +136,44 @@ def test_nothing_new_changes_nothing():
     pub = cv.pub
     assert cv.sync() is False
     assert cv.pub == pub
+
+
+
+def test_transient_503_in_node_id_does_not_rollback_or_publish():
+    import urllib.error
+
+    cv, _ = _view(keep=20)
+    cv._get = _node(10)
+    cv.sync()
+    assert cv.tip == cv.pub.tip == 10
+
+    def flaky(path):
+        if path == "/tip":
+            return {"height": 11, "id": _bid(11).hex()}
+        if path.startswith("/block/"):
+            raise urllib.error.HTTPError("http://127.0.0.1:9" + path, 503, "Service Unavailable", {}, None)
+        raise AssertionError(f"unexpected call after 503: {path}")
+
+    cv._get = flaky
+    with pytest.raises(urllib.error.HTTPError):
+        cv.sync()
+    assert cv.tip == 10, "transient 503 must not truncate local chain"
+    assert cv.pub.tip == 10 and cv.pub.tip_id == _bid(10), "transient 503 must not publish a rolled-back tip"
+
+
+def test_http_404_in_node_id_still_treats_block_as_missing():
+    import urllib.error
+
+    cv, _ = _view(keep=20)
+    cv._get = _node(10)
+    cv.sync()
+    assert cv.tip == cv.pub.tip == 10
+
+    def missing_10(path):
+        if path == "/block/10":
+            raise urllib.error.HTTPError("http://127.0.0.1:9" + path, 404, "Not Found", {}, None)
+        return _node(9)(path)
+
+    cv._get = missing_10
+    assert cv._node_id(10) is None
+    assert cv._node_id(9) == _bid(9)
