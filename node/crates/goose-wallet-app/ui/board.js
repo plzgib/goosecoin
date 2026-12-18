@@ -81,7 +81,7 @@ const GOOSE_BOARD = (() => {
     set('#lbRows', R.length ? R.map(r => r.gap ? `<li class="lb-gap" aria-label="${x.num(r.gap)} more teams"><span></span><i>${x.num(r.gap)} more team${r.gap === 1 ? '' : 's'}</i><span></span></li>`
       : (() => { const p = pass(t, r), soon = p != null && p < 31 && r.rank === t.rank - 1;   // only the team next up: the chart shows the rest
         return `<li class="lb-row${r.us ? ' us' : ''}"><span class="lb-rk${r.rank <= 3 ? ' m ' + MED[r.rank - 1] : ''}">${x.num(r.rank)}</span>
-          <span class="lb-nm">${r.us ? ART.head(20) : ''}<b>${x.esc(r.us ? 'GOOSECOIN' : tn(r))}</b>${soon ? `<em title="At today's pace">pass in ${x.esc(p < 1 ? '<1 day' : span(p))}</em>` : ''}</span>
+          <span class="lb-nm">${r.us ? ART.head(20) : ''}<b dir="auto">${x.esc(r.us ? 'GOOSECOIN' : tn(r))}</b>${soon ? `<em title="At today's pace">pass in ${x.esc(p < 1 ? '<1 day' : span(p))}</em>` : ''}</span>
           <span class="lb-pace" aria-label="${x.esc(big(r.recent_credit))} credit a day"><i style="width:${Math.max(2, Math.round(100 * (r.recent_credit || 0) / top))}%"></i></span>
           <span class="lb-cr">${big(r.credit)}</span></li>`; })()).join('')
       : `<li class="lb-note">This goose pool does not list the other teams yet. Team 79 is <b>#${x.num(t.rank)}</b>.</li>`);
@@ -89,8 +89,8 @@ const GOOSE_BOARD = (() => {
     const L = t.ladder || [], next = L.find(r => r.rank === t.rank - 1), first = L.find(r => r.rank === 1), st = (k, v, d, c = '') => `<div class="card lb-st ${c}"><div class="k">${k}</div><div class="sv">${v}</div><div class="sd">${d}</div></div>`;
     const pN = next && pass(t, next), p1 = one ? null : toTop(t), whole = !!allAbove(t);
     const second = L.find(r => r.rank === 2), gain2 = second ? t.recent_credit - second.recent_credit : null;
-    set('#lbStats', (one ? st('NUMBER 1', 'Top spot', `first of ${x.num(t.teams)} teams by total credit`, 'gold') + st('THE LEAD', second ? big(t.credit - second.credit) : '–', second ? `credit ahead of <b>${x.esc(tn(second, 22))}</b>, ${gain2 >= 0 ? 'and growing' : 'and they are catching up'}` : 'the pool does not list the team below')
-        : st('NEXT TEAM UP', next ? (pN != null ? x.esc(span(pN)) : '–') : '–', next ? (pN != null ? `to pass <b>${x.esc(tn(next, 22))}</b>, at today's pace` : `<b>${x.esc(tn(next, 22))}</b> keeps up at today's pace`) : t.gap_ahead != null ? `${big(t.gap_ahead)} credit to the next team up` : 'the pool does not list the team above')
+    set('#lbStats', (one ? st('NUMBER 1', 'Top spot', `first of ${x.num(t.teams)} teams by total credit`, 'gold') + st('THE LEAD', second ? big(t.credit - second.credit) : '–', second ? `credit ahead of <b dir="auto">${x.esc(tn(second, 22))}</b>, ${gain2 >= 0 ? 'and growing' : 'and they are catching up'}` : 'the pool does not list the team below')
+        : st('NEXT TEAM UP', next ? (pN != null ? x.esc(span(pN)) : '–') : '–', next ? (pN != null ? `to pass <b dir="auto">${x.esc(tn(next, 22))}</b>, at today's pace` : `<b dir="auto">${x.esc(tn(next, 22))}</b> keeps up at today's pace`) : t.gap_ahead != null ? `${big(t.gap_ahead)} credit to the next team up` : 'the pool does not list the team above')
         + st('NUMBER 1', p1 != null ? x.esc(span(p1)) : '–', p1 != null ? 'to the top, passing every team above, at today\'s pace' : whole ? 'a team above keeps up at today\'s pace' : 'the pool does not list every team above'))
       + st('CREDIT A DAY', big(t.recent_credit), t.rank_recent === 1 ? `fastest of ${x.num(t.teams)} teams` : t.rank_recent > 0 ? `#${x.num(t.rank_recent)} by pace of ${x.num(t.teams)} teams` : 'recent average')
       + st('TOTAL CREDIT', big(t.credit), t.created ? 'since the team began, ' + dayText(Math.floor(t.created / 86400)) : 'all time'));
