@@ -1,5 +1,6 @@
 """Fetcher A: holding and taking records (08 section 10.3)."""
 import collections
+import errno
 import ipaddress
 import json
 import os
@@ -39,6 +40,32 @@ class Job:
         self.done.set()
 
 
+_DIR_SYNC_IGNORE = frozenset(
+    getattr(errno, name)
+    for name in ("EINVAL", "EBADF", "EPERM", "EACCES", "ENOTSUP", "EOPNOTSUPP", "EISDIR")
+    if hasattr(errno, name)
+)
+
+
+def _hex_id(v):
+    if isinstance(v, (bytes, bytearray)):
+        return v.hex()
+    return v if isinstance(v, str) else ""
+
+
+def _sync_dir(path):
+    d = os.path.dirname(path) or "."
+    try:
+        fd = os.open(d, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as e:
+        if e.errno not in _DIR_SYNC_IGNORE:
+            raise
+
+
 class Store:
     """The held records, the set-aside ones, the queues of intake. `ctx` gives .params, .knobs, .pub()
     (the tip, its state), .newest_file() and .event(...), .pass_on(rec, origin)."""
@@ -46,8 +73,12 @@ class Store:
     def __init__(self, ctx, path=None):
         self.ctx, self.path = ctx, path
         self.lock = threading.RLock()
+        self._save_lock = threading.Lock()
         self.req, self.keep = {}, {}
         self.aside_req, self.aside_keep = {}, {}
+        self.max_tip = 0
+        self.max_tip_id = ""
+        self.keep_prune_floor = 0
         self.dirty = False
         self.q = {"keep": collections.OrderedDict(), "request": collections.OrderedDict()}
         self.qcv = threading.Condition(self.lock)
@@ -62,29 +93,89 @@ class Store:
             d = json.load(open(self.path))
         except Exception:
             return
+        if not isinstance(d, dict):
+            return
+        mt = d.get("max_tip", 0)
+        if isinstance(mt, int) and not isinstance(mt, bool) and mt > self.max_tip:
+            self.max_tip = mt
+            mti = d.get("max_tip_id", "")
+            if isinstance(mti, str):
+                self.max_tip_id = mti
+        kpf = d.get("keep_prune_floor", 0)
+        if isinstance(kpf, int) and not isinstance(kpf, bool) and kpf > self.keep_prune_floor:
+            self.keep_prune_floor = kpf
         for name, kind, dst in (("requests", "request", self.req), ("keeps", "keep", self.keep),
                                 ("aside_requests", "request", self.aside_req),
                                 ("aside_keeps", "keep", self.aside_keep)):
-            for h in d.get(name, []):
-                r = recs.parse(kind, bytes.fromhex(h))
+            items = d.get(name, [])
+            if not isinstance(items, list):
+                continue
+            for h in items:
+                try:
+                    r = recs.parse(kind, bytes.fromhex(h))
+                except Exception:
+                    continue
                 if r is not None:
                     dst[r.uid] = r
+
+    def note_tip(self, tip, tip_id=None, prev_at_max=None, reorg_depth=1):
+        """Records the high-water chain tip + identity; returns True iff pruning held keeps is safe."""
+        tid = _hex_id(tip_id)
+        prev = _hex_id(prev_at_max)
+        depth = max(1, int(reorg_depth))
+        with self.lock:
+            if tip < self.max_tip:
+                new_floor = max(self.keep_prune_floor, self.max_tip + depth)
+                if new_floor != self.keep_prune_floor:
+                    self.keep_prune_floor = new_floor
+                    self.dirty = True
+                return False
+            if self.max_tip > 0 and self.max_tip_id:
+                if tip == self.max_tip and tid and tid != self.max_tip_id:
+                    self.max_tip_id = tid
+                    self.keep_prune_floor = max(self.keep_prune_floor, tip + depth)
+                    self.dirty = True
+                    return False
+                if tip > self.max_tip and prev and prev != self.max_tip_id:
+                    self.max_tip = tip
+                    self.max_tip_id = tid
+                    self.keep_prune_floor = max(self.keep_prune_floor, tip + depth)
+                    self.dirty = True
+                    return False
+            if tip > self.max_tip or (tip == self.max_tip and tid and not self.max_tip_id):
+                self.max_tip = tip
+                if tid:
+                    self.max_tip_id = tid
+                self.dirty = True
+            return tip >= self.max_tip and tip >= self.keep_prune_floor
 
     def save(self):
         if not self.path:
             return
-        with self.lock:
-            if not self.dirty:
-                return
-            self.dirty = False
-            d = {"requests": [r.raw.hex() for r in self.req.values()],
-                 "keeps": [r.raw.hex() for r in self.keep.values()],
-                 "aside_requests": [r.raw.hex() for r in self.aside_req.values()],
-                 "aside_keeps": [r.raw.hex() for r in self.aside_keep.values()]}
-        tmp = self.path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(d, f)
-        os.replace(tmp, self.path)
+        with self._save_lock:
+            with self.lock:
+                if not self.dirty:
+                    return
+                d = {"requests": [r.raw.hex() for r in self.req.values()],
+                     "keeps": [r.raw.hex() for r in self.keep.values()],
+                     "aside_requests": [r.raw.hex() for r in self.aside_req.values()],
+                     "aside_keeps": [r.raw.hex() for r in self.aside_keep.values()],
+                     "max_tip": self.max_tip,
+                     "max_tip_id": self.max_tip_id,
+                     "keep_prune_floor": self.keep_prune_floor}
+                self.dirty = False
+            tmp = self.path + ".tmp"
+            try:
+                with open(tmp, "w") as f:
+                    json.dump(d, f)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, self.path)
+                _sync_dir(self.path)
+            except Exception:
+                with self.lock:
+                    self.dirty = True
+                raise
 
     # ------------------------------------------------------------ views
     def counts(self):
@@ -225,7 +316,7 @@ class Store:
         self._ev(rec.kind, rec.uid, job.sender, res, why)
 
     # ------------------------------------------------------------ the tip or the file moved
-    def maintain(self):
+    def maintain(self, prune_keeps=True):
         """Take set-aside records whose `made` the tip has reached; delete what 10.3 deletes."""
         pub = self.ctx.pub()
         f = self.ctx.newest_file()
@@ -245,11 +336,14 @@ class Store:
                 if gone:
                     del self.req[uid]
                     self.dirty = True
-            for uid, r in list(self.keep.items()):
-                U = pub.state.sci.user(uid)
-                if U is None or U.addr != r.obj.addr:
-                    del self.keep[uid]
-                    self.dirty = True
+            if prune_keeps and pub.tip >= self.max_tip and pub.tip >= self.keep_prune_floor:
+                for uid, r in list(self.keep.items()):
+                    if getattr(r, "made", 0) > pub.tip:
+                        continue
+                    U = pub.state.sci.user(uid)
+                    if U is None or U.addr != r.obj.addr:
+                        del self.keep[uid]
+                        self.dirty = True
         for r in again:
             if recs.sigs_ok(self.ctx.params, r):
                 ok, why = self.cheap(r)

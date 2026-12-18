@@ -228,7 +228,15 @@ class Fetcher:
         for e in [e for e in self.files if e < ut]:
             del self.files[e]
         self.log.ev("files", export_time=ut, file_hash=fh.hex(), users_in_file=len(users))
-        self.store.maintain()
+        self.store.maintain(prune_keeps=self._can_prune_keeps())
+
+    def _can_prune_keeps(self):
+        pub = self.chain.pub
+        prev_max = self.store.max_tip
+        prev_at_max = self.chain.id_at(prev_max) if self.params.GENESIS_HEIGHT <= prev_max <= pub.tip else None
+        reorg_depth = max(1, int(self.knobs.get("base_depth", 6)))
+        return self.store.note_tip(pub.tip, tip_id=pub.tip_id, prev_at_max=prev_at_max,
+                                   reorg_depth=reorg_depth) and pub.tip > self.params.GENESIS_HEIGHT
 
     # ------------------------------------------------------------ oracle list
     def oracle_list(self):
@@ -305,7 +313,8 @@ class Fetcher:
         if tip_moved:
             self.last_tip, self.last_tip_id = pub.tip, pub.tip_id
             self.refresh_idx()
-            self.store.maintain()
+            # Never prune held keeps while the chain view has regressed or switched branches.
+            self.store.maintain(prune_keeps=self._can_prune_keeps())
         if now >= self.next_fetch:
             self.next_fetch = now + self.knobs["fetch_every"]
             self.do_fetch()

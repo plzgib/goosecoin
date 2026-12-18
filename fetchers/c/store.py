@@ -2,9 +2,37 @@
 request and one keep record per user ID, deleting, and the disk."""
 import asyncio
 import collections
+import errno
 import ipaddress
+import itertools
 import json
 import os
+
+
+_DIR_SYNC_IGNORE = frozenset(
+    getattr(errno, name)
+    for name in ("EINVAL", "EBADF", "EPERM", "EACCES", "ENOTSUP", "EOPNOTSUPP", "EISDIR")
+    if hasattr(errno, name)
+)
+
+
+def _hex_id(v):
+    if isinstance(v, (bytes, bytearray)):
+        return v.hex()
+    return v if isinstance(v, str) else ""
+
+
+def _sync_dir(path):
+    d = os.path.dirname(path) or "."
+    try:
+        fd = os.open(d, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as e:
+        if e.errno not in _DIR_SYNC_IGNORE:
+            raise
 
 from goose3.errors import CodecError
 from goose3.state import ZERO32
@@ -32,11 +60,14 @@ class Store:
         self.fx = fx
         self.held = {"request": {}, "keep": {}}      # user ID -> Rec
         self.aside = {"request": {}, "keep": {}}
-        self.passed = set()                          # hashes already passed on to the other oracles
+        self.passed = {}                             # hash -> None (insertion-ordered FIFO cap)
         self.queues = {"keep": {}, "request": {}}    # sender -> deque of (Rec, future)
         self.rr = {"keep": collections.deque(), "request": collections.deque()}
         self.wake = asyncio.Event()
         self.sender_uids = collections.defaultdict(set)   # for the abuse report
+        self.max_tip = 0
+        self.max_tip_id = ""
+        self.keep_prune_floor = 0
         self.dirty = False
         self.path = os.path.join(fx.conf["data_dir"], "records.json")
 
@@ -176,10 +207,40 @@ class Store:
     def _pass_on(self, rec):
         if rec.h in self.passed:
             return
-        self.passed.add(rec.h)
+        self.passed[rec.h] = None
         if len(self.passed) > 100000:
-            self.passed = set(list(self.passed)[50000:])
+            self.passed = dict(itertools.islice(self.passed.items(), len(self.passed) - 50000, None))
         self.fx.send_all("/oracle/records", {"records": [rec.wire()]})
+
+    def note_tip(self, tip, tip_id=None, prev_at_max=None, reorg_depth=1):
+        """Records the high-water chain tip + identity; returns True iff pruning held keeps is safe."""
+        tid = _hex_id(tip_id)
+        prev = _hex_id(prev_at_max)
+        depth = max(1, int(reorg_depth))
+        if tip < self.max_tip:
+            new_floor = max(self.keep_prune_floor, self.max_tip + depth)
+            if new_floor != self.keep_prune_floor:
+                self.keep_prune_floor = new_floor
+                self.dirty = True
+            return False
+        if self.max_tip > 0 and self.max_tip_id:
+            if tip == self.max_tip and tid and tid != self.max_tip_id:
+                self.max_tip_id = tid
+                self.keep_prune_floor = max(self.keep_prune_floor, tip + depth)
+                self.dirty = True
+                return False
+            if tip > self.max_tip and prev and prev != self.max_tip_id:
+                self.max_tip = tip
+                self.max_tip_id = tid
+                self.keep_prune_floor = max(self.keep_prune_floor, tip + depth)
+                self.dirty = True
+                return False
+        if tip > self.max_tip or (tip == self.max_tip and tid and not self.max_tip_id):
+            self.max_tip = tip
+            if tid:
+                self.max_tip_id = tid
+            self.dirty = True
+        return tip >= self.max_tip and tip >= self.keep_prune_floor
 
     def _finish(self, fut, rec, rtype, uid, sender, res, reason):
         self.fx.ev("record", type=rtype, user_id=uid, result=res, reason=reason, sender=sender)
@@ -187,7 +248,7 @@ class Store:
             fut.set_result({"result": res, "reason": reason})
 
     # ------------------------------------------------------------ tip and file changes
-    def on_tip(self):
+    def on_tip(self, prune_keeps=True):
         """Check again the records set aside whose made the tip has reached; delete what 10.3 says."""
         tip = self.fx.chain.tip
         for rtype in ("request", "keep"):
@@ -197,9 +258,9 @@ class Store:
                     self.dirty = True
                     if self.cheap(rec) is None and rec.valid(self.fx.params):
                         self._take(rec)
-        self.sweep()
+        self.sweep(prune_keeps=prune_keeps)
 
-    def sweep(self):
+    def sweep(self, prune_keeps=True):
         fx = self.fx
         tip = fx.chain.tip
         ef = fx.newest
@@ -211,12 +272,15 @@ class Store:
             if gone:
                 del self.held["request"][uid]
                 self.dirty = True
-        S = fx.chain.state().sci
-        for uid, rec in list(self.held["keep"].items()):
-            U = S.users.get(uid)
-            if U is None or U.addr != rec.addr:
-                del self.held["keep"][uid]
-                self.dirty = True
+        if prune_keeps and tip >= self.max_tip and tip >= self.keep_prune_floor:
+            S = fx.chain.state().sci
+            for uid, rec in list(self.held["keep"].items()):
+                if getattr(rec, "made", 0) > tip:
+                    continue
+                U = S.users.get(uid)
+                if U is None or U.addr != rec.addr:
+                    del self.held["keep"][uid]
+                    self.dirty = True
         for uid, rec in list(self.aside["request"].items()):
             if ef is not None:
                 row = ef.users.get(uid)
@@ -231,27 +295,51 @@ class Store:
             for rtype in ("request", "keep"):
                 for rec in d[rtype].values():
                     out.append({"state": st, "type": rtype, "hex": rec.raw.hex()})
+        payload = {"max_tip": self.max_tip, "max_tip_id": self.max_tip_id,
+                   "keep_prune_floor": self.keep_prune_floor, "records": out}
         tmp = self.path + ".tmp"
         with open(tmp, "w") as f:
-            json.dump(out, f)
+            json.dump(payload, f)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, self.path)
+        _sync_dir(self.path)
         self.dirty = False
 
     def load(self):
         try:
-            data = json.load(open(self.path))
+            raw = json.load(open(self.path))
         except (OSError, ValueError):
+            return
+        if isinstance(raw, dict):
+            mt = raw.get("max_tip", 0)
+            if isinstance(mt, int) and not isinstance(mt, bool) and mt > self.max_tip:
+                self.max_tip = mt
+                mti = raw.get("max_tip_id", "")
+                if isinstance(mti, str):
+                    self.max_tip_id = mti
+            kpf = raw.get("keep_prune_floor", 0)
+            if isinstance(kpf, int) and not isinstance(kpf, bool) and kpf > self.keep_prune_floor:
+                self.keep_prune_floor = kpf
+            data = raw.get("records", [])
+        elif isinstance(raw, list):
+            data = raw
+        else:
+            return
+        if not isinstance(data, list):
             return
         for it in data:
             try:
+                if not isinstance(it, dict) or it.get("state") not in ("held", "aside"):
+                    continue
                 rec = get_rec(it["type"], bytes.fromhex(it["hex"]))
+                d = self.held if it["state"] == "held" else self.aside
             except Exception:
                 continue
-            d = self.held if it["state"] == "held" else self.aside
             cur = d[rec.type].get(rec.uid)
             if cur is None or better(rec, cur):
                 d[rec.type][rec.uid] = rec
-            self.passed.add(rec.h)
+            self.passed[rec.h] = None
 
     async def flusher(self):
         while True:

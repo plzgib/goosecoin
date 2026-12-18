@@ -1,11 +1,39 @@
 """08 §10.3: what an oracle does with the records of wallets: intake with per-sender queues, setting aside,
 holding one request and one keep per user ID, deleting, and writing to disk."""
 import collections
+import errno
 import ipaddress
+import itertools
 import json
 import os
 import threading
 import time
+
+
+_DIR_SYNC_IGNORE = frozenset(
+    getattr(errno, name)
+    for name in ("EINVAL", "EBADF", "EPERM", "EACCES", "ENOTSUP", "EOPNOTSUPP", "EISDIR")
+    if hasattr(errno, name)
+)
+
+
+def _hex_id(v):
+    if isinstance(v, (bytes, bytearray)):
+        return v.hex()
+    return v if isinstance(v, str) else ""
+
+
+def _sync_dir(path):
+    d = os.path.dirname(path) or "."
+    try:
+        fd = os.open(d, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as e:
+        if e.errno not in _DIR_SYNC_IGNORE:
+            raise
 
 from goose3 import records
 
@@ -42,12 +70,16 @@ class Store:
         self.keep = {}
         self.aside_req = {}
         self.aside_keep = {}
-        self.passed = set()                   # hashes passed on
+        self.passed = {}                      # hash -> None (insertion-ordered cap)
         self.vcache = {}                      # record hash -> reason string or None
         self.cv = threading.Condition()
         self.q = {"keep": collections.OrderedDict(), "request": collections.OrderedDict()}
+        self.max_tip = 0
+        self.max_tip_id = ""
+        self.keep_prune_floor = 0
         self.dirty = False
         self.last_save = 0.0
+        self._save_lock = threading.Lock()
         self.senders = [collections.defaultdict(set), collections.defaultdict(set)]   # [older, current]
         self.cap = oracle.knobs["per_sender_queue"]
         self.stop = False
@@ -203,11 +235,43 @@ class Store:
     def _pass_on(self, rec):
         if rec.h in self.passed:
             return
-        self.passed.add(rec.h)
+        self.passed[rec.h] = None
+        if len(self.passed) > 100000:
+            self.passed = dict(itertools.islice(self.passed.items(), len(self.passed) - 50000, None))
         self.o.passon(rec)
 
+    def note_tip(self, tip, tip_id=None, prev_at_max=None, reorg_depth=1):
+        """Records the high-water chain tip + identity; returns True iff pruning held keeps is safe."""
+        tid = _hex_id(tip_id)
+        prev = _hex_id(prev_at_max)
+        depth = max(1, int(reorg_depth))
+        if tip < self.max_tip:
+            new_floor = max(self.keep_prune_floor, self.max_tip + depth)
+            if new_floor != self.keep_prune_floor:
+                self.keep_prune_floor = new_floor
+                self.dirty = True
+            return False
+        if self.max_tip > 0 and self.max_tip_id:
+            if tip == self.max_tip and tid and tid != self.max_tip_id:
+                self.max_tip_id = tid
+                self.keep_prune_floor = max(self.keep_prune_floor, tip + depth)
+                self.dirty = True
+                return False
+            if tip > self.max_tip and prev and prev != self.max_tip_id:
+                self.max_tip = tip
+                self.max_tip_id = tid
+                self.keep_prune_floor = max(self.keep_prune_floor, tip + depth)
+                self.dirty = True
+                return False
+        if tip > self.max_tip or (tip == self.max_tip and tid and not self.max_tip_id):
+            self.max_tip = tip
+            if tid:
+                self.max_tip_id = tid
+            self.dirty = True
+        return tip >= self.max_tip and tip >= self.keep_prune_floor
+
     # ------------------------------------------------------------ housekeeping (under the lock)
-    def sweep(self):
+    def sweep(self, prune_keeps=True):
         """Deletions of 08 §10.3 and the second look at what was set aside."""
         o = self.o
         tip = o.chain.tip
@@ -223,11 +287,14 @@ class Store:
             if gone:
                 del self.req[uid]
                 self.dirty = True
-        for uid, r in list(self.keep.items()):
-            U = S.sci.users.get(uid)
-            if U is None or U.addr != r.obj.addr:
-                del self.keep[uid]
-                self.dirty = True
+        if prune_keeps and tip >= self.max_tip and tip >= self.keep_prune_floor:
+            for uid, r in list(self.keep.items()):
+                if getattr(r.obj, "made", 0) > tip:
+                    continue
+                U = S.sci.users.get(uid)
+                if U is None or U.addr != r.obj.addr:
+                    del self.keep[uid]
+                    self.dirty = True
         for d in (self.aside_req, self.aside_keep):
             for uid, r in list(d.items()):
                 if r.obj.made <= tip:
@@ -263,39 +330,75 @@ class Store:
 
     # ------------------------------------------------------------ disk
     def save(self, force=False):
-        if not self.dirty:
+        if not self.path:
             return
-        if not force and time.time() - self.last_save < 1.0:
-            return
-        with self.o.lk:
-            obj = {"requests": [r.raw.hex() for r in self.req.values()],
-                   "keeps": [r.raw.hex() for r in self.keep.values()],
-                   "aside_requests": [r.raw.hex() for r in self.aside_req.values()],
-                   "aside_keeps": [r.raw.hex() for r in self.aside_keep.values()],
-                   "passed": [h.hex() for h in self.passed]}
-            self.dirty = False
-        tmp = self.path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(obj, f)
-        os.replace(tmp, self.path)
-        self.last_save = time.time()
+        with self._save_lock:
+            with self.o.lk:
+                if not self.dirty:
+                    return
+                if not force and time.time() - self.last_save < 1.0:
+                    return
+                if len(self.passed) > 100000:
+                    self.passed = dict(itertools.islice(self.passed.items(), len(self.passed) - 100000, None))
+                obj = {"requests": [r.raw.hex() for r in self.req.values()],
+                       "keeps": [r.raw.hex() for r in self.keep.values()],
+                       "aside_requests": [r.raw.hex() for r in self.aside_req.values()],
+                       "aside_keeps": [r.raw.hex() for r in self.aside_keep.values()],
+                       "passed": [h.hex() for h in self.passed],
+                       "max_tip": self.max_tip,
+                       "max_tip_id": self.max_tip_id,
+                       "keep_prune_floor": self.keep_prune_floor}
+                self.dirty = False
+            tmp = self.path + ".tmp"
+            try:
+                with open(tmp, "w") as f:
+                    json.dump(obj, f)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, self.path)
+                _sync_dir(self.path)
+                with self.o.lk:
+                    self.last_save = time.time()
+            except Exception:
+                with self.o.lk:
+                    self.dirty = True
+                raise
 
     def load(self):
         try:
             obj = json.load(open(self.path))
         except Exception:
             return
+        if not isinstance(obj, dict):
+            return
+        mt = obj.get("max_tip", 0)
+        if isinstance(mt, int) and not isinstance(mt, bool) and mt > self.max_tip:
+            self.max_tip = mt
+            mti = obj.get("max_tip_id", "")
+            if isinstance(mti, str):
+                self.max_tip_id = mti
+        kpf = obj.get("keep_prune_floor", 0)
+        if isinstance(kpf, int) and not isinstance(kpf, bool) and kpf > self.keep_prune_floor:
+            self.keep_prune_floor = kpf
         for key, d, kind in (("requests", self.req, "request"), ("keeps", self.keep, "keep"),
                              ("aside_requests", self.aside_req, "request"),
                              ("aside_keeps", self.aside_keep, "keep")):
-            for h in obj.get(key, []):
+            items = obj.get(key, [])
+            if not isinstance(items, list):
+                continue
+            for h in items:
                 try:
                     r = build.decode(kind, bytes.fromhex(h))
                     d[r.obj.user_id] = r
                 except Exception:
                     pass
-        for h in obj.get("passed", []):
-            self.passed.add(bytes.fromhex(h))
+        passed = obj.get("passed", [])
+        if isinstance(passed, list):
+            for h in passed[-100000:]:
+                try:
+                    self.passed[bytes.fromhex(h)] = None
+                except Exception:
+                    pass
 
 
 def _uid(raw):

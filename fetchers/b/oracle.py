@@ -287,7 +287,15 @@ class Oracle:
                 if now - cp.taken >= self.knobs["copy_life"]:
                     self._drop_copy(cp, "life")
             if key != self.seen:
-                self.store.sweep()
+                tip = self.chain.tip
+                prev_max = self.store.max_tip
+                prev_at_max = self.chain.id_at(prev_max) if self.params.GENESIS_HEIGHT <= prev_max <= tip else None
+                tip_id = self.chain.tip_id() if hasattr(self.chain, "tip_id") else self.chain.id_at(tip)
+                reorg_depth = max(1, int(self.knobs.get("base_depth", 6)))
+                prune_keeps = (self.store.note_tip(tip, tip_id=tip_id, prev_at_max=prev_at_max,
+                                                   reorg_depth=reorg_depth)
+                               and tip > self.params.GENESIS_HEIGHT)
+                self.store.sweep(prune_keeps=prune_keeps)
             self._handin_finished()
             F = self.files.get(self.newest)
             if F is not None and now >= F.ready_at and F.export_time not in self.ready_logged:

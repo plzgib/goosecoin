@@ -198,7 +198,7 @@ class Fetcher:
         for old in [e for e in self.files if e < ut - 4 * 14400]:
             del self.files[old]
         self.ev("files", export_time=ut, file_hash=fh.hex(), users_in_file=len(users))
-        self.store.sweep()
+        self.store.sweep(prune_keeps=self._can_prune_keeps())
         self.process_pending()
 
     async def files_loop(self):
@@ -220,8 +220,18 @@ class Fetcher:
                 traceback.print_exc()
             await asyncio.sleep(0.25)
 
+    def _can_prune_keeps(self):
+        tip = self.chain.tip
+        prev_max = self.store.max_tip
+        prev_at_max = self.chain.id_at(prev_max) if self.params.GENESIS_HEIGHT <= prev_max <= tip else None
+        tip_id = self.chain.id_at(tip)
+        reorg_depth = max(1, int(self.knobs.get("base_depth", 6)))
+        return (self.store.note_tip(tip, tip_id=tip_id, prev_at_max=prev_at_max,
+                                    reorg_depth=reorg_depth)
+                and tip > self.params.GENESIS_HEIGHT)
+
     def on_tip(self):
-        self.store.on_tip()
+        self.store.on_tip(prune_keeps=self._can_prune_keeps())
         self.rehand()
         self.proposer_work()
         self.process_pending()
@@ -615,7 +625,7 @@ class Fetcher:
                   file=sys.stderr)
             sys.exit(2)
         self.store.load()
-        self.store.sweep()
+        self.store.sweep(prune_keeps=self._can_prune_keeps())
         host, port = self.conf["listen"].rsplit(":", 1)
         await Server(self.handle).start(host, int(port))
         print("fetcher c at position %d listening on %s" % (self.position, self.conf["listen"]), flush=True)
