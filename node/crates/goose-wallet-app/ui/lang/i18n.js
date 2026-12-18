@@ -64,21 +64,26 @@
 
   // right to left: a number with a Latin unit or words ("68 °C", "1 h", "3.06 M") or a sign ("+3.18", "12 / 23") would show back to front ("C° 68"),
   // so each such stretch with no right-to-left letters in it is set apart, left to right (Unicode isolate marks)
-  const ltrBits = s => s.replace(/[^\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u2066-\u2069]+/g, m => {
-    if (!/\d/.test(m) || !(/[A-Za-z°%]/.test(m) || /^[+\-\u2212]\s*\d|\d\s+\S+\s+\d/.test(m.trim()))) return m;   // "+3.18" and "12 / 23" too
-    return /^\s*/.exec(m)[0] + '\u2066' + m.trim() + '\u2069' + /\s*$/.exec(m)[0];
+  const ltrBits = s => s.replace(/[^\u0590-\u0669\u066D-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u2066-\u2069]+/g, m => {
+    if (!/\d/.test(m) || !(/[A-Za-z°%\u066A]/.test(m) || /^[+\-\u2212]\s*\d|\d\s+\S+\s+\d/.test(m.trim()))) return m;   // "+3.18" and "12 / 23" too
+    if (/goose1|[0-9a-f]{8}/i.test(m)) return m;   // an address or an id: never touched (it may be copied)
+    // only from its first to its last letter, digit, sign, ° or %: a "·" or full stop beside it stays where it was
+    const i = m.search(/[A-Za-z0-9°%+\-\u2212\u066A-\u066C]/), j = m.length - [...m].reverse().join('').search(/[A-Za-z0-9°%+\-\u2212\u066A-\u066C]/);
+    return m.slice(0, i) + '\u2066' + m.slice(i, j) + '\u2069' + m.slice(j);
   });
+  // text that is copied or checked as it shows (a signed message, ids, keys) never gets the marks
+  const KEEP = '.proofbox,.mono-wrap,.said,pre,code';
   function doText(n) {
     const s = n.data, d = I.done.get(n);
     if (d === s) return;   // our own words
     let v = word(s);
     if (v == null) {
       if (I.miss && /[A-Za-z]{2}/.test(s)) I.miss.add(squeeze(s));
-      if (I.dir !== 'rtl' || /[\u2066-\u2069]/.test(s)) return;
+      if (I.dir !== 'rtl' || /[\u2066-\u2069]/.test(s) || (n.parentElement && n.parentElement.closest(KEEP))) return;
       const o = ltrBits(s); if (o !== s) { I.done.set(n, o); n.data = o; }
       return;
     }
-    if (I.dir === 'rtl') v = ltrBits(v);
+    if (I.dir === 'rtl' && !(n.parentElement && n.parentElement.closest(KEEP))) v = ltrBits(v);
     const lead = /^\s*/.exec(s)[0], tail = /\s*$/.exec(s)[0], out = lead + v + tail;
     I.done.set(n, out);
     if (n.data !== out) n.data = out;

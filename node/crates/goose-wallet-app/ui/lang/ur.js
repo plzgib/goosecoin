@@ -910,7 +910,7 @@ GOOSE_I18N.pack('ur', {
     "Paused": "رکا ہوا",
     "paused": "رکا ہوا",
     "PAUSED UNTIL {*}": "{1} تک رکا ہوا",
-    "Paused while the PC runs on battery.": "PC کے بیٹری پر چلنے تک رکا رہتا ہے۔",
+    "Paused while the PC runs on battery.": "PC کے بیٹری پر چلنے کے دوران رکا رہتا ہے۔",
     "Paused: the GPU is at or above your temperature limit.": "رکا ہوا: GPU آپ کی درجہ حرارت کی حد پر یا اس سے اوپر ہے۔",
     "Paused: the GPU was at or above your temperature limit.": "رکا ہوا: GPU آپ کی درجہ حرارت کی حد پر یا اس سے اوپر تھا۔",
     "pauses at # °C · plugged in": "{1} °C پر رک جاتا ہے · پلگ ان",
