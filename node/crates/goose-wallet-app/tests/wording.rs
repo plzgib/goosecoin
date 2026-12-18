@@ -48,7 +48,8 @@ fn the_rail_tag_says_node_only_and_home_offers_a_waiting_update() {
 fn the_science_sign_and_the_kessler_sheets_say_what_happens() {
     // #103: science on with no task is not "off" on the picture's sign
     const SKY: &str = include_str!("../ui/sky.js");
-    assert!(SKY.contains(r#"if (data.on) return ["SCIENCE IS ON", "no science task on the GPU now"];"#));
+    // (#169: the sign's words come from the language pack; English is the same words, uppercased)
+    assert!(SKY.contains(r#"if (data.on) return [TR("Science is on").toUpperCase(), TR("no science task on the GPU now")];"#));
     assert!(APP.contains("on: st === 'run' || st === 'idle' });"));
     // #105: the sign-in sheets say the code goes in the Kessler name, and no longer that the account is never changed
     assert!(APP.contains("adds this wallet\\'s code to your Kessler@Home user name"));

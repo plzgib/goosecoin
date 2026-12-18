@@ -202,12 +202,14 @@ function createSky(canvas) {
     G.head = drawMascot(g, x, y, { T, size: GOOSE.size, dir: 1, face: 1, run: 0, stride: 0, rear: G.rear, honk: 0, open: G.open,
       squat: Math.max(0, 1 - sq / 0.4), squatT: sq, bite: G.bite ? { x: G.bite.x, y: G.bite.y, k: G.biteK } : null, loot: -1 }, COL);
   }
+  // the sign is drawn, not text on the page, so it asks the language pack itself (lang/i18n.js) for its words
+  const TR = s => (window.GOOSE_I18N ? window.GOOSE_I18N.t(s) : s);
   function signLines() {
     const pct = Math.round(clamp(data.progress || 0, 0, 1) * 100);
-    if (data.running) return [`KESSLER TASK · ${pct}% EATEN`, "one piece of debris every 5%"];
-    if (data.paused) return [`PAUSED UNTIL ${String(data.paused).toUpperCase()}`, "stays off until you turn it on"];
-    if (data.on) return ["SCIENCE IS ON", "no science task on the GPU now"];   // on, but no task has come (#103)
-    return ["SCIENCE IS OFF", "he waits for your click"];
+    if (data.running) return [TR(`Kessler task · ${pct}% eaten`).toUpperCase(), TR("one piece of debris every 5%")];
+    if (data.paused) return [TR(`Paused until ${data.paused}`).toUpperCase(), TR("stays off until you turn it on")];
+    if (data.on) return [TR("Science is on").toUpperCase(), TR("no science task on the GPU now")];   // on, but no task has come (#103)
+    return [TR("Science is off").toUpperCase(), TR("he waits for your click")];
   }
   function drawSign() {
     if (KC < 0.7) return;                                    // too small to read on a phone: the page says the same in words
