@@ -61,7 +61,6 @@ pub struct Entry {
     pub seq: u64,
     pub digest: [u8; 32],
     pub txid: Id,
-    queued: bool,
 }
 
 pub fn kind_of(tx: &Tx) -> Kind {
@@ -134,6 +133,7 @@ pub struct Waiting {
     heap: BinaryHeap<Reverse<(u64, Reverse<u64>)>>,
     heap_seqs: HashSet<u64>,
     expiry: BinaryHeap<Reverse<(u64, u64)>>,
+    expiry_seqs: HashSet<u64>,
     pub nsend: usize,
     /// of sends only: admin entries wait apart from these bounds
     pub bytes: usize,
@@ -219,7 +219,7 @@ impl Waiting {
 
     // ------------------------------------------------------------ structure
 
-    fn add(&mut self, mut e: Entry, lim: &Limits) {
+    fn add(&mut self, e: Entry, lim: &Limits) {
         self.ids.insert(e.digest, e.seq);
         self.by_txid.insert(e.txid, e.seq);
         if e.kind == Kind::Admin {
@@ -233,8 +233,7 @@ impl Waiting {
             return;
         }
         self.by_seq.insert(e.seq);
-        if !e.queued {
-            e.queued = true;
+        if self.expiry_seqs.insert(e.seq) {
             self.expiry
                 .push(Reverse((e.seen.saturating_add(lim.wait_seconds), e.seq)));
             if self.expiry.len() > 2 * self.by_seq.len() + 1000 {
@@ -246,6 +245,7 @@ impl Waiting {
                         Reverse((x.seen.saturating_add(lim.wait_seconds), x.seq))
                     })
                     .collect();
+                self.expiry_seqs = self.by_seq.iter().copied().collect();
             }
         }
         self.nsend += 1;
@@ -324,7 +324,6 @@ impl Waiting {
             fee,
             seen: now,
             seq: self.seq,
-            queued: false,
         }
     }
 
@@ -770,34 +769,37 @@ impl Waiting {
     /// passes; the one kept aside takes its place if it passes and ranks before it, stays if it fails
     /// only for its time, else it is dropped.
     fn judge_snapshot(&mut self, t: &TipRef, now: Option<u64>) -> Result<Vec<Event>, Fault> {
-        if let Some(s) = &self.snap {
-            if snap_check(t, t.time, &s.raw)?.is_err() {
-                self.snap = None;
-            }
-        }
-        let Some(aside) = self.aside.clone() else {
-            return Ok(Vec::new());
-        };
-        match snap_check(t, t.time, &aside.raw)? {
-            Ok(_) => {}
-            Err(Some(Code::ESnapTime)) => {
-                if let Some(n) = now {
-                    if self.passes(t, &aside.raw, n)? {
-                        return Ok(Vec::new());
+        let prev_snap = self.snap.take();
+        let prev_aside = self.aside.take();
+        let prev_snap_seq = prev_snap.as_ref().map(|s| s.seq);
+        let mut best_live: Option<Slot> = None;
+        let mut best_aside: Option<Slot> = None;
+        for cand in [prev_snap, prev_aside].into_iter().flatten() {
+            match snap_check(t, t.time, &cand.raw)? {
+                Ok(_) => {
+                    if best_live.as_ref().is_none_or(|cur| rank(&cand) > rank(cur)) {
+                        best_live = Some(cand);
                     }
                 }
-                self.aside = None;
-                return Ok(Vec::new());
-            }
-            Err(_) => {
-                self.aside = None;
-                return Ok(Vec::new());
+                Err(Some(Code::ESnapTime)) => {
+                    if let Some(n) = now {
+                        if self.passes(t, &cand.raw, n)?
+                            && best_aside.as_ref().is_none_or(|cur| rank(&cand) > rank(cur))
+                        {
+                            best_aside = Some(cand);
+                        }
+                    }
+                }
+                Err(_) => {}
             }
         }
-        self.aside = None;
-        if self.snap.as_ref().is_none_or(|s| rank(&aside) > rank(s)) {
-            let id = snapshot_id(&aside.raw);
-            self.snap = Some(aside);
+        let promoted = best_live
+            .as_ref()
+            .filter(|s| Some(s.seq) != prev_snap_seq)
+            .map(|s| snapshot_id(&s.raw));
+        self.snap = best_live;
+        self.aside = best_aside;
+        if let Some(id) = promoted {
             return Ok(vec![Event::new("snapshot").with_id("id", &id)]);
         }
         Ok(Vec::new())
@@ -811,6 +813,7 @@ impl Waiting {
                 break;
             }
             self.expiry.pop();
+            self.expiry_seqs.remove(&seq);
             let Some(e) = self.ents.get(&seq) else { continue };
             if e.kind != Kind::Send || e.seen.saturating_add(lim.wait_seconds) > now {
                 continue;
