@@ -433,12 +433,12 @@ fn data_dir(net: &str) -> Option<PathBuf> {
 
 /// The client's data folder: `$XDG_DATA_HOME/GOOSECOIN-3/science`, else `~/.local/share/GOOSECOIN-3/science`.
 /// Never BOINC's own `/var/lib/boinc*` or `~/BOINC`.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn data_dir(net: &str) -> Option<PathBuf> {
     data_dir_in(net, std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn data_dir_in(net: &str, xdg: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>) -> Option<PathBuf> {
     let base = xdg
         .map(PathBuf::from)
@@ -836,7 +836,7 @@ mod tests {
         assert_eq!(with_wsl_libs(Some("/x:/usr/lib/wsl/lib".into()), true), None, "already there");
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_clients_folder_is_the_wallets_own() {
         use std::ffi::OsString;
