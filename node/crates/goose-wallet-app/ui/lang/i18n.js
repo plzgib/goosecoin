@@ -12,7 +12,7 @@
   const NUM = '\\d[\\d,]*(?:[.:]\\d+)*';
   const reNum = new RegExp(NUM, 'g');
   const LIST = [['en', 'English']];   // [code, the language's own name]: filled in by lang/index.js
-  const SKIP = 'script,style,textarea,input,select[data-noi18n],[translate="no"],[contenteditable],.words,.addr,.st-addr,.gwn,.sx-gl-n,.lb-nm b';   // names people chose (Kessler, teams) stay as written
+  const SKIP = 'script,style,textarea,input,select[data-noi18n],[translate="no"],[contenteditable],.words,.addr,.st-addr,.gwn,.sx-gl-n,.lb-nm b,.said,.proofbox';   // names people chose (Kessler, teams) and signed messages stay as written
   const ATTRS = ['placeholder', 'title', 'aria-label', 'alt'];
   const I = { miss: window.GOOSE_I18N_DEBUG ? new Set() : null, code: 'en', exact: null, numed: null, wild: [], done: new WeakMap(), obs: null, dir: 'ltr' };
 

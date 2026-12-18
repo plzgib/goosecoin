@@ -70,3 +70,33 @@ fn the_leaderboard_escapes_team_names_and_only_guesses_at_todays_pace() {
         assert!(!BOARD.to_lowercase().contains(&word.to_lowercase()), "{word}");
     }
 }
+
+
+#[test]
+fn signed_message_text_and_proof_are_excluded_from_translation() {
+    let app = std::str::from_utf8(goose_wallet_app::assets::get("app.js").unwrap().0).unwrap();
+    let css = std::str::from_utf8(goose_wallet_app::assets::get("app.css").unwrap().0).unwrap();
+    let i18n = std::str::from_utf8(goose_wallet_app::assets::get("lang/i18n.js").unwrap().0).unwrap();
+    assert!(!app.contains("<span class=\"said\">"), "all .said spans must carry translate=\"no\" and dir=\"auto\"");
+    assert_eq!(
+        app.matches("<span class=\"said\" translate=\"no\" dir=\"auto\">${esc(r.message)}</span>").count(),
+        2,
+        "both sign and verify .said spans must carry translate=\"no\" and dir=\"auto\""
+    );
+    assert!(
+        app.contains("class=\"proofbox\" id=\"m-proof\" translate=\"no\" dir=\"auto\""),
+        "signed-message proof box must carry translate=\"no\" and dir=\"auto\""
+    );
+    let said_css = css.lines().find(|l| l.starts_with(".said{")).unwrap();
+    assert!(
+        said_css.contains("unicode-bidi:plaintext") && said_css.contains("text-align:start"),
+        ".said must resolve direction from its content: {said_css}"
+    );
+    let proof_css = css.lines().find(|l| l.starts_with(".proofbox{")).unwrap();
+    assert!(
+        proof_css.contains("unicode-bidi:plaintext") && proof_css.contains("text-align:start"),
+        ".proofbox must resolve each proof line from its content: {proof_css}"
+    );
+    let skip = i18n.lines().find(|l| l.contains("const SKIP =")).unwrap();
+    assert!(skip.contains(".said") && skip.contains(".proofbox"), "i18n SKIP must exclude .said and .proofbox: {skip}");
+}

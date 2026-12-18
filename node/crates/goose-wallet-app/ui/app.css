@@ -185,8 +185,8 @@ textarea.field{resize:vertical}
 .bk-rows .row .l .mono{font:400 12.5px var(--mono)}
 .qrbox{display:flex;justify-content:center;margin:2px 0 4px}
 .qr{width:min(220px,60vw);height:auto;border:2px solid var(--line);border-radius:14px;background:#fff}
-.said{font:500 14px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:9em;overflow:auto}
-.proofbox{margin:0;background:var(--white);border:2px solid var(--line);border-radius:14px;padding:9px 11px;height:112px;flex:none;overflow:auto;font:500 11.5px/1.5 var(--mono);color:var(--mute);white-space:pre-wrap;word-break:break-all;-webkit-user-select:all;user-select:all}
+.said{font:500 14px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:9em;overflow:auto;unicode-bidi:plaintext;text-align:start}
+.proofbox{margin:0;background:var(--white);border:2px solid var(--line);border-radius:14px;padding:9px 11px;height:112px;flex:none;overflow:auto;font:500 11.5px/1.5 var(--mono);color:var(--mute);white-space:pre-wrap;word-break:break-all;-webkit-user-select:all;user-select:all;unicode-bidi:plaintext;text-align:start}
 .proofbox:focus{outline:none;border-color:var(--ink)}
 textarea.proof-in{font-size:12px;line-height:1.5;word-break:break-all;min-height:96px}
 .hint{font-size:13px;color:var(--mute);margin:-6px 0 0;min-height:18px}

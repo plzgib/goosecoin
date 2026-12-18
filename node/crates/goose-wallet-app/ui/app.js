@@ -1957,9 +1957,9 @@
   IN['m-text'] = t => { $('#m-go').disabled = !t.value; $('#m-err').textContent = ''; };
   FORMS['msg-sign'] = async f => { const inp = $('#m-text'), btn = $('#m-go'); if (!inp.value || btn.disabled) return; btn.disabled = inp.readOnly = true; btn.textContent = 'Signing…';
     try { const r = await call('message.sign', { text: inp.value }); if (!f.isConnected) return;   // the sheet was closed meanwhile
-      sheetBody(`<div class="paperpad"><span class="lab" style="margin:0">Signed by</span><span class="mono-wrap">${esc(r.address)}</span><span class="lab" style="margin:6px 0 0">You signed</span><span class="said">${esc(r.message)}</span></div>
+      sheetBody(`<div class="paperpad"><span class="lab" style="margin:0">Signed by</span><span class="mono-wrap">${esc(r.address)}</span><span class="lab" style="margin:6px 0 0">You signed</span><span class="said" translate="no" dir="auto">${esc(r.message)}</span></div>
         <p>Pasting this proof shows the bot which address is yours.</p>
-        <span class="lab" id="m-proof-l">Proof</span><pre class="proofbox" id="m-proof" tabindex="0" aria-labelledby="m-proof-l">${esc(r.proof)}</pre>
+        <span class="lab" id="m-proof-l">Proof</span><pre class="proofbox" id="m-proof" translate="no" dir="auto" tabindex="0" aria-labelledby="m-proof-l">${esc(r.proof)}</pre>
         <div style="display:flex;gap:10px"><button class="btn" data-act="close">Done</button><button class="btn go big" style="flex:1" data-act="msg-copy">Copy proof</button></div>
         <p>Paste it to the bot. Discord turns a long paste into a file; that is fine.</p>`);
       $('.sheet [data-act="msg-copy"]').focus(); }
@@ -1973,7 +1973,7 @@
     try { const r = await call('message.verify', { proof: ta.value }); if (!f.isConnected) return;
       sheetBody(`<p class="hint ok" style="margin:0" role="status">The proof is good. Whoever holds this address signed this message.</p>
         <div class="paperpad"><span class="lab" style="margin:0">Signed by</span><span class="mono-wrap">${esc(r.address)}</span>${r.mine === true ? '<span class="chip m" style="align-self:flex-start">This is your wallet</span>' : ''}
-          <span class="lab" style="margin:6px 0 0">Message</span><span class="said">${esc(r.message)}</span></div>
+          <span class="lab" style="margin:6px 0 0">Message</span><span class="said" translate="no" dir="auto">${esc(r.message)}</span></div>
         <p>A proof does not say when it was signed, or for whom.</p>
         <div style="display:flex;gap:10px"><button class="btn" data-act="msg-check">Check another</button><button class="btn go big" style="flex:1" data-act="close">Done</button></div>`);
       $('.sheet [data-act="close"].btn').focus(); }
