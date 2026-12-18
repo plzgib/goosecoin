@@ -182,15 +182,25 @@ const vesting = (raw) => (Array.isArray(raw.vesting) ? raw.vesting : []).slice(0
   .reduce((s, x) => { try { return s + dec(x.left, 'left'); } catch { return s; } }, 0n);
 
 // ------------------------------------------------------------------ the open wallet, the idle lock, events
-let keys = null, lastUse = Date.now(), busy = 0;   // busy: when a send started (0: none)
+let keys = null, keyfileAtOpen = null, lastUse = Date.now(), busy = 0;   // busy: when a send started (0: none)
 const listeners = {};
 const emit = (ev, data) => (listeners[ev] || []).forEach((fn) => { try { fn(data); } catch (e) { console.error(e); } });
-const opened = (k) => { if (keys) W.wipeKeys(keys); keys = k; lastUse = Date.now(); balSeen = ''; tick(); };
-function lock() { if (keys) W.wipeKeys(keys); keys = null; }
+const opened = (k, kf = keyfile()) => { if (keys) W.wipeKeys(keys); keys = k; keyfileAtOpen = kf; lastUse = Date.now(); balSeen = ''; tick(); };
+function lock() { if (keys) W.wipeKeys(keys); keys = null; keyfileAtOpen = null; }
 const need = () => { if (!keys) throw (keyfile() ? LOCKED() : NONE()); return keys; };
-// after every wait: the wallet may have been locked (and its key wiped) meanwhile
-const still = (k) => { if (keys !== k) throw LOCKED(); return k; };
+// after every wait: the wallet may have been locked (and its key wiped) meanwhile, or another tab may have
+// replaced the key file before the asynchronous `storage` event arrived in this tab.
+const still = (k) => {
+  if (keys !== k) throw LOCKED();
+  if (keyfileAtOpen !== null && keyfile() !== keyfileAtOpen) { lock(); emit('locked', { why: 'changed' }); throw LOCKED(); }
+  return k;
+};
 ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach((ev) => addEventListener(ev, () => { lastUse = Date.now(); }, { passive: true, capture: true }));
+// If another tab creates, imports, recovers, re-seals or clears the browser's key file, lock this tab
+// immediately so it never displays or signs with keys that no longer match localStorage.
+addEventListener('storage', (ev) => {
+  if (ev && (ev.key === null || ev.key === KEY('keyfile')) && keys) { lock(); emit('locked', { why: 'changed' }); }
+});
 setInterval(() => {
   const sending = busy && Date.now() - busy < 120000;
   if (keys && !sending && Date.now() - lastUse > LOCK_MINUTES * 60000) { lock(); emit('locked', { why: 'idle' }); }
@@ -199,20 +209,38 @@ setInterval(() => {
 // ------------------------------------------------------------------ sends of this wallet (kept in this browser)
 // Every read-change-write of the list, and every send, runs under one lock that this wallet's tabs share (Web
 // Locks), so neither a tick nor a second tab writes over a send, and two tabs never sign the same number.
-const sends = () => store.json('sends', []).filter((x) => x && /^[0-9a-f]{64}$/.test(x.id) && typeof x.status === 'string'
-  && /^\d{1,20}$/.test(x.nonce) && /^\d{1,20}$/.test(x.amount) && /^\d{1,20}$/.test(x.fee));
+const sends = () => {
+  const raw = store.json('sends', []).filter((x) => x && /^[0-9a-f]{64}$/.test(x.id) && typeof x.status === 'string'
+    && /^\d{1,20}$/.test(x.nonce) && /^\d{1,20}$/.test(x.amount) && /^\d{1,20}$/.test(x.fee));
+  // Deduplicate by txid, moving any newer retry to the newest position so trimming keeps it,
+  // while never letting a stale non-confirmed duplicate discard an already-confirmed "in block" record.
+  const byId = new Map();
+  for (const x of raw) {
+    const prev = byId.get(x.id);
+    if (prev && prev.status.startsWith('in block') && !x.status.startsWith('in block')) continue;
+    byId.delete(x.id);
+    byId.set(x.id, x);
+  }
+  return [...byId.values()];
+};
 // the newest KEEP_ITEMS lines, and every send still on its way however old
 function saveSends(list) {
   let extra = list.length - KEEP_ITEMS;
   store.set('sends', JSON.stringify(list.filter((x) => !(extra > 0 && x.status !== 'on its way' && extra--))));
 }
 const pending = (list) => list.filter((x) => x.status === 'on its way');
+const NO_LOCKS = () => fail('this browser does not support Web Locks, which are needed to coordinate across tabs safely: open the wallet in a modern browser over https');
 let queue = Promise.resolve();
-const exclusive = (fn) => {
+const exclusive = (fn, requireCrossTab = false) => {
   if (navigator.locks) return navigator.locks.request(`goose-web/${NET.net}/sends`, fn);
+  if (requireCrossTab) return Promise.reject(NO_LOCKS());
   const p = queue.then(() => fn());
   queue = p.catch(() => {});
   return p;
+};
+const keyfileLock = (fn) => {
+  if (!navigator.locks) return Promise.reject(NO_LOCKS());
+  return navigator.locks.request(`goose-web/${NET.net}/keyfile`, fn);
 };
 let tipSeen = null, balSeen = '', ticking = false;
 async function tick() {
@@ -229,7 +257,8 @@ async function tick() {
       const sig = JSON.stringify(b);
       if (keys === k && sig !== balSeen) { balSeen = sig; emit('balance', b); }
     } catch { /* the next tick */ }
-    await exclusive(() => track(k, st));
+    // Mutating sends/rebroadcasting requires cross-tab Web Locks; read-only balance updates still run above.
+    if (navigator.locks) await exclusive(() => track(k, st), true);
   } catch (e) {
     console.error(e);
   } finally {
@@ -247,6 +276,9 @@ async function track(k, st) {
   const list = sends(), now = Date.now();
   let acc = null;
   for (const x of list) {
+    // A lagging node behind this send's recorded height cannot prove a reorganisation: leave it alone.
+    if (x.status.startsWith('in block') && x.height != null && st.height < x.height) continue;
+    if (x.status.startsWith('refused') && x.refusedAt != null && st.height < x.refusedAt) continue;
     const deep = x.height == null ? 0 : st.height - x.height;
     const due = x.status === 'on its way'
       || (x.status.startsWith('in block') && (deep < 10 || (deep < 2880 && now - (x.checked || 0) > 1800000)))
@@ -347,9 +379,13 @@ const mineAddr = () => (keys ? keys.address : null);
 
 // ------------------------------------------------------------------ signed messages (goose-wallet message.rs)
 // Signed in this page with the open wallet's key; nothing is sent anywhere and nothing costs GOOSE.
-function messageSign(a) {
+async function messageSign(a) {
   const k = need(), text = str(a, 'text');
-  try { return { address: k.address, message: text, proof: W.signMessage(k, text) }; } catch (e) { throw fail(e.message); }
+  const sign = () => {
+    still(k);
+    try { return { address: k.address, message: text, proof: W.signMessage(k, text) }; } catch (e) { throw fail(e.message); }
+  };
+  return navigator.locks ? keyfileLock(sign) : sign();
 }
 function messageVerify(a) {
   const proof = str(a, 'proof');
@@ -384,6 +420,7 @@ async function quote(a) {
 }
 
 async function send(a) {
+  if (!navigator.locks) throw NO_LOCKS();
   if (busy) throw fail('a send is being made: wait a moment');
   busy = Date.now();
   try {
@@ -404,13 +441,26 @@ async function send(a) {
       }
       if (mine.length >= ON_ITS_WAY_MAX) throw fail(`${ON_ITS_WAY_MAX} sends are on their way: wait for one to land`);
       const nonce = mine.reduce((m, x) => (BigInt(x.nonce) + 1n > m ? BigInt(x.nonce) + 1n : m), acc.nonce);
-      const { txid, tx } = W.buildSend(net, still(k), to, amt, fee, nonce);
-      // written down BEFORE it goes out, so a lost answer never leads to the same GOOSE sent twice
-      const item = { id: txid, raw: tx, nonce: nonce.toString(), amount: amt.toString(), fee: fee.toString(), other: view.to,
-        time: Math.floor(Date.now() / 1000), status: 'on its way', height: null, offered: Date.now(), seen: false };
-      list.push(item);
-      saveSends(list);
-      try { await postTx(tx); } catch { /* asked below */ }
+      // Hold keyfileLock across signing, saving and initial broadcast so another tab cannot replace the keyfile
+      // and leave this tab signing or broadcasting with superseded keys before the async storage event arrives.
+      // Lock order is strictly sends -> keyfile (keyfile writers never acquire sends), so deadlock is impossible.
+      let txid, item;
+      await keyfileLock(async () => {
+        const built = W.buildSend(net, still(k), to, amt, fee, nonce);
+        txid = built.txid;
+        // written down BEFORE it goes out, so a lost answer never leads to the same GOOSE sent twice;
+        // upsert by txid so retrying an identical refused send revives its record instead of duplicating it
+        item = { id: txid, raw: built.tx, nonce: nonce.toString(), amount: amt.toString(), fee: fee.toString(), other: view.to,
+          time: Math.floor(Date.now() / 1000), status: 'on its way', height: null, offered: Date.now(), seen: false };
+        const at = list.findIndex((x) => x.id === txid);
+        if (at >= 0) {
+          if (list[at].status.startsWith('in block')) throw fail('this send is already in a block');
+          list.splice(at, 1);
+        }
+        list.push(item);
+        saveSends(list);
+        try { await postTx(built.tx); } catch { /* asked below */ }
+      });
       for (const ms of [800, 1600, 3200]) {
         await new Promise((r) => setTimeout(r, ms));
         try { const o = await get('/api/tx?id=' + txid); if (o.status === 'waiting' || o.status === 'mined') { item.seen = true; break; } } catch { /* again */ }
@@ -423,7 +473,7 @@ async function send(a) {
       const warnings = item.seen ? [] : ['The node has not shown this send yet. It is saved and offered again every minute for ten '
         + 'minutes; do not send it again. If the node never shows it, it is marked refused and the GOOSE stays in your wallet.'];
       return { ...view, id: txid, status: 'on its way', warnings };
-    });
+    }, true);
   } finally {
     busy = 0;
   }
@@ -439,6 +489,7 @@ function activity() {
 }
 
 async function create(a, wordsBytes) {
+  if (!navigator.locks) throw NO_LOCKS();
   if (keyfile()) throw fail('this browser has a wallet already');
   const pw = newPassword(a);
   const pp = secret(a, 'passphrase', 'passphrase');
@@ -447,15 +498,17 @@ async function create(a, wordsBytes) {
   const w = wordsBytes || W.random(32);
   const k = W.keysFromWords(w, pp);
   W.wipe(w);
-  try {
-    const text = await sealChecked(k, pw);
-    if (keyfile()) throw fail('this browser has a wallet already');
-    store.set('keyfile', text);
-  } catch (e) { W.wipeKeys(k); throw e; }
-  keep();
   const v = { address: k.address, warnings: k.passphrase ? [PASSPHRASE_WARNING] : [] };
   if (fresh) v.words = W.toWords(k.words);
-  opened(k);
+  try {
+    const text = await sealChecked(k, pw);
+    await keyfileLock(() => {
+      if (keyfile()) throw fail('this browser has a wallet already');
+      store.set('keyfile', text);
+      opened(k, text);
+    });
+  } catch (e) { W.wipeKeys(k); throw e; }
+  keep();
   return v;
 }
 
@@ -480,10 +533,12 @@ async function recover(a) {
   }
   try {
     const text = await sealChecked(k, pw);
-    if (keyfile() !== h0) throw fail('the key file changed meanwhile: nothing changed');
-    store.set('keyfile', text);
+    await keyfileLock(() => {
+      if (keyfile() !== h0) throw fail('the key file changed meanwhile: nothing changed');
+      store.set('keyfile', text);
+      opened(k, text);
+    });
   } catch (e) { W.wipeKeys(k); throw e; }
-  opened(k);
   return { address: k.address, warnings: [] };
 }
 
@@ -499,14 +554,17 @@ async function importCopy(a) {
   if (h.net !== NET.net) throw fail(`this key file is for ${h.net}, and this wallet runs ${NET.net}`);
   let k;
   try { k = (await open(text, pw)).keys; } catch (e) { throw fail(e.message); }
+  const res = { address: k.address, warnings: k.passphrase ? [PASSPHRASE_WARNING] : [] };
   try {
     const clean = await sealChecked(k, pw);
-    if (keyfile()) throw fail('this browser has a wallet already');
-    store.set('keyfile', clean);
+    await keyfileLock(() => {
+      if (keyfile()) throw fail('this browser has a wallet already');
+      store.set('keyfile', clean);
+      opened(k, clean);
+    });
   } catch (e) { W.wipeKeys(k); throw e; }
   keep();
-  opened(k);
-  return { address: k.address, warnings: k.passphrase ? [PASSPHRASE_WARNING] : [] };
+  return res;
 }
 
 async function changePassword(a) {
@@ -519,9 +577,12 @@ async function changePassword(a) {
   if (back.address !== k.address) { W.wipeKeys(back); throw fail('the key file in this browser is not the open wallet\'s: nothing changed'); }
   let sealed;
   try { sealed = await sealChecked(back, pw); } finally { W.wipeKeys(back); }
-  still(k);
-  if (keyfile() !== text) throw fail('the key file changed meanwhile: nothing changed');
-  store.set('keyfile', sealed);
+  await keyfileLock(() => {
+    still(k);
+    if (keyfile() !== text) throw fail('the key file changed meanwhile: nothing changed');
+    store.set('keyfile', sealed);
+    keyfileAtOpen = sealed;
+  });
   return { protected: true };
 }
 
@@ -560,7 +621,12 @@ const COMMANDS = {
     const pw = secret(a, 'password', 'password');
     let k;
     try { k = (await open(text, pw)).keys; } catch (e) { throw fail(e.message); }
-    opened(k);
+    const check = () => {
+      if (keyfile() !== text) { W.wipeKeys(k); throw fail('the key file changed meanwhile: unlock again'); }
+      opened(k, text);
+    };
+    if (navigator.locks) await keyfileLock(check);
+    else check();
     return { address: k.address };
   },
   'wallet.lock': () => { lock(); return {}; },

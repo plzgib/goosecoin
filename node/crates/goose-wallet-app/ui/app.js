@@ -2293,8 +2293,8 @@
       G.on('landed', l => { if (S.mode === 'app') onLanded(l); });
       G.on('refused', r => { if (S.mode === 'app') onRefused(r); });
       G.on('science_move', onMove);
-      // the idle lock locked the wallet: back to the unlock screen, with a toast that says why
-      G.on('locked', async () => { if (S.mode !== 'app') return; try { S.info = await call('app.info'); } catch (e) {} route(); toast('The wallet is locked', `Locked after ${(S.settings && S.settings.idle_lock_minutes) || 15} minutes without use.`, 8000, 'calm', 'idle-locked'); });
+      // the idle lock or a cross-tab keyfile change locked the wallet: back to the unlock screen, with a toast that says why
+      G.on('locked', async ev => { if (S.mode !== 'app') return; try { S.info = await call('app.info'); } catch (e) {} route(); const msg = ev && ev.why === 'changed' ? 'The wallet changed in another tab.' : `Locked after ${(S.settings && S.settings.idle_lock_minutes) || 15} minutes without use.`; toast('The wallet is locked', msg, 8000, 'calm', 'idle-locked'); });
     }
     // with the idle lock on, the person's own clicks and keys tell the wallet it is in use (at most twice a minute)
     let touchedAt = 0;
