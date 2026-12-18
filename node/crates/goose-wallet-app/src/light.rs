@@ -124,6 +124,7 @@ fn run(p: Arc<Params>, miner: Arc<Miner>, want: Arc<Mutex<Want>>, seen: Arc<Mute
         let client = match NodeClient::new(&url, &p) {
             Ok(c) => c,
             Err(e) => {
+                miner.clear_job();
                 set("pool not answering", Some(e));
                 std::thread::sleep(RETRY);
                 continue;
@@ -141,6 +142,7 @@ fn run(p: Arc<Params>, miner: Arc<Miner>, want: Arc<Mutex<Want>>, seen: Arc<Mute
                         session = Some((url.clone(), s.to_string()))
                     }
                     _ => {
+                        miner.clear_job();
                         set("pool not answering", Some("the pool's answer has no session".into()));
                         std::thread::sleep(RETRY);
                         continue;
@@ -186,6 +188,7 @@ fn run(p: Arc<Params>, miner: Arc<Miner>, want: Arc<Mutex<Want>>, seen: Arc<Mute
             .filter(|h| h.len() == 194);
         let (target, share) = (hex32(work.get("target")), hex32(work.get("share_target")));
         let (Some(job), Some(header), Some(target), Some(share)) = (job, header, target, share) else {
+            miner.clear_job();
             set(
                 "pool not answering",
                 Some("the pool's work is not in the form of INTERFACE §4".into()),
@@ -193,6 +196,15 @@ fn run(p: Arc<Params>, miner: Arc<Miner>, want: Arc<Mutex<Want>>, seen: Arc<Mute
             std::thread::sleep(RETRY);
             continue;
         };
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        {
+            let w = want.lock().unwrap();
+            if !w.on || w.url != url || w.threads != threads {
+                continue;
+            }
+        }
         if miner.threads() != threads {
             miner.set_threads(threads);
         }
@@ -208,14 +220,22 @@ fn run(p: Arc<Params>, miner: Arc<Miner>, want: Arc<Mutex<Want>>, seen: Arc<Mute
                     break;
                 }
             }
-            for (j, nonce, _hash, block) in miner.poll() {
-                if sec.elapsed() >= Duration::from_secs(1) {
-                    (sec, sent) = (Instant::now(), 0);
+            let mut found = miner.poll();
+            // Always submit winning block candidates before ordinary shares and never drop them to the share cap.
+            found.sort_by_key(|(_, _, _, block)| !*block);
+            for (j, nonce, _hash, block) in found {
+                if stop.load(Ordering::SeqCst) {
+                    break 'work;
                 }
-                if sent >= SHARES_PER_SECOND {
+                {
+                    let w = want.lock().unwrap();
+                    if !w.on || w.url != url || w.threads != threads {
+                        break 'work;
+                    }
+                }
+                if !take_submission(block, &mut sec, &mut sent) {
                     continue;
                 }
-                sent += 1;
                 let body = json!({"session": sid, "job": j, "nonce": nonce.to_string()});
                 match client.call("POST", "/pool/share", Some(&body)) {
                     Ok(r) => {
@@ -241,4 +261,37 @@ fn run(p: Arc<Params>, miner: Arc<Miner>, want: Arc<Mutex<Want>>, seen: Arc<Mute
         }
     }
     miner.stop();
+}
+
+/// Decides whether a mined result should be submitted to `/pool/share`. Ordinary shares are capped at
+/// [`SHARES_PER_SECOND`]; a winning block candidate (`block == true`) is never dropped by the share cap.
+fn take_submission(block: bool, sec: &mut Instant, sent: &mut u32) -> bool {
+    if sec.elapsed() >= Duration::from_secs(1) {
+        *sec = Instant::now();
+        *sent = 0;
+    }
+    if block {
+        return true;
+    }
+    if *sent >= SHARES_PER_SECOND {
+        return false;
+    }
+    *sent += 1;
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn winning_block_candidate_is_never_dropped_by_share_rate_cap() {
+        let mut sec = Instant::now();
+        let mut sent = 0;
+        for _ in 0..SHARES_PER_SECOND {
+            assert!(take_submission(false, &mut sec, &mut sent));
+        }
+        assert!(!take_submission(false, &mut sec, &mut sent), "9th ordinary share is throttled");
+        assert!(take_submission(true, &mut sec, &mut sent), "winning block candidate must bypass share cap");
+    }
 }
