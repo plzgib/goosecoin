@@ -910,7 +910,7 @@ GOOSE_I18N.pack('hi', {
     "Paused": "पॉज़",
     "paused": "पॉज़",
     "PAUSED UNTIL {*}": "{1} तक पॉज़",
-    "Paused while the PC runs on battery.": "पीसी के बैटरी पर चलने तक पॉज़।",
+    "Paused while the PC runs on battery.": "पीसी के बैटरी पर चलने के दौरान पॉज़।",
     "Paused: the GPU is at or above your temperature limit.": "पॉज़: GPU आपकी तापमान सीमा पर या उससे ऊपर है।",
     "Paused: the GPU was at or above your temperature limit.": "पॉज़: GPU आपकी तापमान सीमा पर या उससे ऊपर था।",
     "pauses at # °C · plugged in": "{1} °C पर रुकता है · प्लग इन",
