@@ -127,7 +127,7 @@ impl Settings {
         // file from before this setting existed keeps what it always had (on).
         // (a file that cannot be read is not a new wallet: it keeps the old default)
         let mining_default = dir.join("settings.json").exists();
-        let s = Settings {
+        Settings {
             threads: v.get("threads").and_then(Value::as_u64).unwrap_or(1) as usize,
             proxy: v.get("proxy").and_then(Value::as_str).unwrap_or("").to_string(),
             start_mining: v.get("start_mining").and_then(Value::as_bool).unwrap_or(mining_default),
@@ -174,12 +174,7 @@ impl Settings {
             schedule_on: v.get("schedule_on").and_then(Value::as_bool).unwrap_or(false),
             schedule: crate::schedule::load(v.get("schedule")),
             schedule_done: v.get("schedule_done").and_then(Value::as_i64).unwrap_or(0),
-        };
-        // keys no wallet uses any more are not kept in the file
-        if ["tuned", "tune_tries"].iter().any(|k| v.get(k).is_some()) {
-            let _ = s.save(dir);
         }
-        s
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {
@@ -552,12 +547,20 @@ mod tests {
     }
 
     #[test]
-    fn keys_no_wallet_uses_are_dropped_from_the_file() {
+    fn keys_no_wallet_uses_are_dropped_on_save_not_on_readonly_load() {
         let dir = std::env::temp_dir().join(format!("goose-store-old-keys-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("settings.json"), r#"{"threads": 3, "tuned": {"threads": 2}, "tune_tries": 1}"#).unwrap();
-        assert_eq!(Settings::load(&dir).threads, 3);
+        let raw = r#"{"threads": 3, "tuned": {"threads": 2}, "tune_tries": 1}"#;
+        std::fs::write(dir.join("settings.json"), raw).unwrap();
+        let s = Settings::load(&dir);
+        assert_eq!(s.threads, 3);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("settings.json")).unwrap(),
+            raw,
+            "Settings::load must stay read-only so --check never mutates settings.json"
+        );
+        s.save(&dir).unwrap();
         let v: Value = serde_json::from_slice(&std::fs::read(dir.join("settings.json")).unwrap()).unwrap();
         assert!(v.get("tuned").is_none() && v.get("tune_tries").is_none(), "{v}");
         assert_eq!(v["threads"], 3, "the rest is kept");

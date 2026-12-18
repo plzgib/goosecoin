@@ -223,6 +223,11 @@ pub struct Backend {
     link: Arc<Mutex<Link>>,
     /// One send at a time, so two never take the same nonce.
     sending: Mutex<()>,
+    /// One mining state transition or wallet lock at a time, so a slow pool sign-in cannot restart
+    /// mining after the wallet locks.
+    mining_gate: Mutex<()>,
+    /// Number of `wallet.lock` calls currently waiting to acquire `mining_gate` (test instrumentation).
+    lock_waiting: AtomicU64,
     /// When the sends on their way are looked for next (crate::tracker).
     looks: Mutex<tracker::Schedule>,
 }
@@ -937,6 +942,8 @@ impl Backend {
             update,
             link: Arc::new(Mutex::new(Link::default())),
             sending: Mutex::new(()),
+            mining_gate: Mutex::new(()),
+            lock_waiting: AtomicU64::new(0),
             looks: Mutex::new(tracker::Schedule::default()),
         }))
     }
@@ -1313,7 +1320,17 @@ impl Backend {
     }
 
     fn lock(&self) -> R {
-        let _ = self.apply_mining(false, None);
+        struct WaitGuard<'a>(&'a AtomicU64);
+        impl Drop for WaitGuard<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        self.lock_waiting.fetch_add(1, Ordering::SeqCst);
+        let waiting = WaitGuard(&self.lock_waiting);
+        let _gate = lock(&self.mining_gate);
+        drop(waiting);
+        let _ = self.apply_mining_locked(false, None);
         lock(&self.inner).keys = None;
         Ok(json!({}))
     }
@@ -1708,6 +1725,11 @@ impl Backend {
     }
 
     fn apply_mining(&self, on: bool, threads: Option<usize>) -> Result<(), String> {
+        let _gate = lock(&self.mining_gate);
+        self.apply_mining_locked(on, threads)
+    }
+
+    fn apply_mining_locked(&self, on: bool, threads: Option<usize>) -> Result<(), String> {
         let keys = self.keys()?;
         let (threads, pool_url) = {
             let mut i = lock(&self.inner);
@@ -2436,7 +2458,8 @@ impl Backend {
             lock(&self.inner).settings.language = l;
         }
         if let Some(c) = classic_mining {
-            lock(&self.inner).settings.classic_mining = c;
+            let mut i = lock(&self.inner);
+            i.settings.classic_mining = c;
             goose_node::mine::rx::set_classic(c); // the mining threads switch over at once
         }
         if let Some(t) = threads {
@@ -3751,6 +3774,12 @@ impl Backend {
     #[doc(hidden)]
     pub fn account_hold_for_test(&self, busy: bool) {
         self.account.state.lock().unwrap_or_else(|e| e.into_inner()).phase = if busy { "working" } else { "" };
+    }
+
+    /// Number of `wallet.lock` calls currently queued on `mining_gate` (tests).
+    #[doc(hidden)]
+    pub fn lock_waiting_for_test(&self) -> u64 {
+        self.lock_waiting.load(Ordering::SeqCst)
     }
 
     /// Another site than kesslerathome.org for sign-in and the team join (tests).
