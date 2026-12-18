@@ -258,7 +258,7 @@ impl Eyes<'_> {
                 }
                 Ok(None) => {}
                 Ok(Some(bytes)) => {
-                    if let Ok((_, body)) = goose_rules::block::decode_block(self.p, &bytes) {
+                    if let Ok((_, body)) = crate::explorer::decode_verified_block(self.p, &bytes, Some(h)) {
                         for t in &body.txs {
                             let id = goose_rules::codec::to_hex(&t.txid(self.p));
                             if let Some(k) = left.iter().position(|x| *x == id) {

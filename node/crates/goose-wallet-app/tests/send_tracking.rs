@@ -1241,7 +1241,7 @@ fn what_the_drips_pay_is_labelled_pool_and_vault() {
 
 /// A block holding these sends to `to`, as `(sender's secret byte, amount)`. The wallet reads who sent what;
 /// it does not check the chain's own rules.
-fn block_with(p: &Params, height: u64, to: [u8; 32], sends: &[(u8, u64)]) -> String {
+fn block_with(p: &Params, height: u64, prev: [u8; 32], to: [u8; 32], sends: &[(u8, u64)]) -> (String, [u8; 32]) {
     use goose_rules::codec::{Body, Header, Send, Tx, PK_LEN, SIG_LEN};
     let txs = sends
         .iter()
@@ -1257,21 +1257,24 @@ fn block_with(p: &Params, height: u64, to: [u8; 32], sends: &[(u8, u64)]) -> Str
             })
         })
         .collect();
+    let body = Body::new(vec![], vec![], txs);
     let head = Header {
         version: 1,
         height,
-        prev: [0; 32],
+        prev,
         time: now(),
         target: [255; 32],
         miner: [9; 32],
-        body_root: [0; 32],
+        body_root: goose_rules::codec::body_root(p, &body),
         state_root: [0; 32],
         extranonce: 0,
         nonce: 0,
     };
-    let mut b = head.encode().to_vec();
-    b.extend_from_slice(&Body::new(vec![], vec![], txs).encode());
-    goose_rules::codec::to_hex(&b)
+    let hbytes = head.encode();
+    let id = goose_rules::codec::block_id(p, &hbytes);
+    let mut b = hbytes.to_vec();
+    b.extend_from_slice(&body.encode());
+    (goose_rules::codec::to_hex(&b), id)
 }
 
 #[test]
@@ -1280,8 +1283,10 @@ fn each_send_received_is_its_own_line_with_its_sender_and_block() {
     let me = r.w.call("app.info", &json!({}))["address"].as_str().unwrap().to_string();
     let me = goose_wallet::addr::decode(&me).unwrap();
     // two wallets send in block 5001, one more in 5002; the wallet looks once, after both
-    r.pool.blocks.lock().unwrap().insert(5001, block_with(&r.p, 5001, me, &[(2, 100), (3, 200)]));
-    r.pool.blocks.lock().unwrap().insert(5002, block_with(&r.p, 5002, me, &[(2, 400)]));
+    let (b5001, id5001) = block_with(&r.p, 5001, [0; 32], me, &[(2, 100), (3, 200)]);
+    let (b5002, _) = block_with(&r.p, 5002, id5001, me, &[(2, 400)]);
+    r.pool.blocks.lock().unwrap().insert(5001, b5001);
+    r.pool.blocks.lock().unwrap().insert(5002, b5002);
     r.pool.balance.fetch_add(700 + 50, Ordering::SeqCst); // and 50 more from elsewhere (mining)
     r.block();
     r.block();

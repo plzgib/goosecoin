@@ -30,9 +30,16 @@ pub fn receipts(client: &NodeClient, p: &Params, me: &[u8; 32], after: u64, upto
         return None;
     }
     let mut out = vec![];
+    let mut prev_id: Option<[u8; 32]> = None;
     for height in after.saturating_add(1)..=upto {
         let bytes = client.block_at(height).ok()??;
-        let (_, body) = goose_rules::block::decode_block(p, &bytes).ok()?;
+        let (hdr, body) = crate::explorer::decode_verified_block(p, &bytes, Some(height)).ok()?;
+        if let Some(pid) = prev_id {
+            if hdr.prev != pid {
+                return None;
+            }
+        }
+        prev_id = Some(goose_rules::codec::block_id(p, &bytes[..p.header_len()]));
         for tx in &body.txs {
             match tx {
                 Tx::Send(s) if &s.to == me => out.push(Receipt {
