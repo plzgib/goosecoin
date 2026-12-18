@@ -516,8 +516,20 @@ impl Core {
     }
 
     fn alarm(&mut self, kind: &str, text: String, key: Value, blocking: Option<bool>) {
+        const REORG_ALARMS_MAX: usize = 4;
         if self.alarms.iter().any(|a| a.kind == kind && a.key == key) {
             return;
+        }
+        if kind == "reorg" {
+            let mut reorgs = self.alarms.iter().filter(|a| a.kind == "reorg").count();
+            while reorgs >= REORG_ALARMS_MAX {
+                if let Some(pos) = self.alarms.iter().position(|a| a.kind == "reorg") {
+                    self.alarms.remove(pos);
+                    reorgs -= 1;
+                } else {
+                    break;
+                }
+            }
         }
         self.alarms.push(Alarm {
             kind: kind.into(),
@@ -1161,13 +1173,17 @@ impl Core {
         // (1) the fork is where the reorg limit still lets the node leave its chain
         let own = tip.work.sub(&fork.work);
         if !self.catching_up() && self.limits.reorg_refused(&own, &fork.unit_work()) {
-            self.alarm(
-                "reorg",
-                "a chain forks off deeper than the reorg limit".into(),
-                json!(crate::hex(&fork.id)),
-                None,
-            );
             let bid = codec::block_id(&p, &hbs[i][..HEADER_LEN]);
+            let key = json!(crate::hex(&fork.id));
+            let already = self.alarms.iter().any(|a| a.kind == "reorg" && a.key == key);
+            if !already && self.deep_fork_has_pow(&p, parent, &hbs[i..], &tip.work, now)? {
+                self.alarm(
+                    "reorg",
+                    "a chain forks off deeper than the reorg limit".into(),
+                    key,
+                    None,
+                );
+            }
             return Ok((1, Res::new("refused_deep").code("REORG_LIMIT").id(bid)));
         }
         // (2) 02 §2 on the whole sequence, without any proof of work
@@ -1413,6 +1429,65 @@ impl Core {
     }
 
     /// A body for a header that passed 02 §2 and §3: 02 §4 first, then what the parent allows.
+    /// True when a refused deep fork is a syntactically valid header sequence claiming more chain work
+    /// than `tip_work` whose first `DEEP_ALARM_POW` headers carry real proof of work. Checks the
+    /// lightweight total-work bound first and validates/PoW-checks `tail[0..DEEP_ALARM_POW]` BEFORE
+    /// running `check_header_opts` on the rest of `tail`, preventing both zero-PoW alarm spoofing and
+    /// core-thread validation amplification.
+    fn deep_fork_has_pow(
+        &mut self,
+        p: &Params,
+        parent: &Arc<Hdr>,
+        tail: &[Vec<u8>],
+        tip_work: &U512,
+        now: u64,
+    ) -> R<bool> {
+        const DEEP_ALARM_POW: usize = 4;
+        let mut bound = parent.work;
+        let mut prev_id = parent.id;
+        let mut count = 0usize;
+        for hb in tail {
+            if count >= self.limits.max_headers_per_offer || hb.len() != HEADER_LEN {
+                break;
+            }
+            let Ok((hdr, bid)) = check_unparented(p, hb) else {
+                break;
+            };
+            if hdr.prev != prev_id || self.get(&bid)?.is_some() {
+                break;
+            }
+            if hdr.time > now.saturating_add(self.limits.future_keep) {
+                return Ok(false);
+            }
+            bound = bound.add(&unit_work(&hdr.target));
+            prev_id = bid;
+            count += 1;
+        }
+        if count == 0 || bound <= *tip_work {
+            return Ok(false);
+        }
+        let pow_need = count.min(DEEP_ALARM_POW);
+        let mut view = self.view_of(parent)?;
+        let mut total = parent.work;
+        for (idx, hb) in tail[..count].iter().enumerate() {
+            let (hdr, bid) = check_unparented(p, hb).map_err(|_| Fault("prechecked header".into()))?;
+            if !matches!(
+                verdict(check_header_opts(p, hb, &view, false, false, false))?,
+                Verdict::Ok(_)
+            ) {
+                return Ok(false);
+            }
+            if idx < pow_need {
+                if self.pow_step(&hdr, hb, &bid)?.is_err() {
+                    return Ok(false);
+                }
+            }
+            total = total.add(&unit_work(&hdr.target));
+            view = extended(p, &view, bid, hdr.time, hdr.target);
+        }
+        Ok(total > *tip_work)
+    }
+
     fn take_body(&mut self, _peer: &Peer, rec: &Arc<Hdr>, body: &[u8], now: u64) -> R<Res> {
         if rec.status == st::INVALID {
             return Ok(self.res("invalid_known", rec.code.as_deref(), Some(rec.id)));
@@ -1428,7 +1503,7 @@ impl Core {
         }
         // 07 §1: a block ahead of the clock is held, not connected
         if rec.time > now.saturating_add(self.limits.future_limit) {
-            return self.hold(rec, body);
+            return self.hold(rec, body, now);
         }
         let parent = self.tree.must(&self.store, &rec.parent)?;
         if parent.status == st::VALID {
@@ -1467,25 +1542,54 @@ impl Core {
         self.store.tx(false, |s| s.put_body(&rec.id, body))?;
         self.side.set_size(&rec.id, (rec.raw.len() + body.len()) as u64);
         self.missing.shift_remove(&rec.id);
+        for pi in self.peers.values_mut() {
+            pi.asked.remove(&rec.id);
+        }
         self.trim_side()
     }
 
-    fn hold(&mut self, rec: &Hdr, body: &[u8]) -> R<Res> {
+    fn hold(&mut self, rec: &Hdr, body: &[u8], now: u64) -> R<Res> {
         if !self.held.contains(&rec.id) {
             self.put_body(rec, body)?;
         }
+        if !self.hold_existing(rec, now)? {
+            return Ok(Res::new("hold_full").id(rec.id));
+        }
+        Ok(Res::new("held").id(rec.id))
+    }
+
+    /// Add an already-stored body to the future-hold set, cleaning up any evicted entry's stored body,
+    /// side-branch size accounting, stale peer ask records, and bounded `missing` admission.
+    /// Returns `false` when `rec` itself was evicted (`hold_full`) or already trimmed from storage.
+    fn hold_existing(&mut self, rec: &Hdr, now: u64) -> R<bool> {
+        if self.get(&rec.id)?.is_none() {
+            return Ok(false);
+        }
         if let Some(dropped) = self.held.add(rec.id, rec.time) {
             self.store.tx(false, |s| s.drop_body(&dropped))?;
+            for pi in self.peers.values_mut() {
+                pi.asked.remove(&dropped);
+            }
             if let Some(r) = self.get(&dropped)? {
+                self.side.set_size(&dropped, r.raw.len() as u64);
                 if r.status == st::HEADER {
-                    self.missing.insert(dropped, Missing::new(r.seen, &None));
+                    let (cuts, room) = self.missing_room(1, &r.parent, r.height, &r.work)?;
+                    if room > 0 {
+                        self.forget_ends(&cuts)?;
+                        if self.get(&dropped)?.is_some_and(|x| x.status == st::HEADER) {
+                            self.missing.shift_remove(&dropped);
+                            self.missing.insert(dropped, Missing::new(now, &None));
+                        }
+                    } else {
+                        self.forget(&dropped)?;
+                    }
                 }
             }
             if dropped == rec.id {
-                return Ok(Res::new("hold_full").id(rec.id));
+                return Ok(false);
             }
         }
-        Ok(Res::new("held").id(rec.id))
+        Ok(true)
     }
 
     fn block_failed(&mut self, rec: &Hdr, e: BlockError) -> R<Res> {
@@ -1537,6 +1641,9 @@ impl Core {
             self.tree.drop_id(b);
             self.missing.shift_remove(b);
             self.held.remove(b);
+            for pi in self.peers.values_mut() {
+                pi.asked.remove(b);
+            }
         }
         Ok(())
     }
@@ -1563,7 +1670,7 @@ impl Core {
                 }
                 if c.time > now.saturating_add(self.limits.future_limit) {
                     if !self.held.contains(&c.id) {
-                        self.held.add(c.id, c.time);
+                        self.hold_existing(&c, now)?;
                     }
                     continue;
                 }
@@ -1937,7 +2044,9 @@ impl Core {
             let Some(parent) = self.get(&rec.parent)? else { continue };
             if parent.status == st::VALID {
                 if rec.time > now.saturating_add(self.limits.future_limit) {
-                    self.held.add(rec.id, rec.time);
+                    if !self.held.contains(&rec.id) {
+                        self.hold_existing(&rec, now)?;
+                    }
                 } else {
                     let body = self.store.body(&rec.id)?.unwrap_or_default();
                     let r = self.connect_one(&rec, &body, now)?;
