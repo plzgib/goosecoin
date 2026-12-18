@@ -181,10 +181,187 @@ fn ask_transparent_huge_pages(_p: *mut c_void, _len: usize) -> bool {
     false
 }
 
+/// Bytes of 2 MiB huge pages needed for the RandomX fast dataset (2,181,038,016 bytes = 1,040 pages)
+/// plus worker scratchpads (at least 60 pages, scaled up on high-core-count machines).
+#[cfg(target_os = "linux")]
+fn hugetlb_2mb_needed() -> u64 {
+    let threads = std::thread::available_parallelism().map_or(60, |n| n.get() as u64);
+    let pages = 1_040 + threads.max(60) + 16;
+    pages * (2 << 20)
+}
+
+/// Decodes octal escapes (`\040`, `\011`, ...) as `/proc/self/mountinfo` encodes mount paths.
+#[cfg(target_os = "linux")]
+fn unescape_mountinfo(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\'
+            && i + 3 < b.len()
+            && (b'0'..=b'7').contains(&b[i + 1])
+            && (b'0'..=b'7').contains(&b[i + 2])
+            && (b'0'..=b'7').contains(&b[i + 3])
+        {
+            let v = ((b[i + 1] - b'0') << 6) | ((b[i + 2] - b'0') << 3) | (b[i + 3] - b'0');
+            out.push(v);
+            i += 4;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Parses `/proc/self/mountinfo` for all cgroup v2 `(mount_root, mount_point)` and cgroup v1
+/// `hugetlb` `(mount_root, mount_point)` entries.
+#[cfg(target_os = "linux")]
+fn parse_cgroup_mounts(mountinfo: &str) -> (Vec<(String, String)>, Vec<(String, String)>) {
+    let (mut v2, mut v1_hugetlb) = (Vec::new(), Vec::new());
+    for line in mountinfo.lines() {
+        let Some((pre, post)) = line.split_once(" - ") else { continue };
+        let pre_cols: Vec<&str> = pre.split_whitespace().collect();
+        let post_cols: Vec<&str> = post.split_whitespace().collect();
+        if pre_cols.len() < 5 || post_cols.len() < 3 {
+            continue;
+        }
+        let mount_root = unescape_mountinfo(pre_cols[3]);
+        let mount_point = unescape_mountinfo(pre_cols[4]);
+        let fs_type = post_cols[0];
+        let super_opts = post_cols[2];
+        if fs_type == "cgroup2" {
+            v2.push((mount_root, mount_point));
+        } else if fs_type == "cgroup" && super_opts.split(',').any(|o| o == "hugetlb") {
+            v1_hugetlb.push((mount_root, mount_point));
+        }
+    }
+    (v2, v1_hugetlb)
+}
+
+/// Returns all mount entries whose `mount_root` matches `rel` (so both full `/` mounts and subtree bind
+/// mounts are evaluated and no ancestor limit is ever skipped).
+#[cfg(target_os = "linux")]
+fn matching_cgroup_mounts<'a>(mounts: &'a [(String, String)], rel: &str) -> Vec<(&'a str, &'a str)> {
+    let rel_t = rel.trim();
+    mounts
+        .iter()
+        .filter(|(mr, _)| {
+            let mr_t = mr.trim().trim_end_matches('/');
+            mr_t.is_empty()
+                || mr_t == "/"
+                || rel_t
+                    .strip_prefix(mr_t)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+        .map(|(r, p)| (r.as_str(), p.as_str()))
+        .collect()
+}
+
+/// Yields the root and every ancestor directory path from `mount_point` down to `rel` (stripping a
+/// non-root `mount_root` prefix when running inside a cgroup/bind namespace).
+#[cfg(target_os = "linux")]
+fn cgroup_ancestors(mount_root: &str, mount_point: &str, rel: &str) -> Vec<String> {
+    let base = mount_point.trim_end_matches('/');
+    let mr = mount_root.trim().trim_end_matches('/');
+    let rel_t = rel.trim();
+    let stripped = if !mr.is_empty() && mr != "/" {
+        rel_t
+            .strip_prefix(mr)
+            .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+            .unwrap_or(rel_t)
+    } else {
+        rel_t
+    };
+    let mut dirs = vec![if base.is_empty() { "/".into() } else { base.into() }];
+    let mut cur = if base.is_empty() { String::new() } else { base.to_string() };
+    for seg in stripped.split('/').filter(|s| !s.is_empty() && *s != "." && *s != "..") {
+        cur.push('/');
+        cur.push_str(seg);
+        dirs.push(cur.clone());
+    }
+    dirs
+}
+
+/// Computes remaining 2 MiB hugetlb headroom (in bytes) across every applicable cgroup v2 and v1 ancestor.
+/// Returns `None` when no hugetlb cgroup limit is active; returns `Some(0)` (fail closed) if a hugetlb
+/// limit file exists but its limit or current usage cannot be read or parsed.
+#[cfg(target_os = "linux")]
+fn hugetlb_2mb_headroom_from<F>(cgroup: &str, mountinfo: &str, mut read: F) -> Option<u64>
+where
+    F: FnMut(&str) -> std::io::Result<String>,
+{
+    let (v2_mounts, v1_mounts) = parse_cgroup_mounts(mountinfo);
+    let mut min_headroom: Option<u64> = None;
+    let mut saw_any_line = false;
+
+    for line in cgroup.lines() {
+        let mut parts = line.splitn(3, ':');
+        let (Some(id), Some(ctrls), Some(rel)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        saw_any_line = true;
+        if id == "0" && ctrls.is_empty() {
+            let matched = matching_cgroup_mounts(&v2_mounts, rel);
+            if matched.is_empty() {
+                return Some(0);
+            }
+            for (mroot, mpoint) in matched {
+                for dir in cgroup_ancestors(mroot, mpoint, rel) {
+                    let max_p = format!("{dir}/hugetlb.2MB.max");
+                    match read(&max_p) {
+                        Ok(raw_max) => {
+                            let t = raw_max.trim();
+                            if t == "max" {
+                                continue;
+                            }
+                            let Ok(max_b) = t.parse::<u64>() else { return Some(0) };
+                            let cur_p = format!("{dir}/hugetlb.2MB.current");
+                            let Ok(raw_cur) = read(&cur_p) else { return Some(0) };
+                            let Ok(cur_b) = raw_cur.trim().parse::<u64>() else { return Some(0) };
+                            let head = max_b.saturating_sub(cur_b);
+                            min_headroom = Some(min_headroom.map_or(head, |m| m.min(head)));
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(_) => return Some(0),
+                    }
+                }
+            }
+        } else if ctrls.split(',').any(|c| c == "hugetlb") {
+            let matched = matching_cgroup_mounts(&v1_mounts, rel);
+            if matched.is_empty() {
+                return Some(0);
+            }
+            for (mroot, mpoint) in matched {
+                for dir in cgroup_ancestors(mroot, mpoint, rel) {
+                    let lim_p = format!("{dir}/hugetlb.2MB.limit_in_bytes");
+                    match read(&lim_p) {
+                        Ok(raw_lim) => {
+                            let Ok(lim_b) = raw_lim.trim().parse::<u64>() else { return Some(0) };
+                            let use_p = format!("{dir}/hugetlb.2MB.usage_in_bytes");
+                            let Ok(raw_use) = read(&use_p) else { return Some(0) };
+                            let Ok(use_b) = raw_use.trim().parse::<u64>() else { return Some(0) };
+                            let head = lim_b.saturating_sub(use_b);
+                            min_headroom = Some(min_headroom.map_or(head, |m| m.min(head)));
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(_) => return Some(0),
+                    }
+                }
+            }
+        }
+    }
+    if !saw_any_line {
+        return Some(0);
+    }
+    min_headroom
+}
+
 /// Linux: whether RandomX's explicit huge pages (`MAP_HUGETLB | MAP_POPULATE`) are safe to ask for. Not
 /// when the default huge page is not 2 MiB (RandomX would free with the wrong length and leak), and not
-/// when this process's cgroup v2 caps huge pages below what is needed (the first write past the cap
-/// would kill the process with SIGBUS instead of failing the allocation). Other systems: always.
+/// when any applicable cgroup v2 or v1 hugetlb cap minus current usage leaves less than what is needed
+/// (the first write past the cap would kill the process with SIGBUS instead of failing the allocation).
+/// Other systems: always.
 #[cfg(target_os = "linux")]
 fn explicit_huge_pages_fit() -> bool {
     let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
@@ -194,18 +371,14 @@ fn explicit_huge_pages_fit() -> bool {
     {
         return false;
     }
-    let cgroup = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
-    let Some(path) = cgroup.lines().find_map(|l| l.strip_prefix("0::")) else {
-        return true; // no cgroup v2 here
+    let Ok(cgroup) = std::fs::read_to_string("/proc/self/cgroup") else {
+        return false;
     };
-    match std::fs::read_to_string(format!("/sys/fs/cgroup{}/hugetlb.2MB.max", path.trim_end())) {
-        Ok(cap) => {
-            let cap = cap.trim();
-            // the dataset (2,181,038,016 bytes: 1,040 pages) plus a few scratchpads
-            cap == "max" || cap.parse::<u64>().is_ok_and(|b| b >= 1_100 * (2 << 20))
-        }
-        Err(_) => true, // no hugetlb controller for this cgroup
-    }
+    let Ok(mountinfo) = std::fs::read_to_string("/proc/self/mountinfo") else {
+        return false;
+    };
+    hugetlb_2mb_headroom_from(&cgroup, &mountinfo, |p| std::fs::read_to_string(p))
+        .is_none_or(|head| head >= hugetlb_2mb_needed())
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -537,5 +710,88 @@ mod tests {
         let done = AtomicUsize::new(0);
         assert_eq!(in_slices(100, 4, &slow(&done)), Ok(()));
         assert_eq!(done.load(Ordering::SeqCst), 4);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cgroup_v2_checks_ancestors_and_current_usage_and_fails_closed() {
+        use std::collections::HashMap;
+        let mountinfo = "29 22 0:26 / /sys/fs/cgroup rw,nosuid - cgroup2 cgroup2 rw\n";
+        let cgroup = "0::/parent/leaf\n";
+        let not_found = || std::io::Error::new(std::io::ErrorKind::NotFound, "missing");
+
+        // Leaf is "max" (unlimited), but ancestor /parent caps at 3 GiB with 2 GiB already used -> 1 GiB left (< need).
+        let files: HashMap<&str, &str> = [
+            ("/sys/fs/cgroup/parent/hugetlb.2MB.max", "3221225472\n"),
+            ("/sys/fs/cgroup/parent/hugetlb.2MB.current", "2147483648\n"),
+            ("/sys/fs/cgroup/parent/leaf/hugetlb.2MB.max", "max\n"),
+        ]
+        .into_iter()
+        .collect();
+        let head = hugetlb_2mb_headroom_from(cgroup, mountinfo, |p| {
+            files.get(p).map(|v| (*v).to_string()).ok_or_else(not_found)
+        });
+        assert_eq!(head, Some(1_073_741_824));
+        assert!(head.unwrap() < hugetlb_2mb_needed());
+
+        // Missing .current alongside a numeric .max fails closed to 0.
+        let files_missing_cur: HashMap<&str, &str> =
+            [("/sys/fs/cgroup/parent/leaf/hugetlb.2MB.max", "4294967296\n")]
+                .into_iter()
+                .collect();
+        let head2 = hugetlb_2mb_headroom_from(cgroup, mountinfo, |p| {
+            files_missing_cur.get(p).map(|v| (*v).to_string()).ok_or_else(not_found)
+        });
+        assert_eq!(head2, Some(0));
+
+        // Permission error reading .max fails closed to 0.
+        let head3 = hugetlb_2mb_headroom_from(cgroup, mountinfo, |_| {
+            Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"))
+        });
+        assert_eq!(head3, Some(0));
+
+        // Missing/unmatched cgroup2 mount in mountinfo fails closed to 0.
+        let head4 = hugetlb_2mb_headroom_from(cgroup, "", |_| Err(not_found()));
+        assert_eq!(head4, Some(0));
+
+        // Subtree bind mount alongside root mount must not hide an ancestor cap on the root mount.
+        let dual_mountinfo = concat!(
+            "29 22 0:26 / /sys/fs/cgroup rw,nosuid - cgroup2 cgroup2 rw\n",
+            "30 22 0:26 /parent/leaf /mnt/leaf-cg rw,nosuid - cgroup2 cgroup2 rw\n",
+        );
+        let head5 = hugetlb_2mb_headroom_from(cgroup, dual_mountinfo, |p| {
+            files.get(p).map(|v| (*v).to_string()).ok_or_else(not_found)
+        });
+        assert_eq!(head5, Some(1_073_741_824));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cgroup_v1_and_hybrid_hugetlb_limits_are_enforced() {
+        use std::collections::HashMap;
+        let mountinfo = concat!(
+            "30 22 0:27 / /sys/fs/cgroup/unified rw - cgroup2 cgroup2 rw\n",
+            "35 22 0:31 / /sys/fs/cgroup/hugetlb rw - cgroup cgroup rw,hugetlb\n",
+        );
+        let cgroup = "7:hugetlb:/pod/worker\n0::/pod/worker\n";
+        let not_found = || std::io::Error::new(std::io::ErrorKind::NotFound, "missing");
+
+        let files: HashMap<&str, &str> = [
+            ("/sys/fs/cgroup/hugetlb/pod/hugetlb.2MB.limit_in_bytes", "4294967296\n"),
+            ("/sys/fs/cgroup/hugetlb/pod/hugetlb.2MB.usage_in_bytes", "3221225472\n"),
+            ("/sys/fs/cgroup/hugetlb/pod/worker/hugetlb.2MB.limit_in_bytes", "9223372036854771712\n"),
+            ("/sys/fs/cgroup/hugetlb/pod/worker/hugetlb.2MB.usage_in_bytes", "0\n"),
+        ]
+        .into_iter()
+        .collect();
+        let head = hugetlb_2mb_headroom_from(cgroup, mountinfo, |p| {
+            files.get(p).map(|v| (*v).to_string()).ok_or_else(not_found)
+        });
+        assert_eq!(head, Some(1_073_741_824));
+        assert!(head.unwrap() < hugetlb_2mb_needed());
+
+        // With no hugetlb mount in mountinfo while a v1 hugetlb line exists, fail closed to 0.
+        let head_no_mount = hugetlb_2mb_headroom_from(cgroup, "", |_| Err(not_found()));
+        assert_eq!(head_no_mount, Some(0));
     }
 }
