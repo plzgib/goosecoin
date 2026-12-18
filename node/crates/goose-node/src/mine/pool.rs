@@ -381,6 +381,10 @@ impl Pool {
         self.heard && core.ready()
     }
 
+    pub fn set_heard(&mut self, heard: bool) {
+        self.heard = heard;
+    }
+
     fn event(&mut self, e: Value) {
         if self.events.len() < self.lim.events_max {
             self.events.push(e);
@@ -409,12 +413,15 @@ impl Pool {
         );
     }
 
-    /// The session, if it lives (an expired one ends here).
-    fn live(&mut self, session: &str, now: u64) -> Option<String> {
+    /// The session, if it lives (an expired one ends here) and, when `peer` is given, belongs to that peer.
+    fn live_for_peer(&mut self, session: &str, peer: Option<&str>, now: u64) -> Option<String> {
         if session.len() > 64 {
             return None;
         }
         let s = self.sessions.get(session)?;
+        if peer.is_some_and(|p| s.peer != p) {
+            return None;
+        }
         if now >= s.until || now.saturating_sub(s.last_ok) >= self.lim.session_idle {
             self.end(session, "expired", now);
             return None;
@@ -743,7 +750,15 @@ impl Pool {
     /// live sessions: what the report desk asks of a sender (a report needs a session; one that has done work
     /// counts for more).
     pub fn who_is(&mut self, session: &str, now: u64) -> Option<(Addr, bool)> {
-        let sid = self.live(session, now)?;
+        self.who_is_opt(session, None, now)
+    }
+
+    pub fn who_is_for_peer(&mut self, session: &str, peer: &str, now: u64) -> Option<(Addr, bool)> {
+        self.who_is_opt(session, Some(peer), now)
+    }
+
+    fn who_is_opt(&mut self, session: &str, peer: Option<&str>, now: u64) -> Option<(Addr, bool)> {
+        let sid = self.live_for_peer(session, peer, now)?;
         let addr = self.sessions.get(&sid)?.addr;
         let proven = self
             .by_addr
@@ -754,8 +769,30 @@ impl Pool {
 
     // ------------------------------------------------------------------ work (PW)
     pub fn work(&mut self, core: &mut Core, session: &str, now: u64, heard: bool) -> PR<Work> {
+        self.work_opt(core, session, None, now, heard)
+    }
+
+    pub fn work_for_peer(
+        &mut self,
+        core: &mut Core,
+        session: &str,
+        peer: &str,
+        now: u64,
+        heard: bool,
+    ) -> PR<Work> {
+        self.work_opt(core, session, Some(peer), now, heard)
+    }
+
+    fn work_opt(
+        &mut self,
+        core: &mut Core,
+        session: &str,
+        peer: Option<&str>,
+        now: u64,
+        heard: bool,
+    ) -> PR<Work> {
         self.heard = heard;
-        let Some(sid) = self.live(session, now) else {
+        let Some(sid) = self.live_for_peer(session, peer, now) else {
             return no("no_session", "sign in again");
         };
         let xn = {
@@ -804,9 +841,43 @@ impl Pool {
 
     /// Everything about a share that comes before its hash (PS-1 up to the hash, PS-2's rate). The
     /// nonce is counted as handed in from here on, so it cannot be handed in twice while it is hashed.
-    pub fn share_begin(&mut self, core: &mut Core, session: &str, job: &str, nonce: u64, now: u64, heard: bool) -> PR<PendingShare> {
+    pub fn share_begin(
+        &mut self,
+        core: &mut Core,
+        session: &str,
+        job: &str,
+        nonce: u64,
+        now: u64,
+        heard: bool,
+    ) -> PR<PendingShare> {
+        self.share_begin_opt(core, session, None, job, nonce, now, heard)
+    }
+
+    pub fn share_begin_for_peer(
+        &mut self,
+        core: &mut Core,
+        session: &str,
+        peer: &str,
+        job: &str,
+        nonce: u64,
+        now: u64,
+        heard: bool,
+    ) -> PR<PendingShare> {
+        self.share_begin_opt(core, session, Some(peer), job, nonce, now, heard)
+    }
+
+    fn share_begin_opt(
+        &mut self,
+        core: &mut Core,
+        session: &str,
+        peer: Option<&str>,
+        job: &str,
+        nonce: u64,
+        now: u64,
+        heard: bool,
+    ) -> PR<PendingShare> {
         self.heard = heard;
-        let Some(sid) = self.live(session, now) else {
+        let Some(sid) = self.live_for_peer(session, peer, now) else {
             return no("no_session", "sign in again");
         }; // PS-1, first
         self.refresh(core, now)?;
@@ -939,10 +1010,6 @@ impl Pool {
             .addr_last
             .get(&addr)
             .map_or(0, |t| Some(now.saturating_sub(*t)).filter(|g| *g <= ACTIVE_GAP).unwrap_or(0));
-        if self.addr_last.len() >= ADDR_LAST_MAX {
-            self.addr_last.clear();
-        }
-        self.addr_last.insert(addr, now);
         // PP-5: share and block count in one commit. A failed write is answered `busy` and the node goes
         // on, as at the Python's border: nothing of the share was written, and its nonce can be handed
         // in again. A block the core has taken is still announced, as it is on the chain whatever the
@@ -956,7 +1023,13 @@ impl Pool {
             share_work,
             expected,
         ) {
-            Ok(s) => Some(s),
+            Ok(s) => {
+                if self.addr_last.len() >= ADDR_LAST_MAX {
+                    self.addr_last.clear();
+                }
+                self.addr_last.insert(addr, now);
+                Some(s)
+            }
             Err(e) => {
                 log::error(&format!("the pool could not write a share: {}", e.0));
                 if !taken {

@@ -137,7 +137,7 @@ impl Node {
     /// Core thread, after the core's tick: the pool's tick and mining alone.
     pub fn mining_tick(&self, core: &mut Core) -> Result<(), Fault> {
         let now = self.clock.now();
-        let heard = self.heard_recently();
+        let heard = self.in_step();
         let r = catch_unwind(AssertUnwindSafe(|| -> Result<(), Fault> {
             let mut g = self.mining();
             if let Some(pool) = g.pool.as_mut() {
@@ -659,7 +659,7 @@ fn pool_call<T: Send + 'static>(
     let me = n.clone();
     let r = n.run(Class::Entries, move |core| {
         let now = me.clock.now();
-        let heard = me.heard_recently();
+        let heard = me.in_step();
         let mut g = me.mining();
         let Some(pool) = g.pool.as_mut() else {
             return Ok(Err(Refusal {
@@ -832,16 +832,22 @@ pub fn pool_hello(n: &Arc<Node>, a: &Map<String, Value>, peer: &str) -> W<(u16, 
 
 /// Who a pool session is (its address as hex) and whether it has done work, for the report desk. An unknown or
 /// ended session is a 401 `no_session`.
-pub fn report_sender(n: &Arc<Node>, session: String) -> W<(String, bool)> {
-    let r = pool_call(n, move |pool, _core, now, _heard| Ok(Ok(pool.who_is(&session, now))))?;
+pub fn report_sender(n: &Arc<Node>, session: String, peer: &str) -> W<(String, bool)> {
+    let peer = peer_key(peer);
+    let r = pool_call(n, move |pool, _core, now, _heard| {
+        Ok(Ok(pool.who_is_for_peer(&session, &peer, now)))
+    })?;
     match r {
         Some((addr, proven)) => Ok((crate::hex(&addr), proven)),
         None => Err(Refused::new("no_session", "sign in to the pool to send a report", 401)),
     }
 }
 
-pub fn pool_work(n: &Arc<Node>, session: String) -> W<(u16, Value)> {
-    let r = pool_call(n, move |pool, core, now, heard| pool.work(core, &session, now, heard))?;
+pub fn pool_work(n: &Arc<Node>, session: String, peer: &str) -> W<(u16, Value)> {
+    let peer = peer_key(peer);
+    let r = pool_call(n, move |pool, core, now, heard| {
+        pool.work_for_peer(core, &session, &peer, now, heard)
+    })?;
     Ok((
         200,
         json!({"ok": true, "job": r.job, "header": crate::hex(&r.header), "target": crate::hex(&r.target),
@@ -929,7 +935,8 @@ fn busy(detail: &str) -> Refusal {
     }
 }
 
-pub fn pool_share(n: &Arc<Node>, session: String, job: String, nonce: u64) -> W<(u16, Value)> {
+pub fn pool_share(n: &Arc<Node>, session: String, peer: &str, job: String, nonce: u64) -> W<(u16, Value)> {
+    let peer = peer_key(peer);
     // the whole call ends within the handler's time: each step waits only for what is left of it
     let until = Instant::now() + Duration::from_secs_f64((n.lim.handler_seconds - 5.0).max(1.0));
     let left = || until.saturating_duration_since(Instant::now()).as_secs_f64();
@@ -942,7 +949,7 @@ pub fn pool_share(n: &Arc<Node>, session: String, job: String, nonce: u64) -> W<
     let r = n
         .job(Class::Entries, left(), move |core| {
             let now = me.clock.now();
-            let heard = me.heard_recently();
+            let heard = me.in_step();
             let mut g = me.mining();
             let Some(pool) = g.pool.as_mut() else {
                 return Ok(Err(Refusal {
@@ -953,7 +960,7 @@ pub fn pool_share(n: &Arc<Node>, session: String, job: String, nonce: u64) -> W<
             let Some(c) = pool.take_checker() else {
                 return Ok(Err(busy("the pool is checking as many shares as it can")));
             };
-            match guarded(|| pool.share_begin(core, &session, &job, nonce, now, heard)) {
+            match guarded(|| pool.share_begin_for_peer(core, &session, &peer, &job, nonce, now, heard)) {
                 Ok(Ok(p)) => {
                     if let Some((p, c)) = hand.hand_over((p, c)) {
                         pool.share_undo(&p);
@@ -1030,6 +1037,7 @@ pub fn pool_share(n: &Arc<Node>, session: String, job: String, nonce: u64) -> W<
                     return Ok(mine.done().unwrap_or_else(|| Err(busy("the share was given up"))));
                 };
                 let now = me.clock.now();
+                let in_step = me.in_step();
                 let mut g = me.mining();
                 let Some(pool) = g.pool.as_mut() else {
                     return Ok(Err(Refusal {
@@ -1037,6 +1045,7 @@ pub fn pool_share(n: &Arc<Node>, session: String, job: String, nonce: u64) -> W<
                         detail: "this node is no pool".into(),
                     }));
                 };
+                pool.set_heard(in_step);
                 let r = guarded(|| pool.share_end(core, p, h, now))?;
                 mine.set_done(r.clone());
                 if let (Ok(true), Some(id)) = (&r, pool.block_id) {

@@ -644,7 +644,7 @@ fn pool_report(n: &Arc<Node>, req: &Request) -> Ans {
     wire::exact_keys(&a, keys)?;
     let session = mining::session_text(session, "session", 64)?;
     // the desk answers 503 / 404 without a lookup when it is closed; the lookup comes before any text work
-    let (who, proven) = mining::report_sender(n, session)?;
+    let (who, proven) = mining::report_sender(n, session, &req.addr)?;
     let s = |k: &str| a[k].as_str().ok_or_else(|| bad(format!("{k}: text")));
     n.desk().report(
         s("text")?,
@@ -686,7 +686,7 @@ fn pool_science(n: &Arc<Node>, req: &Request) -> Ans {
 fn pool_work(n: &Arc<Node>, req: &Request) -> Ans {
     let a = q(req, &["session"])?;
     let s = mining::session_text(&Value::String(a["session"].clone()), "session", 64)?;
-    mining::pool_work(n, s)
+    mining::pool_work(n, s, &req.addr)
 }
 
 fn pool_share(n: &Arc<Node>, req: &Request) -> Ans {
@@ -694,7 +694,7 @@ fn pool_share(n: &Arc<Node>, req: &Request) -> Ans {
     let s = mining::session_text(&a["session"], "session", 64)?;
     let j = mining::session_text(&a["job"], "job", 80)?;
     let nonce = wire::decimal(&a["nonce"], "nonce", 20, Some(U64))?;
-    mining::pool_share(n, s, j, nonce)
+    mining::pool_share(n, s, &req.addr, j, nonce)
 }
 
 fn local_quit(n: &Arc<Node>, req: &Request) -> Ans {
