@@ -80,6 +80,8 @@ struct Held {
     seconds: f64,
     /// when it was last counted (`mono`)
     at: f64,
+    /// header-only progress may reset `seconds` at most once until validated blocks arrive
+    header_only_reset: bool,
 }
 
 /// Counts an offer of headers as being checked until it is dropped, also when the task panics.
@@ -732,18 +734,31 @@ fn poll(n: &Arc<Node>, url: &str) -> S<()> {
 
 /// The peer gave new headers or new blocks. BEHIND_BLOCKS of either in one poll back what it states: a peer
 /// that only passes on the block just found elsewhere must not be able to hold the node back with it.
+/// Header-only progress resets the global held-claim clock at most once until validated blocks actually land,
+/// so a peer that trickles valid headers while withholding their bodies cannot freeze block building forever.
 fn gave(n: &Arc<Node>, url: &str, headers: u64, blocks: u64) {
     let backed = n.peers.with(url, |p| {
         p.gave.0 += headers;
         p.gave.1 += blocks;
-        let backed = p.gave.0.max(p.gave.1) >= BEHIND_BLOCKS;
-        if backed {
+        let blocks_backed = p.gave.1 >= BEHIND_BLOCKS;
+        let headers_backed = p.gave.0 >= BEHIND_BLOCKS;
+        if blocks_backed || headers_backed {
             p.unbacked = 0;
         }
-        backed
+        (blocks_backed, headers_backed)
     });
-    if let (Some(true), Some(s)) = (backed, &n.sync) {
-        s.held.lock().unwrap().seconds = 0.0;
+    if let (Some((blocks_backed, headers_backed)), Some(s)) = (backed, &n.sync) {
+        if blocks_backed {
+            let mut h = s.held.lock().unwrap();
+            h.seconds = 0.0;
+            h.header_only_reset = false;
+        } else if headers_backed {
+            let mut h = s.held.lock().unwrap();
+            if !h.header_only_reset {
+                h.seconds = 0.0;
+                h.header_only_reset = true;
+            }
+        }
     }
 }
 
@@ -851,6 +866,29 @@ fn leading_known(res: &Res) -> u64 {
     res.items.iter().take_while(|it| it.status == "known").count() as u64
 }
 
+/// True when `hbs` is a full page of contiguous linked headers starting at `frm`.
+fn advancing_known_page(params: &goose_rules::params::Params, hbs: &[Vec<u8>], frm: u64, batch: u64) -> bool {
+    if hbs.len() as u64 != batch {
+        return false;
+    }
+    let mut prev_id: Option<Id> = None;
+    for (idx, hb) in hbs.iter().enumerate() {
+        let Ok(hdr) = goose_rules::codec::Header::decode(hb) else {
+            return false;
+        };
+        if hdr.height != frm.saturating_add(idx as u64) {
+            return false;
+        }
+        if let Some(pid) = prev_id {
+            if hdr.prev != pid {
+                return false;
+            }
+        }
+        prev_id = Some(goose_rules::codec::block_id(params, hb));
+    }
+    true
+}
+
 /// INTERFACE §2, "Catching up". The headers from the height after the `locate` answer are offered
 /// as ONE sequence (at most 3,000 a call): 07 §2 takes a branch that forks off the node's chain only
 /// so, from the fork point, and only when the sequence has more work than the tip.
@@ -860,6 +898,7 @@ fn catch_up(n: &Arc<Node>, url: &str) -> S<()> {
     let batch = page(n);
     let mut frm = locate(n, url)?;
     let mut refetched = false;
+    let mut known_skipped = 0u64;
     // a page of this call already backed the peer's claim (new headers, or bodies still to come)
     let mut backed = false;
     while !s.stopping() && n.clock.mono() < deadline {
@@ -895,13 +934,36 @@ fn catch_up(n: &Arc<Node>, url: &str) -> S<()> {
             gave(n, url, (hbs.len() as u64).saturating_sub(leading_known(&res)), 0);
         } else if res.status == "known" {
             // bodies are still to come for headers THIS peer gave: the work it states is real, not a claim
-            let (params, batch, who) = (n.params.clone(), hbs.clone(), peer.clone());
-            let pending = job(n, Class::Reads, move |c| {
-                Ok(batch.iter().any(|h| {
-                    c.missing.get(&goose_rules::codec::block_id(&params, h)).is_some_and(|m| m.from.contains_key(&who))
-                }))
+            let (params, batch_hs, who) = (n.params.clone(), hbs.clone(), peer.clone());
+            let (pending, on_side_branch, max_side) = job(n, Class::Reads, move |c| {
+                let pending = batch_hs.iter().any(|h| {
+                    c.missing
+                        .get(&goose_rules::codec::block_id(&params, h))
+                        .is_some_and(|m| m.from.contains_key(&who))
+                });
+                let on_side = match batch_hs.last().and_then(|last| {
+                    goose_rules::codec::Header::decode(last)
+                        .ok()
+                        .map(|hdr| (hdr.height, goose_rules::codec::block_id(&params, last)))
+                }) {
+                    Some((h, lid)) => c.id_at(h)? != Some(lid),
+                    None => false,
+                };
+                Ok((pending, on_side, c.limits.side_blocks as u64))
             })?;
             if !pending {
+                // A full contiguous known page off our active chain may belong to a previously stored
+                // side branch whose new headers begin on a later page: keep paging across up to
+                // `side_blocks` known headers without marking the peer as backed or resetting `empty`.
+                // If the page lies on our own active chain, the peer lied to `locate`: stop immediately.
+                if on_side_branch
+                    && known_skipped < max_side
+                    && advancing_known_page(&n.params, &hbs, frm, batch)
+                {
+                    known_skipped = known_skipped.saturating_add(hbs.len() as u64);
+                    frm = frm.saturating_add(hbs.len() as u64);
+                    continue;
+                }
                 if !backed {
                     n.peers.with(url, |p| p.empty += 1);
                 }
@@ -968,13 +1030,14 @@ fn push_behind(n: &Arc<Node>, url: &str) -> S<()> {
             ids = bodies_to_push(n, url, frm, frm + hbs.len() as u64)?;
         }
         for bid in ids {
-            let blk = job(n, Class::Reads, move |c| c.block(&bid))?;
-            let Some(blk) = blk else { continue };
-            let o = post(n, url, "/p2p/block", json!({"block": crate::hex(&blk)}), 8192)?;
-            log::debug(&format!("block to {}: {}", log::esc(url, 200), o.get("status").map(|v| v.to_string()).unwrap_or_default()));
             if s.stopping() {
                 return Ok(());
             }
+            let blk = job(n, Class::Reads, move |c| c.block(&bid))?;
+            let Some(blk) = blk else { continue };
+            let o = post(n, url, "/p2p/block", json!({"block": crate::hex(&blk)}), 8192)?;
+            n.heard();
+            log::debug(&format!("block to {}: {}", log::esc(url, 200), o.get("status").map(|v| v.to_string()).unwrap_or_default()));
         }
         frm += hbs.len() as u64;
         if (hbs.len() as u64) < HEADER_BATCH {
@@ -1143,8 +1206,48 @@ fn waiting(n: &Arc<Node>, url: &str) -> S<()> {
     // what we hold and the peer lacks is pushed to it, once for each peer (a node behind a router
     // cannot be asked; a list that came back after a reorganisation was never news)
     let theirs_set: std::collections::HashSet<Id> = theirs.iter().copied().collect();
-    let mut to_push = Vec::new();
-    {
+    let candidates: Vec<Id> = {
+        let pushed_all = s.pushed.lock().unwrap();
+        let pushed = pushed_all.get(url);
+        view.ids
+            .iter()
+            .copied()
+            .filter(|tid| !theirs_set.contains(tid) && !pushed.is_some_and(|p| p.contains_key(tid)))
+            .collect()
+    };
+    let to_push: Vec<(Id, Vec<u8>)> = if candidates.is_empty() {
+        Vec::new()
+    } else {
+        job(n, Class::Reads, move |c| {
+            let mut sender_rank: HashMap<(u8, [u8; 32]), usize> = HashMap::new();
+            let mut items: Vec<(usize, u64, usize, Id, Vec<u8>)> = Vec::new();
+            for (idx, tid) in candidates.into_iter().enumerate() {
+                let Some(raw) = c.waiting_tx(&tid) else { continue };
+                let (rank, nonce) = match goose_rules::offer::decode_tx(&c.params, c.tip.height, &raw) {
+                    Ok(goose_rules::codec::Tx::Send(tx)) => {
+                        let r = *sender_rank.entry((0, tx.from)).or_insert(idx);
+                        (r, tx.nonce)
+                    }
+                    Ok(goose_rules::codec::Tx::OracleSet(o)) => {
+                        let r = *sender_rank.entry((1, [0u8; 32])).or_insert(idx);
+                        (r, o.n)
+                    }
+                    Err(_) => (usize::MAX, 0),
+                };
+                items.push((rank, nonce, idx, tid, raw));
+            }
+            items.sort_by_key(|&(rank, nonce, idx, _, _)| (rank, nonce, idx));
+            items.truncate(64);
+            Ok(items.into_iter().map(|(_, _, _, tid, raw)| (tid, raw)).collect())
+        })?
+    };
+    for (tid, raw) in to_push {
+        let out = post(n, url, "/p2p/tx", json!({"tx": crate::hex(&raw)}), 8192)?;
+        let st = out.get("status").and_then(Value::as_str);
+        let code = out.get("code").and_then(Value::as_str);
+        if matches!(st, Some("limited" | "busy")) || (st == Some("too_cheap") && code == Some("FULL")) {
+            continue;
+        }
         let mut pushed_all = s.pushed.lock().unwrap();
         if pushed_all.len() >= MAP_MAX && !pushed_all.contains_key(url) {
             if let Some(old) = pushed_all.keys().next().cloned() {
@@ -1152,25 +1255,10 @@ fn waiting(n: &Arc<Node>, url: &str) -> S<()> {
             }
         }
         let pushed = pushed_all.entry(url.to_string()).or_default();
-        for tid in &view.ids {
-            if pushed.len() > 8192 {
-                pushed.shift_remove_index(0);
-            }
-            if theirs_set.contains(tid) || pushed.contains_key(tid) {
-                continue;
-            }
-            pushed.insert(*tid, ());
-            to_push.push(*tid);
-            if pushed.len().is_multiple_of(64) {
-                break;
-            }
+        if pushed.len() >= 8192 {
+            pushed.shift_remove_index(0);
         }
-    }
-    for tid in to_push {
-        let raw = n.waiting_tx(tid).map_err(|_| Stop::Skip)?;
-        if let Some(raw) = raw {
-            post(n, url, "/p2p/tx", json!({"tx": crate::hex(&raw)}), 8192)?;
-        }
+        pushed.insert(tid, ());
     }
     for tid in missing.iter().take(64) {
         let o = call(n, url, "GET", &format!("/p2p/tx?id={}", crate::hex(tid)), None, 2 * n.lim.body_entry, true)?;
