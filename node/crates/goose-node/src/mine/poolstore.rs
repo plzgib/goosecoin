@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 
 use goose_rules::hash::Addr;
 
@@ -103,38 +103,207 @@ pub struct PoolStore {
     db: Connection,
 }
 
+fn open_immutable_uri(path: &Path) -> Result<Connection, rusqlite::Error> {
+    let Some(s) = path.to_str() else {
+        return Err(rusqlite::Error::InvalidPath(path.to_path_buf()));
+    };
+    // Only normalize path separators on Windows; on Unix a backslash is a literal filename character
+    // and must never be rewritten into `/` (which could alias preflight onto a different path).
+    #[cfg(windows)]
+    let norm = s.replace('\\', "/");
+    #[cfg(not(windows))]
+    let norm = s;
+    let mut enc = String::with_capacity(norm.len() + 32);
+    for ch in norm.chars() {
+        match ch {
+            '%' => enc.push_str("%25"),
+            '?' => enc.push_str("%3F"),
+            '#' => enc.push_str("%23"),
+            #[cfg(not(windows))]
+            '\\' => enc.push_str("%5C"),
+            _ => enc.push(ch),
+        }
+    }
+    #[cfg(windows)]
+    let uri = if enc.starts_with('/') || enc.as_bytes().get(1) != Some(&b':') {
+        format!("file:{enc}?immutable=1")
+    } else {
+        format!("file:/{enc}?immutable=1")
+    };
+    #[cfg(not(windows))]
+    let uri = format!("file:{enc}?immutable=1");
+    Connection::open_with_flags(
+        uri,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+}
+
+fn inspect_schema(ro: &Connection, chain_id: &[u8]) -> Result<(bool, bool), Fault> {
+    let bad = |e: rusqlite::Error| Fault(format!("the pool's file cannot be read: {e}"));
+    let has_meta: bool = ro
+        .query_row("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta' LIMIT 1", [], |_| Ok(()))
+        .optional()
+        .map_err(bad)?
+        .is_some();
+    let has_shares: bool = ro
+        .query_row("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shares' LIMIT 1", [], |_| Ok(()))
+        .optional()
+        .map_err(bad)?
+        .is_some();
+    let has_any_object: bool = ro
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE lower(substr(name, 1, 7)) != 'sqlite_' LIMIT 1",
+            [],
+            |_| Ok(()),
+        )
+        .optional()
+        .map_err(bad)?
+        .is_some();
+    if !has_meta && has_any_object {
+        return Err(Fault("the pool's file belongs to another chain or another schema".into()));
+    }
+    if has_meta {
+        if !has_shares {
+            return Err(Fault("the pool's file belongs to another chain or another schema".into()));
+        }
+        let ro_get = |k: &str| -> Result<Option<Vec<u8>>, Fault> {
+            ro.query_row("SELECT v FROM meta WHERE k=?", [k], |r| r.get::<_, Vec<u8>>(0))
+                .optional()
+                .map_err(bad)
+        };
+        if ro_get("chain_id")?.as_deref() != Some(chain_id)
+            || ro_get("schema")?.as_deref() != Some(SCHEMA.to_string().as_bytes())
+        {
+            return Err(Fault("the pool's file belongs to another chain or another schema".into()));
+        }
+    }
+    Ok((has_meta, has_any_object))
+}
+
+fn sidecar_path(path: &Path, suffix: &str) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+/// Validates an existing non-empty SQLite database without mutating it or creating `-shm` sidecars in
+/// `data_dir`. Uses zero-sidecar `immutable=1` when no `-wal`/`-journal` exists and the path is valid UTF-8;
+/// otherwise copies `(db, sidecars)` (bounded to 16 MiB) into a private UTF-8 scratch directory to inspect
+/// read-only without ever touching `data_dir`.
+fn preflight_existing_db(path: &Path, chain_id: &[u8]) -> Result<bool, Fault> {
+    let bad = |e: rusqlite::Error| Fault(format!("the pool's file cannot be read: {e}"));
+    let wal_sidecar = sidecar_path(path, "-wal");
+    let journal_sidecar = sidecar_path(path, "-journal");
+    let has_wal = wal_sidecar.exists() && std::fs::metadata(&wal_sidecar).is_ok_and(|m| m.len() > 0);
+    let has_journal = journal_sidecar.exists() && std::fs::metadata(&journal_sidecar).is_ok_and(|m| m.len() > 0);
+
+    // Use zero-sidecar immutable read ONLY when no uncheckpointed WAL or rollback journal exists beside
+    // the database and the path can be encoded as a SQLite URI.
+    if !has_wal && !has_journal {
+        if let Ok(ro) = open_immutable_uri(path) {
+            let (has_meta, _) = inspect_schema(&ro, chain_id)?;
+            return Ok(has_meta);
+        }
+    }
+    const MAX_PREFLIGHT_COPY: u64 = 16 << 20;
+    let db_len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(u64::MAX);
+    let wal_len = if has_wal {
+        std::fs::metadata(&wal_sidecar).map(|m| m.len()).unwrap_or(u64::MAX)
+    } else {
+        0
+    };
+    let jrn_len = if has_journal {
+        std::fs::metadata(&journal_sidecar).map(|m| m.len()).unwrap_or(u64::MAX)
+    } else {
+        0
+    };
+    if db_len.saturating_add(wal_len).saturating_add(jrn_len) > MAX_PREFLIGHT_COPY {
+        return Err(Fault("the pool's file has an uncheckpointed journal and cannot be validated safely".into()));
+    }
+    // Create a fresh scratch directory atomically with `create` (never `create_dir_all`) and mode 0700
+    // on Unix so a pre-existing directory in a shared temp folder can never be reused or hijacked.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_base = std::env::temp_dir();
+    let scratch = {
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut dir_builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            dir_builder.mode(0o700);
+        }
+        let mut attempts = 0u32;
+        loop {
+            let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let cand = tmp_base.join(format!("goose-pool-preflight-{}-{nanos}-{n}", std::process::id()));
+            match dir_builder.create(&cand) {
+                Ok(()) => break cand,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempts < 128 => {
+                    attempts += 1;
+                }
+                Err(e) => return Err(Fault(format!("the pool's file cannot be read: {e}"))),
+            }
+        }
+    };
+    let res = (|| -> Result<bool, Fault> {
+        let dst = scratch.join(DB_NAME);
+        std::fs::copy(path, &dst).map_err(|e| Fault(format!("the pool's file cannot be read: {e}")))?;
+        if has_wal {
+            std::fs::copy(&wal_sidecar, sidecar_path(&dst, "-wal"))
+                .map_err(|e| Fault(format!("the pool's file cannot be read: {e}")))?;
+        }
+        if has_journal {
+            std::fs::copy(&journal_sidecar, sidecar_path(&dst, "-journal"))
+                .map_err(|e| Fault(format!("the pool's file cannot be read: {e}")))?;
+        }
+        let ro = Connection::open_with_flags(&dst, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+            .map_err(bad)?;
+        let (has_meta, _) = inspect_schema(&ro, chain_id)?;
+        Ok(has_meta)
+    })();
+    let _ = std::fs::remove_dir_all(&scratch);
+    res
+}
+
 impl PoolStore {
     pub fn open(data_dir: &Path, chain_id: &[u8], window: usize) -> Result<PoolStore, Fault> {
         std::fs::create_dir_all(data_dir).map_err(|e| Fault(format!("the pool's folder: {e}")))?;
         let path = data_dir.join(DB_NAME);
-        let fresh = !path.exists();
-        let db = Connection::open(&path).map_err(|e| Fault(format!("the pool's file cannot be read: {e}")))?;
+        let fresh = !path.exists() || std::fs::metadata(&path).is_ok_and(|m| m.len() == 0);
+        let bad = |e: rusqlite::Error| Fault(format!("the pool's file cannot be read: {e}"));
+        // the file is checked read-only before this store opens it read/write or switches it to WAL: a file
+        // of another chain or schema (tables, views, triggers, indexes without valid pool meta+shares) is
+        // refused without mutating it or creating sidecars. Idea from SidGrip, community PR #74; the node's
+        // own store already checked first.
+        let has_meta = if !fresh { preflight_existing_db(&path, chain_id)? } else { false };
+        let db = Connection::open(&path).map_err(bad)?;
         let s = PoolStore {
             window: window as i64,
             path,
             db,
         };
-        let bad = |e: rusqlite::Error| Fault(format!("the pool's file cannot be read: {e}"));
-        let has_meta: bool =
-            s.db.query_row("SELECT name FROM sqlite_master WHERE name='meta'", [], |_| Ok(()))
-                .optional()
-                .map_err(bad)?
-                .is_some();
-        // the file is checked before this store writes to it: a file of another chain or schema (a wrong data
-        // folder) is not switched to WAL or written (SQLite itself may still fold in a WAL the file already had).
-        // Idea from SidGrip, community PR #74; the node's own store already checked first.
-        if !(fresh || !has_meta) && (s.get("chain_id")?.as_deref() != Some(chain_id)
-            || s.get("schema")?.as_deref() != Some(SCHEMA.to_string().as_bytes()))
-        {
-            return Err(Fault("the pool's file belongs to another chain or another schema".into()));
-        }
         s.db.pragma_update(None, "journal_mode", "WAL").map_err(bad)?;
         s.db.pragma_update(None, "synchronous", "NORMAL").map_err(bad)?;
-        if fresh || !has_meta {
-            s.db.execute_batch(&format!("BEGIN;{SQL}COMMIT;")).map_err(bad)?;
-            s.put("schema", SCHEMA.to_string().as_bytes())?;
-            s.put("chain_id", chain_id)?;
-            s.put("blocks", b"0")?;
+        if !has_meta {
+            // Create the core tables and initial identity rows in one transaction so an interrupted
+            // first open cannot leave an empty `meta` table that later opens permanently refuse.
+            s.db.execute_batch("BEGIN IMMEDIATE;").map_err(bad)?;
+            let init = (|| -> Result<(), Fault> {
+                s.db.execute_batch(SQL).map_err(bad)?;
+                s.put("schema", SCHEMA.to_string().as_bytes())?;
+                s.put("chain_id", chain_id)?;
+                s.put("blocks", b"0")?;
+                s.db.execute_batch("COMMIT;").map_err(bad)?;
+                Ok(())
+            })();
+            if let Err(e) = init {
+                let _ = s.db.execute_batch("ROLLBACK;");
+                return Err(e);
+            }
         }
         s.db.execute_batch(SQL_DAYS).map_err(bad)?;
         s.db.execute_batch(SQL_HISTORY).map_err(bad)?;
@@ -716,5 +885,137 @@ mod tests {
         let r = s.reader().read(T + 9 * DAY + 300, 10).unwrap();
         assert_eq!((r.recent.len(), r.recent[0].height), (10, 204));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn refuses_unrelated_non_meta_sqlite_db_without_mutating_it() {
+        let d = dir("unrelated");
+        std::fs::create_dir_all(&d).unwrap();
+        let db_path = d.join(DB_NAME);
+        {
+            let c = Connection::open(&db_path).unwrap();
+            c.execute_batch("CREATE TABLE unrelated (k TEXT); INSERT INTO unrelated VALUES ('keep');")
+                .unwrap();
+        }
+        let err = PoolStore::open(&d, &[0xab; 32], 100).err().expect("must refuse unrelated DB");
+        assert!(err.0.contains("another chain or another schema"), "{}", err.0);
+        let c = Connection::open(&db_path).unwrap();
+        let jm: String = c.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+        assert_ne!(jm.to_ascii_lowercase(), "wal", "must not switch unrelated DB to WAL");
+        let has_shares: bool = c
+            .query_row("SELECT 1 FROM sqlite_master WHERE name='shares'", [], |_| Ok(true))
+            .unwrap_or(false);
+        assert!(!has_shares, "must not inject pool tables into unrelated DB");
+        drop(c);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn refuses_view_only_foreign_wal_and_meta_without_shares_without_mutation() {
+        // 1. View-only foreign SQLite DB (no tables at all) must be refused untouched
+        let d1 = dir("view-only");
+        std::fs::create_dir_all(&d1).unwrap();
+        let p1 = d1.join(DB_NAME);
+        {
+            let c = Connection::open(&p1).unwrap();
+            c.execute_batch("CREATE VIEW v AS SELECT 1;").unwrap();
+        }
+        assert!(PoolStore::open(&d1, &[0xab; 32], 100).is_err());
+        {
+            let c = Connection::open(&p1).unwrap();
+            let jm: String = c.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+            assert_ne!(jm.to_ascii_lowercase(), "wal");
+            let has_meta: bool = c
+                .query_row("SELECT 1 FROM sqlite_master WHERE name='meta'", [], |_| Ok(true))
+                .unwrap_or(false);
+            assert!(!has_meta);
+        }
+        let _ = std::fs::remove_dir_all(&d1);
+
+        // 2. Cleanly closed foreign WAL DB AND retained -wal / no -shm foreign WAL DB must be refused
+        //    without creating a -shm sidecar in data_dir.
+        let d2 = dir("foreign-wal");
+        std::fs::create_dir_all(&d2).unwrap();
+        let p2 = d2.join(DB_NAME);
+        {
+            let c = Connection::open(&p2).unwrap();
+            c.pragma_update(None, "journal_mode", "WAL").unwrap();
+            c.execute_batch("CREATE TABLE foreign_t (k TEXT);").unwrap();
+        }
+        let shm2 = PathBuf::from(format!("{}-shm", p2.display()));
+        assert!(!shm2.exists());
+        assert!(PoolStore::open(&d2, &[0xab; 32], 100).is_err());
+        assert!(!shm2.exists(), "read-only immutable preflight must not create -shm sidecar");
+        let _ = std::fs::remove_dir_all(&d2);
+
+        let d2b = dir("foreign-wal-retained");
+        std::fs::create_dir_all(&d2b).unwrap();
+        let p2b = d2b.join(DB_NAME);
+        let wal2b = PathBuf::from(format!("{}-wal", p2b.display()));
+        let shm2b = PathBuf::from(format!("{}-shm", p2b.display()));
+        {
+            // Keep an open writer while snapshotting db + -wal to simulate a retained-WAL/no-shm crash state!
+            let c = Connection::open(&p2b).unwrap();
+            c.pragma_update(None, "journal_mode", "WAL").unwrap();
+            c.pragma_update(None, "wal_autocheckpoint", 0i64).unwrap();
+            c.execute_batch("CREATE TABLE foreign_wal_only (k TEXT); INSERT INTO foreign_wal_only VALUES ('x');")
+                .unwrap();
+            assert!(wal2b.exists() && std::fs::metadata(&wal2b).unwrap().len() > 0);
+            let snap_db = std::fs::read(&p2b).unwrap();
+            let snap_wal = std::fs::read(&wal2b).unwrap();
+            drop(c);
+            std::fs::write(&p2b, snap_db).unwrap();
+            std::fs::write(&wal2b, snap_wal).unwrap();
+            let _ = std::fs::remove_file(&shm2b);
+        }
+        assert!(wal2b.exists() && !shm2b.exists());
+        assert!(PoolStore::open(&d2b, &[0xab; 32], 100).is_err());
+        assert!(!shm2b.exists(), "retained-WAL foreign DB preflight must not create -shm in data_dir");
+        let _ = std::fs::remove_dir_all(&d2b);
+
+        // 3. Damaged pool DB with valid meta rows but missing shares table must be refused before migrations
+        let d3 = dir("meta-no-shares");
+        std::fs::create_dir_all(&d3).unwrap();
+        let p3 = d3.join(DB_NAME);
+        {
+            let c = Connection::open(&p3).unwrap();
+            c.execute_batch("CREATE TABLE meta (k TEXT PRIMARY KEY, v BLOB NOT NULL);").unwrap();
+            c.execute("INSERT INTO meta(k,v) VALUES ('schema', ?)", [SCHEMA.to_string().as_bytes()]).unwrap();
+            c.execute("INSERT INTO meta(k,v) VALUES ('chain_id', ?)", [&[0xab; 32][..]]).unwrap();
+        }
+        assert!(PoolStore::open(&d3, &[0xab; 32], 100).is_err());
+        {
+            let c = Connection::open(&p3).unwrap();
+            let has_days: bool = c
+                .query_row("SELECT 1 FROM sqlite_master WHERE name='days'", [], |_| Ok(true))
+                .unwrap_or(false);
+            assert!(!has_days, "must not run migrations when shares table is missing");
+        }
+        let _ = std::fs::remove_dir_all(&d3);
+
+        // 4. On Unix, a backslash in a path is a literal filename character and must never alias to `/`.
+        #[cfg(unix)]
+        {
+            let d4 = dir("bs\\foreign");
+            std::fs::create_dir_all(&d4).unwrap();
+            let p4 = d4.join(DB_NAME);
+            {
+                let c = Connection::open(&p4).unwrap();
+                c.execute_batch("CREATE TABLE unrelated_bs (k TEXT);").unwrap();
+            }
+            assert!(PoolStore::open(&d4, &[0xab; 32], 100).is_err());
+            let _ = std::fs::remove_dir_all(&d4);
+        }
+
+        // 5. Table named `sqliteXforeign` (testing that `_` is not treated as a SQL LIKE wildcard).
+        let d5 = dir("sqlite-wildcard");
+        std::fs::create_dir_all(&d5).unwrap();
+        let p5 = d5.join(DB_NAME);
+        {
+            let c = Connection::open(&p5).unwrap();
+            c.execute_batch("CREATE TABLE sqliteXforeign (k TEXT);").unwrap();
+        }
+        assert!(PoolStore::open(&d5, &[0xab; 32], 100).is_err());
+        let _ = std::fs::remove_dir_all(&d5);
     }
 }
