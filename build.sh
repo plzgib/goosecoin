@@ -30,12 +30,13 @@ case "$TARGET" in /*|[A-Za-z]:*) ;; *) TARGET="$PWD/$TARGET" ;; esac
 
 # A self-built wallet never updates itself: only the release workflow builds with GOOSE_UPDATES=on.
 if [ -n "${GOOSE_UPDATES:-}" ]; then
-    echo "[note] GOOSE_UPDATES was set; this script ignores it (a self-built wallet never updates itself)." >&2
+    echo "[note] GOOSE_UPDATES was set; this script forces GOOSE_UPDATES=off (a self-built wallet never updates itself)." >&2
 fi
-unset GOOSE_UPDATES
+export GOOSE_UPDATES=off
 # Nothing else may swap the compiler or change how RandomX's C++ is built: the settings below are the release's.
 unset RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_RUSTC CARGO_BUILD_RUSTC_WRAPPER \
       CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_TARGET \
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER \
       CC CXX CFLAGS CXXFLAGS LDFLAGS CMAKE_GENERATOR CMAKE_TOOLCHAIN_FILE
 
 info() { printf '[info] %s\n' "$*"; }
@@ -75,7 +76,7 @@ esac
 native_path() { if [ "$OS" = windows ] && command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s\n' "$1"; fi; }
 
 # ---- the compiler: exactly the one the release uses ------------------------------------------------------------
-RUST="$(sed -n 's/^  RUST: "\(.*\)"\r\{0,1\}$/\1/p' "$WORKFLOW" 2>/dev/null | head -n 1)"
+RUST="$(tr -d '\015' < "$WORKFLOW" 2>/dev/null | sed -n 's/^  RUST: "\(.*\)"$/\1/p' | head -n 1)"
 [ -n "$RUST" ] || die "Could not read the release's Rust version from $WORKFLOW."
 if command -v rustup >/dev/null 2>&1; then
     rustup run "$RUST" rustc -V >/dev/null 2>&1 || die "Rust $RUST is not installed. Run: rustup toolchain install $RUST --profile minimal"
@@ -92,6 +93,11 @@ case "$RUSTC_V" in
     "rustc $RUST "*) ok "compiler: $RUSTC_V" ;;
     *) die "The release is built with Rust $RUST, but this compiler is: $RUSTC_V" ;;
 esac
+HOST_TARGET="$("$RUSTC_BIN" -vV | tr -d '\015' | sed -n 's/^host: *//p')"
+[ -n "$HOST_TARGET" ] || die "Could not read the host target triple from $RUSTC_BIN."
+if [ "$OS" = windows ] && [ "$HOST_TARGET" != x86_64-pc-windows-msvc ]; then
+    die "Windows builds require the x86_64-pc-windows-msvc toolchain (this compiler host is $HOST_TARGET)."
+fi
 
 # ---- tools -----------------------------------------------------------------------------------------------------
 command -v cmake >/dev/null 2>&1 || die "CMake is missing (RandomX is built with it). See docs/BUILDING.md."
@@ -115,6 +121,7 @@ fi
 (cd "$NODE" && bash ./vendor/check-pins.sh) || die "The vendored sources are not at their pinned commits (node/vendor/check-pins.sh)."
 # check-pins.sh compares commits only: an edited file in a vendored source must stop the build too
 while read -r name _; do
+    name=${name%$'\r'}
     [ -n "$name" ] || continue
     [ -z "$(git -C "$NODE/vendor/$name" status --porcelain --untracked-files=no)" ] \
         || die "node/vendor/$name has local changes. The build uses the pinned source only: git -C node/vendor/$name checkout -- ."
@@ -123,7 +130,7 @@ ok "vendored sources are at their pinned commits, unchanged"
 
 COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
 DIRTY=""; git -C "$ROOT" diff --quiet HEAD -- 2>/dev/null || DIRTY=" (with local changes)"
-VERSION="$(sed -n 's/^version = "\(.*\)"\r\{0,1\}$/\1/p' "$NODE/crates/goose-wallet-app/Cargo.toml" | head -n 1)"
+VERSION="$(tr -d '\015' < "$NODE/crates/goose-wallet-app/Cargo.toml" 2>/dev/null | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n 1)"
 [ -n "$VERSION" ] || die "Could not read the wallet's version from node/crates/goose-wallet-app/Cargo.toml."
 
 [ "$CHECK_ONLY" -eq 0 ] || { ok "checks passed; nothing built (--check-only)"; exit 0; }
@@ -135,6 +142,11 @@ fi
 # ---- Windows: MSVC, and the 260-character path limit ------------------------------------------------------------
 CMAKE_ENV=()
 if [ "$OS" = windows ]; then
+    # Git Bash prepends /usr/bin (GNU coreutils link.exe) ahead of MSVC's link.exe loaded by build.cmd.
+    # Put MSVC's bin folder first so host build scripts and tools find MSVC link.exe instead of /usr/bin/link.
+    if cl_path="$(command -v cl.exe 2>/dev/null)"; then
+        export PATH="$(dirname "$cl_path"):$PATH"
+    fi
     # The release is built in Visual Studio's own way (CMake finds MSVC by itself). From a long folder that way
     # can pass Windows' 260-character path limit. When this shell already has MSVC loaded (a "Developer" prompt,
     # cl.exe on PATH) and Ninja is installed, build RandomX with Ninja instead, with the static C runtime the
@@ -150,7 +162,8 @@ set(CMAKE_CXX_FLAGS_RELEASE "/MT /EHsc /O2 /Ob2 /DNDEBUG" CACHE STRING "" FORCE)
 EOF
         CMAKE_ENV=("CMAKE_GENERATOR=Ninja" "CMAKE_TOOLCHAIN_FILE_x86_64-pc-windows-msvc=$(native_path "$TARGET/goose-static-crt.cmake")")
         # CMake refuses to switch generators in a build folder it has used: drop an earlier Visual Studio one
-        for cache in "$TARGET"/release/build/goose-ffi-*/out/build/CMakeCache.txt; do
+        for cache in "$TARGET/$HOST_TARGET"/release/build/goose-ffi-*/out/build/CMakeCache.txt \
+                     "$TARGET"/release/build/goose-ffi-*/out/build/CMakeCache.txt; do
             [ -f "$cache" ] || continue
             grep -q '^CMAKE_GENERATOR:INTERNAL=Ninja' "$cache" || rm -rf "${cache%/out/build/CMakeCache.txt}"
         done
@@ -169,6 +182,7 @@ FLAGS=("--remap-path-prefix=$(native_path "$ROOT")=/src" "--remap-path-prefix=$(
 if [ "$OS" = windows ]; then
     FLAGS+=(-C target-feature=+crt-static -C link-arg=/Brepro -C link-arg=/PDBALTPATH:goosecoin_wallet.pdb
             -C linker=rust-lld -C link-arg=/OPT:NOICF -C link-arg=/DEBUG:NONE)
+    CMAKE_ENV+=("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld")
 fi
 ENCODED="$(IFS=$'\x1f'; printf '%s' "${FLAGS[*]}")"
 
@@ -178,15 +192,29 @@ case "$WHAT" in
     all)    PKGS=(-p goose-wallet-app --bin goosecoin-wallet -p goose-node --bin goosenode -p goose-wallet --bin goosewallet)
             BINS=(goosecoin-wallet goosenode goosewallet) ;;
 esac
-BUILD_ENV=("CARGO_TARGET_DIR=$(native_path "$TARGET")" "CARGO_ENCODED_RUSTFLAGS=$ENCODED"
+BUILD_ENV=("GOOSE_UPDATES=off" "CARGO_TARGET_DIR=$(native_path "$TARGET")" "CARGO_ENCODED_RUSTFLAGS=$ENCODED"
            "CARGO_BUILD_RUSTC=$RUSTC_BIN" "CARGO_BUILD_RUSTC_WRAPPER=" "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER="
            ${CMAKE_ENV[@]+"${CMAKE_ENV[@]}"})
 [ -z "$JOBS" ] || BUILD_ENV+=("CARGO_BUILD_JOBS=$JOBS")
 
 cd "$NODE"
-info "building $WHAT ($VERSION, commit ${COMMIT:0:12}$DIRTY)"
-env "${BUILD_ENV[@]}" "${CARGO[@]}" build --release --locked "${PKGS[@]}"
-BUILT="$TARGET/release"
+info "building $WHAT ($VERSION, commit ${COMMIT:0:12}$DIRTY, target $HOST_TARGET)"
+# Always pass --target explicitly so Cargo config [build] target cannot redirect output away from BUILT.
+env "${BUILD_ENV[@]}" "${CARGO[@]}" build --release --locked --target "$HOST_TARGET" "${PKGS[@]}"
+BUILT="$TARGET/$HOST_TARGET/release"
+
+# Always verify a self-built wallet reports updates off and the expected version before copying to outputs/.
+if [ "$WHAT" != node ]; then
+    tmp="$(mktemp -d)"
+    out="$("$BUILT/goosecoin-wallet$EXE" --data "$(native_path "$tmp")" --light --pool http://127.0.0.1:9 --check)" \
+        || { rm -rf "$tmp"; die "goosecoin-wallet --check failed: $out"; }
+    rm -rf "$tmp"
+    echo "$out"
+    echo "$out" | grep -Eq '"ok": ?true' || die "the wallet's --check did not say ok"
+    echo "$out" | grep -Eq '"updates": ?"off"' || die "the wallet would update itself; a self-built wallet must not"
+    echo "$out" | grep -Fq "\"$VERSION\"" || die "the wallet does not say version $VERSION"
+    ok "the wallet starts, says $VERSION and \"updates\": \"off\""
+fi
 
 # ---- --test: before anything goes to outputs/ ------------------------------------------------------------------
 if [ "$TEST" -eq 1 ]; then
@@ -195,21 +223,10 @@ if [ "$TEST" -eq 1 ]; then
         out="$("$BUILT/$b$EXE" --help 2>&1 || true)"
         case "$out" in *"usage: $b"*) ok "$b starts" ;; *) die "$b did not start: $out" ;; esac
     done
-    if [ "$WHAT" != node ]; then
-        tmp="$(mktemp -d)"
-        out="$("$BUILT/goosecoin-wallet$EXE" --data "$(native_path "$tmp")" --light --pool http://127.0.0.1:9 --check)" \
-            || { rm -rf "$tmp"; die "goosecoin-wallet --check failed: $out"; }
-        rm -rf "$tmp"
-        echo "$out"
-        echo "$out" | grep -Eq '"ok": ?true' || die "the wallet's --check did not say ok"
-        echo "$out" | grep -Eq '"updates": ?"off"' || die "the wallet would update itself; a self-built wallet must not"
-        echo "$out" | grep -Fq "\"$VERSION\"" || die "the wallet does not say version $VERSION"
-        ok "the wallet starts, says $VERSION and \"updates\": \"off\""
-    fi
     # RandomX is the mining hash and the block check. Built with these settings it must give RandomX's own known
     # answers and the chain's golden vectors, in the interpreter and the JIT, or this wallet would fork.
     info "RandomX known answers (built the same way as the programs)"
-    env "${BUILD_ENV[@]}" "${CARGO[@]}" test --release --locked -p goose-ffi --test randomx \
+    env "${BUILD_ENV[@]}" "${CARGO[@]}" test --release --locked --target "$HOST_TARGET" -p goose-ffi --test randomx \
         || die "RandomX did not give the chain's known answers: do not use this build. Nothing was put in outputs/."
     ok "RandomX gives the chain's known answers"
 fi

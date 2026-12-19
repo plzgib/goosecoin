@@ -16,7 +16,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     RUSTUP_HOME=/opt/rustup \
     PATH=/opt/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get -o Acquire::Retries=3 update && apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
         build-essential ca-certificates cmake curl git libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config python3 \
     && rm -rf /var/lib/apt/lists/*
 

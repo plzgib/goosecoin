@@ -7,7 +7,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 MLD="$ROOT/node/vendor/mldsa-native"
 SHIM="$ROOT/node/crates/goose-ffi/c/goose_mldsa44.c"
-PIN="$(awk '$1 == "mldsa-native" { print $2 }' "$ROOT/node/vendor/PINS")"
+PIN="$(tr -d '\r' < "$ROOT/node/vendor/PINS" | awk '$1 == "mldsa-native" { print $2 }')"
 
 if [ ! -f "$MLD/mldsa/mldsa_native.c" ]; then
   echo "mldsa-native is missing: run  git submodule update --init node/vendor/mldsa-native" >&2

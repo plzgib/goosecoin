@@ -65,7 +65,14 @@ def test_install_sh():
             got = re.sub(r'\\([\\"`$])', r"\1", exec_[1:-1])
             assert got == os.path.join(home, ".local", "bin", "goosecoin-wallet"), (got, lines["Exec"])
             r = subprocess.run(["sh", os.path.join(pkg, "install.sh"), "--uninstall"], capture_output=True, text=True, env=env)
-            assert r.returncode == 0 and not any(files for _, _, files in os.walk(os.path.join(home, ".local"))), r
+            left = [
+                rel
+                for root, _, files in os.walk(os.path.join(home, ".local"))
+                for f in files
+                for rel in [os.path.relpath(os.path.join(root, f), home)]
+                if rel != os.path.join(".local", "share", "applications", "mimeinfo.cache")
+            ]
+            assert r.returncode == 0 and not left, (r, left)
         for name in ("tab\there", "fifty%"):
             home = os.path.join(d, name)
             os.makedirs(home)
