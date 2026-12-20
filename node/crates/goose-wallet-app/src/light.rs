@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use goose_node::mine::member::QUIET_GAP;
 use goose_node::mine::miner::Miner;
 use goose_rules::hash::Hash;
 use goose_rules::params::Params;
@@ -38,6 +39,25 @@ pub struct Seen {
     /// Since when the pool has not answered at all (any answer, a refusal too, ends it): the wallet moves to
     /// its built-in backup pool after a long silence.
     pub quiet_since: Option<Instant>,
+    last_unanswered: Option<Instant>,
+}
+
+impl Seen {
+    /// Seconds the pool has not answered at all, counted only while calls keep failing (as the Full wallet's
+    /// member does: `goose_node::mine::member::QUIET_GAP`).
+    pub fn quiet(&self) -> u64 {
+        match (self.quiet_since, self.last_unanswered) {
+            (Some(t), Some(l)) if l.elapsed().as_secs() <= QUIET_GAP => t.elapsed().as_secs(),
+            _ => 0,
+        }
+    }
+
+    fn unanswered(&mut self) {
+        if self.quiet_since.is_none() || self.last_unanswered.is_none_or(|l| l.elapsed().as_secs() > QUIET_GAP) {
+            self.quiet_since = Some(Instant::now());
+        }
+        self.last_unanswered = Some(Instant::now());
+    }
 }
 
 pub struct Light {
@@ -76,7 +96,12 @@ impl Light {
     }
 
     pub fn set(&self, w: Want) {
-        *self.want.lock().unwrap() = w;
+        let mut cur = self.want.lock().unwrap();
+        if cur.url != w.url {
+            // another pool: the old one's silence is not this one's
+            self.seen.lock().unwrap().quiet_since = None;
+        }
+        *cur = w;
     }
 
     pub fn update_signin(&self, s: Value) {
@@ -119,12 +144,17 @@ fn run(p: Arc<Params>, miner: Arc<Miner>, want: Arc<Mutex<Want>>, seen: Arc<Mute
         s.state = state;
         s.error = error;
     };
-    let heard = |r: &Result<serde_json::Map<String, Value>, String>| {
+    // counted for the pool asked only: a late answer from a pool the wallet has since left says nothing
+    let heard = |url: &str, r: &Result<serde_json::Map<String, Value>, String>| {
+        let w = want.lock().unwrap();
+        if w.url != url {
+            return;
+        }
         let mut s = seen.lock().unwrap();
         if answered(r) {
             s.quiet_since = None;
         } else {
-            s.quiet_since.get_or_insert_with(Instant::now);
+            s.unanswered();
         }
     };
     let mut session: Option<(String, String)> = None; // (url, session)
@@ -152,7 +182,7 @@ fn run(p: Arc<Params>, miner: Arc<Miner>, want: Arc<Mutex<Want>>, seen: Arc<Mute
         };
         if session.as_ref().is_none_or(|(u, _)| *u != url) {
             let r = client.call("POST", "/pool/hello", Some(&signin));
-            heard(&r);
+            heard(&url, &r);
             match r {
                 Ok(r) => match r.get("session").and_then(Value::as_str) {
                     // it goes into the request line: letters, digits, - and _ only
@@ -179,7 +209,7 @@ fn run(p: Arc<Params>, miner: Arc<Miner>, want: Arc<Mutex<Want>>, seen: Arc<Mute
         }
         let sid = session.as_ref().unwrap().1.clone();
         let work = client.call("GET", &format!("/pool/work?session={sid}"), None);
-        heard(&work);
+        heard(&url, &work);
         let work = match work {
             Ok(w) => w,
             Err(e) => {
@@ -243,7 +273,7 @@ fn run(p: Arc<Params>, miner: Arc<Miner>, want: Arc<Mutex<Want>>, seen: Arc<Mute
                 sent += 1;
                 let body = json!({"session": sid, "job": j, "nonce": nonce.to_string()});
                 let r = client.call("POST", "/pool/share", Some(&body));
-                heard(&r);
+                heard(&url, &r);
                 match r {
                     Ok(r) => {
                         let mut s = seen.lock().unwrap();
@@ -268,4 +298,32 @@ fn run(p: Arc<Params>, miner: Arc<Miner>, want: Arc<Mutex<Want>>, seen: Arc<Mute
         }
     }
     miner.stop();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_named_refusal_is_an_answer_and_anything_else_is_silence() {
+        assert!(answered::<()>(&Ok(())));
+        assert!(answered::<()>(&Err("the node refused: busy".into())), "the pool is there");
+        assert!(!answered::<()>(&Err("the node refused: ?".into())), "a page from something in front of the pool");
+        assert!(!answered::<()>(&Err("the node did not answer: connection refused".into())));
+    }
+
+    #[test]
+    fn quiet_counts_only_while_calls_keep_failing() {
+        let mut s = Seen::default();
+        assert_eq!(s.quiet(), 0);
+        s.unanswered();
+        assert_eq!(s.quiet(), 0, "just started");
+        let long_ago = Instant::now() - Duration::from_secs(QUIET_GAP + 30);
+        s.quiet_since = Some(long_ago);
+        assert!(s.quiet() >= QUIET_GAP + 30, "failing since then, the last failure just now");
+        s.last_unanswered = Some(long_ago);
+        assert_eq!(s.quiet(), 0, "no failed call for a long time: not a silence");
+        s.unanswered();
+        assert!(s.quiet() < 5, "a new failure after the gap starts the count again");
+    }
 }

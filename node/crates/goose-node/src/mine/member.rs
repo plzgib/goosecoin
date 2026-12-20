@@ -22,6 +22,9 @@ use crate::{Fault, Id};
 pub const REFRESH_SECONDS: u64 = 15; // new work this often, and at once when the node's own tip changes
 pub const EXPIRY_WARNING: u64 = 2 * 3600; // the wallet should sign a new sign-in this long before expiry
 pub const RETRY_SECONDS: u64 = 5;
+/// A silence counts only while calls keep failing: a gap this long without a failed call (the node out of step,
+/// a computer asleep) starts the count again.
+pub const QUIET_GAP: u64 = 60;
 pub const HOLD_SECONDS: u64 = 40; // past the 35 seconds that a pool's call on a share may take
 pub const INFLIGHT_SECONDS: u64 = 30;
 pub const SHARES_PER_SECOND: u32 = 8; // below the 10 a second that the pool checks (PS-2)
@@ -135,6 +138,7 @@ pub struct PoolMember {
     /// since when the pool has not answered at all (no reply, or a request it never got); any answer,
     /// a refusal too, ends it. The wallet moves to its built-in backup pool after a long silence.
     quiet_since: Option<u64>,
+    last_unanswered: u64,
     low_run: u32,
     pub alarms: Vec<Alarm>,
     pub shares_sent: u64,
@@ -172,6 +176,7 @@ impl PoolMember {
             sent_n: 0,
             behind_since: None,
             quiet_since: None,
+            last_unanswered: 0,
             low_run: 0,
             alarms: Vec::new(),
             shares_sent: 0,
@@ -423,7 +428,10 @@ impl PoolMember {
         let kind = action.kind();
         self.inflight.remove(if kind == "share" { "_" } else { kind });
         if matches!(reply, None | Some(Reply::Unsent)) {
-            self.quiet_since.get_or_insert(now);
+            if self.quiet_since.is_none() || now.saturating_sub(self.last_unanswered) > QUIET_GAP {
+                self.quiet_since = Some(now);
+            }
+            self.last_unanswered = now;
         } else {
             self.quiet_since = None;
         }
@@ -699,7 +707,10 @@ impl PoolMember {
             working: self.job.is_some(),
             alarms: self.alarms.iter().map(|a| a.kind).collect(),
             signin_expiring: self.signin_expiring(now),
-            quiet: self.quiet_since.map_or(0, |t| now.saturating_sub(t)),
+            quiet: match self.quiet_since {
+                Some(t) if now.saturating_sub(self.last_unanswered) <= QUIET_GAP => now.saturating_sub(t),
+                _ => 0,
+            },
             shares: self.shares_sent,
             accepted: self.shares_ok,
             blocks: self.blocks,
@@ -814,6 +825,18 @@ mod tests {
         assert_eq!(f.m.status(NOW + 70).quiet, 60, "silent since the first unanswered call");
         f.answer(3, refused("busy"), NOW + 71);
         assert_eq!(f.m.status(NOW + 80).quiet, 0, "a refusal is an answer: the pool is there");
+    }
+
+    #[test]
+    fn quiet_needs_calls_that_keep_failing() {
+        let mut f = member("gap");
+        f.m.found("j".into(), 1, false);
+        f.m.found("j".into(), 2, false);
+        f.answer(1, None, NOW + 10);
+        assert_eq!(f.m.status(NOW + 10 + QUIET_GAP).quiet, QUIET_GAP);
+        assert_eq!(f.m.status(NOW + 11 + QUIET_GAP).quiet, 0, "no call since: not a silence (asleep, out of step)");
+        f.answer(2, None, NOW + 500);
+        assert_eq!(f.m.status(NOW + 505).quiet, 5, "a new failure after the gap starts the count again");
     }
 
     #[test]

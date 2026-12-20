@@ -24,20 +24,28 @@ pub const SILENT_SECS: u64 = 60;
 pub const ASK_SECS: u64 = 120;
 /// ... and mining goes back after this many answers in a row.
 pub const BACK_AFTER: u32 = 2;
+/// Moved away again this soon after coming back (the main pool answers its page but not its mining): the main
+/// pool is asked half as often each time, at most every `ASK_MAX_SECS`.
+pub const BOUNCE_SECS: u64 = 600;
+pub const ASK_MAX_SECS: u64 = 1800;
+
+fn same(url: &str, builtin: &str) -> bool {
+    url.trim_end_matches('/') == builtin
+}
 
 /// The backup of a pool: only goosecoin-main's built-in pool has one.
 pub fn backup_of(net: &str, pool_url: &str) -> Option<&'static str> {
-    (net == "goosecoin-main" && pool_url == MAIN_POOL).then_some(MAIN_BACKUP_POOL)
+    (net == "goosecoin-main" && same(pool_url, MAIN_POOL)).then_some(MAIN_BACKUP_POOL)
 }
 
 /// The name a built-in pool signs in for (known, so a start while the main pool is down still signs in);
 /// None for any other pool, whose own `/pool/info` names it.
 pub fn builtin_name(net: &str, url: &str) -> Option<&'static str> {
-    (net == "goosecoin-main" && (url == MAIN_POOL || url == MAIN_BACKUP_POOL)).then_some(MAIN_POOL_NAME)
+    (net == "goosecoin-main" && (same(url, MAIN_POOL) || same(url, MAIN_BACKUP_POOL))).then_some(MAIN_POOL_NAME)
 }
 
 /// What the wallet does after a look.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Step {
     Stay,
     /// Mining moves to the backup pool.
@@ -53,6 +61,11 @@ pub struct Switch {
     pub on_backup: bool,
     next_ask: u64,
     answers: u32,
+    ask_secs: u64,
+    /// when mining last came back to the main pool
+    back_at: Option<u64>,
+    /// a move that did not take is tried again from this time
+    hold_until: u64,
 }
 
 impl Switch {
@@ -65,23 +78,29 @@ impl Switch {
             return Step::Stay;
         }
         if !self.on_backup {
-            if quiet >= SILENT_SECS {
+            if quiet >= SILENT_SECS && now >= self.hold_until {
+                let bounced = self.back_at.is_some_and(|t| now.saturating_sub(t) < BOUNCE_SECS);
+                self.ask_secs = if bounced {
+                    (self.ask_secs * 2).clamp(ASK_SECS, ASK_MAX_SECS)
+                } else {
+                    ASK_SECS
+                };
                 self.on_backup = true;
-                self.next_ask = now + ASK_SECS;
+                self.next_ask = now + self.ask_secs;
                 self.answers = 0;
                 return Step::ToBackup;
             }
             return Step::Stay;
         }
         if now >= self.next_ask {
-            self.next_ask = now + ASK_SECS;
+            self.next_ask = now + self.ask_secs;
             return Step::Ask;
         }
         Step::Stay
     }
 
     /// The main pool's answer to `Step::Ask`.
-    pub fn asked(&mut self, answered: bool) -> Step {
+    pub fn asked(&mut self, now: u64, answered: bool) -> Step {
         if !self.on_backup {
             return Step::Stay;
         }
@@ -91,10 +110,30 @@ impl Switch {
         }
         self.answers += 1;
         if self.answers >= BACK_AFTER {
-            *self = Switch::default();
+            self.on_backup = false;
+            self.answers = 0;
+            self.back_at = Some(now);
             return Step::ToMain;
         }
         Step::Stay
+    }
+
+    /// A move that did not take: the switch says again where mining really is, and the move is tried again
+    /// later (a move to the backup after another silence, a move back at the next ask).
+    pub fn undo(&mut self, step: Step, now: u64) {
+        match step {
+            Step::ToBackup => {
+                self.on_backup = false;
+                self.hold_until = now + SILENT_SECS;
+            }
+            Step::ToMain => {
+                self.on_backup = true;
+                self.answers = 0;
+                self.back_at = None;
+                self.next_ask = now + self.ask_secs.max(ASK_SECS);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -138,13 +177,13 @@ mod tests {
         assert_eq!(s.look(0, true, SILENT_SECS), Step::ToBackup);
         assert_eq!(s.look(ASK_SECS - 1, true, 0), Step::Stay, "not asked before its time");
         assert_eq!(s.look(ASK_SECS, true, 0), Step::Ask);
-        assert_eq!(s.asked(true), Step::Stay);
+        assert_eq!(s.asked(0, true), Step::Stay);
         assert_eq!(s.look(2 * ASK_SECS, true, 0), Step::Ask);
-        assert_eq!(s.asked(false), Step::Stay, "a miss starts the count again");
+        assert_eq!(s.asked(0, false), Step::Stay, "a miss starts the count again");
         assert_eq!(s.look(3 * ASK_SECS, true, 0), Step::Ask);
-        assert_eq!(s.asked(true), Step::Stay);
+        assert_eq!(s.asked(0, true), Step::Stay);
         assert_eq!(s.look(4 * ASK_SECS, true, 0), Step::Ask);
-        assert_eq!(s.asked(true), Step::ToMain);
+        assert_eq!(s.asked(0, true), Step::ToMain);
         assert!(!s.on_backup);
         assert_eq!(s.look(4 * ASK_SECS + 3, true, 0), Step::Stay);
     }
@@ -160,6 +199,61 @@ mod tests {
             Step::Stay,
             "mining off: the main pool is never asked"
         );
-        assert_eq!(s.asked(true), Step::Stay);
+        assert_eq!(s.asked(0, true), Step::Stay);
+    }
+
+    #[test]
+    fn a_move_that_did_not_take_is_undone_and_tried_again() {
+        let mut s = Switch::default();
+        assert_eq!(s.look(0, true, SILENT_SECS), Step::ToBackup);
+        s.undo(Step::ToBackup, 0);
+        assert!(!s.on_backup, "mining is still at the main pool");
+        assert_eq!(s.look(3, true, SILENT_SECS + 3), Step::Stay, "not tried on every tick");
+        assert_eq!(s.look(SILENT_SECS, true, 2 * SILENT_SECS), Step::ToBackup);
+        assert_eq!(s.look(SILENT_SECS + ASK_SECS, true, 0), Step::Ask);
+        assert_eq!(s.asked(0, true), Step::Stay);
+        assert_eq!(s.look(SILENT_SECS + 2 * ASK_SECS, true, 0), Step::Ask);
+        assert_eq!(s.asked(0, true), Step::ToMain);
+        s.undo(Step::ToMain, SILENT_SECS + 2 * ASK_SECS);
+        assert!(s.on_backup, "mining is still on the backup");
+        assert_eq!(
+            s.look(SILENT_SECS + 3 * ASK_SECS, true, 0),
+            Step::Ask,
+            "the move back is tried at the next ask"
+        );
+    }
+
+    #[test]
+    fn a_bounce_asks_less_often() {
+        let mut s = Switch::default();
+        assert_eq!(s.look(0, true, SILENT_SECS), Step::ToBackup);
+        for t in [ASK_SECS, 2 * ASK_SECS] {
+            assert_eq!(s.look(t, true, 0), Step::Ask);
+            s.asked(t, true);
+        }
+        assert!(!s.on_backup);
+        // silent again soon after coming back: away again, and the main pool is asked every 4 minutes
+        let t = 2 * ASK_SECS + SILENT_SECS + 10;
+        assert_eq!(s.look(t, true, SILENT_SECS), Step::ToBackup);
+        assert_eq!(s.look(t + ASK_SECS, true, 0), Step::Stay);
+        assert_eq!(s.look(t + 2 * ASK_SECS, true, 0), Step::Ask);
+        // a silence long after coming back: the normal pace again
+        let mut s = Switch::default();
+        assert_eq!(s.look(0, true, SILENT_SECS), Step::ToBackup);
+        for t in [ASK_SECS, 2 * ASK_SECS] {
+            s.look(t, true, 0);
+            s.asked(t, true);
+        }
+        let t = 2 * ASK_SECS + BOUNCE_SECS + 1;
+        assert_eq!(s.look(t, true, SILENT_SECS), Step::ToBackup);
+        assert_eq!(s.look(t + ASK_SECS, true, 0), Step::Ask);
+    }
+
+    #[test]
+    fn a_trailing_slash_is_the_same_pool() {
+        assert_eq!(
+            backup_of("goosecoin-main", "https://pool.plzgib.info/"),
+            Some(MAIN_BACKUP_POOL)
+        );
     }
 }

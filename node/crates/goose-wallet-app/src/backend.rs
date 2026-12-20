@@ -198,6 +198,9 @@ pub struct Backend {
     inner: Mutex<Inner>,
     events: Mutex<Vec<(String, Value)>>,
     engine: Mutex<Engine>,
+    /// Held through each mining start, stop or move (`apply_mining`): a move by the tick never lands after the
+    /// person's stop and turns mining on again.
+    mining_gate: Mutex<()>,
     /// When this wallet started: a bug report says how long it had been running.
     started: std::time::Instant,
     science: Arc<Mutex<crate::science::Watch>>,
@@ -929,6 +932,7 @@ impl Backend {
             p,
             cfg,
             engine: Mutex::new(engine),
+            mining_gate: Mutex::new(()),
             science_abort: watch.abort_handle(),
             science: Arc::new(Mutex::new(watch)),
             throttle: Mutex::new(throttle),
@@ -1120,10 +1124,7 @@ impl Backend {
     /// Every tick: mining for the built-in pool moves to its backup after a long silence and back once the main
     /// pool answers again (`pool_switch`). It only moves mining that is on; it never turns mining on.
     fn pool_switch_tick(&self) {
-        let ours = {
-            let i = lock(&self.inner);
-            i.mining_on && pool_switch::backup_of(&self.cfg.net, &i.settings.pool_url).is_some()
-        } && self.mode() == "pool";
+        let ours = self.mining_builtin_pool();
         let quiet = if ours { self.pool_quiet() } else { 0 };
         let mut step = lock(&self.inner).pool_switch.look(now(), ours, quiet);
         if step == Step::Ask {
@@ -1131,26 +1132,47 @@ impl Backend {
             let back = NodeClient::new(MAIN_POOL, &self.p)
                 .and_then(|c| c.call("GET", "/pool/info", None))
                 .is_ok_and(|r| r.get("name").and_then(Value::as_str) == Some(pool_switch::MAIN_POOL_NAME));
-            step = lock(&self.inner).pool_switch.asked(back);
+            step = lock(&self.inner).pool_switch.asked(now(), back);
         }
         let to = match step {
             Step::ToBackup => "mining moved to the backup goose pool: the goose pool has not answered for a minute",
             Step::ToMain => "mining moved back to the goose pool: it answers again",
             _ => return,
         };
-        goose_node::net::guard::log::info(to);
-        // mining stopped meanwhile (or the person chose another pool): nothing to move
-        let still = {
+        match self.refresh_mining(true) {
+            Ok(true) => goose_node::net::guard::log::info(to),
+            // mining stopped meanwhile (or the person chose another pool): nothing to move
+            Ok(false) => lock(&self.inner).pool_switch = pool_switch::Switch::default(),
+            Err(e) => {
+                goose_node::net::guard::log::warn(&format!("the pool move did not take: {e}"));
+                lock(&self.inner).pool_switch.undo(step, now());
+            }
+        }
+    }
+
+    /// Mining for goosecoin-main's built-in pool is on (the only mining `pool_switch` ever moves).
+    fn mining_builtin_pool(&self) -> bool {
+        let built_in = {
             let i = lock(&self.inner);
             i.mining_on && pool_switch::backup_of(&self.cfg.net, &i.settings.pool_url).is_some()
         };
+        built_in && self.mode() == "pool"
+    }
+
+    /// Mining that is on, told again where to go and with a fresh sign-in (a pool move, the sign-in renewed).
+    /// Checked under the mining gate, so a stop that came first is never undone. Ok(false): nothing was on
+    /// (or, with `builtin_only`, mining is not for the built-in pool).
+    fn refresh_mining(&self, builtin_only: bool) -> Result<bool, String> {
+        let _gate = lock(&self.mining_gate);
+        let still = if builtin_only {
+            self.mining_builtin_pool()
+        } else {
+            lock(&self.inner).mining_on
+        };
         if !still || self.keys().is_err() {
-            lock(&self.inner).pool_switch = pool_switch::Switch::default();
-            return;
+            return Ok(false);
         }
-        if let Err(e) = self.apply_mining(true, None) {
-            goose_node::net::guard::log::warn(&format!("the pool move did not take: {e}"));
-        }
+        self.apply_mining_gated(true, None).map(|_| true)
     }
 
     fn client(&self) -> Result<NodeClient, String> {
@@ -1775,6 +1797,11 @@ impl Backend {
     }
 
     fn apply_mining(&self, on: bool, threads: Option<usize>) -> Result<(), String> {
+        let _gate = lock(&self.mining_gate);
+        self.apply_mining_gated(on, threads)
+    }
+
+    fn apply_mining_gated(&self, on: bool, threads: Option<usize>) -> Result<(), String> {
         let keys = self.keys()?;
         let threads = {
             let mut i = lock(&self.inner);
@@ -1820,11 +1847,12 @@ impl Backend {
         };
         let mode = self.mode();
         let pool = if mode == "pool" {
-            let i = lock(&self.inner);
-            match pool_switch::backup_of(&self.cfg.net, &i.settings.pool_url) {
-                // on the backup the Mine tab names it (a host name: no words to translate)
-                Some(b) if i.pool_switch.on_backup => b.strip_prefix("https://").map(str::to_string),
-                _ => i.pool_name.clone(),
+            // on the backup the Mine tab names it (a host name: no words to translate)
+            let url = self.mining_pool_url();
+            if pool_switch::builtin_name(&self.cfg.net, &url).is_some() {
+                url.trim_end_matches('/').strip_prefix("https://").map(str::to_string)
+            } else {
+                lock(&self.inner).pool_name.clone()
             }
         } else {
             None
@@ -3382,7 +3410,7 @@ impl Backend {
             (i.mining_on, i.signin_until)
         };
         if on && self.mode() == "pool" && until < now() + 3600 {
-            let _ = self.apply_mining(true, None);
+            let _ = self.refresh_mining(false);
         }
         self.pool_switch_tick();
         let Ok(c) = self.client() else { return };
