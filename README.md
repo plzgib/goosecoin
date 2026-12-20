@@ -25,7 +25,8 @@ The full rules, in plain words, are in [spec/](spec/), with test vectors that ev
 
 - Website: https://www.plzgib.info/goosecoin/
 - Explorer: https://www.plzgib.info/goosecoin/explorer/
-- Goose pool: https://pool.plzgib.info (or run your own: [docs/PRIVATE-POOL.md](docs/PRIVATE-POOL.md))
+- Goose pool: https://pool.plzgib.info, with the backup https://pool2.plzgib.info that the wallet mines on while the main pool
+  does not answer (or run your own: [docs/PRIVATE-POOL.md](docs/PRIVATE-POOL.md))
 - Run a public node that wallets can find: [docs/PUBLIC-NODE.md](docs/PUBLIC-NODE.md)
 - Wallet download: [Releases](https://github.com/plzgib/goosecoin/releases). Every release is in a public, signed,
   append-only log, and the wallet checks it before it updates ([node/docs/RELEASES.md](node/docs/RELEASES.md)).

@@ -686,6 +686,13 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A built-in goose pool answers its own page with the name both built-in pools sign in for.
+fn pool_answers(url: &str, p: &Params) -> bool {
+    NodeClient::new(url, p)
+        .and_then(|c| c.call("GET", "/pool/info", None))
+        .is_ok_and(|r| r.get("name").and_then(Value::as_str) == Some(pool_switch::MAIN_POOL_NAME))
+}
+
 pub(crate) fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1116,9 +1123,7 @@ impl Backend {
         if let Some(f) = self.full() {
             return f.status().get("member").and_then(|m| m.get("quiet")).and_then(Value::as_u64).unwrap_or(0);
         }
-        self.light()
-            .and_then(|l| l.seen().quiet_since)
-            .map_or(0, |t| t.elapsed().as_secs())
+        self.light().map_or(0, |l| l.seen().quiet())
     }
 
     /// Every tick: mining for the built-in pool moves to its backup after a long silence and back once the main
@@ -1129,10 +1134,14 @@ impl Backend {
         let mut step = lock(&self.inner).pool_switch.look(now(), ours, quiet);
         if step == Step::Ask {
             // the main pool's own page, once every few minutes and only while mining runs on the backup
-            let back = NodeClient::new(MAIN_POOL, &self.p)
-                .and_then(|c| c.call("GET", "/pool/info", None))
-                .is_ok_and(|r| r.get("name").and_then(Value::as_str) == Some(pool_switch::MAIN_POOL_NAME));
+            let back = pool_answers(MAIN_POOL, &self.p);
             step = lock(&self.inner).pool_switch.asked(now(), back);
+        }
+        // a move only to a backup that answers: when this computer's own internet is down, both pools are
+        // silent, and mining stays where it is (it goes on at once at the main pool when the internet is back)
+        if step == Step::ToBackup && !pool_answers(pool_switch::MAIN_BACKUP_POOL, &self.p) {
+            lock(&self.inner).pool_switch.undo(step, now());
+            return;
         }
         let to = match step {
             Step::ToBackup => "mining moved to the backup goose pool: the goose pool has not answered for a minute",
@@ -1140,7 +1149,16 @@ impl Backend {
             _ => return,
         };
         match self.refresh_mining(true) {
-            Ok(true) => goose_node::net::guard::log::info(to),
+            Ok(true) => {
+                goose_node::net::guard::log::info(to);
+                if self.light().is_some() {
+                    // light mode reads the chain from the pool mined for: the other node's balance is not a change
+                    // to report (as the light / own node switch)
+                    let mut i = lock(&self.inner);
+                    i.last = None;
+                    i.height = None;
+                }
+            }
             // mining stopped meanwhile (or the person chose another pool): nothing to move
             Ok(false) => lock(&self.inner).pool_switch = pool_switch::Switch::default(),
             Err(e) => {
@@ -1802,6 +1820,10 @@ impl Backend {
     }
 
     fn apply_mining_gated(&self, on: bool, threads: Option<usize>) -> Result<(), String> {
+        if !on {
+            // mining off (also by the lock, when the tick does not run): the next start begins at the main pool
+            lock(&self.inner).pool_switch = pool_switch::Switch::default();
+        }
         let keys = self.keys()?;
         let threads = {
             let mut i = lock(&self.inner);
