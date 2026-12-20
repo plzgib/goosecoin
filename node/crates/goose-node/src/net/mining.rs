@@ -376,7 +376,7 @@ impl Node {
             d.insert(
                 "member".into(),
                 json!({"mode": s.mode, "signed_in": s.signed_in, "working": s.working, "alarms": s.alarms,
-                       "signin_expiring": s.signin_expiring, "shares": s.shares, "accepted": s.accepted,
+                       "signin_expiring": s.signin_expiring, "quiet": s.quiet, "shares": s.shares, "accepted": s.accepted,
                        "blocks": s.blocks}),
             );
         }

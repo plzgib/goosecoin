@@ -20,6 +20,7 @@ use goose_wallet::node::NodeClient;
 use goose_wallet::{addr, send, signin, words};
 
 use crate::income;
+use crate::pool_switch::{self, Step};
 use crate::store::{Activity, Item, Seen, Settings};
 use crate::tracker::{self, Status};
 
@@ -304,6 +305,8 @@ struct Inner {
     height: Option<u64>,
     signin_until: u64,
     pool_name: Option<String>,
+    /// The built-in pool's backup (`pool_switch`): mining is on it while the main pool is silent.
+    pool_switch: pool_switch::Switch,
     resent_at: u64,
     solo_seen: u64,   // blocks this node's own mining had found at the last tick
     mined_owed: u64,  // blocks found alone whose reward has not shown as a "Mined" line yet
@@ -913,6 +916,7 @@ impl Backend {
                 height: None,
                 signin_until: 0,
                 pool_name: None,
+                pool_switch: pool_switch::Switch::default(),
                 resent_at: now(),
                 solo_seen: 0,
                 mined_owed: 0,
@@ -1090,7 +1094,62 @@ impl Backend {
     fn url(&self) -> String {
         match self.full() {
             Some(f) => f.url.clone(),
-            None => lock(&self.inner).settings.pool_url.clone(),
+            None => self.mining_pool_url(),
+        }
+    }
+
+    /// The pool mining goes to: the chosen one, or its built-in backup while the main pool is silent.
+    fn mining_pool_url(&self) -> String {
+        let i = lock(&self.inner);
+        match pool_switch::backup_of(&self.cfg.net, &i.settings.pool_url) {
+            Some(b) if i.pool_switch.on_backup => b.to_string(),
+            _ => i.settings.pool_url.clone(),
+        }
+    }
+
+    /// Seconds the pool mined for has not answered at all (0 while it answers, or when not mining for a pool).
+    fn pool_quiet(&self) -> u64 {
+        if let Some(f) = self.full() {
+            return f.status().get("member").and_then(|m| m.get("quiet")).and_then(Value::as_u64).unwrap_or(0);
+        }
+        self.light()
+            .and_then(|l| l.seen().quiet_since)
+            .map_or(0, |t| t.elapsed().as_secs())
+    }
+
+    /// Every tick: mining for the built-in pool moves to its backup after a long silence and back once the main
+    /// pool answers again (`pool_switch`). It only moves mining that is on; it never turns mining on.
+    fn pool_switch_tick(&self) {
+        let ours = {
+            let i = lock(&self.inner);
+            i.mining_on && pool_switch::backup_of(&self.cfg.net, &i.settings.pool_url).is_some()
+        } && self.mode() == "pool";
+        let quiet = if ours { self.pool_quiet() } else { 0 };
+        let mut step = lock(&self.inner).pool_switch.look(now(), ours, quiet);
+        if step == Step::Ask {
+            // the main pool's own page, once every few minutes and only while mining runs on the backup
+            let back = NodeClient::new(MAIN_POOL, &self.p)
+                .and_then(|c| c.call("GET", "/pool/info", None))
+                .is_ok_and(|r| r.get("name").and_then(Value::as_str) == Some(pool_switch::MAIN_POOL_NAME));
+            step = lock(&self.inner).pool_switch.asked(back);
+        }
+        let to = match step {
+            Step::ToBackup => "mining moved to the backup goose pool: the goose pool has not answered for a minute",
+            Step::ToMain => "mining moved back to the goose pool: it answers again",
+            _ => return,
+        };
+        goose_node::net::guard::log::info(to);
+        // mining stopped meanwhile (or the person chose another pool): nothing to move
+        let still = {
+            let i = lock(&self.inner);
+            i.mining_on && pool_switch::backup_of(&self.cfg.net, &i.settings.pool_url).is_some()
+        };
+        if !still || self.keys().is_err() {
+            lock(&self.inner).pool_switch = pool_switch::Switch::default();
+            return;
+        }
+        if let Err(e) = self.apply_mining(true, None) {
+            goose_node::net::guard::log::warn(&format!("the pool move did not take: {e}"));
         }
     }
 
@@ -1674,8 +1733,16 @@ impl Backend {
             let i = lock(&self.inner);
             i.pool_name.clone()
         };
+        let builtin = pool_switch::builtin_name(&self.cfg.net, &lock(&self.inner).settings.pool_url);
         let name = match name {
             Some(n) => n,
+            // the built-in pool's name is known (its backup takes sign-ins for it too): a start while the
+            // main pool is down still signs in, and mining moves to the backup
+            None if builtin.is_some() => {
+                let n = builtin.unwrap_or_default().to_string();
+                lock(&self.inner).pool_name = Some(n.clone());
+                n
+            }
             None => {
                 let pool = lock(&self.inner).settings.pool_url.clone();
                 let r = NodeClient::new(&pool, &self.p)?.call("GET", "/pool/info", None)?;
@@ -1709,14 +1776,15 @@ impl Backend {
 
     fn apply_mining(&self, on: bool, threads: Option<usize>) -> Result<(), String> {
         let keys = self.keys()?;
-        let (threads, pool_url) = {
+        let threads = {
             let mut i = lock(&self.inner);
             if let Some(t) = threads {
                 i.settings.threads = t.clamp(1, max_threads());
                 let _ = i.settings.save(&self.cfg.data);
             }
-            (i.settings.threads, i.settings.pool_url.clone())
+            i.settings.threads
         };
+        let pool_url = self.mining_pool_url();
         let signin = if on && self.mode() == "pool" {
             self.pool_url_ok(&pool_url)?;
             Some(self.signin(&keys)?)
@@ -1752,7 +1820,12 @@ impl Backend {
         };
         let mode = self.mode();
         let pool = if mode == "pool" {
-            lock(&self.inner).pool_name.clone()
+            let i = lock(&self.inner);
+            match pool_switch::backup_of(&self.cfg.net, &i.settings.pool_url) {
+                // on the backup the Mine tab names it (a host name: no words to translate)
+                Some(b) if i.pool_switch.on_backup => b.strip_prefix("https://").map(str::to_string),
+                _ => i.pool_name.clone(),
+            }
         } else {
             None
         };
@@ -3311,6 +3384,7 @@ impl Backend {
         if on && self.mode() == "pool" && until < now() + 3600 {
             let _ = self.apply_mining(true, None);
         }
+        self.pool_switch_tick();
         let Ok(c) = self.client() else { return };
         let Ok(st) = c.status() else { return };
         let Ok(acc) = c.account(&keys.addr) else { return };

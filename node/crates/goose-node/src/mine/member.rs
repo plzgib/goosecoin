@@ -90,6 +90,8 @@ pub struct MemberStatus {
     pub working: bool,
     pub alarms: Vec<&'static str>,
     pub signin_expiring: bool,
+    /// seconds the pool has not answered at all (0 while it answers)
+    pub quiet: u64,
     pub shares: u64,
     pub accepted: u64,
     pub blocks: u64,
@@ -130,6 +132,9 @@ pub struct PoolMember {
     sent_sec: u64,
     sent_n: u32,
     behind_since: Option<u64>,
+    /// since when the pool has not answered at all (no reply, or a request it never got); any answer,
+    /// a refusal too, ends it. The wallet moves to its built-in backup pool after a long silence.
+    quiet_since: Option<u64>,
     low_run: u32,
     pub alarms: Vec<Alarm>,
     pub shares_sent: u64,
@@ -166,6 +171,7 @@ impl PoolMember {
             sent_sec: u64::MAX,
             sent_n: 0,
             behind_since: None,
+            quiet_since: None,
             low_run: 0,
             alarms: Vec::new(),
             shares_sent: 0,
@@ -416,6 +422,11 @@ impl PoolMember {
     pub fn answer(&mut self, core: &Core, action: &Action, reply: Option<Reply>, now: u64) -> Result<(), Fault> {
         let kind = action.kind();
         self.inflight.remove(if kind == "share" { "_" } else { kind });
+        if matches!(reply, None | Some(Reply::Unsent)) {
+            self.quiet_since.get_or_insert(now);
+        } else {
+            self.quiet_since = None;
+        }
         let Some(reply) = reply else {
             self.retry_at = now + RETRY_SECONDS;
             // the pool's call may still hold the share (and give it back later): handed in again
@@ -688,6 +699,7 @@ impl PoolMember {
             working: self.job.is_some(),
             alarms: self.alarms.iter().map(|a| a.kind).collect(),
             signin_expiring: self.signin_expiring(now),
+            quiet: self.quiet_since.map_or(0, |t| now.saturating_sub(t)),
             shares: self.shares_sent,
             accepted: self.shares_ok,
             blocks: self.blocks,
@@ -788,6 +800,20 @@ mod tests {
             "the two newest plain shares made way"
         );
         assert_eq!(&f.sent(NOW)[..3], &[900, 901, 1]);
+    }
+
+    #[test]
+    fn quiet_counts_only_silence_and_any_answer_ends_it() {
+        let mut f = member("quiet");
+        f.m.found("j".into(), 1, false);
+        f.m.found("j".into(), 2, false);
+        f.m.found("j".into(), 3, false);
+        assert_eq!(f.m.status(NOW).quiet, 0, "the pool answered the hello");
+        f.answer(1, None, NOW + 10);
+        f.answer(2, Some(Reply::Unsent), NOW + 20);
+        assert_eq!(f.m.status(NOW + 70).quiet, 60, "silent since the first unanswered call");
+        f.answer(3, refused("busy"), NOW + 71);
+        assert_eq!(f.m.status(NOW + 80).quiet, 0, "a refusal is an answer: the pool is there");
     }
 
     #[test]

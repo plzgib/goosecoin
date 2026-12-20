@@ -14,6 +14,7 @@ pub mod income;
 pub mod instance;
 pub mod kessler;
 pub mod light;
+pub mod pool_switch;
 pub mod power;
 pub mod proxy;
 pub mod schedule;
