@@ -423,6 +423,45 @@ fn install_swaps_the_program_whole() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #215 on real Windows: the first update put the running program aside as `.prev`, the wallet did not restart
+/// (an open password wallet waits), and the next update came. Windows will not remove a running program; here a
+/// handle without delete sharing holds `.prev` the same way. Before the fix this failed with "cannot move the
+/// running program aside" (os error 5).
+#[cfg(windows)]
+#[test]
+fn a_second_update_before_the_restart_installs_on_windows() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = std::env::temp_dir().join(format!("goose-update-215-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("goosecoin-wallet.exe");
+    let prev = exe.with_file_name("goosecoin-wallet.exe.prev");
+    std::fs::write(&exe, b"1.0.0").unwrap();
+    install(&exe, b"1.0.1").unwrap();
+    assert_eq!(std::fs::read(&prev).unwrap(), b"1.0.0");
+    {
+        const FILE_SHARE_READ: u32 = 1;
+        let _running = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&prev)
+            .unwrap();
+        assert!(
+            std::fs::remove_file(&prev).is_err(),
+            "the stand-in must hold .prev as a running program does"
+        );
+        install(&exe, b"1.0.2").unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"1.0.2");
+    }
+    assert_eq!(
+        std::fs::read(&prev).unwrap(),
+        b"1.0.0",
+        "the program that ran stays the way back"
+    );
+    assert_eq!(beside(&exe), ["goosecoin-wallet.exe.prev"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_new_program_that_never_runs_well_is_put_back_after_its_tries() {
     let v = |p| Version(1, 0, p);

@@ -986,12 +986,7 @@ fn beside_as(exe: &Path, ext: &str) -> PathBuf {
 fn swap_in(exe: &Path, new: &Path) -> Result<(), (&'static str, std::io::Error)> {
     let prev = beside_as(exe, "prev");
     if cfg!(windows) {
-        let _ = std::fs::remove_file(&prev);
-        std::fs::rename(exe, &prev).map_err(|e| ("move the running program aside", e))?;
-        if let Err(e) = std::fs::rename(new, exe) {
-            let _ = std::fs::rename(&prev, exe);
-            return Err(("put the update in place", e));
-        }
+        swap_in_aside(exe, new, &prev)?;
     } else {
         // a second name for the program that is about to be replaced (the rename below unlinks only the old
         // name); a copy where the file system cannot link. A failure here stops the update: no way back, no update.
@@ -1005,6 +1000,24 @@ fn swap_in(exe: &Path, new: &Path) -> Result<(), (&'static str, std::io::Error)>
         }
     }
     sync_folder(exe);
+    Ok(())
+}
+
+/// The Windows way of [`swap_in`]: the running program is renamed aside to `prev` (Windows allows that, not a
+/// write or a delete), then the update takes its name. A `prev` that cannot be removed is the running program
+/// itself (#215): an update this run already put in place, the wallet not restarted into it yet (an open password
+/// wallet waits for the person), so the running file is `prev` and `exe` is a program that is not running. The new
+/// one then goes straight over `exe`, and `prev`, the program running now, stays the way back.
+fn swap_in_aside(exe: &Path, new: &Path, prev: &Path) -> Result<(), (&'static str, std::io::Error)> {
+    let _ = std::fs::remove_file(prev);
+    if std::fs::symlink_metadata(prev).is_ok() {
+        return std::fs::rename(new, exe).map_err(|e| ("put the update in place", e));
+    }
+    std::fs::rename(exe, prev).map_err(|e| ("move the running program aside", e))?;
+    if let Err(e) = std::fs::rename(new, exe) {
+        let _ = std::fs::rename(prev, exe);
+        return Err(("put the update in place", e));
+    }
     Ok(())
 }
 
@@ -1227,6 +1240,35 @@ mod tests {
         ] {
             assert!(Checkpoint::parse(&bad).is_none(), "{bad}");
         }
+    }
+
+    /// #215: a second update before the restart. The `.prev` the first one left cannot be removed (here a
+    /// folder stands in for the running program Windows will not delete): the update goes over the program,
+    /// which is not running, and `.prev` stays the way back.
+    #[test]
+    fn a_second_update_before_the_restart_keeps_the_running_program_as_the_way_back() {
+        let dir = std::env::temp_dir().join(format!("goose-update-aside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("goosecoin-wallet.exe");
+        let prev = beside_as(&exe, "prev");
+        let new = beside_as(&exe, "new");
+        // the plain case first: the program goes aside, the update takes its name
+        std::fs::write(&exe, b"1.0.0").unwrap();
+        std::fs::write(&new, b"1.0.1").unwrap();
+        swap_in_aside(&exe, &new, &prev).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"1.0.1");
+        assert_eq!(std::fs::read(&prev).unwrap(), b"1.0.0");
+        // `.prev` that will not go
+        std::fs::remove_file(&prev).unwrap();
+        std::fs::create_dir(&prev).unwrap();
+        std::fs::write(prev.join("running"), b"1.0.0").unwrap();
+        std::fs::write(&new, b"1.0.2").unwrap();
+        swap_in_aside(&exe, &new, &prev).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"1.0.2");
+        assert!(!new.exists());
+        assert_eq!(std::fs::read(prev.join("running")).unwrap(), b"1.0.0");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
