@@ -2005,3 +2005,162 @@ fn the_language_is_english_by_default_takes_a_code_and_is_saved() {
     b.close();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---- the address book is never written over a file it could not read whole ----
+
+const MUM: &str = r#"{"name":"Mum","address":"goose1aaa"}"#;
+
+fn book_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("goose-app-book-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn aside(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("contacts.json.damaged-"))
+        .collect()
+}
+
+fn save_contact(b: &Backend, name: &str, seed: u8) -> Value {
+    let address = goose_wallet::addr::encode(&[seed; 32]);
+    b.call("contacts.save", &json!({"name": name, "address": address}))
+}
+
+#[test]
+fn a_missing_address_book_starts_empty() {
+    let dir = book_dir("missing");
+    let b = mini(&dir);
+    assert_eq!(b.call("contacts.list", &json!({}))["contacts"], json!([]));
+    let r = save_contact(&b, "Pool", 7);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["contacts"].as_array().unwrap().len(), 1);
+    assert!(aside(&dir).is_empty(), "a whole file is never copied aside");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_that_is_not_json_is_kept_as_a_copy_before_the_next_save() {
+    let dir = book_dir("notjson");
+    std::fs::write(dir.join("contacts.json"), b"not json").unwrap();
+    let b = mini(&dir);
+    let r = save_contact(&b, "Pool", 7);
+    assert_eq!(r["ok"], true, "{r}");
+    let c = aside(&dir);
+    assert_eq!(c.len(), 1, "{c:?}");
+    assert_eq!(std::fs::read(&c[0]).unwrap(), b"not json");
+    assert_eq!(b.call("contacts.list", &json!({}))["contacts"].as_array().unwrap().len(), 1);
+    // the file is whole now: a second save makes no second copy
+    assert_eq!(save_contact(&b, "Other", 8)["ok"], true);
+    assert_eq!(aside(&dir).len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn one_bad_line_among_good_ones_is_kept_as_a_copy_and_the_good_ones_stay() {
+    let dir = book_dir("badline");
+    let old = format!(r#"{{"contacts":[{MUM},{{"name":"","address":"goose1bbb"}},{{"nonsense":1}}]}}"#);
+    std::fs::write(dir.join("contacts.json"), &old).unwrap();
+    let b = mini(&dir);
+    let r = b.call("contacts.delete", &json!({"address": "goose1zzz"}));
+    assert_eq!(r["ok"], false, "an entry that is not there changes nothing: {r}");
+    let r = save_contact(&b, "Pool", 7);
+    assert_eq!(r["ok"], true, "{r}");
+    let names: Vec<&str> = r["contacts"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Mum", "Pool"]);
+    let c = aside(&dir);
+    assert_eq!(c.len(), 1, "{c:?}");
+    assert_eq!(std::fs::read_to_string(&c[0]).unwrap(), old);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_unreadable_file_changes_nothing_and_works_again_without_a_restart() {
+    let dir = book_dir("unreadable");
+    let file = dir.join("contacts.json");
+    // a folder in the file's place cannot be read on any system
+    std::fs::create_dir(&file).unwrap();
+    let b = mini(&dir);
+    assert_eq!(b.call("contacts.list", &json!({}))["contacts"], json!([]));
+    let r = save_contact(&b, "Pool", 7);
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().starts_with("cannot read contacts.json: "), "{r}");
+    assert!(file.is_dir(), "nothing was written over it");
+    assert!(aside(&dir).is_empty());
+    // the file is held only for a moment: it is a good file again
+    std::fs::remove_dir(&file).unwrap();
+    let good = format!(r#"{{"contacts":[{MUM}]}}"#);
+    std::fs::write(&file, &good).unwrap();
+    // the screen lists it without a save or a restart
+    let l = b.call("contacts.list", &json!({}));
+    assert_eq!(l["contacts"][0]["name"], "Mum", "{l}");
+    // and a save keeps the old entries
+    let r = save_contact(&b, "Pool", 7);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["contacts"].as_array().unwrap().len(), 2);
+    assert!(aside(&dir).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_save_after_a_failed_start_read_keeps_the_entries_that_came_back() {
+    // no list in between: the save itself reads the file again
+    let dir = book_dir("saveonly");
+    let file = dir.join("contacts.json");
+    std::fs::create_dir(&file).unwrap();
+    let b = mini(&dir);
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::write(&file, format!(r#"{{"contacts":[{MUM}]}}"#)).unwrap();
+    let r = save_contact(&b, "Pool", 7);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["contacts"].as_array().unwrap().len(), 2, "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_spoiled_after_a_good_start_does_not_cost_the_entries_in_memory() {
+    let dad = r#"{"name":"Dad","address":"goose1bbb"}"#;
+    let good = format!(r#"{{"contacts":[{MUM},{dad}]}}"#);
+    // cut in the middle, empty, and removed
+    for (tag, spoil) in [("cut", Some(&good[..good.len() - 20])), ("empty", Some("")), ("gone", None)] {
+        let dir = book_dir(&format!("spoiled-{tag}"));
+        let file = dir.join("contacts.json");
+        std::fs::write(&file, &good).unwrap();
+        let b = mini(&dir);
+        match spoil {
+            Some(t) => std::fs::write(&file, t).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
+        }
+        // the list keeps showing both
+        assert_eq!(b.call("contacts.list", &json!({}))["contacts"].as_array().unwrap().len(), 2, "{tag}");
+        let r = save_contact(&b, "Pool", 7);
+        assert_eq!(r["ok"], true, "{tag}: {r}");
+        let names: Vec<&str> = r["contacts"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["Mum", "Dad", "Pool"], "{tag}");
+        let on_disk: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(on_disk["contacts"].as_array().unwrap().len(), 3, "{tag}");
+        // a damaged file is copied aside; a missing one has nothing to copy
+        assert_eq!(aside(&dir).len(), if tag == "gone" { 0 } else { 1 }, "{tag}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_delete_after_the_file_was_cut_keeps_the_rest_and_a_readable_entry_comes_back() {
+    let dir = book_dir("cutdelete");
+    let file = dir.join("contacts.json");
+    let dad = r#"{"name":"Dad","address":"goose1bbb"}"#;
+    std::fs::write(&file, format!(r#"{{"contacts":[{MUM},{dad}]}}"#)).unwrap();
+    let b = mini(&dir);
+    // a line is damaged, and one more entry is readable that the wallet did not hold
+    std::fs::write(&file, format!(r#"{{"contacts":[{{"name":"Gran","address":"goose1ccc"}},{{"bad":1}}]}}"#)).unwrap();
+    let r = b.call("contacts.delete", &json!({"address": "goose1bbb"}));
+    assert_eq!(r["ok"], true, "{r}");
+    let names: Vec<&str> = r["contacts"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Mum", "Gran"]);
+    assert_eq!(aside(&dir).len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}

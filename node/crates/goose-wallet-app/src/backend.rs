@@ -1063,7 +1063,7 @@ impl Backend {
             "wallet.password" => self.change_password(args),
             "wallet.balance" => self.balance(),
             "wallet.check_address" => self.check_address(args),
-            "contacts.list" => Ok(json!({"contacts": lock(&self.inner).contacts.to_json()})),
+            "contacts.list" => self.contacts_list(),
             "contacts.save" => self.contacts_save(args),
             "contacts.delete" => self.contacts_delete(args),
             "wallet.quote" => self.quote(args).map(|(v, ..)| v),
@@ -1649,18 +1649,41 @@ impl Backend {
         let address = checked["address"].as_str().ok_or("this address cannot be saved")?.to_string();
         let was = a.get("was").and_then(Value::as_str);
         let mut i = lock(&self.inner);
-        let mut book = crate::contacts::Book { list: i.contacts.list.clone() };
+        let (mut book, whole) = self.contacts_base(&i)?;
         book.put(name, &address, was)?;
-        book.save(&self.cfg.data)?;
-        i.contacts = book;
-        Ok(json!({"contacts": i.contacts.to_json()}))
+        self.contacts_write(&mut i, book, whole)
     }
 
     fn contacts_delete(&self, a: &Value) -> R {
         let address = arg_str(a, "address")?;
         let mut i = lock(&self.inner);
-        let mut book = crate::contacts::Book { list: i.contacts.list.clone() };
+        let (mut book, whole) = self.contacts_base(&i)?;
         book.remove(address)?;
+        self.contacts_write(&mut i, book, whole)
+    }
+
+    /// The book a change starts from (see `Book::base`), from a fresh read of the file.
+    fn contacts_base(&self, i: &Inner) -> Result<(crate::contacts::Book, bool), String> {
+        Ok(crate::contacts::Book::base(&i.contacts, crate::contacts::Book::read(&self.cfg.data)?))
+    }
+
+    /// The address book as the file holds it now. A file that cannot be read at this moment, or was cut or removed,
+    /// shows what the last good read gave (plus what could still be read); the next call reads it again, so a file
+    /// that was held only for a moment needs no restart.
+    fn contacts_list(&self) -> R {
+        let mut i = lock(&self.inner);
+        if let Ok((book, _)) = self.contacts_base(&i) {
+            i.contacts = book;
+        }
+        Ok(json!({"contacts": i.contacts.to_json()}))
+    }
+
+    /// Saves a changed book. A file that held more than the book (damaged, or lines left out) is copied aside
+    /// first; if the copy fails nothing is written.
+    fn contacts_write(&self, i: &mut Inner, book: crate::contacts::Book, whole: bool) -> R {
+        if !whole {
+            crate::contacts::Book::keep_copy(&self.cfg.data)?;
+        }
         book.save(&self.cfg.data)?;
         i.contacts = book;
         Ok(json!({"contacts": i.contacts.to_json()}))
