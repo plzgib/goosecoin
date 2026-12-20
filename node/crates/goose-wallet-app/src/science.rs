@@ -53,7 +53,7 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 pub const PORT: u16 = 31416;
-/// How often the wallet looks at BOINC and the GPU's temperature (off: no temperature is read, and a BOINC the person installed is looked at only until it took the stop).
+/// How often the wallet looks at BOINC and the GPU's temperature (off or paused: no temperature is read; off, a BOINC the person installed is looked at only until it took the stop).
 pub const EVERY: Duration = Duration::from_secs(10);
 /// Back under the limit by this much before science may run again (no flapping at the line).
 pub const COOL_C: u64 = 5;
@@ -996,8 +996,9 @@ pub struct Watch {
     pub first_wait: Option<Duration>,
     /// How often the wallet looks (None: `EVERY`; tests set less).
     pub every: Option<Duration>,
-    /// Another temperature reader than `gpu_temp_c`. For tests only (a stand-in that counts its reads).
-    pub temp_reader: Option<fn() -> Option<u64>>,
+    /// Another temperature reader than `gpu_temp_c`: a stand-in that counts its reads (this file's tests).
+    #[cfg(test)]
+    temp_reader: Option<fn() -> Option<u64>>,
     /// The weekly schedule says Rest now: science that would run is held instead (`Want::Rest`). Only ever a
     /// hold: off and paused come first, and nothing here turns science on.
     pub rest: bool,
@@ -1024,8 +1025,8 @@ pub struct Watch {
     start_err: Option<String>,
     /// The rule's last answer (what the person's settings said at the last look).
     last_want: Option<Want>,
-    /// Science is off and the BOINC installed on this PC has nothing left for the wallet to do: it took the
-    /// wallet's lasting stop, or it is not running or not there. It is not looked at again (no `boinccmd` is
+    /// Science is off (not paused) and the BOINC installed on this PC has nothing left for the wallet to do: it
+    /// took the wallet's lasting stop at the last look, or it took it earlier and is not running now. It is not looked at again (no `boinccmd` is
     /// started) until the settings change or science is turned on (#187). A BOINC that runs but did not take the
     /// stop is looked at every time, as before: the screen says it may still be working.
     off_quiet: bool,
@@ -1063,6 +1064,15 @@ pub struct Watch {
 }
 
 impl Watch {
+    /// The GPU's temperature now (starts the temperature helper where there is one).
+    fn read_temp(&self) -> Option<u64> {
+        #[cfg(test)]
+        if let Some(r) = self.temp_reader {
+            return r();
+        }
+        gpu_temp_c()
+    }
+
     /// Counts the GPU tasks that finished since the last look. Read-only: it only reads the task list.
     pub fn note_done(&mut self, t: &Tasks, now: u64) {
         let first = !self.counted;
@@ -1278,7 +1288,7 @@ impl Watch {
         self.last = Some(Instant::now());
         // The temperature only counts while science may run: off or paused by the person, `want` never looks at it,
         // so no temperature helper (nvidia-smi) is started then (#187).
-        self.temp_c = if reads_temp(gpu_on, paused_until, now) { self.temp_reader.unwrap_or(gpu_temp_c)() } else { None };
+        self.temp_c = if reads_temp(gpu_on, paused_until, now) { self.read_temp() } else { None };
         let w = self.rested(want(gpu_on, paused_until, now, pause_on_battery, on_battery, self.temp_c, limit_c, self.hot));
         // a battery spell (or a Rest) does not end a heat pause: only a reading that shows the card cooled does
         self.hot = w == Want::Hot || (self.hot && matches!(w, Want::Battery | Want::Rest));
@@ -1293,8 +1303,8 @@ impl Watch {
             self.off_quiet = false;
         }
         if self.off_quiet && !self.setup_hold {
-            self.running = false;
-            self.progress = None;
+            // `boinc` keeps the words of the last look; what BOINC holds is not known now
+            (self.running, self.progress, self.ready, self.downloading, self.hold) = (false, None, 0, 0, None);
             return w;
         }
         let rpc = match self.rpc(w) {
@@ -1308,8 +1318,8 @@ impl Watch {
                 self.boinc = e;
                 self.running = false;
                 self.progress = None;
-                // no BOINC installed: nothing to stop while science is off
-                self.off_quiet = w == Want::Off && installed;
+                // no BOINC installed: looked for again next time (finding its boinccmd starts no process), so one
+                // installed later is noticed
                 return w;
             }
         };
@@ -1318,9 +1328,9 @@ impl Watch {
                 self.running = false;
                 self.progress = None;
                 if self.proc.is_none() {
-                    // the BOINC on this PC: one that is not running computes nothing (a lasting "never" the wallet
-                    // gave it earlier stays saved in it); one that runs but does not answer is looked at again
-                    self.off_quiet = w == Want::Off && installed && e == NOT_RUNNING;
+                    // the BOINC on this PC: one that is not running after it took the lasting stop (`held`) keeps
+                    // that "never" saved in it; one that never took it, or runs but does not answer, is looked at again
+                    self.off_quiet = w == Want::Off && installed && *held && e == NOT_RUNNING;
                     self.boinc = e;
                     return w;
                 }
@@ -1392,11 +1402,12 @@ impl Watch {
                 }
             }
         };
+        // the installed BOINC took the lasting stop at this look (it had it, or the set worked; `held` alone can be
+        // left over from an earlier start): no more looks while science stays off
+        self.off_quiet = w == Want::Off && installed && r.is_ok();
         if let Err(e) = r {
             self.boinc = e;
         }
-        // the installed BOINC took the lasting stop: no more looks while science stays off
-        self.off_quiet = w == Want::Off && installed && *held;
         let tasks = rpc.tasks().ok();
         self.cpu_guard(&rpc, tasks.as_ref());
         if let Some(t) = tasks.as_ref() {

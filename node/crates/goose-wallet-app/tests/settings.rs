@@ -586,8 +586,10 @@ fn with_science_off_an_installed_boinc_that_took_the_stop_is_left_alone() {
     let _ = std::fs::remove_dir_all(&boinc.dir);
 }
 
-/// #187: a BOINC that runs but does not answer has not taken the stop, so with science off it is still looked at
-/// (the screen says it may still be working); one that is not running is not looked at again.
+/// #187: with science off, a BOINC is left alone only once it took the stop. One that never took it is looked at
+/// again, whether it is not running (it may be started with its GPU on), runs but does not answer, or answers but
+/// refuses the stop (here with the wallet's saved "held" left over from an earlier start); one that took it and
+/// then closed is not.
 #[cfg(unix)]
 #[test]
 fn with_science_off_only_a_boinc_that_did_not_take_the_stop_is_looked_at_again() {
@@ -597,23 +599,30 @@ fn with_science_off_only_a_boinc_that_did_not_take_the_stop_is_looked_at_again()
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let log = dir.join("log");
-    let stub = |name: &str, says: &str| {
+    let stub = |name: &str, body: &str| {
         let exe = dir.join(name);
-        std::fs::write(&exe, format!("#!/bin/sh\necho \"$*\" >> '{}'\necho '{says}' >&2\nexit 1\n", log.display())).unwrap();
+        std::fs::write(&exe, format!("#!/bin/sh\necho \"$*\" >> '{}'\n{body}\n", log.display())).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         exe
     };
+    let not_running = stub("not-running", "echo 'cannot connect to local host' >&2; exit 1");
+    let deaf = stub("deaf", "echo 'something else' >&2; exit 1");
+    // reads work, the GPU is on, and every set is refused
+    let refuses = stub(
+        "refuses",
+        "case \"$*\" in *--get_cc_status*) printf 'GPU status\\n    not suspended\\n    current mode: according to prefs\\n    perm mode: according to prefs\\n    perm becomes current in 0 sec\\n' ;; *--set_gpu_mode*) echo 'Operation failed: authentication error' >&2; exit 1 ;; esac",
+    );
     let calls = || std::fs::read_to_string(&log).unwrap_or_default().lines().count();
-    for (exe, again) in [(stub("not-running", "cannot connect to local host"), false), (stub("deaf", "something else"), true)] {
+    for (exe, held_before, again) in [(not_running.clone(), false, true), (not_running, true, false), (deaf, true, true), (refuses, true, true)] {
         let _ = std::fs::remove_file(&log);
         let mut w = goose_wallet_app::science::Watch::default();
-        (w.port, w.boinccmd, w.every) = (Some(1), Some(exe), Some(std::time::Duration::ZERO));
-        let mut held = false;
+        (w.port, w.boinccmd, w.every) = (Some(1), Some(exe.clone()), Some(std::time::Duration::ZERO));
+        let mut held = held_before;
         assert_eq!(w.step(&mut held, false, false, false, 0, secs(), true, Some(false), 80), Want::Off);
         let n = calls();
         assert!(n >= 1);
         assert_eq!(w.step(&mut held, false, false, false, 0, secs(), true, Some(false), 80), Want::Off);
-        assert_eq!(calls() > n, again, "{}", w.boinc);
+        assert_eq!(calls() > n, again, "{} held {held_before}: {}", exe.display(), w.boinc);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
