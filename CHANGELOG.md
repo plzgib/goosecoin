@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.0.3 (2026-12-20)
+
+A plain update: no chain rule changes. Wallets install it by themselves about a day after they first see it in the release log, or right
+away with "Update now".
+
+Wallet
+- Windows: a wallet that already downloaded one update but has not restarted yet can now install the next one, instead
+  of stopping with "cannot move the running program aside (os error 5)". (#215, #216)
+- When the built-in goose pool stops answering while you mine, mining moves to the backup goose pool
+  (pool2.plzgib.info) after about a minute, and moves back by itself once the main pool answers again. Only the
+  built-in pool, only while mining is already on; your setting stays the same. (#217, #218)
+- With science off or paused, the wallet starts no science helpers in the background, and it leaves a BOINC you
+  installed yourself alone once that BOINC has taken the wallet's stop. (#187, #219)
+
+Stuck on an older version with "os error 5"? That wallet runs the old update code, so it needs a hand once: quit the
+wallet fully (tray icon > Quit), open it again, then press "Update now". If that still fails, download the 1.0.3
+Windows zip from this release, quit the wallet, and copy the zip's goosecoin-wallet.exe over the old one in your
+install folder.
+
 ## 1.0.2 (2026-12-18)
 
 A plain update: no chain rule changes. Wallets install it by themselves about a day after they first see it in the release log, or right
