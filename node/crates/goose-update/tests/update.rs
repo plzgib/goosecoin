@@ -459,6 +459,9 @@ fn a_second_update_before_the_restart_installs_on_windows() {
         "the program that ran stays the way back"
     );
     assert_eq!(beside(&exe), ["goosecoin-wallet.exe.prev"]);
+    // undoing it brings back the program that actually ran, not the one that never did
+    put_back(&exe).unwrap();
+    assert_eq!(std::fs::read(&exe).unwrap(), b"1.0.0");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

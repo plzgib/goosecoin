@@ -945,7 +945,8 @@ pub fn save(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// over it. On Linux the rename is one step, so a cut at any moment leaves one whole program. On Windows the
 /// running file must be renamed aside first (Windows allows that, not a write): a cut between the two renames
 /// leaves the program as `<name>.prev` (rename it back by hand). Either way the program it replaced stays
-/// beside it as `<name>.prev`, so [`put_back`] can undo the update. The running program keeps running; the
+/// beside it as `<name>.prev`, so [`put_back`] can undo the update (a second update before the restart keeps the
+/// program that is running as `<name>.prev` instead, see [`swap_in_aside`]). The running program keeps running; the
 /// new one starts next time.
 pub fn install(exe: &Path, bytes: &[u8]) -> Result<(), String> {
     let err = |what: &str, e: std::io::Error| format!("cannot {what}: {e}");
@@ -1007,7 +1008,9 @@ fn swap_in(exe: &Path, new: &Path) -> Result<(), (&'static str, std::io::Error)>
 /// write or a delete), then the update takes its name. A `prev` that cannot be removed is the running program
 /// itself (#215): an update this run already put in place, the wallet not restarted into it yet (an open password
 /// wallet waits for the person), so the running file is `prev` and `exe` is a program that is not running. The new
-/// one then goes straight over `exe`, and `prev`, the program running now, stays the way back.
+/// one then goes straight over `exe`, and `prev`, the program running now, stays the way back. That is an
+/// assumption: two wallets run from one program file, or a `prev` held by another program, leave `exe` running
+/// too, and the rename then fails as before (nothing moved; the next look tries again).
 fn swap_in_aside(exe: &Path, new: &Path, prev: &Path) -> Result<(), (&'static str, std::io::Error)> {
     let _ = std::fs::remove_file(prev);
     if std::fs::symlink_metadata(prev).is_ok() {
