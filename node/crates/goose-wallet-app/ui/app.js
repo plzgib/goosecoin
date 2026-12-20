@@ -859,6 +859,8 @@
   // a battery or heat hold (paused with no end time) goes on by itself: its note, not "it stays off"; and off or paused
   // while the BOINC on this PC did not take the wallet's stop: say so
   const sciHeld = s => !!s && s.gpu === 'paused' && !s.paused_until;
+  // off, or paused by the person: the wallet reads no temperature then (#187), so "not readable" would be wrong
+  const sciCold = s => !!s && s.temp_c == null && (s.gpu === 'off' || (s.gpu === 'paused' && !!s.paused_until));
   const unsure = (s, words) => s && s.note && (s.stop_unsure || sciHeld(s)) ? s.note : words;
   const CHECK = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.4 5 8.8l4.6-5.6"/></svg>';
   const teamWords = s => `The GOOSECOIN team (team ${s.team})`;
@@ -989,7 +991,7 @@
     $('#sx-eat').style.width = p != null ? pct + '%' : '0'; $('#sx-eatbar').setAttribute('aria-valuenow', p != null ? String(Math.round(p * 100)) : '0');
     put('sx-lede', st === 'run' ? 'Your GPU is simulating collision cascades of orbital debris in low Earth orbit (Kessler syndrome) for Kessler@Home.'
       : st === 'idle' ? (sciSub(s) || 'Kessler sends new work when it has some.') : st === 'paused' ? unsure(s, 'When the time is up, science stays off until you turn it on.') : unsure(s, 'It stays off until you turn it on. Nothing starts it but you.'));
-    put('sx-temp', s.temp_c != null ? s.temp_c + ' °C' : '–'); put('sx-temp-d', (s.temp_c == null ? `limit ${s.temp_limit_c} °C, temperature not readable` : `pauses at ${s.temp_limit_c} °C`) + (s.on_battery == null ? '' : s.on_battery ? ' · on battery' : ' · plugged in'));
+    put('sx-temp', s.temp_c != null ? s.temp_c + ' °C' : '–'); put('sx-temp-d', (s.temp_c == null && !sciCold(s) ? `limit ${s.temp_limit_c} °C, temperature not readable` : `pauses at ${s.temp_limit_c} °C`) + (s.on_battery == null ? '' : s.on_battery ? ' · on battery' : ' · plugged in'));
     const th = s.tasks_hour, td = s.tasks_day;
     swap($('[data-b="sx-rate"]'), th == null ? '–' : String(th)); put('sx-rate-d', th == null ? 'not read yet' : `in the last hour · ${td} in the last 24 h, from the tasks BOINC still lists`);
     const t = S.team && S.team.ready ? S.team : null;
@@ -1016,7 +1018,7 @@
     $('#sci-bat').checked = !!s.pause_on_battery; put('bats', s.on_battery == null ? 'Power state unknown.' : s.on_battery ? 'On battery now.' : 'Plugged in now.');
     const tr = $('#sci-temp'); if (document.activeElement !== tr) tr.value = s.temp_limit_c; const tv = +tr.value; tr.style.setProperty('--p', ((tv - 60) / 35 * 100) + '%'); put('tempk', tv + ' °C');
     const hot = s.temp_c != null && s.temp_c >= tv;
-    put('temps', s.temp_c == null ? (sciHeld(s) ? 'The wallet cannot read this GPU\'s temperature now, so a heat pause stays until it can.' : 'The wallet cannot read this GPU\'s temperature, so the limit cannot pause science.') : hot ? `GPU at ${s.temp_c} °C, at the limit or over it.` : `GPU at ${s.temp_c} °C now. Science pauses at the limit.`); $$('[data-b="temps"]').forEach(e => e.classList.toggle('bad', hot));
+    put('temps', sciCold(s) ? '' : s.temp_c == null ? (sciHeld(s) ? 'The wallet cannot read this GPU\'s temperature now, so a heat pause stays until it can.' : 'The wallet cannot read this GPU\'s temperature, so the limit cannot pause science.') : hot ? `GPU at ${s.temp_c} °C, at the limit or over it.` : `GPU at ${s.temp_c} °C now. Science pauses at the limit.`); $$('[data-b="temps"]').forEach(e => e.classList.toggle('bad', hot));
     // the project row
     const row = $('#sx-kessler'); row.classList.toggle('run', st === 'run');
     put('sx-tstate', { run: 'running', idle: 'waiting', paused: 'paused', off: 'off' }[st]);
@@ -1686,7 +1688,7 @@
     const s = S.sci; if (!s) return 'Asking the wallet…';
     if (s.client === 'none') return 'No BOINC was found on this PC, so there is no GPU science to hold back.';
     // where the temperature cannot be read the limit cannot work: say so
-    const now = s.temp_c != null ? ` The card is at ${s.temp_c} °C now.` : sciHeld(s) ? ' The wallet cannot read this card\'s temperature now.' : ' The wallet cannot read this card\'s temperature now, so the limit cannot hold science back.';
+    const now = s.temp_c != null ? ` The card is at ${s.temp_c} °C now.` : sciCold(s) ? '' : sciHeld(s) ? ' The wallet cannot read this card\'s temperature now.' : ' The wallet cannot read this card\'s temperature now, so the limit cannot hold science back.';
     return s.gpu === 'on' ? `GPU science holds at ${v} °C and goes on by itself once the card has cooled.${now}`
       : sciHeld(s) ? `GPU science holds at ${v} °C. It is on hold now and goes on by itself when the hold ends.${now}`
       : `GPU science would hold at ${v} °C. It is ${s.gpu === 'paused' ? 'paused' : 'off'} now, and it stays off until you turn it on.${now}`;

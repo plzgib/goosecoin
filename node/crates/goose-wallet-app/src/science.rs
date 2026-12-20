@@ -53,11 +53,13 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 pub const PORT: u16 = 31416;
-/// How often the wallet looks at BOINC and the GPU's temperature.
+/// How often the wallet looks at BOINC and the GPU's temperature (off: no temperature is read, and a BOINC the person installed is looked at only until it took the stop).
 pub const EVERY: Duration = Duration::from_secs(10);
 /// Back under the limit by this much before science may run again (no flapping at the line).
 pub const COOL_C: u64 = 5;
 const REPLY_MAX: usize = 4 << 20;
+/// What `boinccmd` is made to say when nothing answers on BOINC's control port.
+const NOT_RUNNING: &str = "BOINC is not running";
 /// The most time one call to BOINC may take in all, however slowly it answers: the screen, the tick and
 /// quitting never wait longer. `boinccmd` is stopped when this is up.
 const CALL_BUDGET: Duration = Duration::from_secs(8);
@@ -328,7 +330,7 @@ impl Boinc {
         Err(if all.contains("authentication error") || all.contains("unauthorized") {
             "BOINC would not let this account control it (on Linux: add yourself to the boinc group)".into()
         } else if all.contains("can't connect") || all.contains("cannot connect") {
-            "BOINC is not running".into()
+            NOT_RUNNING.into()
         } else {
             "BOINC did not answer".into()
         })
@@ -936,6 +938,12 @@ pub fn want(
     Want::Run
 }
 
+/// Whether a look reads the GPU's temperature: only while science is on and not paused by the person. Off or
+/// paused, `want` decides without it, so the temperature helper is not started (#187).
+fn reads_temp(gpu_on: bool, paused_until: u64, now: u64) -> bool {
+    gpu_on && paused_until <= now
+}
+
 /// What is on the client's port answered but refused the wallet's password (`Boinc::rpc`'s words).
 fn refused(err: &str) -> bool {
     err.contains("refused the wallet's password")
@@ -988,6 +996,8 @@ pub struct Watch {
     pub first_wait: Option<Duration>,
     /// How often the wallet looks (None: `EVERY`; tests set less).
     pub every: Option<Duration>,
+    /// Another temperature reader than `gpu_temp_c`. For tests only (a stand-in that counts its reads).
+    pub temp_reader: Option<fn() -> Option<u64>>,
     /// The weekly schedule says Rest now: science that would run is held instead (`Want::Rest`). Only ever a
     /// hold: off and paused come first, and nothing here turns science on.
     pub rest: bool,
@@ -1014,6 +1024,11 @@ pub struct Watch {
     start_err: Option<String>,
     /// The rule's last answer (what the person's settings said at the last look).
     last_want: Option<Want>,
+    /// Science is off and the BOINC installed on this PC has nothing left for the wallet to do: it took the
+    /// wallet's lasting stop, or it is not running or not there. It is not looked at again (no `boinccmd` is
+    /// started) until the settings change or science is turned on (#187). A BOINC that runs but did not take the
+    /// stop is looked at every time, as before: the screen says it may still be working.
+    off_quiet: bool,
     /// Kessler@Home as the running client shows it (None: not attached, or the client is not up).
     pub kessler: Option<Project>,
     /// The person turned science on (or resumed it) while the client was still starting: BOINC's GPU is given
@@ -1261,13 +1276,26 @@ impl Watch {
             return self.rested(want(gpu_on, paused_until, now, pause_on_battery, on_battery, self.temp_c, limit_c, self.hot));
         }
         self.last = Some(Instant::now());
-        self.temp_c = gpu_temp_c();
+        // The temperature only counts while science may run: off or paused by the person, `want` never looks at it,
+        // so no temperature helper (nvidia-smi) is started then (#187).
+        self.temp_c = if reads_temp(gpu_on, paused_until, now) { self.temp_reader.unwrap_or(gpu_temp_c)() } else { None };
         let w = self.rested(want(gpu_on, paused_until, now, pause_on_battery, on_battery, self.temp_c, limit_c, self.hot));
         // a battery spell (or a Rest) does not end a heat pause: only a reading that shows the card cooled does
         self.hot = w == Want::Hot || (self.hot && matches!(w, Want::Battery | Want::Rest));
         self.last_want = Some(w);
         if w == Want::Off {
             self.resume_pending = false; // turned off again before BOINC answered
+        }
+        // Science off and the installed BOINC already settled (`off_quiet`): nothing is started to look at it.
+        // A change of the settings (`force`) looks once more.
+        let installed = self.bundle.is_none();
+        if w != Want::Off || force || !installed {
+            self.off_quiet = false;
+        }
+        if self.off_quiet && !self.setup_hold {
+            self.running = false;
+            self.progress = None;
+            return w;
         }
         let rpc = match self.rpc(w) {
             Ok(Some(b)) => b,
@@ -1280,6 +1308,8 @@ impl Watch {
                 self.boinc = e;
                 self.running = false;
                 self.progress = None;
+                // no BOINC installed: nothing to stop while science is off
+                self.off_quiet = w == Want::Off && installed;
                 return w;
             }
         };
@@ -1288,7 +1318,10 @@ impl Watch {
                 self.running = false;
                 self.progress = None;
                 if self.proc.is_none() {
-                    self.boinc = e; // the BOINC on this PC
+                    // the BOINC on this PC: one that is not running computes nothing (a lasting "never" the wallet
+                    // gave it earlier stays saved in it); one that runs but does not answer is looked at again
+                    self.off_quiet = w == Want::Off && installed && e == NOT_RUNNING;
+                    self.boinc = e;
                     return w;
                 }
                 // The wallet's own client does not answer. Science the wallet cannot stop must not run: with
@@ -1362,6 +1395,8 @@ impl Watch {
         if let Err(e) = r {
             self.boinc = e;
         }
+        // the installed BOINC took the lasting stop: no more looks while science stays off
+        self.off_quiet = w == Want::Off && installed && *held;
         let tasks = rpc.tasks().ok();
         self.cpu_guard(&rpc, tasks.as_ref());
         if let Some(t) = tasks.as_ref() {
@@ -1597,6 +1632,34 @@ impl Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #187: off, or paused by the person, a look starts no temperature helper; on, it reads the temperature.
+    #[test]
+    fn science_off_or_paused_reads_no_temperature() {
+        static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn stub() -> Option<u64> {
+            READS.fetch_add(1, Ordering::SeqCst);
+            Some(50)
+        }
+        let mut w = Watch {
+            temp_reader: Some(stub),
+            port: Some(1),
+            boinccmd: Some(PathBuf::from("/nonexistent/boinccmd")),
+            every: Some(Duration::ZERO),
+            ..Default::default()
+        };
+        let mut held = false;
+        assert_eq!(w.step(&mut held, true, false, false, 0, 1000, false, None, 80), Want::Off);
+        assert_eq!(w.step(&mut held, false, false, false, 0, 1000, false, None, 80), Want::Off);
+        assert_eq!(w.step(&mut held, true, false, true, 2000, 1000, false, None, 80), Want::Paused);
+        assert_eq!((READS.load(Ordering::SeqCst), w.temp_c), (0, None));
+        assert_eq!(w.step(&mut held, true, true, true, 0, 1000, false, None, 80), Want::Run);
+        assert_eq!((READS.load(Ordering::SeqCst), w.temp_c), (1, Some(50)));
+        // and a pause that has run out reads it again
+        assert_eq!(w.step(&mut held, true, false, true, 900, 1000, false, None, 80), Want::Run);
+        assert_eq!(READS.load(Ordering::SeqCst), 2);
+        assert!(!reads_temp(false, 0, 1000) && !reads_temp(true, 1001, 1000) && reads_temp(true, 1000, 1000));
+    }
 
     #[test]
     fn the_rule() {

@@ -148,7 +148,7 @@
     const down = O.client === 'none' || O.boinc === 'down' || deaf, boinc = O.client === 'none' ? 'BOINC was not found on this PC' : deaf ? 'BOINC would not let this account control it' : down ? 'BOINC is not running' : starting ? 'starting' : 'connected';
     const stop_unsure = deaf && s.gpu !== 'on';
     const battery = s.gpu === 'on' && s.pause_on_battery && s.on_battery, resting = down || starting || s.gpu !== 'on' || battery;
-    const temp_c = O.temp === 'none' ? null : /^[0-9]+$/.test(O.temp || '') ? +O.temp : resting ? 41 : 66 + Math.floor(Date.now() / 5000) % 5;
+    const temp_c = O.temp === 'none' || s.gpu === 'off' || (s.gpu === 'paused' && s.paused_until) ? null : /^[0-9]+$/.test(O.temp || '') ? +O.temp : resting ? 41 : 66 + Math.floor(Date.now() / 5000) % 5;
     const hot = s.gpu === 'on' && temp_c != null && temp_c > s.temp_limit_c, running = !resting && !hot;
     const why = stop_unsure ? `The wallet could not stop BOINC's GPU work: ${boinc}. BOINC may still be using the GPU: stop it in BOINC Manager.`
       : starting ? 'Science is starting. This can take a few minutes; the wallet waits for it.'

@@ -543,6 +543,81 @@ fn turning_science_off_during_a_hold_stops_it_for_good_at_once() {
     let _ = std::fs::remove_dir_all(&boinc.dir);
 }
 
+/// #187: with science off, a BOINC the person installed is looked at until it took the wallet's lasting stop, and
+/// then no `boinccmd` is started at all until the settings change or science is turned on. A BOINC that runs but
+/// does not take the stop is still looked at every time.
+#[cfg(unix)]
+#[test]
+fn with_science_off_an_installed_boinc_that_took_the_stop_is_left_alone() {
+    use goose_wallet_app::science::Want;
+    let boinc = fake_boinc("i187");
+    let mut w = watch_on(&boinc);
+    w.every = Some(std::time::Duration::ZERO);
+    let mut held = false;
+    let off = |w: &mut goose_wallet_app::science::Watch, held: &mut bool, force: bool| {
+        w.step(held, force, false, false, 0, secs(), true, Some(false), 80)
+    };
+    let calls = || std::fs::read_to_string(&boinc.log).unwrap_or_default().lines().count();
+    // the first look with science off gives BOINC the lasting stop
+    assert_eq!(off(&mut w, &mut held, false), Want::Off);
+    assert!(held);
+    assert_eq!(boinc.perm(), "never");
+    // from now on, looks start nothing
+    let n = calls();
+    for _ in 0..5 {
+        assert_eq!(off(&mut w, &mut held, false), Want::Off);
+    }
+    assert_eq!(calls(), n, "a boinccmd was started with science off and the stop already taken");
+    // even when the person turns BOINC's GPU on in BOINC Manager meanwhile: their own BOINC, their choice
+    boinc.person_sets("according to prefs");
+    assert_eq!(off(&mut w, &mut held, false), Want::Off);
+    assert_eq!(calls(), n);
+    // a change of the settings looks once more, and gives the stop again
+    assert_eq!(off(&mut w, &mut held, true), Want::Off);
+    assert_eq!(boinc.perm(), "never");
+    let n = calls();
+    assert_eq!(off(&mut w, &mut held, false), Want::Off);
+    assert_eq!(calls(), n);
+    // science on: every look reaches BOINC again
+    assert_eq!(w.step(&mut held, true, true, true, 0, secs(), true, Some(false), 80), Want::Run);
+    let n = calls();
+    assert_eq!(w.step(&mut held, false, false, true, 0, secs(), true, Some(false), 80), Want::Run);
+    assert!(calls() > n, "science on, but BOINC was not looked at");
+    let _ = std::fs::remove_dir_all(&boinc.dir);
+}
+
+/// #187: a BOINC that runs but does not answer has not taken the stop, so with science off it is still looked at
+/// (the screen says it may still be working); one that is not running is not looked at again.
+#[cfg(unix)]
+#[test]
+fn with_science_off_only_a_boinc_that_did_not_take_the_stop_is_looked_at_again() {
+    use goose_wallet_app::science::Want;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("goose-settings-i187b-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("log");
+    let stub = |name: &str, says: &str| {
+        let exe = dir.join(name);
+        std::fs::write(&exe, format!("#!/bin/sh\necho \"$*\" >> '{}'\necho '{says}' >&2\nexit 1\n", log.display())).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        exe
+    };
+    let calls = || std::fs::read_to_string(&log).unwrap_or_default().lines().count();
+    for (exe, again) in [(stub("not-running", "cannot connect to local host"), false), (stub("deaf", "something else"), true)] {
+        let _ = std::fs::remove_file(&log);
+        let mut w = goose_wallet_app::science::Watch::default();
+        (w.port, w.boinccmd, w.every) = (Some(1), Some(exe), Some(std::time::Duration::ZERO));
+        let mut held = false;
+        assert_eq!(w.step(&mut held, false, false, false, 0, secs(), true, Some(false), 80), Want::Off);
+        let n = calls();
+        assert!(n >= 1);
+        assert_eq!(w.step(&mut held, false, false, false, 0, secs(), true, Some(false), 80), Want::Off);
+        assert_eq!(calls() > n, again, "{}", w.boinc);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Audit f7: a battery or heat hold never cuts the person's own "Snooze GPU" short (BOINC keeps one temporary
 /// mode, so a 90-second hold would replace the person's hour). The wallet's own holds are still renewed.
 #[cfg(unix)]
@@ -1603,10 +1678,15 @@ fn a_stop_boinc_did_not_take_is_not_shown_as_stopped() {
     assert_eq!(s["stop_unsure"], false, "{s}");
     assert_eq!(boinc.perm(), "never");
     assert!(boinc.sets().iter().all(|c| c != "auto"), "{:?}", boinc.sets());
-    // BOINC took the lasting stop; going silent afterwards does not undo it, so no alarm
+    // BOINC took the lasting stop: with science off it is not looked at again (#187), so a BOINC gone silent
+    // meanwhile is not even asked
     b.set_science_boinccmd(deaf);
     std::thread::sleep(std::time::Duration::from_millis(5));
     b.science_tick();
+    let s = b.call("science.status", &json!({}));
+    assert_eq!((s["boinc"].as_str(), s["stop_unsure"].as_bool()), (Some("connected"), Some(false)), "{s}");
+    // a change of the settings looks once more: going silent after the lasting stop does not undo it, so no alarm
+    b.call("science.set", &json!({"temp_limit_c": 81}));
     let s = b.call("science.status", &json!({}));
     assert_ne!(s["boinc"], "connected", "{s}");
     assert_eq!(s["stop_unsure"], false, "{s}");
