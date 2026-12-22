@@ -189,8 +189,10 @@ pub struct Backend {
     pub cfg: Config,
     pub p: Arc<Params>,
     file: PathBuf,
-    /// Where a key file copy goes; None: the person's Documents folder, else their home folder.
-    copy_dir: Mutex<Option<PathBuf>>,
+    /// Where a key file copy goes, best first; empty: the person's Documents folder, then their home folder.
+    copy_dirs: Mutex<Vec<PathBuf>>,
+    /// The last key file copy saved since the start: what `wallet.show_copy` shows.
+    last_copy: Mutex<Option<PathBuf>>,
     /// Held from reading the key file to the end of writing it (make, recover, new password, a copy in or
     /// out): one
     /// writer at a time, so two calls never share the side file or seal over each other.
@@ -793,11 +795,87 @@ fn arg_str<'a>(a: &'a Value, k: &str) -> Result<&'a str, String> {
     a.get(k).and_then(Value::as_str).ok_or(format!("{k} is missing"))
 }
 
-/// The person's Documents folder, else their home folder (%USERPROFILE% on Windows, $HOME elsewhere).
-fn copy_dir() -> Option<PathBuf> {
-    let home = PathBuf::from(std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?);
-    let docs = home.join("Documents");
-    Some(if docs.is_dir() { docs } else { home })
+/// Where a key file copy may go, best first: the person's Documents folder, then their home folder
+/// (%USERPROFILE% on Windows, $HOME elsewhere).
+fn copy_dirs() -> Vec<PathBuf> {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
+    pick_copy_dirs(crate::documents_dir(), home)
+}
+
+/// `documents` is the folder the system itself names: on Windows it can be in OneDrive or on another drive, and
+/// an old `Documents` often stays behind in the home folder. That old one is never used: nobody looks there.
+fn pick_copy_dirs(documents: Option<PathBuf>, home: Option<PathBuf>) -> Vec<PathBuf> {
+    documents.filter(|d| d.is_dir()).into_iter().chain(home).collect()
+}
+
+/// Writes a key file copy under a free name in `dir` and reads it back: a path is returned only for a file that
+/// is there and is the same, byte for byte.
+fn save_copy(dir: &std::path::Path, tag: &str, text: &str) -> Result<PathBuf, String> {
+    for n in 1..100 {
+        let name = if n == 1 { format!("goose3-key-copy-{tag}.key") } else { format!("goose3-key-copy-{tag}-{n}.key") };
+        let p = dir.join(name);
+        if p.exists() || p.with_extension("new").exists() {
+            continue;
+        }
+        keyfile::write_new(&p, text)?;
+        return read_back(&p, text).map(|_| p);
+    }
+    Err("there are 99 copies in that folder already: move some away".into())
+}
+
+/// The copy just written at `p` must hold `text`. One that does not is removed: a bad copy left behind would pass
+/// for a good one later.
+fn read_back(p: &std::path::Path, text: &str) -> Result<(), String> {
+    if std::fs::read(p).map(Zeroizing::new).is_ok_and(|b| b.as_slice() == text.as_bytes()) {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(p);
+    Err("the copy did not read back as it was written: do not rely on it, save it again".into())
+}
+
+#[cfg(test)]
+mod copy_dirs_tests {
+    use super::{pick_copy_dirs, read_back, save_copy};
+
+    #[test]
+    fn a_key_file_copy_goes_to_the_documents_folder_the_system_names() {
+        let root = std::env::temp_dir().join(format!("goose-copy-dirs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, moved) = (root.join("home"), root.join("OneDrive").join("Documents"));
+        let old = home.join("Documents");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&old).unwrap();
+        assert_eq!(pick_copy_dirs(Some(old.clone()), Some(home.clone())), vec![old, home.clone()]);
+        // moved to a drive that is not there now, or not named at all: the home folder, never the old Documents
+        assert_eq!(pick_copy_dirs(Some(moved.clone()), Some(home.clone())), vec![home.clone()]);
+        assert_eq!(pick_copy_dirs(None, Some(home.clone())), vec![home.clone()]);
+        // moved, with the old folder left behind: never the old one
+        std::fs::create_dir_all(&moved).unwrap();
+        assert_eq!(pick_copy_dirs(Some(moved.clone()), Some(home.clone())), vec![moved.clone(), home.clone()]);
+        assert_eq!(pick_copy_dirs(Some(moved.clone()), None), vec![moved]);
+        assert!(pick_copy_dirs(None, None).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_copy_that_reads_back_wrong_is_an_error_and_does_not_stay() {
+        let dir = std::env::temp_dir().join(format!("goose-read-back-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = save_copy(&dir, "abcdefgh", "sealed").unwrap();
+        assert!(read_back(&p, "sealed").is_ok() && p.is_file());
+        std::fs::write(&p, "seal").unwrap();
+        assert!(read_back(&p, "sealed").unwrap_err().contains("did not read back"));
+        assert!(!p.exists());
+        assert!(read_back(&p, "sealed").is_err(), "a copy that is gone is not saved");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_names_a_documents_folder_that_is_there() {
+        let d = crate::documents_dir().expect("Windows names a Documents folder");
+        assert!(d.is_absolute() && d.is_dir(), "{}", d.display());
+    }
 }
 
 /// A password or passphrase argument: text (not empty), or null for none.
@@ -912,7 +990,8 @@ impl Backend {
         Ok(Arc::new(Backend {
             started: std::time::Instant::now(),
             file: cfg.data.join("wallet.key"),
-            copy_dir: Mutex::new(None),
+            copy_dirs: Mutex::new(Vec::new()),
+            last_copy: Mutex::new(None),
             file_lock: Mutex::new(()),
             inner: Mutex::new(Inner {
                 keys: None,
@@ -973,6 +1052,7 @@ impl Backend {
             "wallet.unlock" => self.unlock(args),
             "wallet.lock" => self.lock(),
             "wallet.backup" => self.backup(),
+            "wallet.show_copy" => self.show_copy(),
             "wallet.import" => self.import(args),
             "app.touch" => {
                 self.touch();
@@ -1417,8 +1497,8 @@ impl Backend {
         Ok(json!({}))
     }
 
-    /// A copy of the sealed key file in the person's Documents folder (else their home folder), never over
-    /// another file. Only for a wallet with a password: a copy of an open file would be the key in plain sight.
+    /// A copy of the sealed key file in the person's Documents folder (their home folder when Documents cannot be
+    /// written), never over another file. Only for a wallet with a password: a copy of an open file would be the key in plain sight.
     fn backup(&self) -> R {
         let _one = lock(&self.file_lock);
         let keys = self.keys()?;
@@ -1430,19 +1510,35 @@ impl Backend {
         if head.addr != keys.address() {
             return Err("the key file on this PC is not the open wallet's: no copy was made".into());
         }
-        let dir = lock(&self.copy_dir).clone().or_else(copy_dir).ok_or("there is no Documents or home folder to save the copy in")?;
+        let mut dirs = lock(&self.copy_dirs).clone();
+        if dirs.is_empty() {
+            dirs = copy_dirs();
+        }
         // the address after "goose1", a few letters of it: which wallet the copy is for, at a glance
         let tag: String = head.addr.chars().skip(6).filter(char::is_ascii_alphanumeric).take(8).collect();
-        for n in 1..100 {
-            let name = if n == 1 { format!("goose3-key-copy-{tag}.key") } else { format!("goose3-key-copy-{tag}-{n}.key") };
-            let p = dir.join(name);
-            if p.exists() || p.with_extension("new").exists() {
-                continue;
+        let mut first = None;
+        for dir in &dirs {
+            match save_copy(dir, &tag, &text) {
+                Ok(p) => {
+                    let path = p.display().to_string();
+                    *lock(&self.last_copy) = Some(p);
+                    return Ok(json!({"path": path, "can_show": true}));
+                }
+                // the reason Documents gave is the one the person can act on, not the home folder's
+                Err(e) => first = first.or(Some(e)),
             }
-            keyfile::write_new(&p, &text)?;
-            return Ok(json!({"path": p.display().to_string()}));
         }
-        Err("there are 99 copies in that folder already: move some away".into())
+        Err(first.unwrap_or_else(|| "there is no Documents or home folder to save the copy in".into()))
+    }
+
+    /// Opens the folder of the last key file copy. The screens name no path: only the copy made here is shown.
+    fn show_copy(&self) -> R {
+        let p = lock(&self.last_copy).clone().ok_or("no key file copy was saved since the wallet started")?;
+        if !p.is_file() {
+            return Err("the copy is not where it was saved any more. If you did not move it, something on this PC did, maybe an antivirus: save it again.".into());
+        }
+        crate::show_in_folder(&p)?;
+        Ok(json!({}))
     }
 
     /// A wallet from a key file copy: it must have a password, open with it and be for this network. The key
@@ -3840,9 +3936,9 @@ impl Backend {
         s.bundle = None;
     }
 
-    /// Saves key file copies in `dir` instead of the person's Documents folder. For tests.
-    pub fn set_copy_dir(&self, dir: PathBuf) {
-        *lock(&self.copy_dir) = Some(dir);
+    /// Saves key file copies in the first of `dirs` that takes them, instead of the person's own folders. For tests.
+    pub fn set_copy_dirs(&self, dirs: Vec<PathBuf>) {
+        *lock(&self.copy_dirs) = dirs;
     }
 
     /// Uses another `boinccmd` than the installed one. For tests (a stand-in that records its calls).

@@ -1931,8 +1931,11 @@
   ACT['kf-save'] = () => openSheet('Save a key file copy', `<p>This saves a copy of the wallet’s sealed key file in your Documents folder (or your home folder). It opens only with your password. Move it to a USB stick or another safe place.</p><p class="mut">If that folder syncs to a cloud drive, the sealed copy goes there too, and it is only as strong as your password.</p>
     <p class="mut">Your 24 words stay the main way back: they work even if the password is forgotten.</p><p class="err" id="kf-err" role="alert"></p><button class="btn go big" type="button" data-act="kf-go">Save the copy</button>`);
   ACT['kf-go'] = async t => { t.disabled = true;
-    try { const r = await call('wallet.backup'); sheetBody(`<p>Saved. The copy is here:</p><p class="mono" style="word-break:break-all">${esc(r.path || '')}</p><p>Move it somewhere safe, away from this PC. It opens with the password the wallet has now.</p><button class="btn" data-act="close">Done</button>`); }
+    try { const r = await call('wallet.backup'); sheetBody(`<p>Saved. The copy is here:</p><p class="mono" style="word-break:break-all">${esc(r.path || '')}</p><p>Move it somewhere safe, away from this PC. It opens with the password the wallet has now.</p><p class="err" id="kf-err" role="alert"></p><div class="btns">${r.can_show ? '<button class="btn go" type="button" data-act="kf-show">Show in folder</button>' : ''}<button class="btn" data-act="close">Done</button></div>`); }
     catch (e) { const m = $('#kf-err'); if (m) m.textContent = e.message; t.disabled = false; } };
+  /* opens the folder of the copy just saved (desktop only: a web page cannot, and its answer has no can_show) */
+  ACT['kf-show'] = async () => { const m = $('#kf-err'); if (m) m.textContent = '';
+    try { await call('wallet.show_copy'); } catch (e) { const x = $('#kf-err'); if (x) x.textContent = e.message; } };
   /* a new password for the key file on this PC (wallet.password). The fields are wiped when the sheet closes. */
   ACT['pw-change'] = () => { const p = S.info.protected; openSheet(p ? 'Change password' : 'Add a password', `<form data-form="pw-change"><p>${p ? 'The new password seals the key file on this PC. Your address, your GOOSE and your 24 words stay the same.' : 'A password seals the key file on this PC, so nobody using it can send your GOOSE or read your words.'}</p>
     ${p ? '<label class="lab" for="pw-cur">Current password</label><input class="field" type="password" id="pw-cur" autocomplete="current-password">' : ''}

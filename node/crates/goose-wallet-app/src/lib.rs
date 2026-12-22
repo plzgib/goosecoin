@@ -37,6 +37,70 @@ pub mod assets {
     }
 }
 
+/// The person's Documents folder as Windows names it: it follows a move to OneDrive or to another drive.
+#[cfg(windows)]
+pub fn documents_dir() -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    #[repr(C)]
+    struct Guid(u32, u16, u16, [u8; 8]);
+    // FOLDERID_Documents {FDD39AD0-238F-46AF-ADB4-6C85480369C7}
+    const DOCUMENTS: Guid = Guid(0xFDD3_9AD0, 0x238F, 0x46AF, [0xAD, 0xB4, 0x6C, 0x85, 0x48, 0x03, 0x69, 0xC7]);
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHGetKnownFolderPath(id: *const Guid, flags: u32, token: *mut std::ffi::c_void, path: *mut *mut u16) -> i32;
+    }
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoTaskMemFree(p: *mut std::ffi::c_void);
+    }
+    let mut p: *mut u16 = std::ptr::null_mut();
+    // SAFETY: on success the call hands over a text that ends in 0; it is copied, then freed (also after a failure,
+    // as the call asks; freeing null does nothing)
+    unsafe {
+        let ok = SHGetKnownFolderPath(&DOCUMENTS, 0, std::ptr::null_mut(), &mut p) == 0 && !p.is_null();
+        let dir = ok.then(|| {
+            let len = (0..).take_while(|&i| *p.add(i) != 0).count();
+            std::ffi::OsString::from_wide(std::slice::from_raw_parts(p, len)).into()
+        });
+        CoTaskMemFree(p.cast());
+        dir
+    }
+}
+
+/// Elsewhere the home folder's `Documents` is the one.
+#[cfg(not(windows))]
+pub fn documents_dir() -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join("Documents"))
+}
+
+/// Shows a file in the system's file manager: selected on Windows and macOS, its folder opened on Linux.
+pub fn show_in_folder(file: &std::path::Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    let r = {
+        use std::os::windows::process::CommandExt;
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        // Explorer reads its own command line: the quotes go around the path only (a Windows path has none in it)
+        let mut select = std::ffi::OsString::from("/select,\"");
+        select.push(file);
+        select.push("\"");
+        std::process::Command::new(std::path::Path::new(&root).join("explorer.exe"))
+            .raw_arg(select)
+            .spawn()
+    };
+    #[cfg(not(target_os = "windows"))]
+    let r = {
+        let exe = browser_opener().ok_or("this PC has no program the wallet knows to open folders with")?;
+        let mut c = std::process::Command::new(exe);
+        if cfg!(target_os = "macos") {
+            c.arg("-R").arg(file);
+        } else {
+            c.arg(file.parent().unwrap_or(file));
+        }
+        c.spawn()
+    };
+    r.map(|_| ()).map_err(|e| format!("cannot open the folder: {e}"))
+}
+
 /// Opens one of the app's own https links in the person's browser.
 pub fn open_url(url: &str) -> Result<(), String> {
     if !url.starts_with("https://") || url.chars().any(|c| c.is_whitespace() || c == '"' || c == '\'') {

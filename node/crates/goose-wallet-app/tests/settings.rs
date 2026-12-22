@@ -1210,8 +1210,9 @@ fn a_key_file_copy_is_saved_and_opens_a_wallet_on_another_pc() {
     std::fs::create_dir_all(&copies).unwrap();
     let err = |r: Value| r["error"].as_str().unwrap_or("").to_string();
     let a = mini(&here);
-    a.set_copy_dir(copies.clone());
+    a.set_copy_dirs(vec![copies.clone()]);
     assert!(err(a.call("wallet.backup", &json!({}))).contains("no wallet"));
+    assert!(err(a.call("wallet.show_copy", &json!({}))).contains("no key file copy"));
     // a wallet without a password is never copied
     let made = a.call("wallet.create", &json!({"password": null}));
     assert!(err(a.call("wallet.backup", &json!({}))).contains("password first"));
@@ -1219,7 +1220,7 @@ fn a_key_file_copy_is_saved_and_opens_a_wallet_on_another_pc() {
     drop(a);
     let _ = std::fs::remove_dir_all(&here);
     let a = mini(&here);
-    a.set_copy_dir(copies.clone());
+    a.set_copy_dirs(vec![copies.clone()]);
     let made2 = a.call("wallet.create", &json!({"password": "copy password"}));
     assert_ne!(made["address"], made2["address"]);
     let c1 = a.call("wallet.backup", &json!({}));
@@ -1230,6 +1231,22 @@ fn a_key_file_copy_is_saved_and_opens_a_wallet_on_another_pc() {
     let copy = std::fs::read_to_string(&p1).unwrap();
     assert_eq!(copy, std::fs::read_to_string(here.join("wallet.key")).unwrap());
     assert!(!copy.contains(&made2["words"].as_str().unwrap()[..10]));
+    assert_eq!(c1["can_show"], true);
+    // a Documents folder that cannot be written: the copy goes to the next folder, and the answer names it
+    let (gone, home) = (root.join("no-such-folder"), root.join("home"));
+    std::fs::create_dir_all(&home).unwrap();
+    a.set_copy_dirs(vec![gone.clone(), home.clone()]);
+    let c3 = a.call("wallet.backup", &json!({}));
+    let p3 = c3["path"].as_str().unwrap().to_string();
+    assert!(p3.starts_with(home.to_str().unwrap()), "{c3}");
+    assert_eq!(std::fs::read_to_string(&p3).unwrap(), copy);
+    // a copy that something took away is said to be gone, never shown
+    std::fs::remove_file(&p3).unwrap();
+    assert!(err(a.call("wallet.show_copy", &json!({}))).contains("not where it was saved"));
+    // no folder takes it: an error, never a path
+    a.set_copy_dirs(vec![gone.clone(), gone]);
+    let c4 = a.call("wallet.backup", &json!({}));
+    assert!(err(c4.clone()).contains("cannot write") && c4["path"].is_null(), "{c4}");
     a.call("wallet.lock", &json!({}));
     assert!(err(a.call("wallet.backup", &json!({}))).contains("locked"));
     a.close();
@@ -1263,7 +1280,7 @@ fn a_key_file_copy_is_saved_and_opens_a_wallet_on_another_pc() {
     // a wallet with a passphrase: the copy keeps the words' bytes, and the words come back the same
     let (p3, q3) = (root.join("pp-here"), root.join("pp-there"));
     let c = mini(&p3);
-    c.set_copy_dir(copies.clone());
+    c.set_copy_dirs(vec![copies.clone()]);
     let made3 = c.call("wallet.create", &json!({"password": "passphrase pw 1", "passphrase": "extra words"}));
     let saved = std::fs::read_to_string(c.call("wallet.backup", &json!({}))["path"].as_str().unwrap()).unwrap();
     c.close();

@@ -257,7 +257,8 @@
     'app.touch': () => ({}),   // the real wallet counts the idle lock from here; the mock never locks by itself
     'wallet.words': a => { need('open'); if (st.protected && a.password !== st.password) throw err('That is not the password. The words stay hidden.');
       return { words: (st.words || WORDS.slice(0, 24)).join(' '), passphrase: st.passphrase, warnings: ['Anyone who sees these words can spend your GOOSE.'] }; },
-    'wallet.backup': () => { need('open'); if (!st.protected) throw err('add a password first: a copy without one would hold your key in plain sight'); return { path: 'C:/Users/you/Documents/goose3-key-copy-mdeq7k2a.key' }; },
+    'wallet.backup': () => { need('open'); if (!st.protected) throw err('add a password first: a copy without one would hold your key in plain sight'); return { path: 'C:/Users/you/Documents/goose3-key-copy-mdeq7k2a.key', can_show: true }; },
+    'wallet.show_copy': () => ({}),
     'wallet.import': a => { need('none'); if (typeof a.text !== 'string' || !a.text.includes('goosecoin-3 key')) throw err('this is not a key file');
       if (a.password == null) throw err("type the copy's password"); if (a.password !== 'goose') throw err('wrong password, or the key file was changed'); st.address = fakeAddr(4242); return { address: st.address, warnings: born('goose', null) }; },
     'wallet.recover': a => { need('locked'); const w = String(a.words || '').trim().toLowerCase().split(/\s+/);
