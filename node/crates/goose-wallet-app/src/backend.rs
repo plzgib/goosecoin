@@ -220,9 +220,6 @@ pub struct Backend {
     science_resume: AtomicBool,
     /// This start is a restart into an update and mining was on: it starts again when the wallet opens.
     restart_mining: AtomicBool,
-    /// The last run ended without a quit (a crash, a kill, a power cut): the "start mining when the wallet opens"
-    /// setting waits until the person starts mining themselves, or the wallet is quit and started again (#158).
-    mining_waits: AtomicBool,
     /// The science thread could not be started: the tick looks at science instead.
     science_in_tick: AtomicBool,
     /// When the person last used the wallet (`app.touch`, or opening it): the idle lock counts from here.
@@ -655,9 +652,8 @@ pub const RESEND_SECONDS: u64 = 60;
 /// An account nonce above this is no real account's: the answer is refused.
 pub const NONCE_BELIEVABLE: u64 = 1 << 48;
 
-/// What a restart into an update leaves in the data folder for the next start: when, whether mining and
-/// science were on (crate::update), and whether mining still waits for the person after a crash (#158). Read once
-/// and removed at the next start.
+/// What a restart into an update leaves in the data folder for the next start: when, and whether mining and
+/// science were on (crate::update). Read once and removed at the next start.
 pub const RESTART_FILE: &str = "restart.json";
 /// A restart note older than this is not from the restart that just happened: the start ignores it, and
 /// science stays stopped as after any quit.
@@ -669,9 +665,9 @@ pub fn restart_ok(installed: bool, sending: bool, would_lock: bool) -> bool {
     installed && !sending && !would_lock
 }
 
-/// The restart note at the next start, then removed: `(mining, science, mining waits)`, or None when there is
-/// none or it is not fresh.
-fn take_restart_note(data: &std::path::Path) -> Option<(bool, bool, bool)> {
+/// The restart note at the next start, then removed: `(mining, science)`, or None when there is none or it
+/// is not fresh.
+fn take_restart_note(data: &std::path::Path) -> Option<(bool, bool)> {
     let f = data.join(RESTART_FILE);
     let bytes = std::fs::read(&f).ok()?;
     let _ = std::fs::remove_file(&f);
@@ -681,8 +677,7 @@ fn take_restart_note(data: &std::path::Path) -> Option<(bool, bool, bool)> {
     if t > n || n - t > RESTART_FRESH_SECONDS {
         return None;
     }
-    let on = |k: &str| v[k].as_bool() == Some(true);
-    Some((on("mining"), on("science"), on("mining_waits")))
+    Some((v["mining"].as_bool() == Some(true), v["science"].as_bool() == Some(true)))
 }
 
 type R = Result<Value, String>;
@@ -945,11 +940,14 @@ impl Backend {
         let mut settings = Settings::load(&cfg.data);
         // The last run on this folder ended without a quit (a crash, a kill, a power cut): this start turns nothing
         // on by itself (#158). Science that was on reads "off" until the person turns it on, as after a quit (a
-        // pause is left to run out, as always), and mining waits too (`mining_waits`). A look (--check) is no
-        // start: it reads the mark and changes nothing.
+        // pause is left to run out, as always), and mining waits for the person too (`Settings::mining_waits`,
+        // saved below with the rest). A look (--check) is no start: it reads the mark and changes nothing.
         let after_crash = save && settings.running;
-        if after_crash && settings.gpu_on && settings.paused_until == 0 {
-            settings.gpu_on = false;
+        if after_crash {
+            if settings.gpu_on && settings.paused_until == 0 {
+                settings.gpu_on = false;
+            }
+            settings.mining_waits = true;
         }
         if let Some(u) = &cfg.pool_url {
             settings.pool_url = u.clone();
@@ -996,13 +994,10 @@ impl Backend {
         let watch = crate::science::Watch::with_bundle(crate::bundle::Bundle::find(&cfg.net));
         // a restart into an update: mining and science carry on as they were. Science resumes only if the
         // person's own switch still says on (never a pause, never science that was off).
-        // After a crash nothing carries on, whatever a note says; and a restart in the run after a crash hands
-        // the wait on, so the new program does not start mining by the setting either.
-        let note = take_restart_note(&cfg.data);
-        let science_again =
-            !after_crash && note.is_some_and(|(_, sci, _)| sci) && settings.gpu_on && settings.paused_until == 0;
-        let mining_again = !after_crash && note.is_some_and(|(m, _, _)| m);
-        let mining_waits = after_crash || note.is_some_and(|(_, _, w)| w);
+        // After a crash nothing carries on, whatever a note says.
+        let note = take_restart_note(&cfg.data).filter(|_| !after_crash);
+        let science_again = note.is_some_and(|(_, sci)| sci) && settings.gpu_on && settings.paused_until == 0;
+        let mining_again = note.is_some_and(|(m, _)| m);
         let throttle = crate::throttle::Throttle::new(&cfg.data);
         let b = Arc::new(Backend {
             started: std::time::Instant::now(),
@@ -1043,7 +1038,6 @@ impl Backend {
             closed: AtomicBool::new(false),
             science_resume: AtomicBool::new(science_again),
             restart_mining: AtomicBool::new(mining_again),
-            mining_waits: AtomicBool::new(mining_waits),
             science_in_tick: AtomicBool::new(false),
             last_touch: AtomicU64::new(now()),
             update,
@@ -1506,10 +1500,9 @@ impl Backend {
             self.last_touch.store(now(), Ordering::SeqCst);
             i.last = None;
             i.signin_until = 0;
-            i.settings.start_mining
+            // after a crash the setting waits for the person's next own instruction (#158)
+            i.settings.start_mining && !i.settings.mining_waits
         };
-        // after a crash the setting waits for the person's own start (#158)
-        let start = start && !self.mining_waits.load(Ordering::SeqCst);
         // a restart into an update with mining on: mining carries on
         let start = start | self.restart_mining.swap(false, Ordering::SeqCst) | self.science_needs_cpu();
         if start && matches!(self.schedule_now(), Some((crate::schedule::Level::Rest, _))) {
@@ -2055,6 +2048,15 @@ impl Backend {
         on && !matches!(self.schedule_now(), Some((crate::schedule::Level::Rest, _)))
     }
 
+    /// The person's own instruction after a crash: what waited for it acts again (#158, `Settings::mining_waits`).
+    fn end_mining_wait(&self) {
+        let mut i = lock(&self.inner);
+        if i.settings.mining_waits {
+            i.settings.mining_waits = false;
+            let _ = i.settings.save(&self.cfg.data);
+        }
+    }
+
     fn mining_set(&self, a: &Value) -> R {
         let on = a.get("on").and_then(Value::as_bool).ok_or("on is true or false")?;
         // only a real stop is refused: with mining already off (a start that failed, the pool down) the thread
@@ -2074,8 +2076,7 @@ impl Backend {
             ),
         };
         if on {
-            // the person's own start: from here "start mining when the wallet opens" counts again (#158)
-            self.mining_waits.store(false, Ordering::SeqCst);
+            self.end_mining_wait(); // the person's own start, whether or not the pool answers
         }
         self.apply_mining(on, threads)?;
         lock(&self.inner).rest_stopped = false; // the person's own start or stop: the end of Rest gives nothing back
@@ -2478,7 +2479,7 @@ impl Backend {
         let s = &i.settings;
         Ok(
             json!({"threads": s.threads, "max_threads": max_threads(), "proxy": s.proxy, "pool_url": s.pool_url,
-                  "start_mining": s.start_mining, "mining_toasts": s.mining_toasts, "idle_lock": s.idle_lock,
+                  "start_mining": s.start_mining, "mining_waits": s.mining_waits, "mining_toasts": s.mining_toasts, "idle_lock": s.idle_lock,
                   "idle_lock_minutes": IDLE_LOCK_SECONDS / 60, "keep_in_tray": s.keep_in_tray, "language": s.language, "own_node": s.own_node, "classic_mining": s.classic_mining,
                   "schedule_on": s.schedule_on, "schedule": crate::schedule::to_json(&s.schedule),
                   "schedule_now": now_l.map(|(l, _)| l.name()), "schedule_next": next_l.map(|(m, l)| json!({"level": l.name(), "at": m}))}),
@@ -2508,7 +2509,8 @@ impl Backend {
     /// look holds science for as long as Rest is in force). After a start, a Rest in force stops mining again
     /// (`start_mining` may have started it); a preset does not act again. When Rest stopped mining and then ends
     /// by any route (the schedule switched off, the row changed), mining is given back. A locked wallet does not
-    /// mine, so the change in force acts once it is opened. It never turns science on.
+    /// mine, so the change in force acts once it is opened. It never turns science on. After a crash it starts no
+    /// mining either until the person's next own instruction (`Settings::mining_waits`): its changes move the dials.
     fn schedule_tick(&self) {
         use crate::schedule::Level;
         enum Act {
@@ -2567,8 +2569,21 @@ impl Backend {
         };
         // the dial and the Rest hold first: mining stops only once science is held
         let w = self.science_step_with(true, false);
-        let on = lock(&self.inner).mining_on;
+        let (on, waits) = {
+            let i = lock(&self.inner);
+            (i.mining_on, i.settings.mining_waits && !i.mining_on)
+        };
         let (r, name) = match act {
+            Act::Preset(level, threads) if waits => {
+                // after a crash mining waits for the person (#158): the change moves the dials and starts nothing
+                let mut i = lock(&self.inner);
+                i.rest_stopped = false;
+                if !retry_act {
+                    i.settings.threads = threads.clamp(1, max);
+                    let _ = i.settings.save(&self.cfg.data);
+                }
+                (Ok(()), level.name())
+            }
             Act::Preset(level, threads) => {
                 lock(&self.inner).rest_stopped = false;
                 // a retry keeps the threads as they are now: the person may have moved the dial since
@@ -2584,7 +2599,7 @@ impl Backend {
                 (r, "rest")
             }
             Act::Rest => (Ok(()), "rest"),
-            Act::Restore if !on => {
+            Act::Restore if !on && !waits => {
                 let r = self.apply_mining(true, None);
                 if r.is_err() {
                     // the pool may be back in a minute: Rest's stop is still to give back
@@ -2670,7 +2685,11 @@ impl Backend {
             lock(&self.inner).settings.proxy = p;
         }
         if let Some(s) = start_mining {
-            lock(&self.inner).settings.start_mining = s;
+            let mut i = lock(&self.inner);
+            i.settings.start_mining = s;
+            if s {
+                i.settings.mining_waits = false; // switched on by the person after a crash: it counts again (#158)
+            }
         }
         if let Some(s) = mining_toasts {
             lock(&self.inner).settings.mining_toasts = s;
@@ -2712,6 +2731,9 @@ impl Backend {
                 s.schedule_on = schedule_on.unwrap_or(s.schedule_on);
                 if let Some(l) = schedule {
                     s.schedule = l;
+                }
+                if s.schedule_on {
+                    s.mining_waits = false; // switched on or edited by the person after a crash: it acts again (#158)
                 }
                 let w = crate::schedule::local_week_minute();
                 let after = w.filter(|_| s.schedule_on).and_then(|w| crate::schedule::current(&s.schedule, w));
@@ -3074,6 +3096,7 @@ impl Backend {
 
     fn science_set(&self, a: &Value) -> R {
         let mut resume = false;
+        let ended_wait;
         // the dial is checked first, so a refused value changes nothing else
         let gpu_pct = match a.get("gpu_pct") {
             None => None,
@@ -3115,14 +3138,20 @@ impl Backend {
             if let Some(p) = gpu_pct {
                 s.gpu_pct = p;
             }
+            // the person's own turn-on after a crash: nothing waits for them any more (#158)
+            ended_wait = resume && s.gpu_on && std::mem::take(&mut s.mining_waits);
             s.save(&self.cfg.data)?;
+        }
+        if ended_wait && matches!(self.schedule_now(), Some((crate::schedule::Level::Rest, _))) {
+            // as when a wallet opens during the schedule's Rest (`opened`): mining that the setting would have
+            // started rests, and is given back when Rest ends
+            let mut i = lock(&self.inner);
+            if i.settings.start_mining && i.keys.is_some() && !i.mining_on {
+                i.rest_stopped = true;
+            }
         }
         // science that works needs the CPU to mine too: switch mining on at the person's thread count (at least 1)
         let mut started = None;
-        if resume && self.science_needs_cpu() {
-            // the person's own turn-on brings mining with it: nothing waits for them any more (#158)
-            self.mining_waits.store(false, Ordering::SeqCst);
-        }
         if resume && self.science_needs_cpu() && !lock(&self.inner).mining_on {
             started = Some(self.apply_mining(true, None));
         }
@@ -4085,8 +4114,7 @@ impl Backend {
             (i.mining_on, i.settings.gpu_on && i.settings.paused_until == 0)
         };
         let stopped_it = self.shut(false);
-        let waits = self.mining_waits.load(Ordering::SeqCst);
-        let note = json!({"time": now(), "mining": mining, "science": science && stopped_it, "mining_waits": waits});
+        let note = json!({"time": now(), "mining": mining, "science": science && stopped_it});
         let _ = goose_update::save(&self.cfg.data.join(RESTART_FILE), (note.to_string() + "\n").as_bytes());
     }
 

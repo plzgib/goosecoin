@@ -795,7 +795,8 @@
     put('mv-st', !m ? '…' : live ? 'On, mining now' : m.on ? 'On, waiting' : 'Off');
     put('mv-sts', !m ? 'Asking the miner…' : m.on ? `${m.threads} of ${m.max_threads} CPU threads. The bar below has the same switch.` : 'The bar below has the same switch.');
     const s = S.settings, sw = $('#mv-start'); sw.disabled = !s; if (s) sw.checked = !!s.start_mining;
-    put('mv-starts', !s ? '' : s.start_mining ? 'Mining starts by itself when the wallet opens.' : 'When the wallet opens, mining waits for you.');
+    if (s && m && m.on) s.mining_waits = false; // after a crash mining waits for the person (settings.get mining_waits): once it is on, nothing waits
+    put('mv-starts', !s ? '' : s.start_mining && !s.mining_waits ? 'Mining starts by itself when the wallet opens.' : 'When the wallet opens, mining waits for you.');
     const url = s ? s.pool_url || '' : '', solo = alone || (!!s && !url), own = !!S.info && !mini(), u = $('[data-b="mv-url"]');
     put('mv-where', !s && !m ? '…' : solo ? 'Solo, on its own' : 'Goose pool'); u.hidden = solo || !url; put('mv-url', url.replace(/^https?:\/\//, '').replace(/\/$/, ''));
     put('mv-wheres', !S.info ? '' : own ? 'Change it, or mine solo, in the' : 'Light mode always mines for a goose pool. See the');

@@ -914,7 +914,7 @@ fn saved_settings(dir: &std::path::Path) -> Value {
 /// Issue 158: after a crash (no quit), the next start turns nothing on by itself. Science that was on reads
 /// "off", the BOINC that kept running is stopped and never given "auto", and mining stays off although
 /// "start mining when the wallet opens" is on and science was on. Both come back only by the person's own
-/// turn-on; after that, and after any quit, the setting counts again as it always did.
+/// turn-on, also after a quit and a new start in between; from then on the setting counts again as it always did.
 #[cfg(unix)]
 #[test]
 fn after_a_crash_science_and_mining_stay_off_until_the_person_turns_them_on() {
@@ -946,13 +946,24 @@ fn after_a_crash_science_and_mining_stay_off_until_the_person_turns_them_on() {
     assert!(boinc.sets()[before..].iter().all(|m| m != "auto"), "{:?}", boinc.sets());
     unlock(&b);
     assert_eq!(mining_on(&b), Value::Bool(false), "mining came back by itself after the crash");
+    assert_eq!(b.call("settings.get", &json!({}))["mining_waits"], true, "the screens can say that mining waits");
     // locked and opened again in the same run: still nothing by itself
     assert_eq!(b.call("wallet.lock", &json!({}))["ok"], Value::Bool(true));
     unlock(&b);
     assert_eq!(mining_on(&b), Value::Bool(false));
     assert_eq!(b.call("science.status", &json!({}))["gpu"], "off");
+    // a quit and a new start, and the person has turned nothing on yet: still nothing by itself
+    quit(b);
+    let v = saved_settings(&dir);
+    assert_eq!((v["running"].clone(), v["mining_waits"].clone()), (json!(false), json!(true)), "{v}");
+    let b = open();
+    b.science_tick();
+    unlock(&b);
+    assert_eq!(mining_on(&b), Value::Bool(false), "mining came back by itself at the second start after the crash");
+    assert_eq!(b.call("science.status", &json!({}))["gpu"], "off");
     // the person's own start: from here the setting counts again
     assert_eq!(b.call("mining.set", &json!({"on": true}))["on"], true);
+    assert_eq!(b.call("settings.get", &json!({}))["mining_waits"], false);
     assert_eq!(b.call("wallet.lock", &json!({}))["ok"], Value::Bool(true));
     assert_eq!(mining_on(&b), Value::Bool(false), "the lock stops mining");
     unlock(&b);
@@ -1008,7 +1019,7 @@ fn after_a_crash_turning_science_on_brings_mining_back() {
 }
 
 /// Issue 158: a pause in force when the wallet crashed is left to run out, as after a quit: it reads "paused",
-/// nothing is given back, and when its time is up the switch reads "off".
+/// nothing is given back, and when its time is up (here: while the wallet is down) the switch reads "off".
 #[cfg(unix)]
 #[test]
 fn a_pause_in_force_at_a_crash_is_left_to_run_out() {
@@ -1025,6 +1036,17 @@ fn a_pause_in_force_at_a_crash_is_left_to_run_out() {
     let s = b.call("science.status", &json!({}));
     assert_eq!(s["gpu"], "paused", "{s}");
     assert!(s["paused_until"].as_u64().is_some_and(|t| t > secs()), "{s}");
+    assert!(boinc.sets()[before..].iter().all(|m| m != "auto"), "{:?}", boinc.sets());
+    assert_eq!(boinc.perm(), "never");
+    // a second crash, and this time the pause runs out while the wallet is down: the start reads "off"
+    crash(b);
+    let mut v = saved_settings(&dir);
+    v["paused_until"] = json!(secs() - 10);
+    std::fs::write(dir.join("settings.json"), v.to_string()).unwrap();
+    let b = mini_on(&dir, &boinc);
+    b.science_tick();
+    let s = b.call("science.status", &json!({}));
+    assert_eq!(s["gpu"], "off", "{s}");
     assert!(boinc.sets()[before..].iter().all(|m| m != "auto"), "{:?}", boinc.sets());
     assert_eq!(boinc.perm(), "never");
     b.close();
@@ -1051,16 +1073,14 @@ fn a_restart_into_an_update_in_the_run_after_a_crash_still_waits_for_the_person(
     assert_eq!(mining_on(&b), Value::Bool(false));
     b.close_for_restart();
     drop(b);
-    let v = note();
-    assert_eq!((v["mining"].clone(), v["mining_waits"].clone()), (json!(false), json!(true)), "{v}");
+    assert_eq!((note()["mining"].clone(), saved_settings(&dir)["mining_waits"].clone()), (json!(false), json!(true)));
     let b = full(&dir);
     unlock(&b);
     assert_eq!(mining_on(&b), Value::Bool(false), "the restart started mining by the setting");
     assert_eq!(b.call("mining.set", &json!({"on": true}))["on"], true);
     b.close_for_restart();
     drop(b);
-    let v = note();
-    assert_eq!((v["mining"].clone(), v["mining_waits"].clone()), (json!(true), json!(false)), "{v}");
+    assert_eq!((note()["mining"].clone(), saved_settings(&dir)["mining_waits"].clone()), (json!(true), json!(false)));
     let b = full(&dir);
     unlock(&b);
     assert_eq!(mining_on(&b), Value::Bool(true), "mining carries on over the restart");
@@ -1096,6 +1116,106 @@ fn a_crash_of_the_window_stops_science_and_the_next_start_turns_nothing_on() {
     assert!(boinc.sets()[before..].iter().all(|m| m != "auto"), "{:?}", boinc.sets());
     assert_eq!(b.call("wallet.unlock", &json!({"password": null}))["ok"], Value::Bool(true));
     assert_eq!(mining_on(&b), Value::Bool(false));
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&boinc.dir);
+}
+
+/// Issue 158: the weekly schedule starts no mining after a crash either. A change that came due while the wallet
+/// was down moves the dials and nothing else, at every tick; when the person edits the schedule, that is their
+/// own instruction and the change in force acts as it always does.
+#[test]
+fn after_a_crash_the_weekly_schedule_moves_the_dials_and_starts_no_mining() {
+    let dir = std::env::temp_dir().join(format!("goose-app-158-schedule-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let b = full(&dir);
+    assert_eq!(b.call("wallet.create", &json!({"password": null, "passphrase": null}))["ok"], Value::Bool(true));
+    let max = b.call("settings.get", &json!({}))["max_threads"].clone();
+    // Flat every day from midnight: in force now, and it starts mining as its preset button does
+    let g = b.call("settings.set", &json!({"schedule_on": true, "schedule": [{"days": 127, "at": 0, "level": "flat"}]}));
+    assert_eq!((g["schedule_now"].clone(), mining_on(&b)), (json!("flat"), json!(true)), "{g}");
+    assert_eq!(b.call("settings.set", &json!({"threads": 1}))["threads"], 1);
+    crash(b);
+    // as if the change had come due while the PC was off: it has not acted yet
+    let mut v = saved_settings(&dir);
+    v["schedule_done"] = json!(0);
+    std::fs::write(dir.join("settings.json"), v.to_string()).unwrap();
+    let b = full(&dir);
+    assert_eq!(b.call("wallet.unlock", &json!({"password": null}))["ok"], Value::Bool(true));
+    for _ in 0..2 {
+        b.tick();
+        assert_eq!(mining_on(&b), Value::Bool(false), "the schedule started mining after the crash");
+    }
+    let s = b.call("settings.get", &json!({}));
+    assert_eq!((s["threads"].clone(), s["mining_waits"].clone()), (max, json!(true)), "the change still moves the dials: {s}");
+    // the person's own edit: the change now in force acts
+    let g = b.call("settings.set", &json!({"schedule": [{"days": 127, "at": 0, "level": "quiet"}]}));
+    assert_eq!((g["mining_waits"].clone(), g["threads"].clone(), mining_on(&b)), (json!(false), json!(1), json!(true)), "{g}");
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Issue 158: the wait is saved, so a start that ends before the person could do anything (its window would not
+/// open, and the wallet closes as at a quit) does not use it up. Switching "start mining when the wallet opens"
+/// on again is the person's own instruction: the setting counts again from the next open.
+#[test]
+fn the_wait_after_a_crash_outlasts_a_failed_start_and_ends_when_the_setting_is_switched_on_again() {
+    let dir = std::env::temp_dir().join(format!("goose-app-158-failed-start-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let unlock = |b: &Backend| assert_eq!(b.call("wallet.unlock", &json!({"password": null}))["ok"], Value::Bool(true));
+    let b = full(&dir);
+    assert_eq!(b.call("wallet.create", &json!({"password": null, "passphrase": null}))["ok"], Value::Bool(true));
+    assert_eq!(b.call("settings.set", &json!({"start_mining": true}))["start_mining"], true);
+    assert_eq!(b.call("mining.set", &json!({"on": true}))["on"], true);
+    crash(b);
+    quit(full(&dir)); // the start after the crash cannot open its window: the shell closes the wallet and gives up
+    let v = saved_settings(&dir);
+    assert_eq!((v["running"].clone(), v["mining_waits"].clone()), (json!(false), json!(true)), "{v}");
+    let b = full(&dir);
+    unlock(&b);
+    assert_eq!(mining_on(&b), Value::Bool(false), "a failed start in between used the wait up");
+    // off changes nothing; on again is the person's word
+    assert_eq!(b.call("settings.set", &json!({"start_mining": false}))["mining_waits"], true);
+    assert_eq!(b.call("settings.set", &json!({"start_mining": true}))["mining_waits"], false);
+    assert_eq!(mining_on(&b), Value::Bool(false), "the setting acts when the wallet opens, not when it is switched");
+    assert_eq!(b.call("wallet.lock", &json!({}))["ok"], Value::Bool(true));
+    unlock(&b);
+    assert_eq!(mining_on(&b), Value::Bool(true));
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Issue 158: turning science on ends the wait during the schedule's Rest too. Mining rests with science as it
+/// always does there, and is given back when Rest ends, as after a start by the setting.
+#[cfg(unix)]
+#[test]
+fn after_a_crash_science_turned_on_during_rest_ends_the_wait() {
+    let dir = std::env::temp_dir().join(format!("goose-app-158-rest-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let boinc = fake_boinc("158-rest");
+    let open = || {
+        let b = full(&dir);
+        b.set_science_boinccmd(boinc.exe.clone());
+        b
+    };
+    let b = open();
+    assert_eq!(b.call("wallet.create", &json!({"password": null, "passphrase": null}))["ok"], Value::Bool(true));
+    assert_eq!(b.call("settings.set", &json!({"start_mining": true}))["start_mining"], true);
+    let g = b.call("settings.set", &json!({"schedule_on": true, "schedule": [{"days": 127, "at": 0, "level": "rest"}]}));
+    assert_eq!(g["schedule_now"], "rest", "{g}");
+    crash(b);
+    let b = open();
+    assert_eq!(b.call("wallet.unlock", &json!({"password": null}))["ok"], Value::Bool(true));
+    b.tick();
+    assert_eq!(b.call("settings.get", &json!({}))["mining_waits"], true);
+    let s = b.call("science.set", &json!({"gpu": "on"}));
+    assert!(s["mining_started"].is_null() && s["note"].as_str().is_some_and(|n| n.starts_with("Resting")), "{s}");
+    assert_eq!(b.call("settings.get", &json!({}))["mining_waits"], false, "science on is the person's own turn-on");
+    assert_eq!(mining_on(&b), Value::Bool(false), "mining rests while Rest holds science");
+    // Rest ends: mining comes back, as it does when the setting met a Rest at the start
+    assert_eq!(b.call("settings.set", &json!({"schedule_on": false}))["schedule_now"], Value::Null);
+    assert_eq!(b.call("science.status", &json!({}))["gpu"], "on");
+    assert_eq!(mining_on(&b), Value::Bool(true), "science is on and Rest is over, but mining stayed off");
     b.close();
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&boinc.dir);

@@ -334,18 +334,26 @@ fn leave(window: &tao::window::Window, backend: &Backend, tray: &mut Option<Tray
 }
 
 /// A crash of the window's own thread still stops the science client, as quitting does (a crash of a
-/// call or of the tick is caught where it happens and the wallet keeps going). It is no quit: the next start
-/// turns nothing on by itself (`Backend::close_after_crash`, #158).
-fn stop_science_on_crash(backend: &Arc<Backend>) {
-    let b = backend.clone();
-    let done = std::sync::atomic::AtomicBool::new(false);
+/// call or of the tick is caught where it happens and the wallet keeps going). Once the window is up (the flag
+/// this gives back, set by `run`) it is no quit: the next start turns nothing on by itself
+/// (`Backend::close_after_crash`, #158). Before that it is a start that failed (no display to open a window on),
+/// and it ends as the other failed starts do.
+fn stop_science_on_crash(backend: &Arc<Backend>) -> Arc<std::sync::atomic::AtomicBool> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (b, up) = (backend.clone(), Arc::new(AtomicBool::new(false)));
+    let (done, shown) = (AtomicBool::new(false), up.clone());
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         before(info);
-        if std::thread::current().name() == Some("main") && !done.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            b.close_after_crash();
+        if std::thread::current().name() == Some("main") && !done.swap(true, Ordering::SeqCst) {
+            if shown.load(Ordering::SeqCst) {
+                b.close_after_crash();
+            } else {
+                b.close();
+            }
         }
     }));
+    up
 }
 
 /// A stop signal or a log-off ends the wallet as Quit does: science stops, settings are saved.
@@ -362,7 +370,7 @@ fn stop_science_on_signal(backend: &Arc<Backend>) {
 }
 
 fn run(backend: Arc<Backend>, smoke: bool) -> i32 {
-    stop_science_on_crash(&backend);
+    let window_up = stop_science_on_crash(&backend);
     stop_science_on_signal(&backend);
     let event_loop = EventLoopBuilder::<Ui>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -440,6 +448,7 @@ fn run(backend: Arc<Backend>, smoke: bool) -> i32 {
             return 2;
         }
     };
+    window_up.store(true, std::sync::atomic::Ordering::SeqCst);
     // GPU science on a thread of its own, so that a slow tick never holds it
     backend.start_science();
     // a second start leaves a note in the data folder (instance.rs): the window shows again, whether it is in the
