@@ -26,20 +26,27 @@ pub const KEEP_KEYS: usize = 3;
 /// The cache of one key, or why it could not be built; `None` while it is being built.
 struct KeyData {
     key: Hash,
+    at: Instant, // when the build was asked for
     got: Mutex<Option<Result<Cache, String>>>,
     cv: Condvar,
 }
+
+/// How long a cache that could not be built is kept before the next request builds it again
+/// (memory may have come free).
+const CACHE_RETRY: Duration = Duration::from_secs(30);
 
 /// The caches of a process: at most KEEP_KEYS keys, each built once, in the background on request.
 /// A key that falls out is freed when the last VM made from it is dropped (the cache is counted).
 pub struct KeyStore {
     items: Mutex<Vec<Arc<KeyData>>>, // least recently used first
+    retry: Duration,                 // how long a failed build is kept
 }
 
 impl KeyStore {
-    const fn new() -> KeyStore {
+    const fn new(retry: Duration) -> KeyStore {
         KeyStore {
             items: Mutex::new(Vec::new()),
+            retry,
         }
     }
 
@@ -47,11 +54,16 @@ impl KeyStore {
         let mut g = self.items.lock().unwrap();
         if let Some(i) = g.iter().position(|d| &d.key == key) {
             let d = g.remove(i);
-            g.push(d.clone());
-            return d;
+            // a build that failed long enough ago is replaced by a new one
+            let stale = d.at.elapsed() >= self.retry && matches!(*d.got.lock().unwrap(), Some(Err(_)));
+            if !stale {
+                g.push(d.clone());
+                return d;
+            }
         }
         let d = Arc::new(KeyData {
             key: *key,
+            at: Instant::now(),
             got: Mutex::new(None),
             cv: Condvar::new(),
         });
@@ -74,6 +86,7 @@ impl KeyStore {
         });
         if spawned.is_err() {
             *d.got.lock().unwrap() = Some(Err("no thread to build the RandomX data".into()));
+            d.cv.notify_all(); // a caller already waiting on it must not hang
         }
         d
     }
@@ -112,7 +125,7 @@ impl KeyStore {
     }
 }
 
-pub static STORE: KeyStore = KeyStore::new();
+pub static STORE: KeyStore = KeyStore::new(CACHE_RETRY);
 
 /// The dataset of one key (fast mode), or why there is none; `None` while it is being built.
 struct FastData {
@@ -390,5 +403,41 @@ impl Checker {
 
     pub fn vm_count(&self) -> usize {
         self.vms.iter().map(|(_, r)| r.len()).sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A store that already holds a failed build of `key`.
+    fn failed(retry: Duration, key: Hash) -> (KeyStore, Arc<KeyData>) {
+        let store = KeyStore::new(retry);
+        let d = Arc::new(KeyData {
+            key,
+            at: Instant::now(),
+            got: Mutex::new(Some(Err("no memory".into()))),
+            cv: Condvar::new(),
+        });
+        store.items.lock().unwrap().push(d.clone());
+        (store, d)
+    }
+
+    #[test]
+    fn failed_build_is_tried_again_once_it_is_old_enough() {
+        let key = [7u8; 32];
+        let (store, old) = failed(Duration::ZERO, key);
+        assert!(store.cache(&key).is_some(), "the failed entry was not built again");
+        assert!(!Arc::ptr_eq(&old, &store.entry(&key)));
+        assert!(store.is_ready(&key));
+    }
+
+    #[test]
+    fn fresh_failed_build_is_not_tried_again() {
+        let key = [8u8; 32];
+        let (store, old) = failed(Duration::from_secs(3600), key);
+        assert!(store.cache(&key).is_none());
+        assert!(Arc::ptr_eq(&old, &store.entry(&key)));
+        assert_eq!(store.items.lock().unwrap().len(), 1);
     }
 }

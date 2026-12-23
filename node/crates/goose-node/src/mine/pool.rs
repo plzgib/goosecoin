@@ -288,6 +288,9 @@ pub struct Pool {
     pub template_faults: u64,
     pub hashes: u64,
     heard: bool,
+    /// Peers state a chain well ahead of ours (07 §3, `Node::behind_peers`); the node sets it before its calls.
+    /// While it is set no work is given and no template is made, so the last ones stay current until the tip moves.
+    pub behind: bool,
     /// The last answer of `/pool/stats` and its time: asked again within STATS_CACHE seconds, it is reused.
     pub stats_cache: Option<(u64, Value)>,
     reward: u64, // of the next block, as of the last `refresh`
@@ -364,6 +367,7 @@ impl Pool {
             template_faults: 0,
             hashes: 0,
             heard: false,
+            behind: false,
             stats_cache: None,
             reward: 0,
             addr_last: HashMap::new(),
@@ -673,7 +677,7 @@ impl Pool {
         if self.tpls.last().is_some_and(|t| t.tip_id != tip.id) {
             self.tpls.clear();
         }
-        if !self.ready(core) {
+        if !self.ready(core) || self.behind {
             return Ok(()); // PW-4: nothing new while the node is not in step
         }
         if core.not_yet(now) {
@@ -770,6 +774,9 @@ impl Pool {
         }
         if !self.ready(core) || self.tpls.is_empty() {
             return no("not_ready", "the node is not in step with the chain"); // PW-4
+        }
+        if self.behind {
+            return no("not_ready", "the node is catching up with its peers");
         }
         let t = self.tpls.last().unwrap();
         Ok(Ok(Work {
@@ -939,10 +946,6 @@ impl Pool {
             .addr_last
             .get(&addr)
             .map_or(0, |t| Some(now.saturating_sub(*t)).filter(|g| *g <= ACTIVE_GAP).unwrap_or(0));
-        if self.addr_last.len() >= ADDR_LAST_MAX {
-            self.addr_last.clear();
-        }
-        self.addr_last.insert(addr, now);
         // PP-5: share and block count in one commit. A failed write is answered `busy` and the node goes
         // on, as at the Python's border: nothing of the share was written, and its nonce can be handed
         // in again. A block the core has taken is still announced, as it is on the chain whatever the
@@ -971,6 +974,11 @@ impl Pool {
             }
         };
         if let Some(seq) = seq {
+            // only for a share that was written: one handed in again counts the whole gap
+            if self.addr_last.len() >= ADDR_LAST_MAX {
+                self.addr_last.clear();
+            }
+            self.addr_last.insert(addr, now);
             if self.win.len() >= self.lim.window {
                 self.win.pop_front();
             }

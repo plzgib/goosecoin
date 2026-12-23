@@ -141,6 +141,7 @@ impl Node {
         let r = catch_unwind(AssertUnwindSafe(|| -> Result<(), Fault> {
             let mut g = self.mining();
             if let Some(pool) = g.pool.as_mut() {
+                pool.behind = self.behind_peers();
                 for e in pool.tick(core, now, heard)? {
                     match e["kind"].as_str() {
                         Some("block") => {
@@ -667,6 +668,7 @@ fn pool_call<T: Send + 'static>(
                 detail: "this node is no pool".into(),
             }));
         };
+        pool.behind = me.behind_peers();
         guarded(|| f(pool, core, now, heard))
     })?;
     r.map_err(refused)
@@ -840,6 +842,10 @@ pub fn report_sender(n: &Arc<Node>, session: String) -> W<(String, bool)> {
     }
 }
 
+/// Work for a session, but none while peers state a chain well ahead of ours (07 §3, as in mining alone): it would
+/// be mined on a stale tip. Only new work waits. A job that was current when the wait began stays so until our tip
+/// moves: its shares count and a block found on it is offered, as a peer may state a longer chain that it does not
+/// have.
 pub fn pool_work(n: &Arc<Node>, session: String) -> W<(u16, Value)> {
     let r = pool_call(n, move |pool, core, now, heard| pool.work(core, &session, now, heard))?;
     Ok((
@@ -953,6 +959,7 @@ pub fn pool_share(n: &Arc<Node>, session: String, job: String, nonce: u64) -> W<
             let Some(c) = pool.take_checker() else {
                 return Ok(Err(busy("the pool is checking as many shares as it can")));
             };
+            pool.behind = me.behind_peers();
             match guarded(|| pool.share_begin(core, &session, &job, nonce, now, heard)) {
                 Ok(Ok(p)) => {
                     if let Some((p, c)) = hand.hand_over((p, c)) {

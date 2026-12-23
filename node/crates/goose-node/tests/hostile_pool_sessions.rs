@@ -266,6 +266,44 @@ fn the_last_three_templates_of_the_tip_stay_current_and_a_new_tip_ends_them_all(
 }
 
 #[test]
+fn a_pool_held_back_keeps_its_jobs_good_until_the_tip_moves_and_its_window_counting() {
+    let mut e = env("held-back", lim(), &[]);
+    let a = e.hello(1, "p1", T0).unwrap();
+    let b = e.hello(2, "p2", T0).unwrap();
+    let old = e.work(&a, T0).unwrap();
+    let last = e.work(&b, T0 + 15).unwrap();
+    e.pool.behind = true;
+    for t in T0 + 16..T0 + 200 {
+        e.ended(t); // the pool's tick
+    }
+    assert_eq!(e.work(&a, T0 + 200).err(), Some("not_ready"));
+    // both jobs still count, and the shares are in the window as at any other time
+    let n = nonce(&e.p, &old, Kind::Share, 0);
+    assert_eq!(e.share(&a, &old.job, n, T0 + 200), Ok(false));
+    assert_eq!(e.share(&a, &old.job, n, T0 + 201), Err("duplicate"));
+    let n = nonce(&e.p, &last, Kind::Share, 0);
+    assert_eq!(e.share(&b, &last.job, n, T0 + 201), Ok(false));
+    let mut both = vec![(addr(1), 1), (addr(2), 1)];
+    both.sort();
+    assert_eq!(e.window(T0 + 201), both);
+    // in step again: new work at once, and its block pays the shares that came meanwhile
+    e.pool.behind = false;
+    let new = e.work(&a, T0 + 202).unwrap();
+    assert!(new.job != old.job && new.job.split('.').next() != last.job.split('.').next());
+    e.pool.behind = true;
+    let n = nonce(&e.p, &new, Kind::Block, 0);
+    assert_eq!(e.share(&a, &new.job, n, T0 + 300), Ok(true), "a block on earlier work is offered");
+    let split: Vec<(Addr, usize)> = e.tip_split().iter().map(|s| (s.0, s.1 as usize)).collect();
+    assert_eq!(split, both);
+    // the tip has moved: the earlier work is old, held back or not
+    let n = nonce(&e.p, &last, Kind::Share, n + 1);
+    assert_eq!(e.share(&b, &last.job, n, T0 + 301), Err("old_job"));
+    assert_eq!(e.work(&a, T0 + 301).err(), Some("not_ready"));
+    e.pool.behind = false;
+    assert_eq!(e.work(&a, T0 + 301).unwrap().height, new.height + 1);
+}
+
+#[test]
 fn twenty_low_shares_in_ten_minutes_end_the_sessions_of_the_peer_and_never_bar_the_address() {
     let mut e = env("low", lim(), &[]);
     let s = e.hello(1, "p1", T0).unwrap();
@@ -768,6 +806,22 @@ fn two_sessions_of_one_address_count_their_time_at_work_once() {
     }
     let s = stats(&mut e, T0 + 60);
     assert_eq!((s.miners[0].shares, s.miners[0].active), ([6, 6, 6], [60, 60, 60]));
+}
+
+#[test]
+fn a_share_that_was_not_written_does_not_move_the_time_at_work() {
+    let mut e = env("stats-unwritten", lim(), &[]);
+    let a = e.hello(1, "p1", T0).unwrap();
+    assert_eq!(e.mine(&a, Kind::Share, T0).0, Ok(false));
+    // another program holds the pool's file for writing
+    let other = rusqlite::Connection::open(e.d.join("pool").join("pool.sqlite3")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let (r, job, n) = e.mine(&a, Kind::Share, T0 + 50);
+    other.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(r, Err("busy"));
+    assert_eq!(e.share(&a, &job, n, T0 + 60), Ok(false), "the same share handed in again");
+    let s = stats(&mut e, T0 + 60);
+    assert_eq!(s.miners[0].active, [60, 60, 60], "the whole gap since the last share that was written");
 }
 
 // ---------------------------------------------------------------- /pool/stats history (issue 130)

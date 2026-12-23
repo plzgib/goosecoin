@@ -59,4 +59,5 @@ Macs mine with normal memory (an Intel Mac may get huge pages for the small per-
 ## Turning it off
 
 Start the wallet or node with `GOOSE_RANDOMX_LARGE_PAGES=off` to mine with normal memory only. In a container with a
-huge-page limit the node checks its own cgroup limit, but setting this is the safe choice there.
+huge-page limit the node checks the cgroup limits it can see (including parent groups and what is already used),
+but setting this is the safe choice there.

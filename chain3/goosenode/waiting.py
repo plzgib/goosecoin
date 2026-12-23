@@ -26,12 +26,11 @@ def snapshot_id(raw):
     return hashlib.sha3_256(b"goosecoin|snapshot|" + bytes(raw)).digest()
 
 class Entry:
-    __slots__ = ("raw", "tx", "kind", "key", "nonce", "fee", "seen", "seq", "digest", "txid", "queued")
+    __slots__ = ("raw", "tx", "kind", "key", "nonce", "fee", "seen", "seq", "digest", "txid")
 
     def __init__(self, raw, tx, kind, seen, seq):
         self.raw, self.tx, self.kind, self.seen, self.seq = raw, tx, kind, seen, seq
         self.digest = hashlib.sha256(raw).digest()
-        self.queued = False                           # has an entry in the expiry heap
         if kind == SEND:
             self.key, self.nonce, self.fee = tx.sender, tx.nonce, tx.fee
         else:
@@ -100,12 +99,12 @@ class Waiting:
             self.admin.sort(key=lambda x: x.nonce)
             return
         self.by_seq[e.seq] = e
-        if not e.queued:
-            e.queued = True
-            heapq.heappush(self.expiry, (e.seen + self.lim.WAIT_SECONDS, e.seq))
-            if len(self.expiry) > 2 * len(self.by_seq) + 1000:
-                self.expiry = [(x.seen + self.lim.WAIT_SECONDS, x.seq) for x in self.by_seq.values()]
-                heapq.heapify(self.expiry)
+        # pushed every time: an entry that comes back after a sender's re-judge may have lost its place when
+        # the heap was rebuilt meanwhile; a second copy is skipped by tick
+        heapq.heappush(self.expiry, (e.seen + self.lim.WAIT_SECONDS, e.seq))
+        if len(self.expiry) > 2 * len(self.by_seq) + 1000:
+            self.expiry = [(x.seen + self.lim.WAIT_SECONDS, x.seq) for x in self.by_seq.values()]
+            heapq.heapify(self.expiry)
         self.nsend += 1
         self.bytes += len(e.raw)
         if e.seq not in self.heap_seqs:

@@ -65,6 +65,7 @@ Watch the node's log (`docker logs goose-node`, or the terminal):
   already has one address waiting or two listed there. Asked again in 10 minutes; nothing is wrong with your node.
 - `... refused`: the address is not one the peer takes (a private address, another port, or this peer itself).
 - `... unknown call`: that peer runs an older version without listing. Asked again once a day.
+- `... no answer`: the peer could not be reached or its server failed. Asked again in 10 minutes.
 
 If it stays at `waiting`, or goes back to `accepted`, the check failed: from outside, open
 `http://203.0.113.7:8475/p2p/info` (or your HTTPS address). It must answer, and its `height` must be within 100

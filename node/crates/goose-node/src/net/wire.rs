@@ -30,6 +30,13 @@ fn bad_hex(detail: impl Into<String>) -> Refused {
 
 pub type W<T> = Result<T, Refused>;
 
+/// Where `n` starts in `h`, for a reader that gets `h` in pieces: an earlier search of its first `seen` bytes
+/// found nothing, so only the new ones are looked at (and those before them that could begin `n`).
+pub(super) fn find_new(h: &[u8], n: &[u8], seen: usize) -> Option<usize> {
+    let from = seen.saturating_sub(n.len() - 1);
+    h[from..].windows(n.len()).position(|w| w == n).map(|i| from + i)
+}
+
 pub fn parse_object(raw: &[u8], depth: usize) -> W<Map<String, Value>> {
     super::json::parse_object(raw, depth).map_err(bad)
 }

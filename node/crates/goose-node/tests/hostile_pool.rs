@@ -7,7 +7,7 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -20,7 +20,7 @@ use goose_node::net::client::fetch;
 use goose_node::net::jobs::Class;
 use goose_node::net::limits::NetLimits;
 use goose_node::net::mining::Handoff;
-use goose_node::net::node::{Node, Options};
+use goose_node::net::node::{Node, Options, BEHIND_BLOCKS};
 use goose_node::testnet::test_values;
 use goose_rules::bigint::U512;
 use goose_rules::crypto;
@@ -47,6 +47,16 @@ fn dir(name: &str) -> PathBuf {
 
 /// A pool node on this PC whose clock reads just after the first block.
 fn pool_node(d: &Path, lim: NetLimits) -> Arc<Node> {
+    pool_node_of(d, lim, None)
+}
+
+/// The same with one peer, which is never asked: the test says what it states (`state`). None: it runs alone.
+fn pool_node_of(d: &Path, lim: NetLimits, peer: Option<&str>) -> Arc<Node> {
+    pool_node_with(d, lim, peer.iter().map(|u| u.to_string()).collect(), false)
+}
+
+/// The same with these peers, asked when `sync`. No peers: it runs alone.
+fn pool_node_with(d: &Path, lim: NetLimits, peers: Vec<String>, sync: bool) -> Arc<Node> {
     let core = Core::open(params(), &d.join("node"), None, &[], U512::ZERO, Limits::default()).unwrap();
     let real = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -56,13 +66,13 @@ fn pool_node(d: &Path, lim: NetLimits) -> Arc<Node> {
         host: "127.0.0.1".into(),
         port: 0,
         public: false,
-        peers: vec![],
+        alone: peers.is_empty(),
+        peers,
         proxies: vec![],
         allow_private: true,
         origins: vec![],
-        alone: true,
         discovery: false,
-        start_sync: false,
+        start_sync: sync,
         clock_offset: (GENESIS + 30) as i64 - real as i64,
     };
     let n = Node::new(core, lim, opts, None).unwrap();
@@ -258,6 +268,128 @@ fn a_block_is_announced_when_the_pool_cannot_write_its_file() {
     assert_eq!(found, 1);
     assert_eq!(st_pool.faults, 1, "the failed write is counted as a fault of the pool");
     assert_eq!(st_pool.shares, 0, "the share that was not written is not in the window");
+}
+
+const PEER: &str = "http://127.0.0.1:9";
+
+/// The peer answered just now and states a chain `ahead` blocks longer than the node's, with more work.
+fn state(n: &Node, ahead: u64) {
+    let (mono, height) = (n.peers.mono(), n.tip().height + ahead);
+    n.peers
+        .with(PEER, |p| {
+            p.connected = true;
+            p.last_ok = Some(mono);
+            p.claim = Some((height, U512::from_u64(u64::MAX)));
+        })
+        .expect("the peer is known");
+    n.heard();
+}
+
+#[test]
+fn a_pool_behind_its_peers_gives_no_work_but_still_takes_shares_and_blocks() {
+    let d = dir("behind");
+    let n = pool_node_of(&d, NetLimits::default(), Some(PEER));
+    let port = n.port();
+    // a block or two ahead is a block found elsewhere a moment ago
+    state(&n, BEHIND_BLOCKS - 1);
+    let (session, job, header, target, share_target) = sign_in_and_work(port);
+    let plain = find(&header, &share_target, Some((&target, false)), 0);
+    let win = find(&header, &target, None, 0);
+    let work = |session: &str| call(port, "GET", &format!("/pool/work?session={session}"), None);
+
+    state(&n, BEHIND_BLOCKS);
+    let refused = work(&session);
+    let unknown = work("0123456789abcdef");
+    // 50 seconds of the pool's ticks go by: with a new template every 15 the job would be old by now
+    let me = n.clone();
+    n.with_core(30.0, move |core| {
+        let now = me.clock.now();
+        for t in now..=now + 50 {
+            me.mining().pool.as_mut().unwrap().tick(core, t, true)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    // what a miner found on the work it already had still counts, and a block is offered to the core
+    let counted = share(port, &session, &job, plain);
+    let won = share(port, &session, &job, win);
+    let height = height_soon(&n);
+
+    state(&n, BEHIND_BLOCKS);
+    let still = work(&session);
+    state(&n, 0);
+    let again = work(&session);
+    n.stop();
+    let _ = std::fs::remove_dir_all(&d);
+    let word = |a: &(u16, Value)| (a.0, a.1["error"].as_str().unwrap_or("").to_string());
+    assert_eq!(word(&refused), (503, "not_ready".into()), "{}", refused.1);
+    assert_eq!(word(&unknown), (404, "no_session".into()), "{}", unknown.1);
+    assert_eq!((counted.0, &counted.1["block"]), (200, &json!(false)), "{}", counted.1);
+    assert_eq!((won.0, &won.1["block"]), (200, &json!(true)), "{}", won.1);
+    assert_eq!(height, params().genesis_height + 1, "the block is on the chain");
+    assert_eq!(word(&still), (503, "not_ready".into()), "{}", still.1);
+    assert_eq!(again.0, 200, "work is given again in step: {}", again.1);
+}
+
+/// A peer that states a long chain with `work` at its first of every two `info` answers and none at the other, and
+/// refuses everything else: its words never stop counting for want of headers.
+fn stating_peer(work: &'static str) -> String {
+    let p = params();
+    let (chain, versions) = (hex(&p.chain_id()), hex(&goose_node::net::node::versions_hash(&p)));
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let mut claims = [("99999", work), ("0", "0")].into_iter().cycle();
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let mut buf = [0u8; 8192];
+            let k = s.read(&mut buf).unwrap_or(0);
+            let (code, body) = if buf[..k].starts_with(b"GET /p2p/info") {
+                let (h, w) = claims.next().unwrap();
+                let tip = "00".repeat(32);
+                (200, json!({"ok": true, "proto": 1, "chain_id": chain, "versions": versions, "height": h, "tip": tip, "work": w, "time": GENESIS.to_string()}))
+            } else {
+                (429, json!({"ok": false}))
+            };
+            let body = body.to_string();
+            let _ = s.write_all(
+                format!("HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                    .as_bytes(),
+            );
+        }
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+/// Peers that only state longer chains hold the pool's work back for `claim_seconds` in all, however many they are;
+/// after that the pool gives work for as long as they go on.
+#[test]
+fn a_pool_gives_work_again_when_peers_only_state_longer_chains() {
+    const BUDGET: f64 = 2.0;
+    let works = ["999999999999999999", "888888888888888888", "777777777777777777", "666666666666666666"];
+    for used in [&works[..1], &works[..]] {
+        let d = dir(&format!("stated-{}", used.len()));
+        let lim = NetLimits { sync_every: 0.05, claim_seconds: BUDGET, ..NetLimits::default() };
+        let urls: Vec<String> = used.iter().map(|w| stating_peer(w)).collect();
+        let n = pool_node_with(&d, lim, urls, true);
+        let port = n.port();
+        let end = Instant::now() + Duration::from_secs(60);
+        while !n.sync.as_ref().unwrap().claims_spent() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(n.sync.as_ref().unwrap().claims_spent(), "{} peers: the time was never counted", used.len());
+        let (session, ..) = sign_in_and_work(port);
+        let end = Instant::now() + Duration::from_secs(2);
+        let mut asked = 0;
+        while Instant::now() < end {
+            let (st, v) = call(port, "GET", &format!("/pool/work?session={session}"), None);
+            assert_eq!(st, 200, "{} peers, call {asked}: {v}", used.len());
+            asked += 1;
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        n.stop();
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
 
 // ---------------------------------------------------------------- the pool itself
@@ -595,7 +727,15 @@ fn the_team_call_serves_what_the_pool_read_and_never_makes_a_caller_wait() {
         team_call_until(again.port(), true);
     }
     assert_eq!(asked.load(Ordering::SeqCst), 1, "the file is read once and kept");
-    assert!(d2.join("team.json").exists() && !d.join("team.json").exists(), "the day's sample is written down");
+    // the answer is ready before the sample is on the disk (an answer never waits for it): the file gets its time
+    let file = d2.join("team.json");
+    let end = Instant::now() + Duration::from_secs(10);
+    while !file.exists() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let kept: Value = serde_json::from_slice(&std::fs::read(&file).expect("the day's sample is written down")).unwrap();
+    assert_eq!((kept["days"].as_array().map(Vec::len), kept["days"][0]["rank"].clone()), (Some(1), json!(2)), "{kept}");
+    assert!(!d.join("team.json").exists(), "a failed read writes no sample");
     n.stop();
     again.stop();
     let _ = std::fs::remove_dir_all(&d);

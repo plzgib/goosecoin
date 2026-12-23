@@ -51,7 +51,8 @@ pub struct Tip {
 }
 
 /// `asked`: block id -> (retry_at, fails) for the bodies this peer was asked for on this
-/// connection. `retry_at` is None while the ask is open (07 §5).
+/// connection. `retry_at` is None while the ask is open (07 §5). A block dropped from the hold list
+/// has an entry for every peer, with the time it can connect.
 pub struct PeerInfo {
     pub outgoing: bool,
     pub since: u64,
@@ -59,6 +60,17 @@ pub struct PeerInfo {
     pub asked: HashMap<Id, (Option<u64>, u32)>,
     /// where the next look through `missing` for this peer starts (`wanted_for`)
     wanted_at: usize,
+}
+
+impl PeerInfo {
+    /// The entry of `asked` for `bid`, a new one if there is none. When there are twice `max_missing`
+    /// entries, the ones for bodies that are no longer missing go first.
+    fn ask(&mut self, bid: &Id, missing: &IndexMap<Id, Missing>, max_missing: usize) -> &mut (Option<u64>, u32) {
+        if self.asked.len() >= 2 * max_missing {
+            self.asked.retain(|k, _| missing.contains_key(k));
+        }
+        self.asked.entry(*bid).or_insert((None, 0))
+    }
 }
 
 pub struct Missing {
@@ -862,6 +874,11 @@ impl Core {
         }
     }
 
+    /// Whether `bid` is on the kept branch with more work than the tip.
+    pub fn is_ahead(&self, bid: &Id) -> bool {
+        self.ahead_ids().contains(bid)
+    }
+
     /// Takes the header at hbs[i], or the whole sequence that starts there. Returns (used, Res).
     fn header_run(&mut self, peer: &Peer, hbs: &[Vec<u8>], i: usize, now: u64) -> R<(usize, Res)> {
         let hb = &hbs[i];
@@ -1474,18 +1491,29 @@ impl Core {
         if !self.held.contains(&rec.id) {
             self.put_body(rec, body)?;
         }
-        if let Some(dropped) = self.held.add(rec.id, rec.time) {
-            self.store.tx(false, |s| s.drop_body(&dropped))?;
-            if let Some(r) = self.get(&dropped)? {
-                if r.status == st::HEADER {
-                    self.missing.insert(dropped, Missing::new(r.seen, &None));
+        let status = if self.add_held(rec)? { "held" } else { "hold_full" };
+        Ok(Res::new(status).id(rec.id))
+    }
+
+    /// Puts a block whose body is stored on the hold list; false if it is the one that finds no room. The
+    /// block dropped to make room loses its body and is missing again. No connected peer is asked for it,
+    /// the ones never asked included, before it can connect: until then it would only be dropped again.
+    fn add_held(&mut self, rec: &Hdr) -> R<bool> {
+        let Some(dropped) = self.held.add(rec.id, rec.time) else {
+            return Ok(true);
+        };
+        self.store.tx(false, |s| s.drop_body(&dropped))?;
+        if let Some(r) = self.get(&dropped)? {
+            self.side.set_size(&dropped, r.raw.len() as u64);
+            if r.status == st::HEADER {
+                self.missing.insert(dropped, Missing::new(r.seen, &None));
+                let due = r.time.saturating_sub(self.limits.future_limit);
+                for pi in self.peers.values_mut() {
+                    pi.ask(&dropped, &self.missing, self.limits.max_missing).0 = Some(due);
                 }
             }
-            if dropped == rec.id {
-                return Ok(Res::new("hold_full").id(rec.id));
-            }
         }
-        Ok(Res::new("held").id(rec.id))
+        Ok(dropped != rec.id)
     }
 
     fn block_failed(&mut self, rec: &Hdr, e: BlockError) -> R<Res> {
@@ -1537,6 +1565,9 @@ impl Core {
             self.tree.drop_id(b);
             self.missing.shift_remove(b);
             self.held.remove(b);
+            for pi in self.peers.values_mut() {
+                pi.asked.remove(b);
+            }
         }
         Ok(())
     }
@@ -1563,7 +1594,7 @@ impl Core {
                 }
                 if c.time > now.saturating_add(self.limits.future_limit) {
                     if !self.held.contains(&c.id) {
-                        self.held.add(c.id, c.time);
+                        self.add_held(&c)?;
                     }
                     continue;
                 }
@@ -1937,7 +1968,7 @@ impl Core {
             let Some(parent) = self.get(&rec.parent)? else { continue };
             if parent.status == st::VALID {
                 if rec.time > now.saturating_add(self.limits.future_limit) {
-                    self.held.add(rec.id, rec.time);
+                    self.add_held(&rec)?;
                 } else {
                     let body = self.store.body(&rec.id)?.unwrap_or_default();
                     let r = self.connect_one(&rec, &body, now)?;
@@ -2148,14 +2179,8 @@ impl Core {
         if !self.missing.contains_key(bid) || !self.peers.contains_key(peer) {
             return;
         }
-        let max = 2 * self.limits.max_missing;
-        let missing = &self.missing;
         let pi = self.peers.get_mut(peer).unwrap();
-        if pi.asked.len() >= max {
-            pi.asked.retain(|k, _| missing.contains_key(k));
-        }
-        let a = pi.asked.entry(*bid).or_insert((None, 0));
-        a.0 = None;
+        pi.ask(bid, &self.missing, self.limits.max_missing).0 = None;
         self.missing.get_mut(bid).unwrap().out.insert(peer.clone(), now);
     }
 

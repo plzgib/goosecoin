@@ -107,7 +107,6 @@ impl PoolStore {
     pub fn open(data_dir: &Path, chain_id: &[u8], window: usize) -> Result<PoolStore, Fault> {
         std::fs::create_dir_all(data_dir).map_err(|e| Fault(format!("the pool's folder: {e}")))?;
         let path = data_dir.join(DB_NAME);
-        let fresh = !path.exists();
         let db = Connection::open(&path).map_err(|e| Fault(format!("the pool's file cannot be read: {e}")))?;
         let s = PoolStore {
             window: window as i64,
@@ -123,22 +122,41 @@ impl PoolStore {
         // the file is checked before this store writes to it: a file of another chain or schema (a wrong data
         // folder) is not switched to WAL or written (SQLite itself may still fold in a WAL the file already had).
         // Idea from SidGrip, community PR #74; the node's own store already checked first.
-        if !(fresh || !has_meta) && (s.get("chain_id")?.as_deref() != Some(chain_id)
-            || s.get("schema")?.as_deref() != Some(SCHEMA.to_string().as_bytes()))
-        {
+        let ours = has_meta
+            && s.get("chain_id")?.as_deref() == Some(chain_id)
+            && s.get("schema")?.as_deref() == Some(SCHEMA.to_string().as_bytes());
+        if has_meta && !ours && !s.half_made()? {
             return Err(Fault("the pool's file belongs to another chain or another schema".into()));
         }
         s.db.pragma_update(None, "journal_mode", "WAL").map_err(bad)?;
         s.db.pragma_update(None, "synchronous", "NORMAL").map_err(bad)?;
-        if fresh || !has_meta {
-            s.db.execute_batch(&format!("BEGIN;{SQL}COMMIT;")).map_err(bad)?;
+        if !ours {
+            // one transaction, so a crash leaves a file with nothing in it or one that is set up
+            let tx = s.db.unchecked_transaction().map_err(bad)?;
+            if !has_meta {
+                tx.execute_batch(SQL).map_err(bad)?;
+            }
             s.put("schema", SCHEMA.to_string().as_bytes())?;
             s.put("chain_id", chain_id)?;
             s.put("blocks", b"0")?;
+            tx.commit().map_err(bad)?;
         }
         s.db.execute_batch(SQL_DAYS).map_err(bad)?;
         s.db.execute_batch(SQL_HISTORY).map_err(bad)?;
         Ok(s)
+    }
+
+    /// A crash in the first set-up of an older version left the tables with no row in `meta`, or with the schema
+    /// only, and no share: the pool never ran on this file, so it can be set up now.
+    fn half_made(&self) -> Result<bool, Fault> {
+        self.db
+            .query_row(
+                "SELECT NOT EXISTS (SELECT 1 FROM meta WHERE k != 'schema' OR v != ?)
+                 AND NOT EXISTS (SELECT 1 FROM shares)",
+                [SCHEMA.to_string().into_bytes()],
+                |r| r.get(0),
+            )
+            .map_err(f)
     }
 
     fn get(&self, k: &str) -> Result<Option<Vec<u8>>, Fault> {
@@ -562,6 +580,108 @@ mod tests {
         assert_eq!(mode, "wal");
         drop(s);
         assert!(PoolStore::open(&d2, b"test-chain", 512).is_ok());
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&d2);
+    }
+
+    /// A pool file with the tables and only these rows in `meta`.
+    fn file_with(name: &str, rows: &[(&str, &[u8])]) -> PathBuf {
+        let d = dir(name);
+        std::fs::create_dir_all(&d).unwrap();
+        let db = Connection::open(d.join(DB_NAME)).unwrap();
+        db.execute_batch(SQL).unwrap();
+        for (k, v) in rows {
+            db.execute("INSERT INTO meta(k, v) VALUES (?, ?)", params![k, v]).unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn a_half_made_file_is_set_up_at_the_next_start() {
+        // what a crash in the first set-up of an older version left: the tables with no row, or the schema only
+        for (name, rows) in [("half-empty", &[][..]), ("half-schema", &[("schema", &b"1"[..])][..])] {
+            let d = file_with(name, rows);
+            let mut s = PoolStore::open(&d, b"test-chain", 512).unwrap_or_else(|e| panic!("{name}: {}", e.0));
+            assert_eq!(s.load().unwrap(), (vec![], 0));
+            s.add_share(&A, T, block(1), 0, 1.0, 0.5).unwrap();
+            drop(s);
+            assert_eq!(open(&d).load().unwrap(), (vec![(1, A)], 1), "{name}");
+            let e = PoolStore::open(&d, b"other-chain", 512).err().expect("refused");
+            assert!(e.0.contains("another chain"), "{}", e.0);
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_not_half_made_is_still_refused() {
+        // another schema without a chain, and shares of a chain nobody can name
+        let d = file_with("schema-2", &[("schema", b"2")]);
+        assert!(PoolStore::open(&d, b"test-chain", 512).is_err());
+        let d2 = file_with("nameless-shares", &[]);
+        let db = Connection::open(d2.join(DB_NAME)).unwrap();
+        db.execute("INSERT INTO shares(addr, t) VALUES (?, 1)", [&A[..]]).unwrap();
+        drop(db);
+        assert!(PoolStore::open(&d2, b"test-chain", 512).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&d2);
+    }
+
+    const WAL_HEAD: usize = 32;
+    const WAL_FRAME: usize = 24 + 4096;
+
+    /// The file and its WAL as a kill would leave them, with only the first `keep` bytes of the WAL.
+    fn killed(from: &Path, to: &Path, keep: usize) {
+        let _ = std::fs::remove_dir_all(to);
+        std::fs::create_dir_all(to).unwrap();
+        std::fs::copy(from.join(DB_NAME), to.join(DB_NAME)).unwrap();
+        let wal = format!("{DB_NAME}-wal");
+        let bytes = std::fs::read(from.join(&wal)).unwrap();
+        std::fs::write(to.join(&wal), &bytes[..bytes.len().min(keep)]).unwrap();
+    }
+
+    #[test]
+    fn a_kill_at_any_point_of_the_first_set_up_leaves_nothing_or_all_of_it() {
+        let d = dir("first-set-up");
+        let s = open(&d);
+        let len = std::fs::metadata(d.join(format!("{DB_NAME}-wal"))).unwrap().len() as usize;
+        assert_eq!((len - WAL_HEAD) % WAL_FRAME, 0);
+        let frames = (len - WAL_HEAD) / WAL_FRAME;
+        assert!(frames > 3);
+        let cut = dir("first-set-up-cut");
+        for n in 0..=frames {
+            killed(&d, &cut, WAL_HEAD + n * WAL_FRAME);
+            let db = Connection::open(cut.join(DB_NAME)).unwrap();
+            let tables: i64 = db
+                .query_row("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('meta', 'shares')", [], |r| r.get(0))
+                .unwrap();
+            if tables > 0 {
+                let rows: i64 = db.query_row("SELECT COUNT(*) FROM meta", [], |r| r.get(0)).unwrap();
+                assert_eq!((tables, rows), (2, 3), "half made after {n} of {frames} writes");
+            }
+            drop(db);
+            assert_eq!(open(&cut).load().unwrap(), (vec![], 0));
+        }
+        drop(s);
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&cut);
+    }
+
+    #[test]
+    fn a_killed_pool_keeps_every_share_in_its_leftover_wal() {
+        let d = dir("leftover-wal");
+        let mut s = open(&d);
+        for k in 0..40 {
+            s.add_share(&A, T + k, if k == 20 { block(5) } else { None }, 0, 1.0, 0.25).unwrap();
+        }
+        let want = s.load().unwrap();
+        assert_eq!((want.0.len(), want.1), (40, 1));
+        let d2 = dir("leftover-wal-killed");
+        killed(&d, &d2, usize::MAX);
+        let s2 = open(&d2);
+        assert_eq!(s2.load().unwrap(), want);
+        assert!(near(s2.round_exp(), s.round_exp()));
+        assert_eq!(s2.reader().read(T + 50, 10).unwrap().shares, [40, 40, 40]);
+        drop((s, s2));
         let _ = std::fs::remove_dir_all(&d);
         let _ = std::fs::remove_dir_all(&d2);
     }

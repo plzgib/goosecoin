@@ -67,6 +67,11 @@ fn get(s: &mut TcpStream, path: &str, xff: Option<&str>) -> Option<u16> {
     let port = s.peer_addr().ok()?.port();
     s.write_all(format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{extra}\r\n").as_bytes())
         .ok()?;
+    answer(s)
+}
+
+/// The status of the next answer on the connection, or None when it was closed.
+fn answer(s: &mut TcpStream) -> Option<u16> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
@@ -171,6 +176,27 @@ fn one_visitor_of_a_named_proxy_cannot_take_the_share_of_the_others() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn a_named_proxy_that_writes_ipv4_as_mapped_ipv6_names_the_same_visitors() {
+    let (n, dir) = node(
+        "mapped",
+        "127.0.0.1",
+        vec![ProxyNet::parse("127.0.0.1").unwrap()],
+        small(),
+    );
+    let ask = |a: &str| get(&mut conn(n.port()), "/api/status", Some(a));
+    assert!(n.guard.add_points("198.51.100.99", n.lim.ban_points));
+    assert_eq!(ask("198.51.100.99"), Some(403));
+    assert_eq!(ask("::ffff:198.51.100.99"), Some(403));
+    assert_eq!(ask("198.51.100.100"), Some(200));
+    // a ban earned in the mapped form is not a ban of every IPv4 visitor of that proxy
+    assert!(n.guard.add_points("::ffff:203.0.113.7", n.lim.ban_points));
+    assert_eq!(ask("::ffff:203.0.113.7"), Some(403));
+    assert_eq!(ask("::ffff:203.0.113.8"), Some(200));
+    n.stop();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A connection from a chosen source address of 127.0.0.0/8 (Linux answers on all of them).
 #[cfg(target_os = "linux")]
 fn conn_from(src: [u8; 4], port: u16) -> TcpStream {
@@ -271,6 +297,36 @@ fn connections_with_a_request_still_arriving_never_lock_out_a_new_visitor() {
     let mut v = conn_from([127, 0, 9, 10], port);
     assert_eq!(get(&mut v, "/api/status", None), Some(200));
     drop(held);
+    n.stop();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_head_is_read_the_same_however_its_bytes_are_split() {
+    let (n, dir) = node("split", "127.0.0.1", vec![], small());
+    let port = n.port();
+    let ask = format!("GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").into_bytes();
+    let mut s = conn(port);
+    let _ = s.set_nodelay(true);
+    // every byte by itself
+    for b in &ask {
+        s.write_all(&[*b]).unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(answer(&mut s), Some(200));
+    // on the same connection: a request with the start of the next one behind it, cut at each byte of the blank line
+    for cut in ask.len() - 5..ask.len() {
+        s.write_all(&[&ask[..], &ask[..cut]].concat()).unwrap();
+        assert_eq!(answer(&mut s), Some(200), "cut at {cut}");
+        std::thread::sleep(Duration::from_millis(20));
+        s.write_all(&ask[cut..]).unwrap();
+        assert_eq!(answer(&mut s), Some(200), "cut at {cut}");
+    }
+    // a bare line ending is still refused when it comes in two pieces
+    s.write_all(b"GET /api/status HTTP/1.1\n").unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    s.write_all(b"\n").unwrap();
+    assert_eq!(answer(&mut s), Some(400));
     n.stop();
     let _ = std::fs::remove_dir_all(dir);
 }

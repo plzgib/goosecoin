@@ -52,7 +52,7 @@ class NetLimits:
     QUEUE_BLOCKS: int = 256
     QUEUE_ENTRIES: int = 1_024
     QUEUE_READS: int = 1_024
-    STARVE_SECONDS: float = 2.0        # a lower class whose first job waited this long gets a turn
+    STARVE_SECONDS: float = 2.0        # a class whose first job waited this long gets a turn
     # peers and sync (brief, "Peers and sync")
     PEERS_OUT: int = 8
     PEER_FAILS: int = 5

@@ -262,14 +262,7 @@ impl PoolMember {
         self.collect();
         if !ready {
             // the node is not in step: no work (P-3)
-            if self.job.is_some() {
-                self.miner.clear_job();
-                self.job = None;
-                self.want_work = true;
-            }
-            self.queue.clear();
-            self.held.clear();
-            self.wins.clear();
+            self.drop_job();
             return Ok(out);
         }
         self.check_ahead(core, now)?;
@@ -313,6 +306,18 @@ impl PoolMember {
             out.push(Action::Work(session));
         }
         Ok(out)
+    }
+
+    /// Stops mining the job and lets go of its shares; new work is asked for.
+    fn drop_job(&mut self) {
+        if self.job.is_some() {
+            self.miner.clear_job();
+            self.job = None;
+            self.want_work = true;
+        }
+        self.queue.clear();
+        self.held.clear();
+        self.wins.clear();
     }
 
     /// Work on a parent the node does not know is mined for at most AHEAD_SECONDS.
@@ -473,6 +478,10 @@ impl PoolMember {
                     self.session = None;
                 } else {
                     self.retry_at = now + RETRY_SECONDS;
+                    if err == "not_ready" && self.want_work {
+                        // the held job is dead (old, or of an ended session) and the pool has no other yet
+                        self.drop_job();
+                    }
                 }
             }
             ("share", Reply::Share { block }) => {
@@ -938,5 +947,38 @@ mod tests {
         let ready = f.m.actions(&f.core, NOW, false).unwrap(); // the node fell out of step
         assert!(ready.is_empty());
         assert!(f.m.wins.is_empty() && f.m.queue.is_empty());
+    }
+
+    #[test]
+    fn a_dead_job_is_not_mined_while_the_pool_has_no_work() {
+        let mut f = member("dead-job");
+        let work = Action::Work("s".into());
+        f.m.want_work = false; // the pool gave "j" a moment ago
+        f.m.found("j".into(), 1, false);
+        f.m.answer(&f.core, &work, refused("not_ready"), NOW).unwrap();
+        assert!(f.m.status(NOW).working, "shares for earlier work still count");
+        assert_eq!(f.sent(NOW), vec![1]);
+
+        f.answer(1, refused("old_job"), NOW);
+        f.m.found("j".into(), 2, true);
+        f.m.answer(&f.core, &work, refused("busy"), NOW).unwrap();
+        assert!(f.m.status(NOW).working, "busy says nothing about the pool's chain");
+        // a thread hashes the job, and every hash is a find
+        f.m.miner.set_job("j".into(), &[0; 194], [0xff; 32], None);
+        f.m.miner.set_threads(1);
+        let finds = |f: &Fixture, wait: u64| {
+            f.m.miner.poll();
+            std::thread::sleep(std::time::Duration::from_millis(wait));
+            f.m.miner.poll().len()
+        };
+        assert!((0..100).any(|_| finds(&f, 50) > 0), "the thread is at work");
+        f.m.answer(&f.core, &work, refused("not_ready"), NOW).unwrap();
+        assert!(!f.m.status(NOW).working);
+        finds(&f, 50); // what the thread had in hand
+        assert_eq!(finds(&f, 200), 0, "the threads stop too");
+        assert!(f.m.queue.is_empty() && f.m.wins.is_empty());
+        assert!(f.m.alarms.is_empty() && f.m.mode == "pool", "waiting is not a fault of the pool");
+        let acts = f.m.actions(&f.core, NOW + RETRY_SECONDS, true).unwrap();
+        assert!(matches!(acts[..], [Action::Work(_)]), "it asks again: {acts:?}");
     }
 }

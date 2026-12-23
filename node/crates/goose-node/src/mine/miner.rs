@@ -277,7 +277,7 @@ impl Miner {
         if let Some(k) = key {
             let eb = m.params.epoch_blocks;
             if height % eb >= eb.saturating_sub(PREFETCH_BLOCKS) {
-                rx::STORE.prepare(&pow::epoch_key(&m.params, height + eb));
+                rx::STORE.prepare(&pow::epoch_key(&m.params, height.saturating_add(eb)));
             }
             if !rx::STORE.is_ready(&k) {
                 *m.pending.lock().unwrap() = Some(job.clone());

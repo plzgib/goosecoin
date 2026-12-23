@@ -192,7 +192,8 @@ fn a_block_found_alone_is_handed_in_before_the_next_tick() {
     let took = t0.elapsed();
     let mut st = serde_json::Map::new();
     n.mining_status(&mut st);
-    assert_eq!(n.tip().height, 1, "no block in 20 s: {st:?}");
+    // on a busy PC the next block can be in as well by the time this thread looks
+    assert!(n.tip().height >= 1, "no block in 20 s: {st:?}");
     // before: the work went out at the next tick and the block came in at the tick after (never under a second)
     assert!(took < Duration::from_millis(900), "the first block took {took:?}");
     n.set_mining(false, 0, None).unwrap();

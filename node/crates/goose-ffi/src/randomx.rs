@@ -181,12 +181,54 @@ fn ask_transparent_huge_pages(_p: *mut c_void, _len: usize) -> bool {
     false
 }
 
+/// Huge pages the dataset and a few scratchpads need (the dataset alone is 2,181,038,016 bytes: 1,040).
+const HUGE_PAGES_NEEDED: u64 = 1_100;
+
+/// Whether the cgroup limits for 2 MiB huge pages leave `pages` of them free, in this cgroup and in
+/// every parent up to the mount. `cgroup` is the text of `/proc/self/cgroup`; `read` gives the text
+/// of a file, or `None` when there is none. A limit that is not there is no limit.
+#[cfg(any(target_os = "linux", test))]
+fn cgroup_huge_pages_fit(pages: u64, cgroup: &str, read: &dyn Fn(&str) -> Option<String>) -> bool {
+    let need = pages * (2 << 20);
+    // (mount, limit file, usage file) for each hierarchy: v2 lines read `0::/path`, v1 `n:hugetlb:/path`
+    cgroup.lines().all(|line| {
+        let mut f = line.splitn(3, ':');
+        let (_, ctrl, path) = (f.next(), f.next().unwrap_or(""), f.next().unwrap_or(""));
+        let (mount, max, cur) = if ctrl.is_empty() && line.starts_with("0::") {
+            ("/sys/fs/cgroup", "hugetlb.2MB.max", "hugetlb.2MB.current")
+        } else if ctrl.split(',').any(|c| c == "hugetlb") {
+            (
+                "/sys/fs/cgroup/hugetlb",
+                "hugetlb.2MB.limit_in_bytes",
+                "hugetlb.2MB.usage_in_bytes",
+            )
+        } else {
+            return true;
+        };
+        let parts: Vec<&str> = path
+            .trim_end()
+            .split('/')
+            .filter(|p| !p.is_empty() && *p != "..")
+            .collect();
+        (0..=parts.len()).all(|n| {
+            let dir = format!(
+                "{mount}{}",
+                parts[..n].iter().map(|p| format!("/{p}")).collect::<String>()
+            );
+            let num = |name: &str| read(&format!("{dir}/{name}"))?.trim().parse::<u64>().ok();
+            // "max" (v2 without a limit) does not parse: no limit
+            num(max).is_none_or(|cap| cap.saturating_sub(num(cur).unwrap_or(0)) >= need)
+        })
+    })
+}
+
 /// Linux: whether RandomX's explicit huge pages (`MAP_HUGETLB | MAP_POPULATE`) are safe to ask for. Not
 /// when the default huge page is not 2 MiB (RandomX would free with the wrong length and leak), and not
-/// when this process's cgroup v2 caps huge pages below what is needed (the first write past the cap
-/// would kill the process with SIGBUS instead of failing the allocation). Other systems: always.
+/// when a cgroup limit (v2 or v1, this cgroup or a parent) leaves fewer than `pages` huge pages free
+/// (the first write past the cap would kill the process with SIGBUS instead of failing the
+/// allocation). Other systems: always.
 #[cfg(target_os = "linux")]
-fn explicit_huge_pages_fit() -> bool {
+fn explicit_huge_pages_fit(pages: u64) -> bool {
     let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
     if !meminfo
         .lines()
@@ -195,22 +237,25 @@ fn explicit_huge_pages_fit() -> bool {
         return false;
     }
     let cgroup = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
-    let Some(path) = cgroup.lines().find_map(|l| l.strip_prefix("0::")) else {
-        return true; // no cgroup v2 here
-    };
-    match std::fs::read_to_string(format!("/sys/fs/cgroup{}/hugetlb.2MB.max", path.trim_end())) {
-        Ok(cap) => {
-            let cap = cap.trim();
-            // the dataset (2,181,038,016 bytes: 1,040 pages) plus a few scratchpads
-            cap == "max" || cap.parse::<u64>().is_ok_and(|b| b >= 1_100 * (2 << 20))
-        }
-        Err(_) => true, // no hugetlb controller for this cgroup
-    }
+    cgroup_huge_pages_fit(pages, &cgroup, &|f| std::fs::read_to_string(f).ok())
 }
 
 #[cfg(not(target_os = "linux"))]
-fn explicit_huge_pages_fit() -> bool {
+fn explicit_huge_pages_fit(_pages: u64) -> bool {
     true
+}
+
+/// Runs `alloc`, which asks RandomX for huge pages, when `pages` of them fit; null when they do not.
+/// One at a time: `MAP_POPULATE` counts the pages as used before `alloc` returns, so the next check
+/// sees them and threads that start together cannot pass a limit together.
+fn alloc_huge(pages: u64, alloc: impl FnOnce() -> *mut c_void) -> *mut c_void {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    if explicit_huge_pages_fit(pages) {
+        alloc()
+    } else {
+        std::ptr::null_mut()
+    }
 }
 
 /// Runs `work(start, count)` on `threads` threads, one slice of `0..items` each (the slices do not
@@ -276,9 +321,11 @@ impl Dataset {
         // SAFETY: takes no arguments.
         let items = unsafe { sys::randomx_dataset_item_count() } as u64;
         let mut pages = Pages::Large;
-        // SAFETY: plain allocation; null (huge pages refused or not enough of them) is checked below.
-        let mut p = if large && explicit_huge_pages_fit() {
-            unsafe { sys::randomx_alloc_dataset((flags | flag::FULL_MEM | flag::LARGE_PAGES) as c_int) }
+        let mut p = if large {
+            // SAFETY: plain allocation; null (huge pages refused or not enough of them) is checked below.
+            alloc_huge(HUGE_PAGES_NEEDED, || unsafe {
+                sys::randomx_alloc_dataset((flags | flag::FULL_MEM | flag::LARGE_PAGES) as c_int)
+            })
         } else {
             std::ptr::null_mut()
         };
@@ -386,7 +433,7 @@ impl Vm {
         };
         // only when the dataset got them: a refused large-page VM makes RandomX free a null scratchpad
         let mut vm = if dataset.pages == Pages::Large {
-            create(flags | flag::LARGE_PAGES)
+            alloc_huge(1, || create(flags | flag::LARGE_PAGES)) // the scratchpad is one huge page
         } else {
             std::ptr::null_mut()
         };
@@ -537,5 +584,97 @@ mod tests {
         let done = AtomicUsize::new(0);
         assert_eq!(in_slices(100, 4, &slow(&done)), Ok(()));
         assert_eq!(done.load(Ordering::SeqCst), 4);
+    }
+
+    /// Fake cgroup files: (path, number or text) pairs; numbers are counted in 2 MiB pages.
+    fn files(list: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: std::collections::HashMap<String, String> = list
+            .iter()
+            .map(|(k, v)| {
+                let v = v
+                    .parse::<u64>()
+                    .map_or(v.to_string(), |pages| (pages * (2 << 20)).to_string());
+                (k.to_string(), v)
+            })
+            .collect();
+        move |p| map.get(p).cloned()
+    }
+
+    #[test]
+    fn a_capped_parent_cgroup_is_refused() {
+        let read = files(&[
+            ("/sys/fs/cgroup/pod/hugetlb.2MB.max", "100"),
+            ("/sys/fs/cgroup/pod/ctr/hugetlb.2MB.max", "max"),
+        ]);
+        assert!(!cgroup_huge_pages_fit(HUGE_PAGES_NEEDED, "0::/pod/ctr\n", &read));
+    }
+
+    #[test]
+    fn a_cap_that_is_partly_used_is_refused() {
+        // 1,200 pages capped, 200 in use: 1,000 free is not enough
+        let read = files(&[
+            ("/sys/fs/cgroup/a/hugetlb.2MB.max", "1200"),
+            ("/sys/fs/cgroup/a/hugetlb.2MB.current", "200"),
+        ]);
+        assert!(!cgroup_huge_pages_fit(HUGE_PAGES_NEEDED, "0::/a\n", &read));
+    }
+
+    #[test]
+    fn a_cgroup_v1_cap_is_refused() {
+        let read = files(&[("/sys/fs/cgroup/hugetlb/x/hugetlb.2MB.limit_in_bytes", "2")]);
+        assert!(!cgroup_huge_pages_fit(
+            HUGE_PAGES_NEEDED,
+            "4:hugetlb:/x\n3:cpu,cpuacct:/x\n",
+            &read
+        ));
+    }
+
+    #[test]
+    fn the_mounts_own_cap_counts_in_a_container_root() {
+        // a container often reads `0::/` and the cap is in the mount's own files
+        let read = files(&[("/sys/fs/cgroup/hugetlb.2MB.max", "100")]);
+        assert!(!cgroup_huge_pages_fit(HUGE_PAGES_NEEDED, "0::/\n", &read));
+    }
+
+    #[test]
+    fn a_cgroup_v1_cap_that_is_partly_used_is_refused() {
+        let read = files(&[
+            ("/sys/fs/cgroup/hugetlb/x/hugetlb.2MB.limit_in_bytes", "1200"),
+            ("/sys/fs/cgroup/hugetlb/x/hugetlb.2MB.usage_in_bytes", "200"),
+        ]);
+        assert!(!cgroup_huge_pages_fit(HUGE_PAGES_NEEDED, "4:hugetlb:/x\n", &read));
+    }
+
+    #[test]
+    fn exactly_the_needed_free_pages_is_accepted() {
+        let read = files(&[
+            ("/sys/fs/cgroup/a/hugetlb.2MB.max", "1300"),
+            ("/sys/fs/cgroup/a/hugetlb.2MB.current", "200"),
+        ]);
+        assert!(cgroup_huge_pages_fit(HUGE_PAGES_NEEDED, "0::/a\n", &read));
+        let read = files(&[("/sys/fs/cgroup/hugetlb/hugetlb.2MB.limit_in_bytes", "1100")]);
+        assert!(cgroup_huge_pages_fit(HUGE_PAGES_NEEDED, "5:hugetlb:/\n", &read));
+    }
+
+    #[test]
+    fn a_scratchpad_needs_one_free_page() {
+        let used = |pages: &str| {
+            files(&[
+                ("/sys/fs/cgroup/a/hugetlb.2MB.max", "1100"),
+                ("/sys/fs/cgroup/a/hugetlb.2MB.current", pages),
+            ])
+        };
+        assert!(cgroup_huge_pages_fit(1, "0::/a\n", &used("1099")));
+        assert!(!cgroup_huge_pages_fit(1, "0::/a\n", &used("1100")));
+    }
+
+    #[test]
+    fn no_limit_files_means_no_limit() {
+        let none = files(&[]);
+        assert!(cgroup_huge_pages_fit(HUGE_PAGES_NEEDED, "0::/a/b\n", &none));
+        assert!(cgroup_huge_pages_fit(HUGE_PAGES_NEEDED, "", &none));
+        assert!(cgroup_huge_pages_fit(HUGE_PAGES_NEEDED, "4:cpu:/a\n", &none));
+        let max = files(&[("/sys/fs/cgroup/a/hugetlb.2MB.max", "max")]);
+        assert!(cgroup_huge_pages_fit(HUGE_PAGES_NEEDED, "0::/a\n", &max));
     }
 }

@@ -255,6 +255,8 @@ fn a_full_hold_list_drops_the_block_that_is_furthest_ahead() {
     assert!(c.held.contains(&id(&c, &b1)) && c.held.contains(&id(&c, &b2)));
     assert!(!c.held.contains(&id(&c, &b3)));
     assert_eq!(c.status(&id(&c, &b3)).unwrap(), "header");
+    // of the two dropped ones only the headers still count for the bound on side branches
+    assert_eq!(c.side.size, (b1.len() + b2.len() + 2 * HEADER) as u64);
     // and the held ones are released as their time comes
     c.tick(time_of(&b1) - FUTURE_LIMIT).unwrap();
     assert_eq!(c.tip.height, 1);
@@ -300,6 +302,124 @@ fn a_held_block_takes_its_held_descendants_with_it_when_released() {
     c.tick(due).unwrap();
     assert_eq!(c.tip.height, 3);
     assert!(c.held.is_empty());
+}
+
+/// A core whose hold list has room for one block. `far`, with a header and a body from peer `a`, was
+/// held at `clock` and then dropped for `near`, which is not as far ahead.
+fn dropped_from_the_hold_list(name: &str, peers: &[&str], clock: u64) -> (TestCore, Vec<u8>) {
+    let near = chain(&format!("{name}-near"), &[], 1, 0x11, 500).remove(0);
+    let far = chain(&format!("{name}-far"), &[], 1, 0x12, 700).remove(0);
+    let lim = Limits {
+        hold_max: 1,
+        ..Limits::default()
+    };
+    let mut c = open(name, lim);
+    for p in peers {
+        c.peer_connected(&peer(p), true, clock);
+    }
+    let (a, far_id) = (peer("a"), id(&c, &far));
+    assert_eq!(c.offer_headers(&a, &[hdr(&far)], clock).unwrap().status, "accepted");
+    assert_eq!(c.wanted_for(&a, clock), vec![far_id]);
+    c.asked(&a, &far_id, clock);
+    assert_eq!(body(&mut c, &a, &far, &far, clock).status, "held");
+    assert_eq!(c.offer_block(&None, &near, clock).unwrap().status, "held");
+    assert_eq!(c.status(&far_id).unwrap(), "header");
+    assert!(c.missing.contains_key(&far_id));
+    (c, far)
+}
+
+#[test]
+fn a_block_dropped_from_the_hold_list_is_asked_for_again_once_it_can_connect() {
+    let clock = GENESIS + 300;
+    let (mut c, far) = dropped_from_the_hold_list("hold-again", &["a"], clock);
+    let (a, far_id, due) = (peer("a"), id(&c, &far), time_of(&far) - FUTURE_LIMIT);
+    // not before: it would only be dropped again
+    for t in [clock, clock + 1, due - 1] {
+        assert!(c.wanted_for(&a, t).is_empty(), "asked {} seconds early", due - t);
+    }
+    // the peer that gave it is asked once more, and this time the block connects
+    assert_eq!(c.wanted_for(&a, due), vec![far_id]);
+    c.asked(&a, &far_id, due);
+    assert!(c.wanted_for(&a, due).is_empty());
+    assert_eq!(body(&mut c, &a, &far, &far, due).status, "accepted");
+}
+
+#[test]
+fn a_peer_never_asked_for_a_dropped_block_is_not_asked_before_it_can_connect_either() {
+    let clock = GENESIS + 300;
+    let (mut c, far) = dropped_from_the_hold_list("hold-other", &["a", "b"], clock);
+    let (b, far_id, due) = (peer("b"), id(&c, &far), time_of(&far) - FUTURE_LIMIT);
+    for t in [clock, clock + 1, due - 1] {
+        assert!(c.wanted_for(&b, t).is_empty(), "asked {} seconds early", due - t);
+    }
+    assert_eq!(c.wanted_for(&b, due), vec![far_id]);
+}
+
+#[test]
+fn a_child_that_takes_the_last_place_on_the_hold_list_leaves_the_dropped_block_missing() {
+    let blocks = chain("hold-i", &[], 2, 0x11, 500);
+    let far = chain("hold-i-far", &[], 1, 0x12, 1500).remove(0);
+    let (b1, b2, t2) = (&blocks[0], &blocks[1], time_of(&blocks[1]));
+    let lim = Limits {
+        hold_max: 1,
+        ..Limits::default()
+    };
+    let mut c = open("hold-i-c", lim);
+    let (far_id, early) = (id(&c, &far), t2 - 200);
+    assert_eq!(c.offer_block(&None, &far, early).unwrap().status, "held");
+    assert_eq!(c.offer_headers(&None, &hdrs(&blocks), LATE).unwrap().status, "accepted");
+    assert_eq!(body(&mut c, &None, b2, b2, t2).status, "pending_parent");
+    // the parent connects at a clock that is behind the child: the child is held in place of `far`
+    assert_eq!(body(&mut c, &None, b1, b1, early).status, "accepted");
+    assert_eq!(c.status(&id(&c, b2)).unwrap(), "held");
+    assert_eq!(c.status(&far_id).unwrap(), "header");
+    assert!(c.missing.contains_key(&far_id));
+    assert_eq!(c.side.size, (b2.len() + HEADER) as u64);
+    // its body went with it: the same body is not "known", and it connects when its time has come
+    assert_eq!(body(&mut c, &None, &far, &far, early).status, "hold_full");
+    let due = time_of(&far) - FUTURE_LIMIT;
+    assert_eq!(body(&mut c, &None, &far, &far, due).status, "accepted");
+}
+
+#[test]
+fn a_block_that_finds_no_place_on_the_hold_list_after_a_restart_is_missing() {
+    let near = chain("hold-j-near", &[], 1, 0x11, 500).remove(0);
+    let far = chain("hold-j-far", &[], 1, 0x12, 700).remove(0);
+    let clock = GENESIS + 300;
+    let mut c = open("hold-j", Limits::default());
+    for b in [&near, &far] {
+        assert_eq!(c.offer_block(&None, b, clock).unwrap().status, "held");
+    }
+    // the same data folder again, with room for one block
+    c.core.take();
+    let lim = Limits {
+        hold_max: 1,
+        ..Limits::default()
+    };
+    c.core = Some(Core::open(params(), &c.dir, None, &[], U512::ZERO, lim).unwrap());
+    c.tick(clock).unwrap();
+    let (near_id, far_id) = (id(&c, &near), id(&c, &far));
+    assert_eq!(c.status(&near_id).unwrap(), "held");
+    assert_eq!(c.status(&far_id).unwrap(), "header");
+    assert!(c.missing.contains_key(&far_id));
+    let due = time_of(&far) - FUTURE_LIMIT;
+    assert_eq!(body(&mut c, &None, &far, &far, due).status, "accepted");
+}
+
+#[test]
+fn a_forgotten_header_that_comes_again_is_asked_for_again() {
+    let b1 = chain("again", &[], 1, 0x11, 500).remove(0);
+    let mut c = open("again-c", Limits::default());
+    let (a, bid) = (peer("a"), id(&c, &b1));
+    c.peer_connected(&a, true, LATE);
+    c.offer_headers(&a, &[hdr(&b1)], LATE).unwrap();
+    c.asked(&a, &bid, LATE);
+    // 24 hours without the body: the header is forgotten, and what was asked for it with it
+    let later = LATE + 24 * 3600;
+    c.tick(later).unwrap();
+    assert_eq!(c.status(&bid).unwrap(), "unknown");
+    assert_eq!(c.offer_headers(&a, &[hdr(&b1)], later).unwrap().status, "accepted");
+    assert_eq!(c.wanted_for(&a, later), vec![bid]);
 }
 
 // ------------------------------------------------------------ connecting what waits for a parent

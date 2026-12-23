@@ -214,6 +214,11 @@ Only on a node started as a pool.
 - While the pool's node is not ready (§2) the pool hands out no work (`not_ready`). A
   share for work handed out before that still counts when it meets `share_target`, and no
   block is made of it.
+- **Rust node addition:** the pool also answers `not_ready` to a call for work while a peer
+  states a chain with more work and at least 3 blocks more height (a node mining alone waits
+  then too). What peers state and do not back with headers or blocks counts for at most 60
+  seconds in all. A job that was current when this wait began stays current until the tip of
+  the pool's node moves: its shares count and a block found on it is offered.
 - **A member checks its pool.** The header is 194 bytes, its parent is the node's own tip,
   another block of the tip's height (a race: two blocks were found at once and the pool saw
   the other first), or one block ahead of the tip, the target is what the node's own header

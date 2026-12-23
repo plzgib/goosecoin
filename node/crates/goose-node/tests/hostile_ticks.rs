@@ -1,8 +1,8 @@
 //! The core thread and the pool member under hostile conditions: a hook that panics ends in
-//! `on_fault` (the node stops cleanly), and a member does not mine for ever on a parent that its
-//! node has not learned.
+//! `on_fault` (the node stops cleanly), a member does not mine for ever on a parent that its
+//! node has not learned, and many reads at once leave turns for all other jobs.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -98,6 +98,77 @@ fn a_panic_in_the_after_job_hook_is_a_fault_and_the_core_thread_lives() {
 #[test]
 fn a_panic_in_the_refresh_hook_is_a_fault_and_the_core_thread_lives() {
     hook_panic("refresh");
+}
+
+#[test]
+fn blocks_payments_and_control_jobs_are_served_while_more_reads_wait_than_it_can_answer() {
+    let d = dir("reads");
+    let core = Core::open(params(), &d.join("node"), None, &[], U512::ZERO, Limits::default()).unwrap();
+    let jobs = Arc::new(Jobs::new(NetLimits { starve_seconds: 0.05, ..NetLimits::default() }));
+    let hooks = Arc::new(Hooks {
+        panic_in: "",
+        faults: Mutex::new(vec![]),
+        after_jobs: AtomicUsize::new(0),
+    });
+    let (j, h) = (jobs.clone(), hooks.clone());
+    let t = std::thread::spawn(move || j.run(core, h));
+    let done = Arc::new(AtomicBool::new(false));
+    // `cls` is asked for again and again, `n` callers at once
+    let flood = |cls: Class, n: usize| {
+        let served = Arc::new(AtomicUsize::new(0));
+        let callers: Vec<_> = (0..n)
+            .map(|_| {
+                let (jobs, done, served) = (jobs.clone(), done.clone(), served.clone());
+                std::thread::spawn(move || {
+                    while !done.load(Ordering::SeqCst) {
+                        let _ = jobs.call(cls, 30.0, |_| {
+                            std::thread::sleep(Duration::from_millis(5));
+                            Ok(())
+                        });
+                        served.fetch_add(1, Ordering::SeqCst);
+                    }
+                })
+            })
+            .collect();
+        (served, callers)
+    };
+    // 40 callers of 5 ms reads
+    let (reads, mut callers) = flood(Class::Reads, 40);
+    std::thread::sleep(Duration::from_millis(600));
+    let mut waits = vec![];
+    for cls in [Class::Control, Class::Blocks, Class::Entries] {
+        let t0 = Instant::now();
+        let r = jobs.call(cls, 5.0, |_| Ok(()));
+        waits.push((format!("{cls:?}"), r.is_ok(), t0.elapsed()));
+    }
+    // one caller of blocks, one after the other, on top, as while the node follows the chain: each
+    // payment has its turn after a few jobs
+    let (blocks, more) = flood(Class::Blocks, 1);
+    callers.extend(more);
+    std::thread::sleep(Duration::from_millis(300));
+    let before = (reads.load(Ordering::SeqCst), blocks.load(Ordering::SeqCst));
+    let mut jobs_before = vec![];
+    for _ in 0..5 {
+        let (h, t0) = (hooks.clone(), Instant::now());
+        let n = hooks.after_jobs.load(Ordering::SeqCst);
+        let r = jobs.call(Class::Entries, 30.0, move |_| Ok(h.after_jobs.load(Ordering::SeqCst) - n));
+        waits.push(("Entries behind blocks and reads".into(), r.is_ok(), t0.elapsed()));
+        jobs_before.extend(r);
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let after = (reads.load(Ordering::SeqCst), blocks.load(Ordering::SeqCst));
+    done.store(true, Ordering::SeqCst);
+    for c in callers {
+        c.join().unwrap();
+    }
+    jobs.stop();
+    t.join().unwrap();
+    let _ = std::fs::remove_dir_all(&d);
+    println!("{waits:?}, jobs before a payment {jobs_before:?}, reads and blocks served {before:?} then {after:?}");
+    assert!(waits.iter().all(|w| w.1), "{waits:?}");
+    // up to 10 in the 50 ms until its turn comes, the running one and seven more
+    assert!(jobs_before.iter().all(|&n| n <= 30), "{jobs_before:?}");
+    assert!(after.0 > before.0 && after.1 > before.1, "both go on: {before:?} then {after:?}");
 }
 
 fn signed_in(m: &mut PoolMember, core: &Core, now: u64) {

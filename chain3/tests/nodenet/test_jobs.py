@@ -1,4 +1,5 @@
 """The core thread: one thread, classes that do not starve each other, answers that do not wait."""
+import itertools
 import threading
 import time
 
@@ -101,6 +102,128 @@ def test_a_lower_class_that_has_waited_long_gets_a_turn():
         time.sleep(0.01)
     assert ran[0] == J.READS and ran[1:] == [J.BLOCKS] * 3
     jobs.stop()
+
+
+def queues(starve):
+    """Jobs that are only picked, by `_pick`. With 0 every waiting job counts as one that has waited long."""
+    return J.Jobs(FakeCore(), NetLimits(STARVE_SECONDS=starve), FakeClock(), tick_every=3600)
+
+
+def picked(jobs):
+    out = []
+    while (job := jobs._pick(jobs.clock.mono())) is not None:
+        out.append(job.cls)
+    return out
+
+
+def test_after_one_waiting_read_the_higher_classes_go_first_again():
+    # the same order as after_one_waiting_read_the_higher_classes_go_first_again in node/ (net/jobs.rs)
+    jobs = queues(0.0)
+    for cls in [J.READS] * 6 + [J.ENTRIES, J.ENTRIES, J.BLOCKS, J.BLOCKS, J.CONTROL]:
+        jobs.submit(cls, None)
+    assert picked(jobs) == [J.READS, J.CONTROL, J.ENTRIES, J.BLOCKS, J.BLOCKS, J.ENTRIES, J.READS, J.READS,
+                            J.READS, J.READS, J.READS]
+
+
+def test_a_job_nobody_waits_for_uses_no_turn():
+    jobs = queues(0.0)
+    for _ in range(4):
+        jobs.submit(J.READS, None)
+    for _ in range(5):
+        jobs.submit(J.BLOCKS, None).cancelled = True
+    jobs.submit(J.BLOCKS, None)
+    assert picked(jobs) == [J.READS, J.BLOCKS, J.READS, J.READS, J.READS]
+
+
+@pytest.mark.parametrize("flooded", [[c for i, c in enumerate(J.ORDER) if mask >> i & 1] for mask in range(1, 16)],
+                         ids="+".join)
+def test_the_longest_wait_of_each_class_is_a_few_jobs_whatever_is_flooded(flooded):
+    """The first of the flooded classes gets every other job at least, a lower one gets one in two jobs for
+    every flooded class."""
+    jobs = queues(0.0)
+    for c in flooded * 2:
+        jobs.submit(c, None)
+    last, longest = dict.fromkeys(flooded, 0), dict.fromkeys(flooded, 0)
+    for n in range(1, 601):
+        c = jobs._pick(jobs.clock.mono()).cls
+        jobs.submit(c, None)                                 # the flood goes on
+        longest[c], last[c] = max(longest[c], n - last[c]), n
+    for i, c in enumerate(flooded):
+        most = 1 if len(flooded) == 1 else 2 if i == 0 else 2 * len(flooded)
+        wait = max(longest[c], 600 - last[c])
+        assert wait <= most, (flooded, c, wait, most)
+
+
+@pytest.mark.parametrize("higher", [J.CONTROL, J.BLOCKS])
+def test_a_payment_has_its_turn_while_jobs_of_a_higher_class_come_one_after_the_other(higher):
+    # the same as a_payment_has_its_turn_while_jobs_of_a_higher_class_come_one_after_the_other in node/ (net/jobs.rs)
+    jobs = queues(0.0)
+    for _ in range(50):
+        jobs.submit(J.READS, None)
+    jobs.submit(J.ENTRIES, None)
+    order = []
+    while J.ENTRIES not in order and len(order) < 50:
+        order.append(jobs._pick(jobs.clock.mono()).cls)
+        # its caller sends the next one once it has the answer: while the job after it runs
+        if order[-1] != higher and not jobs.depth()[higher]:
+            jobs.submit(higher, None)
+    assert len(order) <= 8, order
+
+
+@pytest.mark.parametrize("higher_come", [True, False])
+@pytest.mark.parametrize("cls", J.ORDER)
+def test_the_longest_wait_holds_whatever_arrives_between_two_jobs(cls, higher_come):
+    """The limits in the head of jobs.py, for every way the other classes can come and go between two
+    picks: each of them has no job, a new one, or one that has waited long."""
+    place = J.ORDER.index(cls)
+    others = [c for i, c in enumerate(J.ORDER) if i > place or (i < place and higher_come)]
+    states = list(itertools.product((False, True), range(4)))
+    longest = dict.fromkeys(states, 0)                       # until the one of `cls` is taken, from every state
+    for _ in range(20):
+        new = dict(longest)
+        for state, ages in itertools.product(states, itertools.product((None, 0, 3), repeat=len(others))):
+            jobs = queues(2.0)
+            for c, age in [(cls, 3), *zip(others, ages)]:
+                if age is not None:
+                    jobs.submit(c, None).t0 -= age
+            jobs._in_order_next, jobs._last_turn = state
+            taken = jobs._pick(jobs.clock.mono()).cls
+            more = 0 if taken == cls else longest[jobs._in_order_next, jobs._last_turn]
+            new[state] = max(new[state], 1 + more)
+        longest = new
+    assert max(longest.values()) <= (8 if place and higher_come else 2)
+
+
+def test_blocks_payments_and_control_jobs_are_served_while_more_reads_wait_than_it_can_answer():
+    jobs = J.Jobs(FakeCore(), NetLimits(STARVE_SECONDS=0.05), Clock())
+    jobs.start()
+    done = threading.Event()
+
+    def ask(cls):
+        while not done.is_set():
+            jobs.call(cls, lambda c: time.sleep(0.005), 30)
+
+    # 40 callers of 5 ms reads
+    ts = [threading.Thread(target=ask, args=(J.READS,), daemon=True) for _ in range(40)]
+    try:
+        [t.start() for t in ts]
+        time.sleep(0.6)
+        for cls in (J.CONTROL, J.BLOCKS, J.ENTRIES):
+            assert jobs.call(cls, lambda c: cls, 5) == cls
+        # one caller of blocks, one after the other, on top: each payment has its turn after a few jobs
+        ts.append(threading.Thread(target=ask, args=(J.BLOCKS,), daemon=True))
+        ts[-1].start()
+        time.sleep(0.3)
+        before = []
+        for _ in range(5):
+            n = jobs.ran
+            before.append(jobs.call(J.ENTRIES, lambda c: jobs.ran - n, 30))
+        # up to 10 in the 50 ms until its turn comes, the running one and seven more
+        assert max(before) <= 30, before
+    finally:
+        done.set()
+        [t.join(30) for t in ts]
+        jobs.stop()
 
 
 def test_answers_that_need_only_the_tip_do_not_wait_for_a_slow_block_check():

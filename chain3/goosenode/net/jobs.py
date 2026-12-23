@@ -5,11 +5,12 @@ has its own bounded queue; a full queue refuses at once (`Busy`, answered 503 `b
 
 How the thread picks, so that no class starves another and a flood in one leaves the others
 served: the classes have an order, CONTROL, BLOCKS, ENTRIES, READS. The thread takes the first
-job of the first class that has one. So a block that arrives waits for the job that is running
-and nothing else, however many entries and reads are queued behind it. A class that is lower in
-the order is not starved: when the first job of a lower class has waited STARVE_SECONDS, it is
-taken next (one such job at a time, then the order holds again). Floods inside a class are
-bounded by the queue and by the rate limits of the server, not by this order.
+job of the first class that has one, except that every other job may be a turn out of this order:
+the classes whose first job has waited STARVE_SECONDS take these turns round, the first waiting
+class among them. So whatever arrives and whenever, a job with none before it in its class and no
+higher class waiting has the running job and at most one more before it, and one that has waited
+STARVE_SECONDS the running job and at most seven more. Floods inside a class are bounded by the
+queue and by the rate limits of the server, not by this order.
 
 The thread also calls `tick` once a second (the core's `tick(now)`), and `refresh` after jobs
 that may have changed what the tip-only answers need."""
@@ -52,6 +53,8 @@ class Jobs:
         self._q = {c: collections.deque() for c in ORDER}
         self._cv = threading.Condition()
         self._stop = False
+        self._in_order_next = False    # the last job had a turn out of order: the next one is taken in order
+        self._last_turn = 0            # the place in ORDER of the class with the last turn out of order
         self._dirty = False
         self._last_tick = clock.mono() - tick_every
         self._last_refresh = 0.0
@@ -99,24 +102,25 @@ class Jobs:
 
     # ------------------------------------------------------------ the thread
     def _pick(self, now):
-        """With the lock held. The first job of the first class that has one, except a lower
-        class whose first job is older than STARVE_SECONDS."""
-        first = None
-        for c in ORDER:
-            if self._q[c]:
-                first = c
-                break
-        if first is None:
-            return None
-        for c in reversed(ORDER):
-            if c == first:
-                break
-            q = self._q[c]
+        """With the lock held. The first job of the first class that has one, except that every
+        other job may be one of any class whose first job has waited STARVE_SECONDS."""
+        for q in self._q.values():                 # a job nobody waits for any more uses no turn
             while q and q[0].cancelled:
                 q.popleft()
-            if q and now - q[0].t0 >= self.lim.STARVE_SECONDS:
-                return q.popleft()
-        return self._q[first].popleft()
+        first = next((i for i, c in enumerate(ORDER) if self._q[c]), None)
+        if first is None:
+            return None
+        if not self._in_order_next:
+            # these turns go round: READS, ENTRIES, BLOCKS, CONTROL, then READS again. The first waiting
+            # class has its place too: a higher one may be back when the next job is taken in order
+            for k in range(1, 5):
+                i = (self._last_turn - k) % 4
+                q = self._q[ORDER[i]]
+                if q and now - q[0].t0 >= self.lim.STARVE_SECONDS:
+                    self._in_order_next, self._last_turn = True, i
+                    return q.popleft()
+        self._in_order_next = False
+        return self._q[ORDER[first]].popleft()
 
     def _run(self):
         while True:

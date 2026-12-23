@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 
 use super::guard::{log, Kind};
 use super::node::Node;
-use super::wire::{parse_query, Refused};
+use super::wire::{find_new, parse_query, Refused};
 
 pub type Handler = fn(&Arc<Node>, &Request) -> Result<(u16, Value), Refused>;
 pub type Check = fn(&Arc<Node>, &Request) -> Result<(), Refused>;
@@ -489,8 +489,9 @@ impl Server {
 }
 
 /// Connections count per address, and an IPv6 /64 is one address (one machine has a whole /64).
+/// An IPv4 address written as IPv6 (`::ffff:a.b.c.d`) is that IPv4 address.
 fn slot_of(ip: IpAddr) -> IpAddr {
-    match ip {
+    match ip.to_canonical() {
         IpAddr::V6(a) => {
             let mut o = a.octets();
             o[8..].fill(0);
@@ -591,8 +592,37 @@ fn wait_first_byte(node: &Arc<Node>, s: &mut TcpStream, buf: &mut Vec<u8>, base:
     }
 }
 
-fn find(h: &[u8], n: &[u8]) -> Option<usize> {
-    h.windows(n.len()).position(|w| w == n)
+/// Looks for the end of a request head while its bytes come in. Each step searches only what is new since the
+/// last one (and the few bytes before it that could begin a line ending), so a head costs the same in one piece
+/// or in many.
+#[derive(Default)]
+struct HeadSearch {
+    /// this much of the buffer has been searched
+    seen: usize,
+    /// where the first line ends
+    line: Option<usize>,
+}
+
+impl HeadSearch {
+    /// `b` is the same buffer as in the last step, with more at its end: where the head ends (its blank line
+    /// starts), None while it goes on, Err when it is refused.
+    fn step(&mut self, b: &[u8], lim: &super::limits::NetLimits) -> Result<Option<usize>, Stage> {
+        let seen = std::mem::replace(&mut self.seen, b.len());
+        self.line = self.line.or_else(|| find_new(b, b"\n", seen));
+        if self.line.map_or(b.len() > lim.request_line_max, |i| i > lim.request_line_max) {
+            return Err(Stage::Fail(413, "too_large", "request line too long".into()));
+        }
+        if let Some(end) = find_new(b, b"\r\n\r\n", seen) {
+            return Ok(Some(end));
+        }
+        if [&b"\n\n"[..], b"\r\n\n", b"\n\r\n"].iter().any(|n| find_new(b, n, seen).is_some()) {
+            return Err(Stage::Fail(400, "bad_request", "bare line ending".into()));
+        }
+        if b.len() > lim.request_line_max + lim.header_lines_max * (lim.header_line_max + 2) + 4 {
+            return Err(Stage::Fail(413, "too_large", "headers too long".into()));
+        }
+        Ok(None)
+    }
 }
 
 fn serve(node: &Arc<Node>, mut s: TcpStream, ip: IpAddr, id: u64) {
@@ -618,22 +648,10 @@ fn serve(node: &Arc<Node>, mut s: TcpStream, ip: IpAddr, id: u64) {
         }
         let deadline = Instant::now() + Duration::from_secs_f64(lim.head_seconds);
         first = false;
-        let head_max = lim.request_line_max + lim.header_lines_max * (lim.header_line_max + 2) + 4;
+        let (mut search, mut end) = (HeadSearch::default(), None);
         let r = read_until(&mut s, &mut buf, deadline, |b| {
-            let nl = find(b, b"\n");
-            if (nl.is_none() && b.len() > lim.request_line_max) || nl.is_some_and(|i| i > lim.request_line_max) {
-                return Err(Stage::Fail(413, "too_large", "request line too long".into()));
-            }
-            if find(b, b"\r\n\r\n").is_some() {
-                return Ok(true);
-            }
-            if find(b, b"\n\n").is_some() || find(b, b"\r\n\n").is_some() || find(b, b"\n\r\n").is_some() {
-                return Err(Stage::Fail(400, "bad_request", "bare line ending".into()));
-            }
-            if b.len() > head_max {
-                return Err(Stage::Fail(413, "too_large", "headers too long".into()));
-            }
-            Ok(false)
+            end = search.step(b, &lim)?;
+            Ok(end.is_some())
         });
         match r {
             Ok(()) => {}
@@ -653,7 +671,7 @@ fn serve(node: &Arc<Node>, mut s: TcpStream, ip: IpAddr, id: u64) {
         if !srv.conns().set_phase(id, Phase::Busy, Instant::now()) {
             return;
         }
-        let end = find(&buf, b"\r\n\r\n").unwrap();
+        let Some(end) = end else { return };
         let raw: Vec<u8> = buf[..end].to_vec();
         buf.drain(..end + 4);
         let (mut req, keep) = match parse_head(srv, &lim, &raw, ip) {
@@ -866,6 +884,8 @@ fn admit(node: &Arc<Node>, req: &mut Request, id: u64) -> Result<(usize, usize),
             if let Some(x) = req.header("x-forwarded-for") {
                 let last = x.rsplit(',').next().unwrap_or("").trim();
                 let a: IpAddr = last.parse().map_err(|_| Refused::new("bad_request", "X-Forwarded-For", 400))?;
+                // some proxies write an IPv4 visitor as ::ffff:a.b.c.d
+                let a = a.to_canonical();
                 req.addr = a.to_string();
                 owner = a;
             }
@@ -1126,6 +1146,12 @@ mod conns_tests {
     }
 
     #[test]
+    fn an_ipv4_mapped_address_has_the_slot_of_its_ipv4_address() {
+        assert_eq!(slot_of(ip("::ffff:203.0.113.7")), ip("203.0.113.7"));
+        assert_eq!(slot_of(ip("2001:db8:1:2::1")), ip("2001:db8:1:2::"));
+    }
+
+    #[test]
     fn the_slot_is_given_back_on_every_way_out() {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let lim = NetLimits::default();
@@ -1243,5 +1269,88 @@ mod conns_tests {
         assert_eq!(t.slots.len(), 13);
         // a connection of another owner that would join them is held to the reserve
         assert!(!t.claim(ids[5], ip("203.0.113.1"), &lim));
+    }
+}
+
+#[cfg(test)]
+mod head_tests {
+    use super::*;
+    use crate::net::limits::NetLimits;
+
+    /// What the search says after each step: the end of the head, or the status and words of a refusal.
+    fn said(r: Result<Option<usize>, Stage>) -> Result<Option<usize>, (u16, String)> {
+        r.map_err(|e| match e {
+            Stage::Fail(status, _, detail) => (status, detail),
+            _ => unreachable!("the search only refuses"),
+        })
+    }
+
+    /// The head in pieces of `n` bytes, up to the first answer.
+    fn in_pieces(head: &[u8], n: usize, lim: &NetLimits) -> Result<Option<usize>, (u16, String)> {
+        let mut search = HeadSearch::default();
+        for end in (n..head.len()).step_by(n).chain([head.len()]) {
+            let r = said(search.step(&head[..end], lim));
+            if !matches!(r, Ok(None)) {
+                return r;
+            }
+        }
+        Ok(None)
+    }
+
+    #[test]
+    fn a_head_gives_the_same_answer_in_one_piece_or_many() {
+        let lim = NetLimits { request_line_max: 40, header_line_max: 30, header_lines_max: 3, ..NetLimits::default() };
+        let bare = || Err((400, "bare line ending".to_string()));
+        for (head, want) in [
+            (&b"GET / HTTP/1.1\r\n\r\n"[..], Ok(Some(14))),
+            (b"GET / HTTP/1.1\r\nHost: a\r\n\r\n", Ok(Some(23))),
+            (b"GET / HTTP/1.1\r\nHost: a\r\n", Ok(None)),
+            (b"GET / HTTP/1.1\r\nHost: a\r\n\r", Ok(None)),
+            (b"GET / HTTP/1.1\nHost: a\r\n\r\n", Ok(Some(22))), // the parser refuses the bare ending
+            (b"GET / HTTP/1.1\n\n", bare()),
+            (b"GET / HTTP/1.1\r\nHost: a\n\n", bare()),
+            (b"GET / HTTP/1.1\r\nHost: a\r\n\n", bare()),
+            (b"GET / HTTP/1.1\r\nHost: a\n\r\n", bare()),
+            (&[b'a'; 41], Err((413, "request line too long".to_string()))),
+            (&[b'a'; 40], Ok(None)),
+        ] {
+            for n in 1..=head.len() {
+                assert_eq!(in_pieces(head, n, &lim), want, "{:?} in pieces of {n}", String::from_utf8_lossy(head));
+            }
+        }
+        let long = [&b"GET / HTTP/1.1\r\n"[..], &[b'a'; 200]].concat();
+        for n in [1, 2, 3, 7, 150, long.len()] {
+            assert_eq!(in_pieces(&long, n, &lim), Err((413, "headers too long".into())), "in pieces of {n}");
+        }
+    }
+
+    #[test]
+    fn a_second_request_behind_the_first_is_found_at_once() {
+        let both = b"GET /a HTTP/1.1\r\n\r\nGET /b HTTP/1.1\r\nHost: a\r\n\r\n";
+        let end = said(HeadSearch::default().step(both, &NetLimits::default())).unwrap().unwrap();
+        assert_eq!(&both[..end], b"GET /a HTTP/1.1");
+        let rest = &both[end + 4..];
+        let end = said(HeadSearch::default().step(rest, &NetLimits::default())).unwrap().unwrap();
+        assert_eq!(&rest[..end], b"GET /b HTTP/1.1\r\nHost: a");
+    }
+
+    /// A step must not cost more because much is already there. The bound is some hundred times what it takes.
+    #[test]
+    fn one_more_byte_costs_the_same_however_long_the_head_is() {
+        let lim = NetLimits::default();
+        let mut head = b"GET / HTTP/1.1\r\n".to_vec();
+        while head.len() < 120_000 {
+            head.extend_from_slice(b"X-Pad: ");
+            head.extend_from_slice(&[b'a'; 1_000]);
+            head.extend_from_slice(b"\r\n");
+        }
+        let mut search = HeadSearch::default();
+        assert_eq!(said(search.step(&head, &lim)), Ok(None));
+        let t = Instant::now();
+        for _ in 0..8_000 {
+            head.push(b'a');
+            assert_eq!(said(search.step(&head, &lim)), Ok(None));
+        }
+        assert!(t.elapsed() < Duration::from_millis(500), "8000 steps took {:?}", t.elapsed());
     }
 }

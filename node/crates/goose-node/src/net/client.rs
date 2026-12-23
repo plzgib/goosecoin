@@ -111,8 +111,29 @@ pub fn within<T: Send + 'static>(wait: Duration, f: impl FnOnce() -> T + Send + 
     rx.recv_timeout(wait).ok()
 }
 
-/// Resolve once; return the address to connect to (checked when `public_only`).
-fn resolve(host: &str, port: u16, public_only: bool) -> P<SocketAddr> {
+/// How many addresses of one name are tried, one after the other, when a connect does not work.
+const MAX_ADDRS: usize = 3;
+
+/// The addresses worth a try: no repeats, only public ones when `public_only`, at most `MAX_ADDRS`.
+/// The first address goes first, then the first of the other family (IPv4 or IPv6), so a broken
+/// route of one family cannot use up every try; the rest follow in the order given.
+fn usable_addrs(addrs: &[SocketAddr], public_only: bool) -> Vec<SocketAddr> {
+    let mut all: Vec<SocketAddr> = Vec::new();
+    for sa in addrs {
+        if (!public_only || is_public(&sa.ip())) && !all.contains(sa) {
+            all.push(*sa);
+        }
+    }
+    if let Some(i) = all.iter().position(|a| a.is_ipv4() != all[0].is_ipv4()) {
+        let other = all.remove(i);
+        all.insert(1, other);
+    }
+    all.truncate(MAX_ADDRS);
+    all
+}
+
+/// Resolve once; return the addresses to connect to (checked when `public_only`).
+fn resolve(host: &str, port: u16, public_only: bool) -> P<Vec<SocketAddr>> {
     let found = match host.parse::<IpAddr>() {
         Ok(ip) => Some(Ok(vec![SocketAddr::new(ip, port)])),
         Err(_) => {
@@ -128,13 +149,36 @@ fn resolve(host: &str, port: u16, public_only: bool) -> P<SocketAddr> {
         // as a name that does not resolve (no points): it may be this machine's own DNS that is slow
         None => return Err(PeerError::new("connect", "the name lookup took too long")),
     };
-    for sa in &addrs {
-        if public_only && !is_public(&sa.ip()) {
-            continue;
-        }
-        return Ok(*sa);
+    let usable = usable_addrs(&addrs, public_only);
+    if usable.is_empty() {
+        return Err(PeerError::new(if addrs.is_empty() { "connect" } else { "private" }, "no usable address"));
     }
-    Err(PeerError::new(if addrs.is_empty() { "connect" } else { "private" }, "no usable address"))
+    Ok(usable)
+}
+
+/// The time one try may take: half of what is left, or all of it for the last address.
+fn try_slice(left: Duration, tries_left: usize) -> Duration {
+    if tries_left > 1 {
+        (left / 2).max(Duration::from_millis(1))
+    } else {
+        left.max(Duration::from_millis(1))
+    }
+}
+
+/// Connect to the first address that answers. Every address gets half of the time left, the last
+/// one all of it, so the whole takes no longer than `wait` (one address gets all of `wait`).
+/// On failure the error of the last try is returned.
+fn connect(addrs: &[SocketAddr], wait: Duration) -> std::io::Result<(SocketAddr, TcpStream)> {
+    let end = Instant::now() + wait;
+    let mut last = std::io::Error::from(std::io::ErrorKind::NotFound);
+    for (i, sa) in addrs.iter().enumerate() {
+        let left = end.saturating_duration_since(Instant::now());
+        match TcpStream::connect_timeout(sa, try_slice(left, addrs.len() - i)) {
+            Ok(s) => return Ok((*sa, s)),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
 }
 
 /// A proxy that every request goes through: SOCKS5 (the proxy resolves the name, so a Tor proxy
@@ -212,13 +256,12 @@ fn via_proxy(px: &Proxy, host: &str, port: u16, public_only: bool, wait: Duratio
         _ => {}
     }
     let (ph, pp) = px.addr();
-    let sa = (ph, pp)
-        .to_socket_addrs()
-        .ok()
-        .and_then(|mut a| a.next())
-        .ok_or_else(|| PeerError::new("connect", "the proxy's name does not resolve"))?;
-    let mut s = match TcpStream::connect_timeout(&sa, wait) {
-        Ok(s) => s,
+    let addrs = (ph, pp).to_socket_addrs().map(|a| usable_addrs(&a.collect::<Vec<_>>(), false)).unwrap_or_default();
+    if addrs.is_empty() {
+        return Err(PeerError::new("connect", "the proxy's name does not resolve"));
+    }
+    let mut s = match connect(&addrs, wait) {
+        Ok((_, s)) => s,
         Err(e) if timed_out(&e) => return Err(PeerError::new("timeout", "connect to the proxy")),
         Err(_) => return Err(PeerError::new("connect", "the proxy refused or is unreachable")),
     };
@@ -311,18 +354,71 @@ fn tls_config() -> Arc<rustls::ClientConfig> {
     .clone()
 }
 
+/// A socket whose reads and writes all end at one time, `end`. TLS may read it many times for one answer (until a
+/// whole record with data is there), so the time left is worked out anew before each of them.
+struct Timed {
+    s: TcpStream,
+    end: Instant,
+}
+
+impl Timed {
+    fn left(&self) -> std::io::Result<Duration> {
+        let left = self.end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        Ok(left)
+    }
+}
+
+impl Read for Timed {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.left()?;
+        let _ = self.s.set_read_timeout(Some(left));
+        self.s.read(b)
+    }
+}
+
+impl Write for Timed {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        let left = self.left()?;
+        let _ = self.s.set_write_timeout(Some(left));
+        self.s.write(b)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.s.flush()
+    }
+}
+
 enum Conn {
-    Plain(TcpStream),
-    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+    Plain(Timed),
+    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, Timed>>),
 }
 
 impl Conn {
-    fn tcp(&self) -> &TcpStream {
+    fn timed(&mut self) -> &mut Timed {
         match self {
             Conn::Plain(s) => s,
-            Conn::Tls(t) => &t.sock,
+            Conn::Tls(t) => &mut t.sock,
         }
     }
+}
+
+/// TLS over `tcp`, with the handshake done by `end`.
+fn tls(cfg: Arc<rustls::ClientConfig>, host: &str, tcp: TcpStream, end: Instant) -> P<Conn> {
+    let name = rustls::pki_types::ServerName::try_from(host.to_string())
+        .map_err(|_| PeerError::new("connect", "TLS: the name"))?;
+    let mut conn =
+        rustls::ClientConnection::new(cfg, name).map_err(|_| PeerError::new("connect", "TLS: setup"))?;
+    let mut sock = Timed { s: tcp, end };
+    while conn.is_handshaking() {
+        match conn.complete_io(&mut sock) {
+            Ok(_) => {}
+            Err(e) if timed_out(&e) => return Err(PeerError::new("timeout", "TLS: the handshake")),
+            Err(_) => return Err(PeerError::new("connect", "TLS: the handshake failed")),
+        }
+    }
+    Ok(Conn::Tls(Box::new(rustls::StreamOwned::new(conn, sock))))
 }
 
 impl Read for Conn {
@@ -369,7 +465,7 @@ impl Reader {
         if left.is_zero() {
             return Err(PeerError::new("timeout", "too slow"));
         }
-        let _ = self.c.tcp().set_read_timeout(Some(left));
+        self.c.timed().end = end;
         let mut chunk = [0u8; 65536];
         let n = loop {
             match self.c.read(&mut chunk) {
@@ -539,9 +635,9 @@ fn exchange(
         // through the proxy: the name is not resolved here (the peer's address is then unknown)
         Some(px) => (None, via_proxy(&px, host, port, public_only, wait)?),
         None => {
-            let sa = resolve(host, port, public_only)?;
-            match TcpStream::connect_timeout(&sa, wait) {
-                Ok(s) => (Some(sa), s),
+            let addrs = resolve(host, port, public_only)?;
+            match connect(&addrs, wait) {
+                Ok((sa, s)) => (Some(sa), s),
                 Err(e) if timed_out(&e) => return Err(PeerError::new("timeout", "connect")),
                 Err(_) => return Err(PeerError::new("connect", "refused or unreachable")),
             }
@@ -549,30 +645,10 @@ fn exchange(
     };
     let _ = tcp.set_nodelay(true);
     let mut c = if scheme == "https" {
-        let name = rustls::pki_types::ServerName::try_from(host.to_string())
-            .map_err(|_| PeerError::new("connect", "TLS: the name"))?;
-        let mut conn = rustls::ClientConnection::new(tls_config(), name)
-            .map_err(|_| PeerError::new("connect", "TLS: setup"))?;
-        let mut tcp = tcp;
-        // the handshake has the request's whole deadline: a peer that sends one byte at a time cannot
-        // hold it longer (each read alone would wait a fresh timeout)
-        while conn.is_handshaking() {
-            let left = total_end.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(PeerError::new("timeout", "TLS: the handshake"));
-            }
-            let step = left.min(wait).max(Duration::from_millis(50));
-            let _ = tcp.set_read_timeout(Some(step));
-            let _ = tcp.set_write_timeout(Some(step));
-            match conn.complete_io(&mut tcp) {
-                Ok(_) => {}
-                Err(e) if timed_out(&e) => {}
-                Err(_) => return Err(PeerError::new("connect", "TLS: the handshake failed")),
-            }
-        }
-        Conn::Tls(Box::new(rustls::StreamOwned::new(conn, tcp)))
+        // the handshake has the request's whole deadline
+        tls(tls_config(), host, tcp, total_end)?
     } else {
-        Conn::Plain(tcp)
+        Conn::Plain(Timed { s: tcp, end: total_end })
     };
     let body = match (obj, extra.and_then(|e| e.form)) {
         (Some(v), _) => serde_json::to_vec(v).unwrap_or_default(),
@@ -601,11 +677,9 @@ fn exchange(
     let send_left = Duration::from_secs_f64(lim.client_body_seconds)
         .min(total_end.saturating_duration_since(Instant::now()))
         .max(Duration::from_millis(100));
-    let _ = c.tcp().set_write_timeout(Some(send_left));
-    // the TLS handshake happens in the first write and read: it is bounded by these timeouts too
-    let _ = c.tcp().set_read_timeout(Some(send_left));
+    c.timed().end = Instant::now() + send_left;
     if let Err(e) = c.write_all(&data).and_then(|_| c.flush()) {
-        let _ = c.tcp().shutdown(Shutdown::Both);
+        let _ = c.timed().s.shutdown(Shutdown::Both);
         if timed_out(&e) {
             return Err(PeerError::new("timeout", "send"));
         }
@@ -616,7 +690,7 @@ fn exchange(
     }
     let mut r = Reader { c, limit: max_bytes + head_cap, total_end, buf: Vec::new(), read: 0 };
     let out = read_answer(&mut r, head_cap, max_bytes, redirects, lim).map_err(PeerError::after_send);
-    let _ = r.c.tcp().shutdown(Shutdown::Both);
+    let _ = r.c.timed().s.shutdown(Shutdown::Both);
     let (status, raw, location) = out?;
     Ok((status, raw, sa.map(|a| a.ip()), location))
 }
@@ -629,10 +703,12 @@ fn read_answer(
     lim: &NetLimits,
 ) -> P<(u16, Vec<u8>, Option<String>)> {
     let head_end = Instant::now() + Duration::from_secs_f64(lim.client_head_seconds);
+    let mut seen = 0;
     let i = loop {
-        if let Some(i) = find(&r.buf, b"\r\n\r\n") {
+        if let Some(i) = wire::find_new(&r.buf, b"\r\n\r\n", seen) {
             break i;
         }
+        seen = r.buf.len();
         if r.buf.len() > head_cap {
             return Err(PeerError::new("bad_answer", "headers too long"));
         }
@@ -778,5 +854,362 @@ mod tests {
         for a in ["8.8.8.8", "1.1.1.1", "2606:4700::1111", "::ffff:8.8.8.8"] {
             assert!(is_public_str(a), "{a}");
         }
+    }
+
+    fn sa(s: &str) -> SocketAddr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn connect_tries_the_next_address_when_the_first_refuses() {
+        let live = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let live_addr = live.local_addr().unwrap();
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_addr = dead.local_addr().unwrap();
+        drop(dead); // nobody listens there now: the connect is refused
+        let tries = usable_addrs(&[dead_addr, live_addr], false);
+        let (got, _s) = connect(&tries, Duration::from_secs(5)).expect("the live address answers");
+        assert_eq!(got, live_addr);
+    }
+
+    #[test]
+    fn connect_with_only_dead_addresses_fails() {
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_addr = dead.local_addr().unwrap();
+        drop(dead);
+        assert!(connect(&[dead_addr], Duration::from_secs(5)).is_err());
+        assert!(connect(&[], Duration::from_secs(5)).is_err());
+    }
+
+    #[test]
+    fn usable_addrs_keeps_only_public_ones_of_a_mixed_list() {
+        let list = [sa("127.0.0.1:80"), sa("8.8.8.8:80"), sa("[::1]:80"), sa("10.0.0.1:80"), sa("1.1.1.1:80")];
+        assert_eq!(usable_addrs(&list, true), vec![sa("8.8.8.8:80"), sa("1.1.1.1:80")]);
+        assert_eq!(usable_addrs(&list, false).len(), MAX_ADDRS);
+    }
+
+    #[test]
+    fn usable_addrs_all_private_gives_none_and_resolve_says_private() {
+        assert!(usable_addrs(&[sa("127.0.0.1:80"), sa("[fe80::1]:80")], true).is_empty());
+        let e = resolve("10.1.2.3", 80, true).unwrap_err();
+        assert_eq!(e.kind, "private");
+        assert_eq!(resolve("10.1.2.3", 80, false).unwrap(), vec![sa("10.1.2.3:80")]);
+    }
+
+    #[test]
+    fn usable_addrs_has_no_repeats_and_at_most_three() {
+        let list = [sa("8.8.8.8:80"), sa("8.8.8.8:80"), sa("1.1.1.1:80"), sa("9.9.9.9:80"), sa("4.4.4.4:80")];
+        assert_eq!(usable_addrs(&list, true), vec![sa("8.8.8.8:80"), sa("1.1.1.1:80"), sa("9.9.9.9:80")]);
+    }
+
+    #[test]
+    fn tries_never_use_more_than_the_budget_and_one_address_gets_all_of_it() {
+        let budget = Duration::from_secs(5);
+        assert_eq!(try_slice(budget, 1), budget);
+        // every try runs into its full slice: the total must stay within the budget
+        let mut left = budget;
+        let mut used = Duration::ZERO;
+        for n in (1..=MAX_ADDRS).rev() {
+            let s = try_slice(left, n);
+            assert!(s <= left);
+            used += s;
+            left -= s;
+        }
+        assert!(used <= budget);
+        assert_eq!(used, budget); // the last one took what was left
+        assert_eq!(try_slice(budget, MAX_ADDRS), budget / 2);
+    }
+
+    #[test]
+    fn usable_addrs_gives_the_other_family_a_try() {
+        // a name with four IPv6 then four IPv4 addresses (as raw.githubusercontent.com gave here)
+        let list = [
+            sa("[2606:50c0:8000::154]:443"),
+            sa("[2606:50c0:8001::154]:443"),
+            sa("[2606:50c0:8002::154]:443"),
+            sa("[2606:50c0:8003::154]:443"),
+            sa("185.199.108.133:443"),
+            sa("185.199.109.133:443"),
+            sa("185.199.110.133:443"),
+            sa("185.199.111.133:443"),
+        ];
+        let got = usable_addrs(&list, true);
+        assert_eq!(got, vec![sa("[2606:50c0:8000::154]:443"), sa("185.199.108.133:443"), sa("[2606:50c0:8001::154]:443")]);
+        // one family only: the order given
+        assert_eq!(usable_addrs(&list[4..], true), vec![sa("185.199.108.133:443"), sa("185.199.109.133:443"), sa("185.199.110.133:443")]);
+        // private ones are dropped first: the other family counted is a public one
+        let mixed = [sa("[2606:50c0:8000::154]:443"), sa("10.0.0.1:443"), sa("185.199.108.133:443")];
+        assert_eq!(usable_addrs(&mixed, true), vec![sa("[2606:50c0:8000::154]:443"), sa("185.199.108.133:443")]);
+    }
+
+    #[test]
+    fn fetch_bytes_reaches_a_listener_on_one_family_only() {
+        // where `localhost` gives ::1 first, only the try of the next address reaches this 127.0.0.1 listener
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf);
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+        });
+        let (status, body, _) =
+            fetch_bytes("http", "localhost", port, "/", 4096, &NetLimits::default()).expect("the next address answers");
+        assert_eq!((status, body.as_slice()), (200, &b"ok"[..]));
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn an_answer_that_comes_byte_by_byte_is_read() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let _ = s.set_nodelay(true);
+            let _ = s.read(&mut [0u8; 1024]);
+            for b in b"HTTP/1.1 200 OK\r\nX-Pad: a\r\nContent-Length: 2\r\n\r\nok" {
+                s.write_all(&[*b]).unwrap();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let (status, body, _) = fetch_bytes("http", "127.0.0.1", port, "/", 4096, &NetLimits::default()).unwrap();
+        assert_eq!((status, body.as_slice()), (200, &b"ok"[..]));
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn via_proxy_tries_the_next_address_of_the_proxy_name() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf);
+            s.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+        });
+        let px = Proxy::Http { host: "localhost".into(), port };
+        via_proxy(&px, "8.8.8.8", 80, true, Duration::from_secs(5)).expect("the proxy answers on its next address");
+        t.join().unwrap();
+    }
+}
+
+/// An https server that is slow on purpose, against the bounds on the time of a request.
+#[cfg(test)]
+mod slow_tls_tests {
+    use super::*;
+    use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
+    use std::net::TcpListener;
+
+    /// Takes any certificate: these tests are about time, not about who answers.
+    #[derive(Debug)]
+    struct AnyServer;
+
+    impl rustls::client::danger::ServerCertVerifier for AnyServer {
+        fn verify_server_cert(
+            &self,
+            _: &CertificateDer<'_>,
+            _: &[CertificateDer<'_>],
+            _: &ServerName<'_>,
+            _: &[u8],
+            _: UnixTime,
+        ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        }
+        fn verify_tls12_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        }
+        fn verify_tls13_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        }
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+            vec![rustls::SignatureScheme::ED25519]
+        }
+    }
+
+    /// One key made for the test, with a certificate that nobody reads.
+    #[derive(Debug)]
+    struct OneKey(Arc<rustls::sign::CertifiedKey>);
+
+    impl rustls::server::ResolvesServerCert for OneKey {
+        fn resolve(&self, _: rustls::server::ClientHello<'_>) -> Option<Arc<rustls::sign::CertifiedKey>> {
+            Some(self.0.clone())
+        }
+    }
+
+    fn client_config() -> Arc<rustls::ClientConfig> {
+        let c = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AnyServer))
+            .with_no_client_auth();
+        Arc::new(c)
+    }
+
+    fn server_config(tickets: usize) -> Arc<rustls::ServerConfig> {
+        let made = ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+        let key = rustls::crypto::ring::sign::any_eddsa_type(&PrivatePkcs8KeyDer::from(made.as_ref())).unwrap();
+        let certified = rustls::sign::CertifiedKey::new(vec![CertificateDer::from(vec![0u8; 32])], key);
+        let mut c = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(OneKey(Arc::new(certified))));
+        c.send_tls13_tickets = tickets;
+        c.max_fragment_size = Some(512); // many tickets are then many records
+        Arc::new(c)
+    }
+
+    /// Head, body and total, in seconds.
+    fn limits(head: f64, body: f64, total: f64) -> NetLimits {
+        NetLimits { client_head_seconds: head, client_body_seconds: body, client_total_seconds: total, ..NetLimits::default() }
+    }
+
+    /// The server's side of one connection up to the end of the handshake. Nothing after it is sent yet.
+    fn shake(s: &mut TcpStream, tickets: usize) -> rustls::ServerConnection {
+        let mut c = rustls::ServerConnection::new(server_config(tickets)).unwrap();
+        while c.is_handshaking() {
+            while c.is_handshaking() && c.wants_write() {
+                c.write_tls(s).unwrap();
+            }
+            if c.is_handshaking() {
+                assert!(c.read_tls(s).unwrap() > 0);
+                c.process_new_packets().unwrap();
+            }
+        }
+        c
+    }
+
+    fn records(c: &mut rustls::ServerConnection) -> Vec<Vec<u8>> {
+        let mut raw = Vec::new();
+        while c.wants_write() {
+            c.write_tls(&mut raw).unwrap();
+        }
+        let mut out = Vec::new();
+        while !raw.is_empty() {
+            let n = 5 + u16::from_be_bytes([raw[3], raw[4]]) as usize;
+            out.push(raw.drain(..n).collect());
+        }
+        out
+    }
+
+    /// The request to a server that does the handshake and then runs `answer`: what came of it, and after how long.
+    fn ask(
+        tickets: usize,
+        lim: &NetLimits,
+        answer: impl FnOnce(&mut TcpStream, rustls::ServerConnection) + Send + 'static,
+    ) -> (P<(u16, Vec<u8>, Option<String>)>, Duration) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let _ = s.set_nodelay(true);
+            let c = shake(&mut s, tickets);
+            answer(&mut s, c);
+            // the request is still unread: closing now could reset the connection before the answer is read
+            let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+            while matches!(s.read(&mut [0u8; 1024]), Ok(n) if n > 0) {}
+        });
+        let t0 = Instant::now();
+        let end = t0 + Duration::from_secs_f64(lim.client_total_seconds);
+        let tcp = TcpStream::connect(addr).unwrap();
+        let mut c = tls(client_config(), "localhost", tcp, end).unwrap();
+        c.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+        let mut r = Reader { c, limit: 1 << 20, total_end: end, buf: Vec::new(), read: 0 };
+        let out = read_answer(&mut r, 65536, 1 << 20, false, lim);
+        let took = t0.elapsed();
+        drop(r);
+        t.join().unwrap();
+        (out, took)
+    }
+
+    /// Each piece, one every 100 ms, for 8 seconds or until the client has gone.
+    fn drip<'a>(s: &mut TcpStream, pieces: impl Iterator<Item = &'a [u8]>) {
+        for p in pieces.take(80) {
+            if s.write_all(p).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn assert_cut<T: std::fmt::Debug>(out: P<T>, took: Duration) {
+        assert!(took < Duration::from_secs(4), "back only after {took:?}");
+        assert_eq!(out.expect_err("no whole answer came").kind, "timeout");
+    }
+
+    #[test]
+    fn a_quick_https_answer_is_read() {
+        let (out, _) = ask(2, &NetLimits::default(), |s, mut c| {
+            c.writer().write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").unwrap();
+            for r in records(&mut c) {
+                s.write_all(&r).unwrap();
+            }
+        });
+        assert_eq!(out.unwrap(), (200, b"ok".to_vec(), None));
+    }
+
+    #[test]
+    fn a_record_that_comes_byte_by_byte_ends_at_the_bound_of_its_stage() {
+        // in the head
+        let (out, took) = ask(0, &limits(1.0, 20.0, 30.0), |s, mut c| {
+            c.writer().write_all(&[b'x'; 400]).unwrap();
+            let all = records(&mut c).concat();
+            drip(s, all.chunks(1));
+        });
+        assert_cut(out, took);
+        // in the body, after a head in good time; here the total ends first
+        let (out, took) = ask(0, &limits(20.0, 20.0, 1.0), |s, mut c| {
+            c.writer().write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 400\r\n\r\n").unwrap();
+            for r in records(&mut c) {
+                s.write_all(&r).unwrap();
+            }
+            c.writer().write_all(&[b'x'; 400]).unwrap();
+            let all = records(&mut c).concat();
+            drip(s, all.chunks(1));
+        });
+        assert_cut(out, took);
+    }
+
+    #[test]
+    fn records_without_data_end_at_the_bound_too() {
+        let (out, took) = ask(400, &limits(1.0, 20.0, 30.0), |s, mut c| {
+            let all = records(&mut c);
+            assert!(all.len() >= 40, "{} records", all.len());
+            drip(s, all.iter().map(|r| r.as_slice()));
+        });
+        assert_cut(out, took);
+    }
+
+    #[test]
+    fn a_handshake_that_comes_byte_by_byte_ends_at_the_bound_of_the_request() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let _ = s.set_nodelay(true);
+            let mut c = rustls::ServerConnection::new(server_config(0)).unwrap();
+            while !c.wants_write() {
+                assert!(c.read_tls(&mut s).unwrap() > 0);
+                c.process_new_packets().unwrap();
+            }
+            let all = records(&mut c).concat();
+            drip(&mut s, all.chunks(1));
+        });
+        let t0 = Instant::now();
+        let out = fetch_bytes("https", "127.0.0.1", port, "/", 4096, &limits(20.0, 20.0, 1.0));
+        let took = t0.elapsed();
+        assert_cut(out, took);
+        t.join().unwrap();
     }
 }

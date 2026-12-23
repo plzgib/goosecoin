@@ -396,3 +396,33 @@ def test_W4_no_path_lets_sig_checked_reach_the_library_for_bytes_whose_signature
     waiting = core.waiting_txs()
     assert waiting and all(t in full for t in waiting)
     core.close()
+
+
+# ------------------------------------------------------------------------------------------------ expiry after a re-judge
+
+def test_an_entry_taken_out_while_the_expiry_heap_is_rebuilt_still_expires():
+    """`_rejudge_sender` takes a sender's entries out and puts them back; a rebuild of the expiry heap in between
+    must not leave one of them without an expiry (07 §4)."""
+    from types import SimpleNamespace
+    from goosenode import waiting as wmod
+
+    life = 600
+    w = wmod.Waiting(SimpleNamespace(limits=SimpleNamespace(WAIT_SECONDS=life)))
+
+    def entry(seq, nonce, seen=1000, key=b"k"):
+        tx = SimpleNamespace(sender=key, nonce=nonce, fee=1)
+        e = wmod.Entry(bytes([seq % 256, seq // 256]) + b"raw", tx, wmod.SEND, seen, seq)
+        e.txid = ("id", seq)
+        return e
+
+    for q in range(1001):                              # sends that went again: stale tuples stay in the heap
+        e = entry(q + 10, 0, key=b"s")
+        w._add(e)
+        w._remove(e)
+    kept, back = entry(1, 1), entry(2, 0, seen=1100)      # the earlier nonce is the later entry
+    w._add(kept)
+    w._remove(kept)                                    # out while the sender is judged again
+    w._add(back)                                       # this one grows the heap past its bound: rebuilt
+    w._add(kept)                                       # comes back
+    w.tick(1000 + life + 1)
+    assert kept.seq not in w.by_seq and back.seq in w.by_seq     # `kept` timed out by its own time, `back` not yet

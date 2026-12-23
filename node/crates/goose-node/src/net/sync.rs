@@ -39,7 +39,7 @@ const BLOCKS_ANSWER_MAX: usize = 2 * BODY_RUN_BYTES + 65536;
 enum Stop {
     /// the peer failed (a kind of PeerError)
     Peer(PeerError),
-    /// the core was busy or too slow for this step; try later
+    /// the core was busy or too slow for this step, or our own chain moved under it; try later
     Skip,
 }
 
@@ -404,6 +404,8 @@ fn listing(n: &Arc<Node>) {
             let r = call(n, &u, "POST", "/p2p/peers", Some(json!({"url": me})), 4096, true);
             let status = match &r {
                 Ok(Some(o)) => o.get("status").and_then(Value::as_str).unwrap_or("?").to_string(),
+                // a seed's web proxy that answers 5xx while the seed restarts is asked again soon, not in a day
+                Err(Stop::Peer(PeerError { kind: "status", detail, .. })) if detail.starts_with("answer 5") => "no answer".to_string(),
                 Ok(None) | Err(Stop::Peer(PeerError { kind: "status", .. })) => "unknown call".to_string(),
                 Err(_) => "no answer".to_string(),
             };
@@ -786,28 +788,36 @@ fn locate_ids(n: &Arc<Node>) -> S<Vec<(u64, Id)>> {
     Ok(hs.into_iter().zip(got).filter_map(|(x, i)| i.map(|i| (x, i))).collect())
 }
 
-/// Ask the peer where our chain and its chain part. Returns the height after the answer.
+/// Ask the peer where our chain and its chain part. Returns the height of the first block after the fork.
 ///
 /// The answer is the highest offered block the peer holds, so the part lies between it and the next offered
-/// block above it. Offered blocks thin out going down (1, 2, 4, ... apart), so after a fork more than a page
-/// of headers deep that gap is wider than a page: the first page would be blocks both hold, and the peer's
-/// branch would never be seen. So blocks spread through the gap are offered again until the gap fits in one
-/// page (each round makes it about 64 times smaller). Found by SidGrip (community PR #74).
+/// block above it. Offered blocks thin out going down (1, 2, 4, ... apart), so after a deep fork that gap is
+/// wide, and a first page of headers from its low end can be all, or nearly all, blocks both hold: it then has
+/// no more work than the other side's tip and is dropped, at every poll. So blocks spread through the gap are
+/// offered again until the two are neighbours (each round makes the gap about 64 times smaller). Found by
+/// SidGrip (community PRs #74 and #188).
 fn locate(n: &Arc<Node>, url: &str) -> S<u64> {
     let pairs = locate_ids(n)?;
-    let mut lh = ask_locate(n, url, &pairs)?;
-    let mut hi = pairs.iter().map(|p| p.0).filter(|&h| h > lh).min();
+    let first = pairs.last().copied();
+    let mut at = ask_locate(n, url, &pairs, None)?;
+    let mut hi = pairs.iter().map(|p| p.0).filter(|&h| h > at.0).min();
     for _ in 0..LOCATE_ROUNDS {
-        let Some(top) = hi.filter(|&t| t - lh > page(n)) else { break };
-        let pairs = gap_ids(n, lh, top)?;
-        if !pairs.iter().any(|p| p.0 == lh) {
-            break; // our own chain moved under us: the next poll locates again
+        let Some(top) = hi.filter(|&t| t - at.0 > 1) else { break };
+        let pairs = gap_ids(n, at.0, top)?;
+        if !pairs.contains(&at) {
+            // our own chain moved under us: an honest peer may hold none of these, so the next poll locates again
+            return Err(Stop::Skip);
         }
-        let got = ask_locate(n, url, &pairs)?;
-        hi = Some(pairs.iter().map(|p| p.0).filter(|&h| h > got).min().unwrap_or(top));
-        lh = got;
+        let low = at.0;
+        at = ask_locate(n, url, &pairs, first)?;
+        if at.0 < low {
+            // the peer's chain moved. No points, but `busy` and not Skip: a peer that says so at every poll and
+            // shows nothing must not hold the node back (`unbacked`)
+            return Err(PeerError::new("busy", "its chain changed during locate").into());
+        }
+        hi = Some(pairs.iter().map(|p| p.0).filter(|&h| h > at.0).min().unwrap_or(top));
     }
-    Ok(lh + 1)
+    Ok(at.0 + 1)
 }
 
 /// Headers asked for in one page: HEADER_BATCH, or fewer where this node's limits say so (tests).
@@ -828,17 +838,16 @@ fn gap_ids(n: &Arc<Node>, lo: u64, hi: u64) -> S<Vec<(u64, Id)>> {
     Ok(hs.into_iter().zip(got).filter_map(|(x, i)| i.map(|i| (x, i))).collect())
 }
 
-/// One `locate` call: the height of the answer, which must be one of the blocks offered.
-fn ask_locate(n: &Arc<Node>, url: &str, pairs: &[(u64, Id)]) -> S<u64> {
+/// One `locate` call: the height and id of the answer, which must be one of the blocks offered, or `first`, the
+/// first block of the chain: a peer that holds none of them answers with that.
+fn ask_locate(n: &Arc<Node>, url: &str, pairs: &[(u64, Id)], first: Option<(u64, Id)>) -> S<(u64, Id)> {
     let ids: Vec<String> = pairs.iter().map(|(_, i)| crate::hex(i)).collect();
     let out = post(n, url, "/p2p/locate", json!({"ids": ids}), INFO_MAX)?;
     let g = |k: &str| out.get(k).cloned().unwrap_or(Value::Null);
     let lid = wire::hexbytes(&g("id"), "id", Some(32), None, 1).map_err(|_| bad_answer("locate"))?;
     let lh = wire::decimal(&g("height"), "height", 20, None).map_err(|_| bad_answer("locate"))?;
-    if !pairs.iter().any(|(h, i)| *h == lh && i[..] == lid[..]) {
-        return Err(bad_answer("locate answers with a block that was not offered"));
-    }
-    Ok(lh)
+    let offered = pairs.iter().copied().chain(first).find(|(h, i)| *h == lh && i[..] == lid[..]);
+    offered.ok_or_else(|| bad_answer("locate answers with a block that was not offered"))
 }
 
 /// The list of this key of an answer, as bytes (its bounds were given when the answer was parsed).
@@ -940,19 +949,20 @@ fn catch_up(n: &Arc<Node>, url: &str) -> S<()> {
 fn push_behind(n: &Arc<Node>, url: &str) -> S<()> {
     let s = n.sync.as_ref().unwrap();
     let deadline = n.clock.mono() + 40.0;
+    let batch = page(n);
     let mut frm = locate(n, url)?;
     log::debug(&format!("peer {} is behind: sending headers from height {frm}", log::esc(url, 200)));
     while !s.stopping() && n.clock.mono() < deadline {
         let f2 = frm;
-        let hbs = job(n, Class::Reads, move |c| c.headers_from(f2, HEADER_BATCH))?;
+        let hbs = job(n, Class::Reads, move |c| c.headers_from(f2, batch))?;
         if hbs.is_empty() {
             return Ok(());
         }
         let hx: Vec<String> = hbs.iter().map(|h| crate::hex(h)).collect();
-        let out = post(n, url, "/p2p/headers", json!({"headers": hx}), 2 * HEADER_BATCH as usize * 70 + 4096)?;
+        let out = post(n, url, "/p2p/headers", json!({"headers": hx}), 2 * batch as usize * 70 + 4096)?;
         let want = match out.get("want") {
             None => Vec::new(),
-            Some(Value::Array(a)) if a.len() <= HEADER_BATCH as usize => a.clone(),
+            Some(Value::Array(a)) if a.len() <= batch as usize => a.clone(),
             _ => return Err(bad_answer("want")),
         };
         let mut ids: Vec<Id> = want
@@ -971,13 +981,14 @@ fn push_behind(n: &Arc<Node>, url: &str) -> S<()> {
             let blk = job(n, Class::Reads, move |c| c.block(&bid))?;
             let Some(blk) = blk else { continue };
             let o = post(n, url, "/p2p/block", json!({"block": crate::hex(&blk)}), 8192)?;
+            n.heard();
             log::debug(&format!("block to {}: {}", log::esc(url, 200), o.get("status").map(|v| v.to_string()).unwrap_or_default()));
             if s.stopping() {
                 return Ok(());
             }
         }
         frm += hbs.len() as u64;
-        if (hbs.len() as u64) < HEADER_BATCH {
+        if (hbs.len() as u64) < batch {
             return Ok(());
         }
     }
@@ -1013,13 +1024,16 @@ fn bodies_to_push(n: &Arc<Node>, url: &str, lo: u64, top: u64) -> S<Vec<Id>> {
 // ------------------------------------------------------------ bodies
 
 /// Ask this peer for the bodies the core wants from it (`wanted`, `asked`): a run with `blocks`
-/// when the peer's chain is the one wanted, else one by one.
+/// when the peer's chain is the one wanted, else one by one. The run starts at the first body the
+/// core named when that body is on the branch with the most work, else at the lowest height asked.
+/// A peer on another branch gives nothing for that start; the run is then asked once more from the
+/// lowest height.
 fn bodies(n: &Arc<Node>, url: &str) -> S<()> {
     let s = n.sync.as_ref().unwrap();
     for _ in 0..4 {
         let peer = Some(url.to_string());
         let now = n.clock.now();
-        let want: Vec<(u64, Id)> = job(n, Class::Blocks, move |c| {
+        let (start, lowest, want): (u64, u64, Vec<(u64, Id)>) = job(n, Class::Blocks, move |c| {
             let mine: Vec<Id> = c.wanted_for(&peer, now).into_iter().take(128).collect();
             let mut out = Vec::new();
             for bid in mine {
@@ -1028,15 +1042,24 @@ fn bodies(n: &Arc<Node>, url: &str) -> S<()> {
                     c.asked(&peer, &bid, now);
                 }
             }
+            // the first body is on the branch with the most work only while that branch has one for this peer
+            let lowest = out.iter().map(|(h, _)| *h).min().unwrap_or(0);
+            let start = match out.first() {
+                Some((h, bid)) if c.is_ahead(bid) => *h,
+                _ => lowest,
+            };
             out.sort();
-            Ok(out)
+            Ok((start, lowest, out))
         })?;
         if want.is_empty() {
             return Ok(());
         }
         let wanted: Vec<Id> = want.iter().map(|(_, b)| *b).collect();
         let r = (|| -> S<()> {
-            let got = run_blocks(n, url, want[0].0, &wanted)?;
+            let mut got = run_blocks(n, url, start, &wanted)?;
+            if got.is_empty() && lowest != start {
+                got = run_blocks(n, url, lowest, &wanted)?;
+            }
             for (_, bid) in &want {
                 if got.contains(bid) {
                     continue;
@@ -1166,10 +1189,28 @@ fn waiting(n: &Arc<Node>, url: &str) -> S<()> {
             }
         }
     }
-    for tid in to_push {
-        let raw = n.waiting_tx(tid).map_err(|_| Stop::Skip)?;
-        if let Some(raw) = raw {
-            post(n, url, "/p2p/tx", json!({"tx": crate::hex(&raw)}), 8192)?;
+    let mut push_err = None;
+    for (i, tid) in to_push.iter().enumerate() {
+        let sent = (|| -> S<()> {
+            if let Some(raw) = n.waiting_tx(*tid).map_err(|_| Stop::Skip)? {
+                post(n, url, "/p2p/tx", json!({"tx": crate::hex(&raw)}), 8192)?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = sent {
+            // Posting stops here. The ones not sent are tried again on the next poll; one the peer
+            // firmly refused (a 4xx other than 429; a 5xx or a failure to reach it is not a no) stays
+            // marked, so it cannot hold up the rest. What the peer lists is still fetched below, so a
+            // peer that keeps refusing posts does not cut this node off from its waiting list.
+            let firm = matches!(&e, Stop::Peer(PeerError { kind: "status", detail, .. }) if detail.starts_with("answer 4"));
+            let mut pushed_all = s.pushed.lock().unwrap();
+            if let Some(pushed) = pushed_all.get_mut(url) {
+                for t in &to_push[i + usize::from(firm)..] {
+                    pushed.shift_remove(t);
+                }
+            }
+            push_err = Some(e);
+            break;
         }
     }
     for tid in missing.iter().take(64) {
@@ -1200,7 +1241,7 @@ fn waiting(n: &Arc<Node>, url: &str) -> S<()> {
             }
         }
     }
-    Ok(())
+    push_err.map_or(Ok(()), Err)
 }
 
 // ------------------------------------------------------------ news

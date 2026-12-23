@@ -61,7 +61,6 @@ pub struct Entry {
     pub seq: u64,
     pub digest: [u8; 32],
     pub txid: Id,
-    queued: bool,
 }
 
 pub fn kind_of(tx: &Tx) -> Kind {
@@ -219,7 +218,7 @@ impl Waiting {
 
     // ------------------------------------------------------------ structure
 
-    fn add(&mut self, mut e: Entry, lim: &Limits) {
+    fn add(&mut self, e: Entry, lim: &Limits) {
         self.ids.insert(e.digest, e.seq);
         self.by_txid.insert(e.txid, e.seq);
         if e.kind == Kind::Admin {
@@ -233,20 +232,19 @@ impl Waiting {
             return;
         }
         self.by_seq.insert(e.seq);
-        if !e.queued {
-            e.queued = true;
-            self.expiry
-                .push(Reverse((e.seen.saturating_add(lim.wait_seconds), e.seq)));
-            if self.expiry.len() > 2 * self.by_seq.len() + 1000 {
-                self.expiry = self
-                    .by_seq
-                    .iter()
-                    .map(|s| {
-                        let x = if *s == e.seq { &e } else { &self.ents[s] };
-                        Reverse((x.seen.saturating_add(lim.wait_seconds), x.seq))
-                    })
-                    .collect();
-            }
+        // pushed every time: an entry that comes back after `rejudge_sender` may have lost its place when
+        // the heap was rebuilt meanwhile; a second copy is skipped by `tick`
+        self.expiry
+            .push(Reverse((e.seen.saturating_add(lim.wait_seconds), e.seq)));
+        if self.expiry.len() > 2 * self.by_seq.len() + 1000 {
+            self.expiry = self
+                .by_seq
+                .iter()
+                .map(|s| {
+                    let x = if *s == e.seq { &e } else { &self.ents[s] };
+                    Reverse((x.seen.saturating_add(lim.wait_seconds), x.seq))
+                })
+                .collect();
         }
         self.nsend += 1;
         self.bytes += e.raw.len();
@@ -324,7 +322,6 @@ impl Waiting {
             fee,
             seen: now,
             seq: self.seq,
-            queued: false,
         }
     }
 

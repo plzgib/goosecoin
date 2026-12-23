@@ -69,6 +69,17 @@ fn a_new_job_replaces_the_old_one() {
     m.stop();
 }
 
+/// The last heights have no next epoch to build a key for (a header from a pool can name any height).
+#[test]
+fn a_height_without_a_next_epoch_does_not_panic() {
+    let p = Arc::new(Params::new(Values::network("goosecoin-3-rehearsal").unwrap()).unwrap());
+    let m = Miner::new(p.clone());
+    m.set_job("a".into(), &header(u64::MAX), [0u8; 32], None);
+    // the build that the job began ends before the test does
+    assert!(goose_node::mine::rx::STORE.cache(&pow::epoch_key(&p, u64::MAX)).is_some());
+    m.stop();
+}
+
 /// Classic mining (as 1.0.0: one hash at a time, no pipelining) reports the same right hashes, and the
 /// threads switch over at once while they mine.
 #[test]

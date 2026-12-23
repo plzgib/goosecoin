@@ -573,9 +573,8 @@ impl Node {
         if self.alone {
             return false;
         }
-        let Some((height, work)) = self.peers.best_claim(self.lim.silence_seconds) else { return false };
         let tip = self.tip();
-        work > tip.work && height >= tip.height.saturating_add(BEHIND_BLOCKS)
+        self.peers.any_claims(self.lim.silence_seconds, &tip.work, tip.height.saturating_add(BEHIND_BLOCKS))
     }
 
     /// A peer has answered lately AND the node holds (nearly) the best chain its peers state: the

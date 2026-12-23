@@ -307,6 +307,17 @@ fn node_on(tag: &str, peers: Vec<String>, discovery: bool, blocks: &[Vec<u8>]) -
 
 /// `public`: false for a node as a wallet runs it (on this PC only, asks peers, learns from them).
 fn node_as(tag: &str, peers: Vec<String>, discovery: bool, public: bool, blocks: &[Vec<u8>]) -> (Arc<Node>, PathBuf) {
+    node_with(tag, peers, discovery, public, blocks, NetLimits::default())
+}
+
+fn node_with(
+    tag: &str,
+    peers: Vec<String>,
+    discovery: bool,
+    public: bool,
+    blocks: &[Vec<u8>],
+    lim: NetLimits,
+) -> (Arc<Node>, PathBuf) {
     let (core, dir) = core(tag, blocks);
     let real = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let opts = Options {
@@ -322,7 +333,7 @@ fn node_as(tag: &str, peers: Vec<String>, discovery: bool, public: bool, blocks:
         start_sync: true,
         clock_offset: (GENESIS + 30 * (blocks.len() as u64 + 1)) as i64 - real as i64,
     };
-    let lim = NetLimits { sync_every: 0.05, announce_soon: 1.0, ..NetLimits::default() };
+    let lim = NetLimits { sync_every: 0.05, announce_soon: 1.0, ..lim };
     let n = Node::new(core, lim, opts, Some(&dir)).unwrap();
     (n, dir)
 }
@@ -401,6 +412,32 @@ fn a_seed_lists_a_real_node_that_asks_and_not_a_copy_of_its_info() {
 }
 
 #[test]
+fn an_https_address_that_answers_byte_by_byte_does_not_keep_the_listing_thread() {
+    // it takes every connection and begins a TLS record, then sends one byte of it at a time
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let slow = format!("https://127.0.0.1:{}", l.local_addr().unwrap().port());
+    std::thread::spawn(move || {
+        for mut s in l.incoming().flatten() {
+            std::thread::spawn(move || {
+                let _ = s.read(&mut [0u8; 4096]);
+                let _ = s.write_all(&[22, 3, 3, 0x40, 0]);
+                while s.write_all(&[2]).is_ok() {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            });
+        }
+    });
+    let lim = NetLimits { client_total_seconds: 2.0, ..NetLimits::default() };
+    let (seed, dir) = node_with("slow", vec![], true, true, &[], lim);
+    seed.start();
+    assert_eq!(seed.peers.announce(&slow, "stranger", true), "accepted");
+    wait_secs(20, "the check of the slow address to end", || !seed.peers.known_urls().contains(&slow));
+    assert!(seed.peers.addresses_for_answer().is_empty());
+    seed.stop();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn three_seeds_hand_out_two_checked_community_nodes_and_a_wallet_dials_them() {
     // issue 108 (F5 "done when"): a test net with 3 seeds and 2 community nodes; a wallet that knows only the seeds
     // ends up asking the community nodes, and each community node can see that the seeds list it
@@ -468,4 +505,138 @@ fn a_node_that_learns_no_peers_has_no_listing_call() {
     assert_eq!(code, 404);
     n.stop();
     let _ = std::fs::remove_dir_all(d);
+}
+
+// ------------------------------------------------------------ a listed node announces again
+
+/// A table whose peers_out slots are all taken, so a peer learned later is known but not asked.
+fn full_of_active() -> Peers {
+    let peers = table();
+    for i in 1..=8u8 {
+        assert!(peers.learn(&format!("http://30.0.{i}.1:8470"), "http://seed0.example:8470"));
+    }
+    assert_eq!(peers.active_urls().len(), 8);
+    peers
+}
+
+#[test]
+fn a_peer_learned_from_gossip_and_never_asked_can_still_ask_to_be_listed() {
+    let peers = full_of_active();
+    let community = "http://44.1.2.3:8470";
+    assert!(peers.learn(community, "http://30.0.1.1:8470"));
+    assert!(!peers.active_urls().contains(&community.to_string()));
+    assert_eq!(peers.announce(community, "44.1", true), "accepted");
+    assert_eq!(peers.announce(community, "44.1", true), "waiting");
+    let c = peers.take_check().expect("the address waits for its check");
+    assert_eq!(c, community);
+    peers.ok(&c, Some("44.1.2.3"));
+    assert!(peers.vouch(&c));
+    assert_eq!(peers.announce(community, "44.1", true), "listed");
+    assert!(peers.addresses_for_answer().contains(&community.to_string()));
+    // points from before do not keep one out: its own check decides, as for a new address
+    let bad = "http://45.1.2.3:8470";
+    assert!(peers.learn(bad, "http://30.0.1.1:8470"));
+    peers.with(bad, |p| p.points = 60);
+    assert_eq!(peers.announce(bad, "45.1", true), "accepted");
+    assert_eq!(peers.take_check().as_deref(), Some(bad));
+}
+
+#[test]
+fn a_peer_reached_before_but_not_for_a_day_can_ask_to_be_listed_again() {
+    let peers = full_of_active();
+    let url = "http://44.1.2.3:8470";
+    assert!(peers.learn(url, "http://30.0.1.1:8470"));
+    peers.ok(url, Some("44.1.2.3"));
+    assert!(!peers.active_urls().contains(&url.to_string()));
+    assert_eq!(peers.announce(url, "44.1", true), "listed", "reached today: handed out");
+    // not reached for 25 hours: no longer handed out, so its own request must put it in the queue
+    let now = peers.mono();
+    peers.with(url, |p| p.last_ok = Some(now - 25.0 * 3600.0));
+    assert_eq!(peers.announce(url, "44.1", true), "accepted");
+    assert_eq!(peers.announce(url, "44.1", true), "waiting");
+    let c = peers.take_check().expect("the address waits for its check");
+    assert_eq!(c, url);
+    peers.ok(&c, Some("44.1.2.3"));
+    assert!(peers.vouch(&c));
+    assert_eq!(peers.announce(url, "44.1", true), "listed");
+}
+
+#[test]
+fn a_peer_that_rested_after_an_outage_can_ask_to_be_listed_again_with_a_clean_slate() {
+    let peers = full_of_active();
+    let url = "http://44.1.2.3:8470";
+    assert!(peers.learn(url, "http://30.0.1.1:8470"));
+    peers.ok(url, Some("44.1.2.3"));
+    let outage = || {
+        for _ in 0..5 {
+            peers.fail(url, 10);
+        }
+    };
+    outage();
+    assert_eq!(peers.with(url, |p| p.points), Some(50), "it rests and stays known, with its points");
+    let now = peers.mono();
+    peers.with(url, |p| p.last_ok = Some(now - 25.0 * 3600.0));
+    assert_eq!(peers.announce(url, "44.1", true), "accepted");
+    assert_eq!(peers.take_check().as_deref(), Some(url));
+    peers.ok(url, Some("44.1.2.3"));
+    assert!(peers.vouch(url));
+    // the old points are gone: a second outage is a rest again, not a drop at 100 points
+    outage();
+    assert!(peers.known_urls().contains(&url.to_string()), "dropped for points from before its check");
+    assert_eq!(peers.announce(url, "44.1", true), "listed");
+}
+
+#[test]
+fn a_known_address_asking_is_held_to_the_limit_of_one_waiting_address_for_each_caller() {
+    let peers = full_of_active();
+    let (a, b) = ("http://44.1.2.3:8470", "http://46.1.2.3:8470");
+    assert!(peers.learn(a, "http://30.0.1.1:8470") && peers.learn(b, "http://30.0.1.1:8470"));
+    assert_eq!(peers.announce(a, "44.1", true), "accepted");
+    assert_eq!(peers.announce(b, "44.1", true), "full", "a second waiting address from one caller");
+    assert_eq!(peers.take_check().as_deref(), Some(a));
+    assert!(peers.take_check().is_none(), "the refused address was put in the queue");
+}
+
+/// A seed that answers `GET /p2p/info` like a node of the test chain and `POST /p2p/peers` with `status`.
+fn seed_answering(tag: &str, status: u16) -> (String, PathBuf) {
+    let (src, dir) = node(&format!("{tag}-src"), vec![], false);
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]).to_string();
+            let (code, body) = if head.starts_with("GET /p2p/info ") {
+                (200, goose_node::net::routes::info_obj(&src).to_string())
+            } else if head.starts_with("POST /p2p/peers ") {
+                (status, json!({"error": "test"}).to_string())
+            } else {
+                (200, json!({"peers": [], "txs": [], "snapshot": null}).to_string())
+            };
+            let _ = write!(s, "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    (url, dir)
+}
+
+/// What a public node hears from a seed whose answer to its request to be listed has this HTTP status.
+fn heard_with(tag: &str, status: u16) -> String {
+    let (seed, d0) = seed_answering(tag, status);
+    let (n, d1) = node_on(tag, vec![seed.clone()], true, &[]);
+    n.advertise.set("http://127.0.0.1:18471".into()).unwrap();
+    n.start();
+    wait_for("the node to hear from the seed", || n.listed_by.lock().unwrap().contains_key(&seed));
+    let got = n.listed_by.lock().unwrap().get(&seed).cloned().unwrap();
+    n.stop();
+    let _ = (std::fs::remove_dir_all(d0), std::fs::remove_dir_all(d1));
+    got
+}
+
+#[test]
+fn a_seed_that_fails_with_5xx_is_asked_again_soon_and_one_that_lacks_the_call_is_left_alone() {
+    for (status, want) in [(502, "no answer"), (504, "no answer"), (400, "unknown call"), (405, "unknown call")] {
+        assert_eq!(heard_with(&format!("hear-{status}"), status), want, "HTTP {status}");
+    }
 }

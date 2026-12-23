@@ -675,16 +675,28 @@ impl Peers {
         if g.me.contains_key(&key) || g.removed.get(&key).is_some_and(|until| now < *until) {
             return "refused";
         }
+        let mut upgrade = false;
         if let Some(q) = g.known.values().find(|q| q.key == key) {
             // what the asker may learn of its own address: whether the check is still to come, or whether it is
             // handed out now (issue 108); anyone can see the latter in the answers anyway
-            return if q.announced.is_some() && !q.vouched {
-                "waiting"
-            } else if self.handed_out(q, now) {
-                "listed"
-            } else {
-                "known"
-            };
+            if q.announced.is_some() && !q.vouched {
+                return "waiting";
+            }
+            if self.handed_out(q, now) {
+                return "listed";
+            }
+            // learned from gossip and not handed out: never reached, or not for over a day (a short outage), and
+            // not asked now (the asked places are full). It would stay unchecked for good, so its own request puts
+            // it in the queue, under the limits below. Its points do not count here: they never go down, and
+            // one outage is already 50 (five timeouts). The check decides, as for a new address
+            upgrade = q.announced.is_none()
+                && !q.named
+                && !q.busy
+                && q.last_ok.is_none_or(|t| now - t > DAY)
+                && !g.active.contains(&q.url);
+            if !upgrade {
+                return "known";
+            }
         }
         let p = Peer::new(&key, false, parsed, now);
         let listed: Vec<&Peer> = g.known.values().filter(|q| q.announced.is_some()).collect();
@@ -699,6 +711,17 @@ impl Peers {
             || listed.iter().filter(|q| q.net_key() == p.net_key() && !alias(q)).count() >= ANNOUNCED_PER_NET
         {
             return "full";
+        }
+        if upgrade {
+            // a learned peer is kept under its canonical address, the key searched above
+            let Some(q) = g.known.get_mut(&key) else { return "known" };
+            q.source = Some("announce".to_string());
+            q.announced = Some(caller.to_string());
+            q.vouched = false;
+            // a clean slate, like a new address
+            q.points = 0;
+            q.fails = 0;
+            return "accepted";
         }
         if !g.room(now, self.lim.peers_known) {
             return "full";
@@ -878,11 +901,11 @@ impl Peers {
         g.active.len()
     }
 
-    /// The most work any asked peer stated lately, with its height: only from peers that answered within
-    /// `fresh` seconds, were not told gone since, and are not resting on an unbacked claim (one that stated more work
-    /// and gave no headers for it, or refused them `claim_tries` times, must not hold the node back). None when
-    /// no peer qualifies.
-    pub fn best_claim(&self, fresh: f64) -> Option<(u64, U512)> {
+    /// Does any asked peer state both more work than `work` and a height of at least `height`? Each peer's word is
+    /// looked at by itself: the one that states the most work may state a low height. It counts only from peers that
+    /// answered within `fresh` seconds, were not told gone since, and are not resting on an unbacked claim (one that
+    /// stated more work and gave no headers for it, or refused them `claim_tries` times, must not hold the node back).
+    pub fn any_claims(&self, fresh: f64, work: &U512, height: u64) -> bool {
         let mono = self.mono();
         let g = self.g.lock().unwrap();
         g.active
@@ -891,7 +914,7 @@ impl Peers {
             .filter(|p| !p.other_chain && p.empty == 0 && p.unbacked < self.lim.claim_tries)
             .filter(|p| p.last_ok.is_some_and(|t| mono - t <= fresh))
             .filter_map(|p| p.claim)
-            .max_by(|a, b| a.1.cmp(&b.1))
+            .any(|(h, w)| w > *work && h >= height)
     }
 
     pub fn snapshot_list(&self) -> Vec<Value> {

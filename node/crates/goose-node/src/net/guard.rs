@@ -21,15 +21,17 @@ pub enum Kind {
 }
 
 /// The key of every table: the address as text, an IPv6 /64 as one address (the same as the connection
-/// slots in `server.rs`), so that a second address of the same /64 does not start from nothing.
+/// slots in `server.rs`), so that a second address of the same /64 does not start from nothing. An IPv4
+/// address written as IPv6 (`::ffff:a.b.c.d`) is that IPv4 address.
 fn key(addr: &str) -> String {
-    match addr.parse::<std::net::IpAddr>() {
+    match addr.parse::<std::net::IpAddr>().map(|a| a.to_canonical()) {
         Ok(std::net::IpAddr::V6(a)) => {
             let mut o = a.octets();
             o[8..].fill(0);
             std::net::Ipv6Addr::from(o).to_string()
         }
-        _ => addr.to_string(),
+        Ok(v4) => v4.to_string(),
+        Err(_) => addr.to_string(),
     }
 }
 
@@ -39,7 +41,7 @@ fn key(addr: &str) -> String {
 fn is_loopback(addr: &str) -> bool {
     // the two addresses a program on this PC reaches a node on 127.0.0.1 / ::1 from; the rest of
     // 127.0.0.0/8 is only another address (the network tests use them as other peers)
-    match addr.parse::<std::net::IpAddr>() {
+    match addr.parse::<std::net::IpAddr>().map(|a| a.to_canonical()) {
         Ok(std::net::IpAddr::V4(a)) => a == std::net::Ipv4Addr::LOCALHOST,
         Ok(std::net::IpAddr::V6(a)) => a == std::net::Ipv6Addr::LOCALHOST,
         Err(_) => false,
@@ -275,5 +277,25 @@ mod tests {
         assert!(!g.is_banned("2001:db8:1:3::1"));
         let ok = (0..200).filter(|i| g.allow(&format!("2001:db8:9:9::{i:x}"), Kind::Post)).count();
         assert!(ok < 200);
+    }
+
+    #[test]
+    fn ipv4_mapped_ipv6_matches_plain_ipv4() {
+        let g = guard();
+        assert!(g.add_points_at("203.0.113.7", 100, 0.0));
+        assert!(g.is_banned("::ffff:203.0.113.7"));
+        assert_eq!(g.points_at("::ffff:203.0.113.7", 0.0), 100);
+        assert!(!g.is_banned("::ffff:203.0.113.8"));
+        // the other way round: points given to the mapped form are that visitor's alone
+        assert!(g.add_points_at("::ffff:198.51.100.7", 100, 0.0));
+        assert!(g.is_banned("198.51.100.7"));
+        assert!(!g.is_banned("::ffff:198.51.100.8") && !g.is_banned("198.51.100.8"));
+        // one bucket for both forms, another one for the next visitor
+        let g = Guard::new(NetLimits { rate_post: 0.001, burst_factor: 1000.0, ..NetLimits::default() });
+        assert!(g.allow("192.0.2.7", Kind::Post));
+        assert!(!g.allow("::ffff:192.0.2.7", Kind::Post));
+        assert!(g.allow("::ffff:192.0.2.8", Kind::Post));
+        // this PC is this PC in both forms
+        assert!(!g.add_points("::ffff:127.0.0.1", 200) && !g.is_banned("::ffff:127.0.0.1"));
     }
 }
