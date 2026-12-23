@@ -94,8 +94,8 @@ pub struct Settings {
     /// nothing on by itself (#158). A file from before this existed has none: it reads as a quit.
     pub running: bool,
     /// Set by a start that found `running`: what was set before the crash ("start mining when the wallet opens",
-    /// the weekly schedule) starts no mining until the person's next own instruction (they start mining, turn
-    /// science on, or switch one of the two on again). Kept over a quit and a restart: only the person ends it.
+    /// the weekly schedule) starts no mining until the person's next own turn-on (they start mining, turn science
+    /// on, or switch one of the two on). Kept over a quit and a restart: only the person ends it.
     pub mining_waits: bool,
 }
 

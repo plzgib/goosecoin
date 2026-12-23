@@ -1122,8 +1122,8 @@ fn a_crash_of_the_window_stops_science_and_the_next_start_turns_nothing_on() {
 }
 
 /// Issue 158: the weekly schedule starts no mining after a crash either. A change that came due while the wallet
-/// was down moves the dials and nothing else, at every tick; when the person edits the schedule, that is their
-/// own instruction and the change in force acts as it always does.
+/// was down moves the dials and nothing else, at every tick, and so does a change the person edits in. Switching
+/// the schedule on is their own turn-on: the change in force acts as it always does.
 #[test]
 fn after_a_crash_the_weekly_schedule_moves_the_dials_and_starts_no_mining() {
     let dir = std::env::temp_dir().join(format!("goose-app-158-schedule-{}", std::process::id()));
@@ -1148,9 +1148,14 @@ fn after_a_crash_the_weekly_schedule_moves_the_dials_and_starts_no_mining() {
     }
     let s = b.call("settings.get", &json!({}));
     assert_eq!((s["threads"].clone(), s["mining_waits"].clone()), (max, json!(true)), "the change still moves the dials: {s}");
-    // the person's own edit: the change now in force acts
+    // an edit of its rows is no turn-on: the new change in force moves the dials too, and starts nothing
     let g = b.call("settings.set", &json!({"schedule": [{"days": 127, "at": 0, "level": "quiet"}]}));
-    assert_eq!((g["mining_waits"].clone(), g["threads"].clone(), mining_on(&b)), (json!(false), json!(1), json!(true)), "{g}");
+    assert_eq!((g["mining_waits"].clone(), g["threads"].clone(), mining_on(&b)), (json!(true), json!(1), json!(false)), "{g}");
+    // switched off and on again by the person: the change in force acts
+    assert_eq!(b.call("settings.set", &json!({"schedule_on": false}))["mining_waits"], true);
+    assert_eq!(mining_on(&b), Value::Bool(false));
+    assert_eq!(b.call("settings.set", &json!({"schedule_on": true}))["mining_waits"], false);
+    assert_eq!(mining_on(&b), Value::Bool(true));
     b.close();
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1890,19 +1895,29 @@ fn a_look_with_check_writes_no_setting() {
 }
 
 fn full(dir: &std::path::Path) -> std::sync::Arc<Backend> {
-    quiet(
-        Backend::open(Config {
-            edition: Some(Edition::Full),
-            data: dir.to_path_buf(),
-            net: "goosecoin-3-test".into(),
-            test_params: vec![],
-            genesis_time: None,
-            peers: vec![],
-            pool_url: None, // mining alone: no pool, no network
-            allow_private_peers: false,
-        })
-        .unwrap(),
-    )
+    let cfg = || Config {
+        edition: Some(Edition::Full),
+        data: dir.to_path_buf(),
+        net: "goosecoin-3-test".into(),
+        test_params: vec![],
+        genesis_time: None,
+        peers: vec![],
+        pool_url: None, // mining alone: no pool, no network
+        allow_private_peers: false,
+    };
+    // A test that opens its folder again right after letting it go can find it still held: a program that
+    // another test starts at that instant carries a copy of the folder's lock until it runs. So that one
+    // answer is tried again for a few seconds; anything else fails the test at once.
+    let began = std::time::Instant::now();
+    loop {
+        match Backend::open(cfg()) {
+            Ok(b) => return quiet(b),
+            Err(e) if e.contains("is using this folder") && began.elapsed().as_secs() < 10 => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
 }
 
 /// The idle lock is the person's choice: off by default (nothing locks, however long), and with it on, 15

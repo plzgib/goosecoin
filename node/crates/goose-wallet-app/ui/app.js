@@ -795,7 +795,6 @@
     put('mv-st', !m ? '…' : live ? 'On, mining now' : m.on ? 'On, waiting' : 'Off');
     put('mv-sts', !m ? 'Asking the miner…' : m.on ? `${m.threads} of ${m.max_threads} CPU threads. The bar below has the same switch.` : 'The bar below has the same switch.');
     const s = S.settings, sw = $('#mv-start'); sw.disabled = !s; if (s) sw.checked = !!s.start_mining;
-    if (s && m && m.on) s.mining_waits = false; // after a crash mining waits for the person (settings.get mining_waits): once it is on, nothing waits
     put('mv-starts', !s ? '' : s.start_mining && !s.mining_waits ? 'Mining starts by itself when the wallet opens.' : 'When the wallet opens, mining waits for you.');
     const url = s ? s.pool_url || '' : '', solo = alone || (!!s && !url), own = !!S.info && !mini(), u = $('[data-b="mv-url"]');
     put('mv-where', !s && !m ? '…' : solo ? 'Solo, on its own' : 'Goose pool'); u.hidden = solo || !url; put('mv-url', url.replace(/^https?:\/\//, '').replace(/\/$/, ''));
@@ -818,7 +817,7 @@
   ACT['mine-toggle'] = async t => { const m = S.mining; if (!m || t.dataset.busy || S.mBusy) return; const on = t.getAttribute('role') === 'switch' ? t.getAttribute('aria-checked') === 'true' : m.on;
     sendThreads.cancel(); S.thLock = 0; S.mBusy = true; hold(t);
     try { if (S.tab === 'mine') mineUpd(); setMining(await call('mining.set', { on: !on, threads: m.threads })); } catch (e) { oops(e); }
-    finally { S.mBusy = false; unhold(t); if (S.tab === 'mine') mineUpd(); } };
+    finally { S.mBusy = false; unhold(t); if (S.tab === 'mine') mineUpd(); if (S.settings && S.settings.mining_waits) pullSettings(); } }; // after a crash mining waits for the person (settings.get mining_waits): their start ends that
   WIRE.mine = () => {
     // one canvas and one scene for as long as the app runs: the campus keeps its bites and its eggs between visits
     if (!MINE.scene) {
@@ -1035,6 +1034,7 @@
     hold(t); sciSeq++;
     let ok = false; try { const r = await call(name, args); setSci(r); ok = true; if (r && r.mining_note) { toast(r.mining_started ? 'Mining turned on' : 'Mining did not start', String(r.mining_note)); pullMining(); } } catch (e) { oops(e); }
     sciSeq++; unhold(t); if (S.tab === 'science') sciUpd(); else if (S.tab === 'mine') mineUpd(); else if (S.tab === 'settings') setUpd(); rbPaint();
+    if (ok && S.settings && S.settings.mining_waits) pullSettings(); // science turned on ends the wait after a crash too
     return ok;
   }
   const sciSet = (args, t) => sciCmd('science.set', args, t);

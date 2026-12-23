@@ -2732,8 +2732,8 @@ impl Backend {
                 if let Some(l) = schedule {
                     s.schedule = l;
                 }
-                if s.schedule_on {
-                    s.mining_waits = false; // switched on or edited by the person after a crash: it acts again (#158)
+                if schedule_on == Some(true) {
+                    s.mining_waits = false; // switched on by the person after a crash: it starts mining again (#158)
                 }
                 let w = crate::schedule::local_week_minute();
                 let after = w.filter(|_| s.schedule_on).and_then(|w| crate::schedule::current(&s.schedule, w));
