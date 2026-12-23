@@ -156,7 +156,11 @@ BOINC's own command-line tool (`boinccmd`, which finds that BOINC's password its
 A stop is "never" in BOINC and stays until the person turns science on or resumes it in the wallet: off,
 a pause (when its time runs out the switch reads "off"; it does not start again by itself), and quitting
 the wallet (the next start reads "off"). Quitting stops BOINC's GPU work whatever the switch said,
-also for a person who never used science in the wallet: BOINC's GPU mode is one for every project. Only that turn-on or resume sends "auto". The holds for battery
+also for a person who never used science in the wallet: BOINC's GPU mode is one for every project. A start
+after a crash, a kill or a power cut (the last run ended without a quit, `running` in `settings.json`) turns
+nothing on by itself either (#158): science that was on reads "off" and a BOINC that ran on is stopped, a pause
+is left to run out, and the `start_mining` setting waits until the person starts mining or turns science on (or
+quits the wallet and starts it again). Only that turn-on or resume sends "auto". The holds for battery
 and heat last 90 seconds in BOINC and are renewed while they apply, so BOINC lets go of them by itself
 and the wallet never sends "auto" for them; a stop made in BOINC Manager is therefore left alone. BOINC
 keeps a lasting GPU mode and a temporary one: a stop (off, pause, quit) is sent whenever the lasting mode

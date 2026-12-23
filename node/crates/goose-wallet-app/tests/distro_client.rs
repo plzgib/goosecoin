@@ -1,6 +1,7 @@
 //! The Linux distribution's own BOINC client, run as the wallet's own (no stand-in, no window): it exists only
 //! while science is on, is gone within 10 seconds of turning science off or of the wallet closing, and is gone
-//! too within 10 seconds of the wallet being killed (`kill -9`). Needs the distribution's BOINC package
+//! too within 10 seconds of the wallet being killed (`kill -9`); the start after the kill leaves science off and
+//! starts no client (#158). Needs the distribution's BOINC package
 //! (`boinc-client`) and util-linux's `setpriv`, and port 31428 (31438 inside WSL, #107): run by hand with
 //! `cargo test -p goose-wallet-app --test distro_client -- --ignored --nocapture`.
 #![cfg(target_os = "linux")]
@@ -180,5 +181,15 @@ fn the_distro_client_runs_as_the_wallets_own_and_ends_with_it() {
     let t = Instant::now();
     until("the client ends when the wallet is killed", 10, || clients(&data).is_empty());
     println!("gone {:?} after the wallet was killed", t.elapsed());
+
+    // #158: the next start of the killed wallet turns nothing on by itself. Science was on when it was killed:
+    // it reads "off" now, and no client is started
+    let b = wallet(&root.join("w2"));
+    assert_eq!(look(&b)["gpu"], "off", "science came back by itself after the kill");
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(look(&b)["boinc"], "stopped: science is off");
+    assert!(clients(&data).is_empty(), "a client was started again after the kill");
+    b.close();
+    println!("after the kill the next start left science off and started no client");
     let _ = std::fs::remove_dir_all(&root);
 }

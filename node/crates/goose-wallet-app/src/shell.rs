@@ -334,7 +334,8 @@ fn leave(window: &tao::window::Window, backend: &Backend, tray: &mut Option<Tray
 }
 
 /// A crash of the window's own thread still stops the science client, as quitting does (a crash of a
-/// call or of the tick is caught where it happens and the wallet keeps going).
+/// call or of the tick is caught where it happens and the wallet keeps going). It is no quit: the next start
+/// turns nothing on by itself (`Backend::close_after_crash`, #158).
 fn stop_science_on_crash(backend: &Arc<Backend>) {
     let b = backend.clone();
     let done = std::sync::atomic::AtomicBool::new(false);
@@ -342,7 +343,7 @@ fn stop_science_on_crash(backend: &Arc<Backend>) {
     std::panic::set_hook(Box::new(move |info| {
         before(info);
         if std::thread::current().name() == Some("main") && !done.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            b.close();
+            b.close_after_crash();
         }
     }));
 }

@@ -29,6 +29,10 @@
 //!   the person installed too, even if they never used science in the wallet (g's choice, 12-03): BOINC's GPU
 //!   mode is the same for every project, so its GPU work stops until they turn science on in the wallet or
 //!   change it in BOINC Manager.
+//! - A wallet that ended without a quit (a crash, a kill, a power cut) could not send that "never". The next
+//!   start finds the mark of a running wallet in the settings and reads "off" all the same (#158,
+//!   `Backend::open`): a BOINC that ran on is stopped at the first look, and the wallet's own client, which
+//!   ended with the wallet, is not started.
 //!
 //! Science runs on the GPU only. On the wallet's own client the CPU mode is NOT "never": in BOINC (8.2.11
 //! `CLIENT_STATE::check_suspend_processing`) CPU "never" suspends every task, the GPU's too, and BOINC looks at

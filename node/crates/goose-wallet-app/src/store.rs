@@ -89,6 +89,10 @@ pub struct Settings {
     pub schedule: Vec<crate::schedule::Change>,
     /// When the change that last acted began, in local minutes (`schedule::began`), so that it acts once.
     pub schedule_done: i64,
+    /// A wallet runs on this folder: set once a start is complete, cleared by the quit (`Backend::close`). Found
+    /// set at a start, the last run ended without a quit (a crash, a kill, a power cut), and that start turns
+    /// nothing on by itself (#158). A file from before this existed has none: it reads as a quit.
+    pub running: bool,
 }
 
 fn pretty_len(v: &Value) -> usize {
@@ -174,6 +178,7 @@ impl Settings {
             schedule_on: v.get("schedule_on").and_then(Value::as_bool).unwrap_or(false),
             schedule: crate::schedule::load(v.get("schedule")),
             schedule_done: v.get("schedule_done").and_then(Value::as_i64).unwrap_or(0),
+            running: v.get("running").and_then(Value::as_bool).unwrap_or(false),
         };
         // keys no wallet uses any more are not kept in the file
         if ["tuned", "tune_tries"].iter().any(|k| v.get(k).is_some()) {
@@ -190,7 +195,8 @@ impl Settings {
                     "pause_on_battery": self.pause_on_battery, "temp_limit_c": self.temp_limit_c, "gpu_pct": self.gpu_pct,
                     "science_held": self.science_held, "sci_user": self.sci_user, "fetchers": self.fetchers,
                     "allow_move_to": self.allow_move_to, "schedule_on": self.schedule_on,
-                    "schedule": crate::schedule::to_json(&self.schedule), "schedule_done": self.schedule_done}),
+                    "schedule": crate::schedule::to_json(&self.schedule), "schedule_done": self.schedule_done,
+                    "running": self.running}),
         )
     }
 }
@@ -536,6 +542,24 @@ impl Activity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #158: the mark of a running wallet is kept as saved, and a file from before it existed reads as a quit.
+    #[test]
+    fn a_settings_file_without_the_running_mark_reads_as_a_quit() {
+        let dir = std::env::temp_dir().join(format!("goose-store-running-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!Settings::load(&dir).running, "no settings file");
+        std::fs::write(dir.join("settings.json"), r#"{"threads": 2, "gpu_on": true}"#).unwrap();
+        let mut s = Settings::load(&dir);
+        assert!(!s.running, "a file from an earlier version");
+        s.running = true;
+        s.save(&dir).unwrap();
+        assert!(Settings::load(&dir).running);
+        std::fs::write(dir.join("settings.json"), r#"{"running": "yes"}"#).unwrap();
+        assert!(!Settings::load(&dir).running, "only true is a mark");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_new_wallet_does_not_start_mining_by_itself() {
