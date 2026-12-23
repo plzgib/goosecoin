@@ -5,10 +5,13 @@
 //! node runs inside this wallet), so the answer does not depend on how long the wallet was away.
 //!
 //! - "Not found" never means "refused". A send is refused only when the node itself says so (see
-//!   `Backend::resend`); until then it stays on its way and is offered again.
+//!   `Backend::resend`); until then it stays on its way and is offered again. A node that has not come as far as
+//!   this wallet's last look (one that is syncing) refuses nothing: it may not have the money yet.
 //! - A send that landed keeps its signed bytes until its block is [`DEEP`] blocks down (the most a node
 //!   will reorganise), so a chain reorganisation that drops it puts it back on its way and it is offered
 //!   again. A node that has not reached the send's block never undoes it.
+//! - If the block was replaced while the wallet was closed, and the wallet looks only after [`DEEP`] blocks, the
+//!   account's number tells: a number that is still free puts the send back on its way.
 //! - A send's block that the chain has not reached after [`DEEP`] blocks' time, or that was before this chain
 //!   began (a test network that started again), holds nothing back: see [`let_go_unreached`].
 //! - A pool that has no such call (an older node) is looked at block by block over a short span: that
@@ -250,7 +253,10 @@ impl Eyes<'_> {
             if left.is_empty() {
                 break;
             }
-            let Some(h) = tip.checked_sub(back) else { break };
+            // the first block holds no sends, and a node answers it as a header with no body to read
+            let Some(h) = tip.checked_sub(back).filter(|h| *h > self.p.genesis_height) else {
+                break;
+            };
             match self.client.block_at(h) {
                 Err(_) => {
                     out.complete = false;
@@ -258,7 +264,7 @@ impl Eyes<'_> {
                 }
                 Ok(None) => {}
                 Ok(Some(bytes)) => {
-                    if let Ok((_, body)) = goose_rules::block::decode_block(self.p, &bytes) {
+                    if let Ok((_, body)) = crate::explorer::read(self.p, &bytes, Some(h)) {
                         for t in &body.txs {
                             let id = goose_rules::codec::to_hex(&t.txid(self.p));
                             if let Some(k) = left.iter().position(|x| *x == id) {
@@ -273,6 +279,12 @@ impl Eyes<'_> {
                                 );
                             }
                         }
+                    } else {
+                        // nothing more is asked of a pool that gives a block that does not check out. The look
+                        // counts as done until the next block, so that received lines are still written, and
+                        // it spends none of the send's tries
+                        out.scanned.clear();
+                        break;
                     }
                 }
             }
@@ -403,20 +415,27 @@ pub fn apply(items: &mut [Item], looked: &Looked, acc_nonce: u64) -> Moves {
                     x.raw = None;
                 }
             }
-            (Status::InBlock(at), Answer::Waiting | Answer::Unknown) if depth(looked.tip, at) >= DEEP => {
-                // no chain is replaced this far down (and a node that has not kept it, or is still syncing,
-                // proves nothing): the send stays in its block, and its bytes are let go
-                x.raw = None;
-            }
-            (Status::InBlock(at), Answer::Waiting | Answer::Unknown) if looked.exact && looked.tip >= at => {
+            (Status::InBlock(at), Answer::Waiting | Answer::Unknown)
+                if looked.exact
+                    && looked.tip >= at
+                    && (depth(looked.tip, at) < DEEP || x.raw.is_some() && x.nonce.is_some_and(|n| n >= acc_nonce)) =>
+            {
                 // its block left the best chain: the node has reached the block's height and does not have
                 // it. It is on its way again, and offered again; if the number was taken by another send,
                 // the offer is refused by the node and the send is marked so (Backend::resend). A node that
-                // has not reached the block undoes nothing.
+                // has not reached the block undoes nothing. At a depth of DEEP or more the node's word is not
+                // enough: the account must also not have used the send's number (the block was replaced soon
+                // after it came, and the wallet was closed until now), and the bytes must still be there.
                 x.status = Status::OnItsWay;
                 x.height = None;
                 m.out -= cost;
                 m.undone.push(x.id.clone().unwrap_or_default());
+            }
+            (Status::InBlock(at), Answer::Waiting | Answer::Unknown) if depth(looked.tip, at) >= DEEP => {
+                // the account has used the number and no chain is replaced this far down, or the send's bytes or
+                // its number are gone and it cannot be offered again, or the answer is not the node's own lookup
+                // and proves nothing: the send stays in its block, and its bytes are let go
+                x.raw = None;
             }
             (Status::InBlock(_), Answer::Waiting | Answer::Unknown) if looked.exact => m.conflict = true,
             (Status::Refused(_), Answer::Mined { height, .. }) if x.status.refused_over_number() => {
@@ -549,9 +568,9 @@ impl Schedule {
     /// Sends refused over their number ("number used elsewhere", or a gap) or for lack of funds that are still within
     /// [`RECHECK_BLOCKS`] of the highest tip this run saw when it first asked (a few at a look, the newest
     /// first): the node is asked where they are, so one that lands after all is corrected. Nothing is asked,
-    /// and no window starts, while the node's tip (`tip`, None when it does not say) is below `floor`, the
-    /// highest block this wallet has seen for itself: a node that is still syncing has not reached the place
-    /// a send would be.
+    /// and no window starts, while the node's tip (`tip`) is below `floor`, the highest block this wallet has seen for
+    /// itself, or is None (the node does not say it, or has not come as far as the wallet's last look): a node that is
+    /// still syncing has not reached the place a send would be.
     pub fn recheck(&mut self, items: &[Item], tip: Option<u64>, floor: u64) -> Vec<(String, u64)> {
         // a window that ended is kept (so that it does not start again) as long as the send is listed
         self.recheck_until.retain(|id, _| {
@@ -667,11 +686,12 @@ mod tests {
     }
 
     #[test]
-    fn a_deep_send_is_never_undone_by_a_node_that_does_not_have_it() {
+    fn a_deep_send_whose_number_is_used_is_never_undone_by_a_node_that_does_not_have_it() {
         for a in [Answer::Unknown, Answer::Waiting] {
-            for exact in [true, false] {
+            // an older pool's "not found" proves nothing, whatever the account's number says
+            for (exact, acc_nonce) in [(true, 4), (false, 4), (false, 3)] {
                 let mut v = vec![item(Status::InBlock(9), 3, true)];
-                let m = apply(&mut v, &looked_at(a, exact, 9 + DEEP), 3);
+                let m = apply(&mut v, &looked_at(a, exact, 9 + DEEP), acc_nonce);
                 assert!(m.undone.is_empty() && !m.conflict && m.out == 0);
                 assert_eq!(v[0].status, Status::InBlock(9));
                 assert!(v[0].raw.is_none(), "only its bytes are let go");
@@ -684,6 +704,23 @@ mod tests {
         let mut v = vec![item(Status::InBlock(9), 3, true)];
         let m = apply(&mut v, &looked_at(Answer::Unknown, true, 9 + DEEP - 2), 3);
         assert_eq!(m.undone.len(), 1);
+    }
+
+    #[test]
+    fn a_deep_send_whose_number_is_still_free_is_on_its_way_again() {
+        // its block was replaced while the wallet was closed, and the wallet was opened long after
+        for a in [Answer::Unknown, Answer::Waiting] {
+            let mut v = vec![item(Status::InBlock(9), 3, true)];
+            let m = apply(&mut v, &looked_at(a, true, 9 + DEEP + 50), 3);
+            assert_eq!((m.undone.len(), m.out, m.changed), (1, -101, true), "{a:?}");
+            assert_eq!((&v[0].status, v[0].height), (&Status::OnItsWay, None));
+            assert!(v[0].raw.is_some(), "so that it can be offered again");
+            // without its bytes it could never be offered again, and would hold up the sends after it
+            let mut v = vec![item(Status::InBlock(9), 3, false)];
+            let m = apply(&mut v, &looked_at(a, true, 9 + DEEP + 50), 3);
+            assert!(m.undone.is_empty() && m.out == 0 && !m.changed);
+            assert_eq!(v[0].status, Status::InBlock(9));
+        }
     }
 
     #[test]

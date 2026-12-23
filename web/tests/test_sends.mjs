@@ -264,5 +264,23 @@ const asks = async (fn) => { const from = asked.length; await fn(); return asked
   await use(saved, 10);
 }
 
+// ---- a node that kept a send and never showed it: the next send would be a second one, so the person is asked first, once
+{
+  kept.set(SENDS_KEPT, '[]');
+  const n = BigInt(node.nonce), pay = { to: to.address, amount: '1' };
+  const fails = (a) => G.call('wallet.send', a).then(() => false, (e) => /may have arrived after all/.test(e.message));
+  node.balance = 1000000000n;
+  node.takes = false;
+  const lost = (await send(1n)).id;
+  ahead += 11 * 60000;
+  await tick();
+  node.takes = true;
+  check((await lines(lost)).join() === 'refused (not_taken)' && (await quote('1')).maybe_paid === null, 'refused, its number still free: nothing is asked');
+  node.nonce++;
+  check(typeof (await quote('1')).maybe_paid === 'string' && await fails(pay), 'refused, its number used since: the person is asked first');
+  check((await G.call('wallet.send', { ...pay, again_ok: true })).id === idWith(1n, n + 1n), 'and it is sent once they say so');
+  check((await quote('1')).maybe_paid === null, 'asked once');
+}
+
 console.log(`web wallet sends: ${ok} checks passed, ${bad} failed`);
 process.exit(bad ? 1 : 0);

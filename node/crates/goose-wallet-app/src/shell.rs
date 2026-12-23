@@ -92,6 +92,9 @@ enum Ui {
     /// After the first close's hint, the window goes to the tray (the number is `shown` at the close: a window
     /// that came back since stays)
     ToTray(u64),
+    /// The tray's Quit, or closing where no tray keeps the wallet: quits, but while the key file is gone or damaged (this
+    /// wallet then holds the last copy of the key) the window comes up and the screens ask first
+    AskQuit,
     /// app.quit was asked: the window goes at once, while mining, science and the node stop behind it
     Hide,
     Quit(i32),
@@ -165,21 +168,21 @@ pub fn default_net() -> &'static str {
     }
 }
 
-/// A first start has no pool yet; a wallet whose person chose to mine solo keeps no pool.
+/// A first start has no pool yet; a wallet whose person chose to mine solo keeps no pool. With a settings file that
+/// cannot be read nobody knows what was chosen: nothing is filled in here (the wallet shows the default pool and waits
+/// for the person, `Settings::unread`), so a file that reads well a moment later keeps its own.
 fn no_pool_chosen(data: &std::path::Path) -> bool {
     let s = crate::store::Settings::load(data);
-    s.pool_url.is_empty() && !s.solo
+    s.pool_url.is_empty() && !s.solo && s.unread.is_none()
 }
 
 /// Fills in the launch network's goose pool (goosecoin-3 or goosecoin-main) for a plain start, unless one was given or chosen before.
 fn launch_defaults(cfg: &mut Config) {
-    let pool = match cfg.net.as_str() {
-        "goosecoin-3" => LAUNCH_POOL,
-        "goosecoin-main" => MAIN_POOL,
-        _ => return,
-    };
+    if !matches!(cfg.net.as_str(), "goosecoin-3" | "goosecoin-main") {
+        return;
+    }
     if cfg.pool_url.is_none() && no_pool_chosen(&cfg.data) {
-        cfg.pool_url = Some(pool.into());
+        cfg.pool_url = crate::backend::default_pool(&cfg.net).map(str::to_string);
     }
 }
 
@@ -542,7 +545,7 @@ fn run(backend: Arc<Backend>, smoke: bool) -> i32 {
             Event::NewEvents(tao::event::StartCause::Init) => {
                 let quit = crate::tray::sender(proxy.clone(), |p| match p {
                     Pick::Open => Ui::Show,
-                    Pick::Quit => Ui::Quit(0),
+                    Pick::Quit => Ui::AskQuit,
                 });
                 menu_bar = crate::tray::mac_menu_bar(crate::backend::VERSION, quit);
             }
@@ -603,6 +606,14 @@ fn run(backend: Arc<Backend>, smoke: bool) -> i32 {
                 }
                 std::process::exit(0);
             }
+            Event::UserEvent(Ui::AskQuit) => {
+                if !backend.key_at_risk() {
+                    let _ = proxy.send_event(Ui::Quit(0));
+                    return;
+                }
+                let _ = proxy.send_event(Ui::Show);
+                let _ = proxy.send_event(Ui::Js(js_call("event", &json!("key_file"), &backend.key_file_quit_event())));
+            }
             // app.quit (the wallet is closed already; closing twice is harmless), the tray's Quit or the smoke test
             Event::UserEvent(Ui::Quit(code)) => {
                 if smoke {
@@ -625,7 +636,7 @@ fn run(backend: Arc<Backend>, smoke: bool) -> i32 {
                 if keep && tray.is_none() {
                     let pick = crate::tray::sender(proxy.clone(), |p| match p {
                         Pick::Open => Ui::Show,
-                        Pick::Quit => Ui::Quit(0),
+                        Pick::Quit => Ui::AskQuit,
                     });
                     tray = Tray::open(ICON_64, &backend.cfg.data.join("tray"), &backend.language(), pick);
                 }
@@ -647,6 +658,9 @@ fn run(backend: Arc<Backend>, smoke: bool) -> i32 {
                             window.set_visible(false);
                             visible.store(false, std::sync::atomic::Ordering::SeqCst);
                         }
+                    }
+                    CloseAction::Quit if backend.key_at_risk() => {
+                        let _ = proxy.send_event(Ui::AskQuit);
                     }
                     CloseAction::Quit => {
                         *flow = ControlFlow::Exit;
@@ -710,6 +724,15 @@ mod pool_default_tests {
         let mut again = mk(&dir);
         test_net_defaults(&mut again);
         assert_eq!(again.pool_url, None);
+        // a file that cannot be read says nothing about the choice: no pool is given on its behalf
+        std::fs::write(dir.join("settings.json"), "{").unwrap();
+        for net in ["goosecoin-3-test", "goosecoin-main"] {
+            let mut bad = Config { net: net.into(), ..mk(&dir) };
+            test_net_defaults(&mut bad);
+            launch_defaults(&mut bad);
+            assert_eq!(bad.pool_url, None, "{net}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

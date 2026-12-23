@@ -53,6 +53,21 @@ pub fn genesis(p: &Params, detail: bool) -> Value {
     Value::Object(o)
 }
 
+/// A block read from the node's bytes, with the node's word checked: the sends in the body are the ones the
+/// header names (`body_root`), and the block is at `height` when one is given. The block's own id is the
+/// caller's to check, where an id was asked for. `summary`, `detail` and `find_tx` take bytes read this way.
+pub fn read(p: &Params, bytes: &[u8], height: Option<u64>) -> Result<(Header, goose_rules::codec::Body), String> {
+    let (h, body) =
+        goose_rules::block::decode_block(p, bytes).map_err(|_| "the node's block does not read".to_string())?;
+    if height.is_some_and(|want| want != h.height) {
+        return Err("the node gave a block that is not the one asked for".into());
+    }
+    if goose_rules::codec::body_root(p, &body) != h.body_root {
+        return Err("the node's block holds other sends than its header names".into());
+    }
+    Ok((h, body))
+}
+
 /// One line of the block list.
 pub fn summary(p: &Params, id: &str, bytes: &[u8]) -> Result<Value, String> {
     let (h, body) =
@@ -117,7 +132,7 @@ mod tests {
             time: 1_700_000_360,
             target: [255; 32],
             miner: [3; 32],
-            body_root: [0; 32],
+            body_root: goose_rules::codec::body_root(p, &body),
             state_root: [0; 32],
             extranonce: 0,
             nonce: 0,
@@ -156,5 +171,24 @@ mod tests {
     #[test]
     fn a_block_that_does_not_read_is_an_error_not_a_crash() {
         assert!(summary(&params(), "ab", &[1, 2, 3]).is_err());
+    }
+
+    #[test]
+    fn a_good_block_reads_and_a_wrong_height_is_refused() {
+        let p = params();
+        let b = block(&p);
+        assert_eq!(read(&p, &b, None).unwrap().0.height, 12);
+        assert_eq!(read(&p, &b, Some(12)).unwrap().0.height, 12);
+        assert!(read(&p, &b, Some(13)).is_err());
+    }
+
+    #[test]
+    fn a_good_header_with_another_body_is_refused() {
+        let p = params();
+        let b = block(&p);
+        let other = Body::new(vec![([8; 32], 1)], vec![], vec![]);
+        let mut spliced = b[..p.header_len()].to_vec();
+        spliced.extend(other.encode());
+        assert!(read(&p, &spliced, None).is_err());
     }
 }

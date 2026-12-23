@@ -32,7 +32,7 @@ pub fn receipts(client: &NodeClient, p: &Params, me: &[u8; 32], after: u64, upto
     let mut out = vec![];
     for height in after.saturating_add(1)..=upto {
         let bytes = client.block_at(height).ok()??;
-        let (_, body) = goose_rules::block::decode_block(p, &bytes).ok()?;
+        let (_, body) = crate::explorer::read(p, &bytes, Some(height)).ok()?;
         for tx in &body.txs {
             match tx {
                 Tx::Send(s) if &s.to == me => out.push(Receipt {
@@ -46,6 +46,17 @@ pub fn receipts(client: &NodeClient, p: &Params, me: &[u8; 32], after: u64, upto
         }
     }
     Some(out)
+}
+
+/// A node at `height` has not reached block `last`, where this wallet last looked: what its balance gains until
+/// then was listed already. Not so when the chain cannot have come as far as `last` since the node's tip
+/// (`tip_time`; twice the usual pace and a day's blocks allowed): a test network that started again, or a height
+/// that was not true. Such a `last` holds nothing back, unless it is within that day's blocks of the node: then it is
+/// waited for all the same.
+pub fn behind(last: u64, height: Option<u64>, tip_time: Option<u64>, now: u64, block_time: u64) -> bool {
+    let (Some(h), Some(t)) = (height, tip_time) else { return true };
+    let most = (now.saturating_sub(t) / block_time.max(1)).saturating_mul(2).saturating_add(crate::tracker::DEEP);
+    h < last && last - h <= most
 }
 
 /// The vault tranches of an account answer, as `(gross, release)`.
@@ -154,6 +165,20 @@ mod tests {
         assert_eq!(vault_held(a, Some(20), 4), 1000 + 5, "10 is half paid, 7 is paid out");
         assert_eq!(vault_held(a, Some(1000), 4), 0);
         assert_eq!(vault_held(a, None, 4), 1017);
+    }
+
+    #[test]
+    fn a_node_is_behind_only_a_block_the_chain_can_have() {
+        let now = 10_000_000;
+        assert!(behind(5_000, Some(4_999), Some(now), now, 30));
+        assert!(!behind(5_000, Some(5_000), Some(now), now, 30));
+        // a node that starts at the first block of a chain that is 50,000 blocks old
+        assert!(behind(50_000, Some(0), Some(now - 50_000 * 30), now, 30));
+        // a chain that began just now, and a height no chain has: neither holds the lines back
+        assert!(!behind(50_000, Some(3), Some(now), now, 30));
+        assert!(!behind(1 << 39, Some(50_000), Some(now - 600), now, 30));
+        // an answer without a height or a time says nothing of it
+        assert!(behind(5, None, Some(now), now, 30) && behind(5, Some(4), None, now, 30));
     }
 
     #[test]

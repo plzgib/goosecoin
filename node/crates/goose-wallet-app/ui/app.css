@@ -185,8 +185,8 @@ textarea.field{resize:vertical}
 .bk-rows .row .l .mono{font:400 12.5px var(--mono)}
 .qrbox{display:flex;justify-content:center;margin:2px 0 4px}
 .qr{width:min(220px,60vw);height:auto;border:2px solid var(--line);border-radius:14px;background:#fff}
-.said{font:500 14px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:9em;overflow:auto}
-.proofbox{margin:0;background:var(--white);border:2px solid var(--line);border-radius:14px;padding:9px 11px;height:112px;flex:none;overflow:auto;font:500 11.5px/1.5 var(--mono);color:var(--mute);white-space:pre-wrap;word-break:break-all;-webkit-user-select:all;user-select:all}
+.said{unicode-bidi:plaintext;font:500 14px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:9em;overflow:auto}
+.proofbox{margin:0;background:var(--white);border:2px solid var(--line);border-radius:14px;padding:9px 11px;height:112px;flex:none;overflow:auto;font:500 11.5px/1.5 var(--mono);color:var(--mute);white-space:pre-wrap;word-break:break-all;-webkit-user-select:all;user-select:all;unicode-bidi:plaintext}
 .proofbox:focus{outline:none;border-color:var(--ink)}
 textarea.proof-in{font-size:12px;line-height:1.5;word-break:break-all;min-height:96px}
 .hint{font-size:13px;color:var(--mute);margin:-6px 0 0;min-height:18px}
@@ -237,7 +237,7 @@ ul.warn li::before{content:"";position:absolute;left:0;top:.5em;width:8px;height
 body.in-app #toasts{left:calc(50% + 46px);max-width:min(560px,calc(100vw - 130px))}
 .toast{background:var(--ink);color:var(--paper);border-radius:11px;padding:7px 14px;box-shadow:4px 4px 0 var(--line);animation:toastin .25s var(--bounce) both;max-width:100%}
 .toast b{display:block;font:700 13.5px/1.25 var(--display)}
-.toast span{display:block;font-size:12px;line-height:1.3;opacity:.85}
+.toast span{display:block;font-size:12px;line-height:1.3;opacity:.85;overflow-wrap:anywhere}
 .toast.out{opacity:0;transform:translateY(8px);transition:opacity .3s,transform .3s}
 @keyframes toastin{from{transform:translateY(20px);opacity:0}}
 @keyframes pop{from{transform:scale(.2) rotate(-20deg);opacity:0}}
@@ -1257,6 +1257,10 @@ button.grp:focus-visible{outline:2px solid var(--ink);outline-offset:-2px}
 .gsub .l b{font-size:13.5px;color:var(--mute)}
 .gsub .l{display:block}
 #w-act-note{margin-bottom:10px;font-size:13px}
+#w-node{margin-bottom:14px;overflow-wrap:anywhere}
+#w-node[hidden]{display:none}
+.node-way{margin-top:14px}
+.node-way .mut{margin:6px 0 0}
 
 /* ---- the Leaderboard tab (board.js): "the skein", a V of geese flying up a paper sky; height is team 79's place.
    The sky is the one key block of the screen (the hard shadow); the ladder, the climb and the numbers are plain cards. ---- */

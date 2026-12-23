@@ -226,6 +226,19 @@ pub fn proxy() -> Option<Proxy> {
     PROXY.read().unwrap().clone()
 }
 
+static CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// While closed, no request leaves this machine: each one fails before a name is looked up or a connection is made.
+/// Requests to this machine itself still work. The wallet closes the way out while it does not know whether the
+/// person uses a proxy.
+pub fn set_closed(on: bool) {
+    CLOSED.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn closed() -> bool {
+    CLOSED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 fn read_exact_by(s: &mut TcpStream, buf: &mut [u8]) -> P<()> {
     s.read_exact(buf).map_err(|e| {
         if timed_out(&e) {
@@ -631,6 +644,9 @@ fn exchange(
     let t0 = Instant::now();
     let total_end = t0 + Duration::from_secs_f64(lim.client_total_seconds);
     let wait = Duration::from_secs_f64(lim.client_head_seconds);
+    if closed() && !is_loopback_host(host) {
+        return Err(PeerError::new("connect", "the wallet is offline until its settings are checked"));
+    }
     let (sa, tcp) = match proxy().filter(|_| !is_loopback_host(host)) {
         // through the proxy: the name is not resolved here (the peer's address is then unknown)
         Some(px) => (None, via_proxy(&px, host, port, public_only, wait)?),

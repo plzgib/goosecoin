@@ -9,7 +9,7 @@
 //! changed does not open. Argon2 settings read from a file are bounded, so a crafted file cannot make
 //! the wallet use more than 256 MiB or eight passes.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
@@ -206,10 +206,27 @@ pub fn open(text: &str, password: Option<&[u8]>) -> Result<(Head, Keys), String>
     Ok((h, keys))
 }
 
-/// Writes `text` next to `path` (as `<name>.new`), readable by its owner only, flushed to the disk.
+/// The ending of a side file, kept for this use alone: no key file may have it, so what is found under
+/// such a name is a leftover of ours. A plain `.new` could be somebody's own file.
+const SIDE_ENDING: &str = ".goosecoin-new";
+
+/// Where a key file is written before it takes its name: the whole name, then the side file ending
+/// (`wallet.key.goosecoin-new` for `wallet.key`).
+pub fn side_file(path: &Path) -> PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(SIDE_ENDING);
+    p.into()
+}
+
+/// Writes `text` next to `path` (its [`side_file`]), readable by its owner only, flushed to the disk.
 /// Returns the side file's path; on an error nothing is left there.
-fn write_aside(path: &Path, text: &str) -> Result<std::path::PathBuf, String> {
-    let tmp = path.with_extension("new");
+fn write_aside(path: &Path, text: &str) -> Result<PathBuf, String> {
+    let name = path.file_name().ok_or("the key file needs a name")?.to_string_lossy();
+    // Windows drops dots and blanks at the end of a name
+    if name.trim_end_matches(['.', ' ']).to_ascii_lowercase().ends_with(SIDE_ENDING) {
+        return Err(format!("a key file's name cannot end in {SIDE_ENDING}: choose another name"));
+    }
+    let tmp = side_file(path);
     // a leftover from a write that was cut short (a crash, a power cut) is never the key file: it goes,
     // or a new wallet could never be made here (and an unprotected one would leave a secret lying there)
     let _ = std::fs::remove_file(&tmp);
@@ -260,6 +277,21 @@ pub fn write_new(path: &Path, text: &str) -> Result<(), String> {
     r
 }
 
+/// Renames `tmp` over `path`. Windows refuses that ("Access is denied", or a sharing violation) while another program
+/// has one of the two open, as a virus scan, the search indexer or a backup does for a moment: it is tried again for
+/// up to 2 seconds.
+fn rename_over(tmp: &Path, path: &Path) -> std::io::Result<()> {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match std::fs::rename(tmp, path) {
+            Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32)) && std::time::Instant::now() < end => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            r => return r,
+        }
+    }
+}
+
 /// Seals the key file at `path` again (a new password, or the same key brought back from its words):
 /// the only way a key file is ever written over. `text` must be a key file for the same network and
 /// the same address as the one there now, or nothing is written. The new file is complete before it
@@ -272,7 +304,7 @@ pub fn replace(path: &Path, text: &str) -> Result<(), String> {
         return Err("that key is not the key in this PC's key file: nothing changed".into());
     }
     let tmp = write_aside(path, text)?;
-    std::fs::rename(&tmp, path).map_err(|e| {
+    rename_over(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("cannot write the key file: {e}")
     })?;

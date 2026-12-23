@@ -5,7 +5,11 @@
 //!
 //! One thread: sign in (`/pool/hello` with the wallet's sign-in), take work (`/pool/work`), mine it,
 //! send shares (`/pool/share`), new work every 15 seconds or when a share says the work is old.
+//!
+//! That thread may wait a long time for the pool, so [`Light::set`] itself stops the miner, turns the thread dial
+//! and drops the job of a pool the wallet leaves; and a thread that panics is started again with nothing to mine.
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -14,6 +18,7 @@ use serde_json::{json, Value};
 
 use goose_node::mine::member::{BLOCK_TRIES, QUIET_GAP};
 use goose_node::mine::miner::Miner;
+use goose_node::net::guard::log;
 use goose_rules::hash::Hash;
 use goose_rules::params::Params;
 use goose_wallet::node::NodeClient;
@@ -21,6 +26,9 @@ use goose_wallet::node::NodeClient;
 pub const REFRESH: Duration = Duration::from_secs(15);
 pub const RETRY: Duration = Duration::from_secs(5);
 pub const SHARES_PER_SECOND: u32 = 8; // below the 10 a second that the pool checks
+/// Winning blocks still handed in from a batch after a stop or a pool change: an honest pool's batch rarely holds
+/// more than one, and each may wait long for its answer.
+pub const LAST_WINS: usize = 3;
 
 #[derive(Default)]
 pub struct Want {
@@ -28,6 +36,12 @@ pub struct Want {
     pub threads: usize,
     pub url: String,
     pub signin: Option<Value>,
+}
+
+impl Want {
+    fn mines(&self) -> bool {
+        self.on && self.threads > 0 && self.signin.is_some()
+    }
 }
 
 #[derive(Default, Clone)]
@@ -65,8 +79,8 @@ pub struct Light {
     want: Arc<Mutex<Want>>,
     seen: Arc<Mutex<Seen>>,
     stop: Arc<AtomicBool>,
-    /// Mining was set off (which takes the miner's job away) and `run` has not seen it yet. Written under
-    /// the `want` lock.
+    /// Mining was set off or sent to another pool (which takes the miner's job away) and `run` has not seen it
+    /// yet. Written under the `want` lock.
     cut: Arc<AtomicBool>,
 }
 
@@ -101,20 +115,27 @@ impl Light {
         let (want, seen, stop, cut) = (l.want.clone(), l.seen.clone(), l.stop.clone(), l.cut.clone());
         let _ = std::thread::Builder::new()
             .name("light-member".into())
-            .spawn(move || run(p, miner, want, seen, stop, cut));
+            .spawn(move || keep_running(&miner, &seen, &stop, || run(&p, &miner, &want, &seen, &stop, &cut)));
         l
     }
 
+    /// What the person wants holds at once, for the miner too: `run` may be waiting for the pool's answer.
     pub fn set(&self, w: Want) {
         let mut cur = lock(&self.want);
-        if cur.url != w.url {
+        let moved = cur.url != w.url;
+        *cur = w;
+        if moved || !cur.mines() {
+            self.miner.clear_job();
+            self.cut.store(true, Ordering::SeqCst); // `run` takes new work, also when mining is on again by then
+        }
+        if !cur.mines() {
+            self.miner.set_threads(0);
+        } else if self.miner.threads() > 0 {
+            self.miner.set_threads(cur.threads); // `run` starts the threads of a miner that has none
+        }
+        if moved {
             // another pool: the old one's silence is not this one's
             lock(&self.seen).quiet_since = None;
-        }
-        *cur = w;
-        if !cur.on {
-            self.miner.clear_job(); // at once: `run` may be waiting for the pool's answer
-            self.cut.store(true, Ordering::SeqCst); // and `run` takes new work, also when mining is on again by then
         }
     }
 
@@ -135,6 +156,23 @@ impl Light {
         self.stop.store(true, Ordering::SeqCst);
         self.miner.stop();
     }
+
+    /// For tests: the sign-in the miner holds.
+    #[cfg(test)]
+    pub fn signin(&self) -> Option<Value> {
+        lock(&self.want).signin.clone()
+    }
+
+    /// For tests: a thread dies while it holds `want`.
+    #[cfg(test)]
+    pub fn break_set(&self) {
+        let want = self.want.clone();
+        let _ = std::thread::spawn(move || {
+            let _held = want.lock();
+            panic!("on purpose");
+        })
+        .join();
+    }
 }
 
 fn refused_word(e: &str) -> &str {
@@ -152,52 +190,68 @@ fn answered<T>(r: &Result<T, String>) -> bool {
     }
 }
 
+/// Runs `body` until it ends. One that panics starts over after a while; until then nothing is mined, for nobody
+/// would send the shares.
+fn keep_running(miner: &Miner, seen: &Mutex<Seen>, stop: &AtomicBool, body: impl Fn()) {
+    while catch_unwind(AssertUnwindSafe(&body)).is_err() && !stop.load(Ordering::SeqCst) {
+        miner.clear_job();
+        miner.set_threads(0);
+        log::error("the light mining thread failed; it starts again");
+        lock(seen).state = "pool not answering";
+        std::thread::sleep(RETRY);
+    }
+}
+
 fn run(
-    p: Arc<Params>,
-    miner: Arc<Miner>,
-    want: Arc<Mutex<Want>>,
-    seen: Arc<Mutex<Seen>>,
-    stop: Arc<AtomicBool>,
-    cut: Arc<AtomicBool>,
+    p: &Arc<Params>,
+    miner: &Miner,
+    want: &Mutex<Want>,
+    seen: &Mutex<Seen>,
+    stop: &AtomicBool,
+    cut: &AtomicBool,
 ) {
     let set = |state: &'static str, error: Option<String>| {
-        let mut s = lock(&seen);
+        let mut s = lock(seen);
         s.state = state;
         s.error = error;
     };
     // counted for the pool asked only: a late answer from a pool the wallet has since left says nothing
     let heard = |url: &str, r: &Result<serde_json::Map<String, Value>, String>| {
-        let w = lock(&want);
+        let w = lock(want);
         if w.url != url {
             return;
         }
-        let mut s = lock(&seen);
+        let mut s = lock(seen);
         if answered(r) {
             s.quiet_since = None;
         } else {
             s.unanswered();
         }
     };
+    // a stop, or another pool or thread count than the ones the work was asked with (`w`: the locked `want`)
+    let changed = |w: &Want, url: &str, threads: usize| {
+        stop.load(Ordering::SeqCst) || cut.load(Ordering::SeqCst) || w.url != url || w.threads != threads
+    };
     let mut session: Option<(String, String)> = None; // (url, session)
     let (mut sec, mut sent) = (Instant::now(), 0u32);
     // winning blocks the pool has not judged yet: (job, nonce, times handed in, when last)
     let mut again: Vec<(String, u64, u8, Instant)> = Vec::new();
     while !stop.load(Ordering::SeqCst) {
-        let (on, threads, url, signin) = {
-            let w = lock(&want);
+        let (threads, url, signin) = {
+            let w = lock(want);
             cut.store(false, Ordering::SeqCst);
-            (w.on, w.threads, w.url.clone(), w.signin.clone())
+            (w.threads, w.url.clone(), w.signin.clone().filter(|_| w.mines()))
         };
-        let Some(signin) = signin.filter(|_| on && threads > 0) else {
+        let Some(signin) = signin else {
             miner.clear_job();
             miner.set_threads(0); // idle threads would keep the 2 GiB dataset (maybe in huge pages)
             set("stopped", None);
-            lock(&seen).quiet_since = None;
+            lock(seen).quiet_since = None;
             session = None;
             std::thread::sleep(Duration::from_millis(400));
             continue;
         };
-        let client = match NodeClient::new(&url, &p) {
+        let client = match NodeClient::new(&url, p) {
             Ok(c) => c,
             Err(e) => {
                 miner.clear_job();
@@ -281,8 +335,8 @@ fn run(
         };
         {
             // the pool may have answered late: a stop since then holds (`Light::set` waits for this lock)
-            let w = lock(&want);
-            if cut.load(Ordering::SeqCst) || w.url != url || w.threads != threads {
+            let w = lock(want);
+            if changed(&w, &url, threads) {
                 continue;
             }
             if miner.threads() != threads {
@@ -294,11 +348,8 @@ fn run(
         let start = Instant::now();
         'work: while start.elapsed() < REFRESH && !stop.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(250));
-            {
-                let w = lock(&want);
-                if cut.load(Ordering::SeqCst) || w.url != url || w.threads != threads {
-                    break;
-                }
+            if changed(&lock(want), &url, threads) {
+                break;
             }
             // the pool counts a second at a time, so a winning block is handed in again after one
             let (due, wait): (Vec<_>, _) = again.into_iter().partition(|w| w.3.elapsed() >= Duration::from_secs(1));
@@ -306,12 +357,20 @@ fn run(
             let mut found: Vec<_> = due.into_iter().map(|(j, nonce, tries, _)| (j, nonce, true, tries)).collect();
             found.extend(miner.poll().into_iter().map(|(j, nonce, _hash, block)| (j, nonce, block, 0)));
             found.sort_by_key(|f| !f.2); // a winning block first, and never held back by the cap
+            let mut last_wins = 0;
             for (j, nonce, block, tries) in found {
                 if sec.elapsed() >= Duration::from_secs(1) {
                     (sec, sent) = (Instant::now(), 0);
                 }
-                let ended = stop.load(Ordering::SeqCst) || cut.load(Ordering::SeqCst);
-                if !block && (sent >= SHARES_PER_SECOND || ended) {
+                // the batch may be long and each answer slow, so a stop ends it here too (`cut`: a stop or a pool
+                // change; the thread dial has no need to)
+                if stop.load(Ordering::SeqCst) || cut.load(Ordering::SeqCst) {
+                    if !block || last_wins == LAST_WINS {
+                        break;
+                    }
+                    last_wins += 1;
+                }
+                if !block && sent >= SHARES_PER_SECOND {
                     continue;
                 }
                 sent += 1;
@@ -321,7 +380,7 @@ fn run(
                 let reached = answered(&r);
                 match r {
                     Ok(r) => {
-                        let mut s = lock(&seen);
+                        let mut s = lock(seen);
                         s.shares += 1;
                         if block || r.get("block") == Some(&Value::Bool(true)) {
                             s.blocks += 1;
@@ -434,7 +493,6 @@ mod tests {
             assert_eq!(s.quiet(), 0, "a refusal is an answer: no move to the backup pool");
         }
     }
-
     const ALL: Hash = [0xff; 32]; // every hash is a share
     const NONE: Hash = [0; 32]; // no hash is a block
 
@@ -506,10 +564,24 @@ mod tests {
 
     /// Every hash is a share here, so a miner that still has a job finds something at once.
     fn hashing(l: &Light) -> bool {
+        finds(&l.miner)
+    }
+
+    fn finds(m: &Miner) -> bool {
         std::thread::sleep(Duration::from_millis(50)); // the hash begun last is finished
-        l.miner.poll();
+        m.poll();
         std::thread::sleep(Duration::from_millis(100));
-        !l.miner.poll().is_empty()
+        !m.poll().is_empty()
+    }
+
+    // On a busy computer a mining thread may wait for its turn, to begin or to end its last hash: both of these
+    // look for up to 3 seconds, less than a call waits for the pool.
+    fn finds_soon(m: &Miner) -> bool {
+        (0..20).any(|_| finds(m))
+    }
+
+    fn goes_on(m: &Miner) -> bool {
+        (0..20).all(|_| finds(m))
     }
 
     #[test]
@@ -653,9 +725,9 @@ mod tests {
         });
         let (l, _) = mine(&url);
         hangs.recv_timeout(Duration::from_secs(30)).expect("asked for work again");
-        assert!(hashing(&l), "the old job goes on while new work is asked for");
+        assert!(finds_soon(&l.miner), "the old job goes on while new work is asked for");
         l.set(want(false, &url));
-        assert!(!hashing(&l), "still hashing after the stop");
+        assert!(!goes_on(&l.miner), "still hashing after the stop");
         go.send(()).unwrap();
         wait_for(&l, "stopped");
         assert!(l.miner.poll().is_empty(), "the late work was mined after the stop");
@@ -683,7 +755,7 @@ mod tests {
             });
             let (l, _) = mine(&url);
             wait_for(&l, "pool not answering");
-            assert!(!hashing(&l), "{broken}: still hashing the old job");
+            assert!(!goes_on(&l.miner), "{broken}: still hashing the old job");
             l.stop();
         }
         // the wallet is sent to something that is not an address
@@ -696,7 +768,7 @@ mod tests {
         wait_for(&l, "mining");
         l.set(want(true, "not an address"));
         wait_for(&l, "pool not answering");
-        assert!(!hashing(&l), "the address: still hashing the old job");
+        assert!(!goes_on(&l.miner), "the address: still hashing the old job");
         l.stop();
     }
 
@@ -718,7 +790,7 @@ mod tests {
         l.update_signin(json!({}));
         l.set(want(false, "http://127.0.0.1:1")); // another address: `seen` is taken too
         assert!(!l.want_on().0);
-        assert!(!hashing(&l), "still hashing after the stop");
+        assert!(!goes_on(&l.miner), "still hashing after the stop");
         wait_for(&l, "stopped");
         l.stop();
     }
@@ -771,6 +843,120 @@ mod tests {
         go.send(()).unwrap();
         wait_for(&l, "stopped");
         assert_eq!(shares.load(Ordering::SeqCst), 1, "the rest of the batch was sent after the stop");
+        l.stop();
+    }
+
+    /// A pool that takes the sign-in and gives `target` as the block target. It answers the first share only when
+    /// the test says so, and every share with `low_share`. Gives (its address, the shares it got, "it holds the
+    /// first share", "answer it").
+    fn slow_pool(target: Hash) -> (String, Arc<std::sync::atomic::AtomicUsize>, Receiver<()>, Sender<()>) {
+        let ((asked, hangs), (go, goes)) = (channel(), channel::<()>());
+        let (asked, goes) = (Mutex::new(asked), Mutex::new(goes));
+        let shares = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n = shares.clone();
+        let url = fake_pool(move |path, _| match path {
+            "/pool/hello" => (200, json!({"session": "s"})),
+            "/pool/work" => (200, work(&target)),
+            _ => {
+                if n.fetch_add(1, Ordering::SeqCst) == 0 {
+                    let _ = asked.lock().unwrap().send(());
+                    let _ = goes.lock().unwrap().recv();
+                }
+                refuse("low_share")
+            }
+        });
+        (url, shares, hangs, go)
+    }
+
+    #[test]
+    fn a_stop_the_dial_and_a_pool_change_do_not_wait_for_the_pool() {
+        let (url, shares, hangs, go) = slow_pool(NONE);
+        let (l, _) = mine(&url);
+        hangs.recv_timeout(Duration::from_secs(30)).expect("a share");
+        // from here the light thread waits for the pool's answer
+        for threads in [3, 1] {
+            l.set(Want { threads, ..want(true, &url) });
+            assert_eq!(l.miner.threads(), threads, "the dial waits for the pool");
+        }
+        assert!(finds_soon(&l.miner), "the dial took the job away");
+        let (other, other_shares, _hangs, _go) = slow_pool(NONE);
+        l.set(want(true, &other));
+        assert!(!goes_on(&l.miner), "still hashing for the pool the wallet left");
+        l.set(want(false, &other));
+        assert_eq!(l.miner.threads(), 0, "the threads of a stopped miner wait for the pool");
+        l.set(want(true, &other));
+        go.send(()).unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        while other_shares.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < end, "never mined for the other pool");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(shares.load(Ordering::SeqCst), 1, "the rest of the batch went to the pool the wallet left");
+        l.stop();
+    }
+
+    #[test]
+    fn a_stop_ends_a_batch_of_winning_blocks_after_a_few() {
+        let (url, shares, hangs, go) = slow_pool(ALL); // every hash is a block, says this pool
+        let (l, _) = mine(&url);
+        hangs.recv_timeout(Duration::from_secs(30)).expect("a share");
+        std::thread::sleep(Duration::from_millis(300));
+        l.set(want(false, &url));
+        go.send(()).unwrap();
+        wait_for(&l, "stopped");
+        let n = shares.load(Ordering::SeqCst);
+        assert!((2..=1 + LAST_WINS).contains(&n), "{n} winning blocks were handed in");
+        l.stop();
+    }
+
+    #[test]
+    fn a_light_thread_that_panics_leaves_no_miner_running() {
+        // a miner that no other thread touches
+        let miner = Miner::new(Arc::new(
+            goose_wallet::params_for("goosecoin-3-test", &[], Some(1_700_000_000)).unwrap(),
+        ));
+        let runs = Mutex::new(Vec::new()); // what each run finds at its start: (threads, hashing)
+        let start = Instant::now();
+        keep_running(&miner, &Mutex::new(Seen::default()), &AtomicBool::new(false), || {
+            let mut runs = lock(&runs);
+            runs.push((miner.threads(), finds(&miner)));
+            if runs.len() == 1 {
+                miner.set_threads(1);
+                miner.set_job("j".into(), &[0; 194], NONE, Some(ALL));
+                runs.push((miner.threads(), finds_soon(&miner)));
+                panic!("on purpose, with the miner at work");
+            }
+        });
+        let took = start.elapsed();
+        miner.stop();
+        assert_eq!(*lock(&runs), [(0, false), (1, true), (0, false)], "the miner went on alone");
+        assert!(took >= RETRY, "not in a tight loop");
+    }
+
+    #[test]
+    fn a_light_thread_that_panics_starts_over_and_takes_a_stop() {
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n = asked.clone();
+        let url = fake_pool(move |path, _| match path {
+            "/pool/hello" => (200, json!({"session": "s"})),
+            _ => {
+                n.fetch_add(1, Ordering::SeqCst);
+                (200, work(&NONE))
+            }
+        });
+        let v = goose_rules::params::Values::network("goosecoin-3-rehearsal").unwrap();
+        let mut p = Params::new(v).unwrap();
+        p.epoch_blocks = 0; // no network has this: each work divides by it, so the thread panics
+        let l = Light::start(Arc::new(p));
+        l.set(want(true, &url));
+        let end = Instant::now() + Duration::from_secs(30);
+        while asked.load(Ordering::SeqCst) < 2 {
+            assert!(Instant::now() < end, "the light thread never started over");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        l.set(want(false, &url));
+        wait_for(&l, "stopped");
+        assert_eq!(l.miner.threads(), 0);
         l.stop();
     }
 }

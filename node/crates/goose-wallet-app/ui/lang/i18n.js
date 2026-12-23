@@ -6,13 +6,13 @@
    Keys are the English as it shows, spaces squeezed. In a key, # stands for a number (12, 4,100, 0.25, 14:20) and {*}
    for any other text; in its words {1}, {2}, ... are those, in order, so a language can move them around.
    Never translated: recovery words, addresses, amounts, anything typed, names from people (contacts, Kessler, pool),
-   and anything under translate="no". */
+   signed messages and proofs, the report preview, and anything under translate="no". */
 'use strict';
 (() => {
   const NUM = '\\d[\\d,]*(?:[.:]\\d+)*';
   const reNum = new RegExp(NUM, 'g');
   const LIST = [['en', 'English']];   // [code, the language's own name]: filled in by lang/index.js
-  const SKIP = 'script,style,textarea,input,select[data-noi18n],[translate="no"],[contenteditable],.words,.addr,.st-addr,.gwn,.sx-gl-n,.lb-nm b';   // names people chose (Kessler, teams) stay as written
+  const SKIP = 'script,style,textarea,input,select[data-noi18n],[translate="no"],[contenteditable],.words,.addr,.st-addr,.gwn,.sx-gl-n,.lb-nm b,.said,.proofbox';   // names people chose (Kessler, teams) stay as written; so do signed messages and proofs
   const ATTRS = ['placeholder', 'title', 'aria-label', 'alt'];
   const I = { miss: window.GOOSE_I18N_DEBUG ? new Set() : null, code: 'en', exact: null, numed: null, wild: [], done: new WeakMap(), obs: null, dir: 'ltr' };
 
@@ -72,8 +72,8 @@
     const i = m.search(/[A-Za-z0-9°%+\-\u2212\u066A-\u066C]/), j = m.length - [...m].reverse().join('').search(/[A-Za-z0-9°%+\-\u2212\u066A-\u066C]/);
     return m.slice(0, i) + '\u2066' + m.slice(i, j) + '\u2069' + m.slice(j);
   });
-  // text that is copied or checked as it shows (a signed message, ids, keys) never gets the marks
-  const KEEP = '.proofbox,.mono-wrap,.said,pre,code';
+  // text that is copied or checked as it shows (ids, keys) never gets the marks
+  const KEEP = '.mono-wrap,pre,code';
   function doText(n) {
     const s = n.data, d = I.done.get(n);
     if (d === s) return;   // our own words

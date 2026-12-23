@@ -167,6 +167,12 @@ fn kessler_link_asks_and_explains_without_a_node() {
     assert!(s.contains(&hex) && s.contains("\"fetchers\": []"), "{s}");
     assert_eq!(b.call("science.allow_move", &json!({"to": null}))["ok"], Value::Bool(true));
     assert!(!std::fs::read_to_string(dir.join("settings.json")).unwrap().contains(&hex));
+    // a locked wallet changes nothing here, as for the link
+    b.call("wallet.lock", &json!({}));
+    let before = std::fs::read_to_string(dir.join("settings.json")).unwrap();
+    assert_eq!(b.call("science.allow_move", &json!({"to": other}))["code"], "locked");
+    assert_eq!(std::fs::read_to_string(dir.join("settings.json")).unwrap(), before);
+    b.call("wallet.unlock", &json!({}));
     assert_eq!(b.call("science.link", &json!({"user_id": null}))["link"], "none");
     b.close();
     let _ = std::fs::remove_dir_all(&dir);
@@ -1604,6 +1610,12 @@ fn a_key_file_copy_is_saved_and_opens_a_wallet_on_another_pc() {
     let c2 = a.call("wallet.backup", &json!({}));
     let (p1, p2) = (c1["path"].as_str().unwrap().to_string(), c2["path"].as_str().unwrap().to_string());
     assert!(p1.starts_with(copies.to_str().unwrap()) && p1 != p2, "{c1} {c2}");
+    // a name with a side file beside it (a copy being written, or one cut short) is passed over, the file untouched
+    let side = format!("{}-3.key.goosecoin-new", p1.strip_suffix(".key").unwrap());
+    std::fs::write(&side, "cut short").unwrap();
+    let c4 = a.call("wallet.backup", &json!({}));
+    assert!(c4["path"].as_str().unwrap().ends_with("-4.key"), "{c4}");
+    assert_eq!(std::fs::read_to_string(&side).unwrap(), "cut short");
     // the copy is the sealed file as it is: no secret in it, and the same bytes as the wallet's own
     let copy = std::fs::read_to_string(&p1).unwrap();
     assert_eq!(copy, std::fs::read_to_string(here.join("wallet.key")).unwrap());
@@ -1772,7 +1784,7 @@ fn a_forgotten_password_comes_back_with_the_words_and_a_password_can_change() {
     // the second one in finds the file already sealed with the other password and is refused
     assert!(r1["ok"].as_bool().unwrap() ^ r2["ok"].as_bool().unwrap(), "{r1} {r2}");
     let won = if r1["ok"] == true { "password-one" } else { "password-two" };
-    assert!(!dir.join("wallet.new").exists());
+    assert!(!dir.join("wallet.key.goosecoin-new").exists());
     b.call("wallet.lock", &json!({}));
     assert_eq!(b.call("wallet.unlock", &json!({"password": won}))["address"], addr);
     b.call("wallet.password", &json!({"password": won, "new_password": "third password"}));
@@ -1801,6 +1813,56 @@ fn a_forgotten_password_comes_back_with_the_words_and_a_password_can_change() {
     assert_eq!(r["address"], made["address"], "{r}");
     let shown = b.call("wallet.words", &json!({"password": "passphrase-pw1"}));
     assert_eq!((shown["passphrase"].as_bool(), shown["words"].as_str()), (Some(true), Some(words.as_str())));
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Versions up to 1.0.3 wrote the key file as `wallet.new` first; a crash there could leave it behind, for a
+/// wallet without a password with the key in plain text.
+#[test]
+fn a_new_password_removes_an_old_versions_left_over_key_file() {
+    let dir = std::env::temp_dir().join(format!("goose-app-leftover-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let b = mini(&dir);
+    let made = b.call("wallet.create", &json!({"password": null, "passphrase": null}));
+    let (file, left) = (dir.join("wallet.key"), dir.join("wallet.new"));
+    // as the crash leaves it: a second name for the key file
+    std::fs::hard_link(&file, &left).unwrap();
+    assert_eq!(b.call("wallet.password", &json!({"new_password": "first password"}))["protected"], true);
+    assert!(!left.exists(), "the key in plain text is still there");
+    b.call("wallet.lock", &json!({}));
+    assert_eq!(b.call("wallet.unlock", &json!({"password": "first password"}))["address"], made["address"]);
+    // the same when the words bring the wallet back
+    b.call("wallet.lock", &json!({}));
+    std::fs::copy(&file, &left).unwrap();
+    let r = b.call("wallet.recover", &json!({"words": made["words"], "password": "second password"}));
+    assert_eq!(r["address"], made["address"], "{r}");
+    assert!(!left.exists());
+    // a password change that is refused removes nothing
+    std::fs::copy(&file, &left).unwrap();
+    assert_eq!(b.call("wallet.password", &json!({"password": "nope", "new_password": "third password"}))["ok"], false);
+    assert!(left.exists());
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_new_password_leaves_a_wallet_new_that_is_not_its_own_alone() {
+    let dir = std::env::temp_dir().join(format!("goose-app-not-leftover-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let b = mini(&dir);
+    b.call("wallet.create", &json!({"password": "password number", "passphrase": null}));
+    let left = dir.join("wallet.new");
+    let other = goose_wallet::keys::Keys::from_secret(&[9u8; 32]);
+    let other = goose_wallet::keyfile::seal(&other, "goosecoin-3-test", None).unwrap();
+    let mut pw = "password number".to_string();
+    for (n, own) in ["somebody's own file", other.as_str()].into_iter().enumerate() {
+        std::fs::write(&left, own).unwrap();
+        let new = format!("password number {n}");
+        assert_eq!(b.call("wallet.password", &json!({"password": pw, "new_password": new}))["protected"], true);
+        assert_eq!(std::fs::read_to_string(&left).unwrap(), own);
+        pw = new;
+    }
     b.close();
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1845,6 +1907,38 @@ fn a_wrong_setting_changes_nothing() {
             assert_eq!(after[k], before[k], "{bad}: {k} changed: {after}");
         }
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--check` (Backend::open_to_look) also leaves a file with keys of older wallets as it is; an ordinary start drops them.
+#[test]
+fn a_look_with_check_leaves_a_file_with_old_keys_alone() {
+    let dir = std::env::temp_dir().join(format!("goose-app-check-old-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("settings.json");
+    let old = r#"{"threads": 1, "tuned": {"threads": 2}, "tune_tries": 1}"#;
+    std::fs::write(&file, old).unwrap();
+    let look = quiet(
+        Backend::open_to_look(Config {
+            edition: Some(Edition::Mini),
+            data: dir.clone(),
+            net: "goosecoin-3-test".into(),
+            test_params: vec![],
+            genesis_time: None,
+            peers: vec![],
+            pool_url: Some("http://127.0.0.1:9".into()),
+            allow_private_peers: false,
+        })
+        .unwrap(),
+    );
+    look.stop_engines();
+    drop(look);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), old, "--check wrote the settings");
+    let b = mini(&dir);
+    b.stop_engines();
+    let now: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(now.get("tuned").is_none() && now.get("tune_tries").is_none(), "{now}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

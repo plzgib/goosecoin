@@ -112,22 +112,7 @@ impl Book {
     /// used again. Returns the copy's file name.
     pub fn keep_copy(dir: &Path) -> Result<String, String> {
         let bytes = std::fs::read(dir.join("contacts.json")).map_err(cannot_read)?;
-        for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            let f = f.file_name().to_string_lossy().to_string();
-            if f.starts_with("contacts.json.damaged-") && std::fs::read(dir.join(&f)).is_ok_and(|b| b == bytes) {
-                return Ok(f);
-            }
-        }
-        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let mut name = format!("contacts.json.damaged-{t}");
-        let mut k = 0;
-        // other bytes copied in this second keep their name
-        while dir.join(&name).exists() {
-            k += 1;
-            name = format!("contacts.json.damaged-{t}-{k}");
-        }
-        goose_update::save(&dir.join(&name), &bytes)?;
-        Ok(name)
+        crate::store::keep_bytes(dir, "contacts.json", &bytes)
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {

@@ -18,10 +18,44 @@ fn settings_and_error_words_stay_plain() {
 }
 
 #[test]
+fn the_send_screen_says_what_is_left_to_spend() {
+    // less the sends on their way; a page without that figure shows the balance
+    assert!(APP.contains("S.bal.spendable_goose || S.bal.balance_goose"));
+}
+
+#[test]
+fn an_own_node_that_is_not_running_is_explained_with_its_ways_out() {
+    assert!(APP.contains("put('w-node-h', nodeTitle(t)); put('w-node-t', nodeWords(t));"), "the Wallet tab says so");
+    assert!(APP.contains("t.running ? 'Your own node had a problem' : 'Your own node is not running'"));
+    assert!(APP.contains("The wallet started it again.") && APP.contains("The wallet starts it again by itself, after a pause."));
+    assert!(APP.contains("way('again', 'Try again'") && APP.contains("way('light', 'Use light mode'"));
+    // a new folder: only when the wallet says that it helps, and only through the person's click
+    assert!(APP.contains("(t.renew ? way('renew', 'Start with a new folder'"));
+    assert_eq!(APP.matches("call('node.renew')").count(), 1);
+    assert!(APP.contains("if (renew) NODE.kept = (await call('node.renew')).kept;") && APP.contains("nodeGo(how !== 'light', how === 'renew')"));
+    assert!(APP.contains("The old folder is kept: ' + NODE.kept"), "it says where the old folder is");
+}
+
+#[test]
 fn every_tab_has_the_bug_button() {
     // issue #200: the shell draws it once, so every tab has it; it opens the report sheet and names the tab
     assert!(APP.contains("${bugBtn('rail')}") && APP.contains("${bugBtn('fab')}"));
     assert!(APP.contains(r#"data-act="report" data-from="tab" title="Report a bug" aria-label="Report a bug""#));
+}
+
+#[test]
+fn a_browser_never_translates_the_recovery_words() {
+    // the web wallet draws these screens in a browser: its page translator leaves alone only what says translate="no",
+    // and a translated word does not bring the wallet back
+    assert_eq!(APP.matches("class=\"words\"").count(), 1, "the 24 words are drawn in one place");
+    for mark in [
+        r#"<ol class="words" translate="no">"#,
+        r#"<textarea class="field" id="g-rw" translate="no""#,
+        r#"<input class="field mono" id="g-c1" translate="no""#,
+        r#"<input class="field mono" id="g-c2" translate="no""#,
+    ] {
+        assert!(APP.contains(mark), "app.js lost {mark}");
+    }
 }
 
 #[test]
@@ -83,7 +117,7 @@ fn an_installed_update_promises_a_restart_only_to_a_wallet_that_restarts_by_itse
     const MOCK: &str = include_str!("../ui/dev/mock.js");
     assert!(APP.contains("const upByHand = () => !!S.info && S.info.wallet === 'open' && !!S.info.protected;"));
     assert!(APP.contains("`Version ${monoS(k.latest)} ${UP_ROW[+upByHand()]}`"), "the row in Settings' checks");
-    assert!(APP.contains("lines: [[UP_CARD[+upByHand()], 'plain']]"), "the Updates card");
+    assert!(APP.contains("lines: [[keyLost() ? keyLine() : UP_CARD[+upByHand()], 'plain']]"), "the Updates card");
     assert_eq!(APP.matches("restarts into it when no send is on its way").count(), 2, "said in those two only");
     // in each pair the wallet that restarts by itself comes first (index 0), the open password wallet second
     assert!(APP.contains("const UP_ROW = ['is installed: the wallet restarts into it when no send is on its way', 'is installed: quit the wallet and open it again to finish the update'];"));

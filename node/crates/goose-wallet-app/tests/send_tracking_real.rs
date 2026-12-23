@@ -424,3 +424,56 @@ fn one_lost_request_makes_no_received_line() {
     node.stop();
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// Light mode, then "Run my own node" with an empty folder: while that node syncs past the block rewards the
+/// wallet has listed already, none of them is listed a second time.
+#[test]
+#[ignore]
+fn income_is_not_listed_again_by_an_own_node_that_starts_empty() {
+    let tmp = std::env::temp_dir().join(format!("goose-track-own-empty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let genesis = now() as i128 - 120;
+    let p = Arc::new(goose_wallet::params_for(NET, &tp(), Some(genesis)).unwrap());
+    let node = miner_node(&tmp.join("node"), p.clone(), 1000.0);
+    let url = format!("http://127.0.0.1:{}", node.port());
+    let w = open(Edition::Mini, &tmp.join("w"), genesis, Some(url.clone()), vec![url.clone()]);
+    let made = ok(w.call("wallet.create", &json!({"password": null, "passphrase": null})));
+    let me = goose_wallet::addr::decode(made["address"].as_str().unwrap()).unwrap();
+    w.tick();
+    node.set_mining(true, 3, Some(me)).unwrap();
+    wait("some rewards are listed", 300, || {
+        w.tick();
+        node.tip().height >= 25
+    });
+    node.set_mining(false, 1, None).unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    w.tick();
+    w.tick();
+    let lines = || w.call("wallet.activity", &json!({}))["items"].as_array().unwrap().clone();
+    let (before, had) = (lines(), base(&w));
+    assert!(!before.is_empty() && had > 0);
+
+    ok(w.call("settings.set", &json!({"own_node": true})));
+    let (mut looks, mut low) = (0, 0);
+    wait("the wallet's own node has caught up", 300, || {
+        w.tick();
+        looks += 1;
+        let c = w.call("chain.status", &json!({}));
+        assert_eq!(c["source"], "your node");
+        let h = c["height"].as_u64().unwrap_or(0);
+        low += u64::from(h < node.tip().height);
+        h >= node.tip().height
+    });
+    for _ in 0..3 {
+        w.tick();
+    }
+    let after = lines();
+    println!("tracker: {} lines before, {} after; {looks} looks, {low} while the node was behind", before.len(), after.len());
+    assert!(low > 0, "no look came while the node was behind: this run shows nothing");
+    assert_eq!(base(&w), had);
+    assert_eq!(after, before, "a line was written for income that was listed already");
+    w.close();
+    node.request_stop("the test ends");
+    node.stop();
+    let _ = std::fs::remove_dir_all(&tmp);
+}

@@ -216,6 +216,13 @@ const openSends = (k, list) => list.filter((x) => (x.from ? x.from === k.address
 // paid for in it already. A line without `from` counts only when its signed bytes (a type byte, then the sender) are k's.
 const unpaid = (k, open, nonce) => open.reduce((sum, x) => (BigInt(x.nonce) >= nonce
   && (x.from || String(x.raw).slice(2, 66) === W.hex(k.addr)) ? sum + BigInt(x.amount) + BigInt(x.fee) : sum), 0n);
+// The number of the next send: after the open sends and the account's own number.
+const nextNonce = (open, nonce) => open.reduce((m, x) => (BigInt(x.nonce) + 1n > m ? BigInt(x.nonce) + 1n : m), nonce);
+// A send of k's was refused, and one with the number `next` could be mined beside it: the node's word is all there is for the
+// refusal. `ask`: no send was made since.
+const refusedMayLand = (k, list, next) => list.some((x) => x.from === k.address && x.ask && x.status.startsWith('refused') && BigInt(x.nonce) < next);
+const MAYBE_PAID = "The node refused an earlier send, but that send's number has been used since: it may have arrived after all. "
+  + 'Check with the person you paid, or on another node, before you send again.';
 let queue = Promise.resolve();
 const exclusive = (fn) => {
   if (navigator.locks) return navigator.locks.request(`goose-web/${NET.net}/sends`, fn);
@@ -246,7 +253,7 @@ async function tick() {
   }
 }
 const refuse = (x, code, st) => {
-  x.status = `refused (${code})`; x.height = null; x.refusedAt = st.height; delete x.raw;
+  x.status = `refused (${code})`; x.height = null; x.refusedAt = st.height; x.ask = true; delete x.raw;
   emit('refused', { id: x.id, code });
 };
 // Where each send is, by its id (GET /api/tx). Sends in a block are looked at again while a reorganisation could
@@ -381,15 +388,16 @@ async function quote(a) {
     : typeof a.fee === 'string' ? amount(a.fee) : (() => { throw fail('fee is text, like "0.01"'); })();
   const total = amt + fee;
   if (total > 2n ** 64n - 1n) throw fail('too large');
-  const open = openSends(k, sends());
+  const list = sends(), open = openSends(k, list);
   await status();   // the node is on this wallet's chain
   // the node quotes from the balance alone. With sends open the account is read in place of its quote, and what they still
   // take is counted here: the node would refuse such a send, and this page cannot read that
-  let q;
-  if (open.length) {
+  let q, maybe = false;
+  if (open.length || refusedMayLand(k, list, 2n ** 64n)) {
     const acc = await account(k.addr);
     const code = amt < 1n ? 'E_TX_AMOUNT' : fee < MIN_FEE ? 'E_TX_FEE' : unpaid(k, open, acc.nonce) + total > acc.balance ? 'E_TX_FUNDS' : null;
     q = { enough: !code, code };
+    maybe = refusedMayLand(k, list, nextNonce(open, acc.nonce));
   } else q = await get(`/api/quote?from=${W.hex(k.addr)}&amount=${amt}&fee=${fee}`);
   const enough = q.enough === true;
   const code = String(q.code || '?').replace(/[^A-Za-z0-9_]/g, '').slice(0, 32);
@@ -398,6 +406,7 @@ async function quote(a) {
       to: c.address, amount_goose: show(amt), fee_goose: show(fee), total_goose: show(total), enough,
       why: enough ? null : WHY[code] || (code === '?' ? 'the node did not say why' : `the node refused it (${code})`),
       fee_high: fee > MIN_FEE * FEE_HIGH_TIMES, reserved: c.reserved, reserved_warning: c.reserved_warning,
+      maybe_paid: maybe ? MAYBE_PAID : null,
     },
     to: c.bytes, amt, fee, total,
   };
@@ -427,7 +436,9 @@ async function send(a) {
         throw fail('an earlier send has not shown up at the node yet: wait until it does (at most 10 minutes), then send this one');
       }
       if (mine.length >= ON_ITS_WAY_MAX) throw fail(`${ON_ITS_WAY_MAX} sends are on their way: wait for one to land`);
-      const nonce = mine.reduce((m, x) => (BigInt(x.nonce) + 1n > m ? BigInt(x.nonce) + 1n : m), acc.nonce);
+      const nonce = nextNonce(mine, acc.nonce);
+      if (refusedMayLand(k, list, nonce) && a.again_ok !== true) throw fail(`${MAYBE_PAID} Go back to confirm it.`);
+      for (const x of list) if (x.from === k.address && BigInt(x.nonce) <= nonce) delete x.ask;
       const { txid, tx } = W.buildSend(net, still(k), to, amt, fee, nonce);
       // written down BEFORE it goes out, so a lost answer never leads to the same GOOSE sent twice
       const item = { id: txid, from: k.address, raw: tx, nonce: nonce.toString(), amount: amt.toString(), fee: fee.toString(), other: view.to,

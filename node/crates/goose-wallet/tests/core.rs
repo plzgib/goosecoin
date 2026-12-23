@@ -180,7 +180,7 @@ fn a_key_file_is_sealed_again_only_for_its_own_key() {
     assert!(keyfile::replace(&f, &keyfile::seal(&k, "goosecoin-3-test", None).unwrap()).is_err());
     keyfile::write_new(&f, &keyfile::seal(&k, "goosecoin-3-test", Some(b"old")).unwrap()).unwrap();
     // a new password for the same key takes the old file's place, also over a side file left by a cut-short write
-    std::fs::write(f.with_extension("new"), "junk").unwrap();
+    std::fs::write(dir.join("wallet.key.goosecoin-new"), "junk").unwrap();
     keyfile::replace(&f, &keyfile::seal(&k, "goosecoin-3-test", Some(b"new")).unwrap()).unwrap();
     let t = std::fs::read_to_string(&f).unwrap();
     assert!(keyfile::open(&t, Some(b"old")).is_err());
@@ -196,12 +196,116 @@ fn a_key_file_is_sealed_again_only_for_its_own_key() {
     assert!(keyfile::replace(&f, &flagged).is_err());
     assert_eq!(std::fs::read_to_string(&f).unwrap(), t);
     // no side file is left behind
-    assert!(!f.with_extension("new").exists());
+    assert!(!dir.join("wallet.key.goosecoin-new").exists());
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Windows refuses a rename over a file that another program has open without sharing its deletion, as a virus scan
+/// does for a moment: that is waited out. One that never lets go ends in words, with the old key file as it was.
+#[cfg(windows)]
+#[test]
+fn a_key_file_that_is_held_open_for_a_moment_is_still_sealed_again() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = std::env::temp_dir().join(format!("goose3-rekey-held-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("wallet.key");
+    let k = Keys::from_secret(&secret(7));
+    keyfile::write_new(&f, &keyfile::seal(&k, "goosecoin-3-test", Some(b"old")).unwrap()).unwrap();
+    let new = keyfile::seal(&k, "goosecoin-3-test", Some(b"new")).unwrap();
+    // others may read and write it meanwhile (1, 2), not delete it or rename over it (4)
+    let hold = || std::fs::OpenOptions::new().read(true).share_mode(1 | 2).open(&f).unwrap();
+
+    let held = hold();
+    let before = std::fs::read_to_string(&f).unwrap();
+    assert!(keyfile::replace(&f, &new).unwrap_err().contains("cannot write the key file"));
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), before, "the old key file is as it was");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no side file is left behind");
+    drop(held);
+
+    let held = hold();
+    let scan = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(held);
+    });
+    keyfile::replace(&f, &new).unwrap();
+    scan.join().unwrap();
+    assert!(keyfile::open(&std::fs::read_to_string(&f).unwrap(), Some(b"new")).is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn saving_a_key_file_leaves_the_files_beside_it_alone() {
+    let dir = std::env::temp_dir().join(format!("goose3-beside-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let k = Keys::from_secret(&secret(7));
+    let seal = |pw: &[u8]| keyfile::seal(&k, "goosecoin-3-test", Some(pw)).unwrap();
+    // somebody's own files, next to a key file with an ending and one without
+    let own = ["a.new", "a.key.new", "wallet.new"].map(|n| dir.join(n));
+    for o in &own {
+        std::fs::write(o, "somebody's own file").unwrap();
+    }
+    let kept = |when: &str| {
+        for o in &own {
+            assert_eq!(std::fs::read_to_string(o).ok().as_deref(), Some("somebody's own file"), "{} {when}", o.display());
+        }
+    };
+    for f in ["a.key", "wallet"].map(|n| dir.join(n)) {
+        keyfile::write_new(&f, &seal(b"old")).unwrap();
+        kept("after a new key file");
+        keyfile::replace(&f, &seal(b"new")).unwrap();
+        kept("after a new password");
+    }
+    // the side file's own name is refused for a key file, so the next save beside it has no key to delete
+    // nor in capitals, or with a dot or a blank at the end: Windows takes them all for the same name
+    for name in ["a.key.goosecoin-new", "a.key.GOOSECOIN-NEW", "a.key.goosecoin-new.", "a.key.goosecoin-new. "] {
+        let e = keyfile::write_new(&dir.join(name), &seal(b"old")).expect_err(name);
+        assert!(e.contains("another name"), "{name}: {e}");
+    }
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 5);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_empty_key_file_name_is_refused_and_nothing_is_deleted() {
+    let dir = std::env::temp_dir().join(format!("goose3-noname-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // the side file name of an empty path, in the program's own folder
+    let own = dir.join(keyfile::side_file(std::path::Path::new("")));
+    std::fs::write(&own, "somebody's own file").unwrap();
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_goosewallet"))
+        .args(["--file", "", "--no-password", "new"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert!(said.contains("needs a name"), "{said}");
+    assert_eq!(std::fs::read_to_string(&own).unwrap(), "somebody's own file");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_key_file_may_itself_be_called_new() {
+    let dir = std::env::temp_dir().join(format!("goose3-dotnew-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let k = Keys::from_secret(&secret(7));
+    let f = dir.join("x.new");
+    let opens = |pw: &[u8]| keyfile::open(&std::fs::read_to_string(&f).unwrap(), Some(pw)).unwrap().1.addr == k.addr;
+    keyfile::write_new(&f, &keyfile::seal(&k, "goosecoin-3-test", Some(b"old")).unwrap()).unwrap();
+    assert!(opens(b"old"));
+    keyfile::replace(&f, &keyfile::seal(&k, "goosecoin-3-test", Some(b"new")).unwrap()).unwrap();
+    assert!(opens(b"new"));
+    // the key file is the only file there
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use crate::tracker::Status;
 
 pub const ACTIVITY_MAX: usize = 200;
-/// The signed bytes kept for sends in a block (so that a reorganisation can offer them again) take at most
+/// The signed bytes kept for sends in a block (so that a reorganisation can offer them again) or refused take at most
 /// this much of activity.json: the oldest are let go first, so the file stays well under what is read back.
 const RAW_KEPT_MAX: usize = 400_000;
 /// activity.json is read back up to this size. A wallet before 1.0.2 reads only 1 MiB and starts afresh past it,
@@ -97,6 +97,10 @@ pub struct Settings {
     /// the weekly schedule) starts no mining until the person's next own turn-on (they start mining, turn science
     /// on, or switch one of the two on). Kept over a quit and a restart: only the person ends it.
     pub mining_waits: bool,
+    /// Not kept in the file: why settings.json could not be read at this start. The values here are then a new
+    /// wallet's, not the person's: nothing is written over the file, the wallet stays offline and does not mine, until
+    /// the person has looked at them (`take_over`).
+    pub unread: Option<String>,
 }
 
 fn pretty_len(v: &Value) -> usize {
@@ -119,23 +123,85 @@ fn clean_leftovers(dir: &Path) {
     }
 }
 
-fn read(path: &Path) -> Option<Value> {
-    let t = std::fs::read(path).ok()?;
+/// settings.json as it is: `Ok(None)` when there is none, `Err` with the reason when it is there but cannot be used.
+/// A file that another program holds for a moment (a virus scan, a sync folder) is tried again for a second.
+fn read_settings(path: &Path) -> Result<Option<Value>, String> {
+    let mut tries = 0;
+    let t = loop {
+        match std::fs::read(path) {
+            Ok(t) => break t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) if tries < 10 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(e) => return Err(format!("cannot read settings.json: {e}")),
+        }
+    };
+    parse_settings(&t).map(Some).ok_or("settings.json is damaged".into())
+}
+
+/// The settings in `t`, or None when they are damaged.
+fn parse_settings(t: &[u8]) -> Option<Value> {
     if t.len() > 1 << 20 {
         return None;
     }
-    serde_json::from_slice(&t).ok()
+    // some editors put a mark (a BOM) in front of the text: the text is as good without it
+    let v: Value = serde_json::from_slice(t.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(t)).ok()?;
+    // a setting of another kind than `save` writes would read as if the person had chosen nothing: no proxy, say
+    let kind = |keys: &[&str], ok: fn(&Value) -> bool| keys.iter().all(|k| v.get(k).is_none_or(ok));
+    let good = v.is_object()
+        && kind(&["proxy", "pool_url", "language", "allow_move_to"], Value::is_string)
+        && kind(&["start_mining", "idle_lock", "keep_in_tray", "own_node", "solo", "gpu_on"], Value::is_boolean)
+        && kind(&["pause_on_battery", "science_held", "schedule_on", "mining_toasts"], Value::is_boolean)
+        && kind(&["tray_hint_seen", "classic_mining", "running", "mining_waits"], Value::is_boolean)
+        && kind(&["threads", "paused_until", "temp_limit_c", "gpu_pct", "sci_user"], Value::is_u64)
+        && kind(&["schedule_done"], Value::is_i64)
+        && kind(&["fetchers", "schedule"], Value::is_array);
+    good.then_some(v)
+}
+
+/// Keeps `bytes`, what `file` in `dir` held, as `<file>.damaged-<seconds>` beside it (synced and checked). A copy with
+/// the same bytes from an earlier try, under any name, is used again. Returns the copy's file name.
+pub(crate) fn keep_bytes(dir: &Path, file: &str, bytes: &[u8]) -> Result<String, String> {
+    let start = format!("{file}.damaged-");
+    for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let f = f.file_name().to_string_lossy().to_string();
+        if f.starts_with(&start) && std::fs::read(dir.join(&f)).is_ok_and(|b| b == bytes) {
+            return Ok(f);
+        }
+    }
+    let name = free_name(dir, &start);
+    goose_update::save(&dir.join(&name), bytes)?;
+    Ok(name)
+}
+
+/// `<start><seconds>`, with a number behind it when that name is taken: other bytes kept in this second stay.
+fn free_name(dir: &Path, start: &str) -> String {
+    let t = crate::backend::now();
+    let mut name = format!("{start}{t}");
+    let mut k = 0;
+    while dir.join(&name).exists() {
+        k += 1;
+        name = format!("{start}{t}-{k}");
+    }
+    name
 }
 
 impl Settings {
+    /// Writes no setting (`--check` relies on it): a key no wallet uses any more leaves the file with the next `save`.
     pub fn load(dir: &Path) -> Settings {
         clean_leftovers(dir);
-        let v = read(&dir.join("settings.json")).unwrap_or(Value::Null);
+        let (v, unread) = match read_settings(&dir.join("settings.json")) {
+            Ok(v) => (v, None),
+            Err(why) => (None, Some(why)),
+        };
         // a wallet with no settings file yet is new: mining stays off until the person turns it on. A settings
-        // file from before this setting existed keeps what it always had (on).
-        // (a file that cannot be read is not a new wallet: it keeps the old default)
-        let mining_default = dir.join("settings.json").exists();
-        let s = Settings {
+        // file from before this setting existed keeps what it always had (on). With a file that cannot be read the
+        // person may have turned it off: it stays off.
+        let mining_default = v.is_some();
+        let v = v.unwrap_or(Value::Null);
+        Settings {
             threads: v.get("threads").and_then(Value::as_u64).unwrap_or(1) as usize,
             proxy: v.get("proxy").and_then(Value::as_str).unwrap_or("").to_string(),
             start_mining: v.get("start_mining").and_then(Value::as_bool).unwrap_or(mining_default),
@@ -184,15 +250,49 @@ impl Settings {
             schedule_done: v.get("schedule_done").and_then(Value::as_i64).unwrap_or(0),
             running: v.get("running").and_then(Value::as_bool).unwrap_or(false),
             mining_waits: v.get("mining_waits").and_then(Value::as_bool).unwrap_or(false),
-        };
-        // keys no wallet uses any more are not kept in the file
-        if ["tuned", "tune_tries"].iter().any(|k| v.get(k).is_some()) {
-            let _ = s.save(dir);
+            unread,
         }
-        s
     }
 
+    /// The person has looked at the settings that stand in for a file that could not be read (`unread`): that file is
+    /// kept aside under another name, and these are written in its place. When either does not work, nothing changes.
+    pub fn take_over(&mut self, dir: &Path) -> Result<(), String> {
+        let Some(why) = self.unread.take() else { return self.save(dir) };
+        let path = dir.join("settings.json");
+        let done = match std::fs::read(&path) {
+            // the program that held it let go: the person's own settings, with their proxy, are in it
+            Ok(b) if parse_settings(&b).is_some() => Err(
+                "settings.json can be read again: quit the wallet and open it again, and your own settings are back. \
+                 Nothing was changed."
+                    .into(),
+            ),
+            Ok(b) => keep_bytes(dir, "settings.json", &b).and_then(|_| self.save(dir)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.save(dir),
+            // it still cannot be read, so it cannot be copied: it gets the other name itself
+            Err(_) => {
+                let aside = dir.join(free_name(dir, "settings.json.damaged-"));
+                std::fs::rename(&path, &aside)
+                    .map_err(|e| {
+                        format!("another program may be holding settings.json: close it and try again ({e}). Nothing was changed.")
+                    })
+                    .and_then(|_| {
+                        self.save(dir).inspect_err(|_| {
+                            let _ = std::fs::rename(&aside, &path);
+                        })
+                    })
+            }
+        };
+        if done.is_err() {
+            self.unread = Some(why);
+        }
+        done
+    }
+
+    /// Writes settings.json. Never over a file that could not be read (`unread`): the values then stay in memory.
     pub fn save(&self, dir: &Path) -> Result<(), String> {
+        if self.unread.is_some() {
+            return Ok(());
+        }
         write(
             &dir.join("settings.json"),
             &json!({"threads": self.threads, "proxy": self.proxy, "start_mining": self.start_mining, "mining_toasts": self.mining_toasts, "idle_lock": self.idle_lock, "keep_in_tray": self.keep_in_tray, "language": self.language, "tray_hint_seen": self.tray_hint_seen, "own_node": self.own_node, "classic_mining": self.classic_mining,
@@ -218,11 +318,26 @@ pub struct Item {
     pub time: u64,
     pub status: Status, // "on its way", "in block N", "refused (CODE)"
     /// The signed send while it is on its way, and until its block is deep (hex, public once sent): sent
-    /// again if a node lost it or a reorganisation dropped it.
+    /// again if a node lost it or a reorganisation dropped it. A refused one keeps it while it may still land
+    /// (`Backend::refused_may_land`).
     pub raw: Option<String>,
     /// Not kept in the file: the account's number passed this send in a tick that found nothing, so what it
     /// cost is already in the balance the wallet measures changes from.
     pub absorbed: bool,
+}
+
+impl Item {
+    /// A send of `me`: the list is one per data folder, and another wallet may have been used in it. A line does not
+    /// say whose it is, but its signed bytes do (01 §7.1: the type, then the sender).
+    pub fn sent_by(&self, me: &goose_rules::hash::Addr) -> bool {
+        let me = goose_rules::codec::to_hex(me);
+        self.kind == "sent" && self.raw.as_ref().is_none_or(|r| r.get(2..66) == Some(me.as_str()))
+    }
+
+    /// A refused send that may land all the same (`Backend::refused_may_land`).
+    pub fn may_land(&self) -> bool {
+        matches!(self.status, Status::Refused(_)) && self.raw.is_some()
+    }
 }
 
 /// The balance and number this wallet last saw for its address, kept with Activity so that the first look
@@ -245,6 +360,13 @@ pub struct Activity {
     /// activity.json could not be read (another program holds it) or a damaged one could not be copied aside:
     /// nothing is written over it. The list lives in memory, and each save tries the file again.
     hold: bool,
+    /// activity.json.held could not be read, or a damaged one could not be copied aside: it is not deleted. The
+    /// next save reads it again; if it still holds something this list lacks, it is renamed aside
+    /// (`activity.json.damaged-<time>`), before a new held file is written or after activity.json is saved.
+    held_keep: bool,
+    /// The part of `notice` that is about activity.json.held, kept apart so that taking activity.json back does
+    /// not drop it.
+    held_note: Option<String>,
 }
 
 /// A send is never refused over this file: whatever is wrong with it, the wallet keeps working and says so.
@@ -311,8 +433,8 @@ fn copy_order(f: &str) -> (u64, u64) {
     (p.next().unwrap_or(0), p.next().unwrap_or(0))
 }
 
-/// The copies of a damaged activity.json beside it, newest first (by when they were written; copies with the
-/// same time, as Windows often gives files written in one moment, by their names' numbers).
+/// The copies of a damaged activity.json beside it, newest first (by the time and number in their names: a file
+/// that was renamed aside still has the time it was last written).
 fn copies(dir: &Path) -> Vec<(std::time::SystemTime, String)> {
     let mut v: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(dir)
         .map(|r| {
@@ -325,7 +447,7 @@ fn copies(dir: &Path) -> Vec<(std::time::SystemTime, String)> {
                 .collect()
         })
         .unwrap_or_default();
-    v.sort_by_key(|(t, f)| std::cmp::Reverse((*t, copy_order(f))));
+    v.sort_by_key(|(t, f)| std::cmp::Reverse((copy_order(f), *t)));
     v
 }
 
@@ -341,12 +463,24 @@ fn copy_aside(path: &Path) -> Result<String, String> {
             return Ok(f.clone());
         }
     }
+    let name = new_copy_name(dir, &had);
+    let to = dir.join(&name);
+    std::fs::write(&to, &bytes).map_err(|e| e.to_string())?;
+    if std::fs::read(&to).ok().as_deref() != Some(&bytes[..]) {
+        let _ = std::fs::remove_file(&to);
+        return Err("the copy did not come out the same".into());
+    }
+    prune_copies(dir, &had);
+    Ok(name)
+}
+
+/// A name for a new copy: `activity.json.damaged-<time>`, with a number past every copy of this second, never
+/// one a pruned copy had (a reused name would sort as an older one).
+fn new_copy_name(dir: &Path, had: &[(std::time::SystemTime, String)]) -> String {
     let t = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    // a number past every copy of this second, never one a pruned copy had (a reused name would sort as the oldest
-    // where the times tie)
     let next = had.iter().filter(|(_, f)| copy_order(f).0 == t).map(|(_, f)| copy_order(f).1 + 1).max();
     let mut k = next.unwrap_or(0);
     let mut name = if k == 0 { format!("activity.json.damaged-{t}") } else { format!("activity.json.damaged-{t}-{k}") };
@@ -354,21 +488,36 @@ fn copy_aside(path: &Path) -> Result<String, String> {
         k += 1;
         name = format!("activity.json.damaged-{t}-{k}");
     }
-    let to = dir.join(&name);
-    std::fs::write(&to, &bytes).map_err(|e| e.to_string())?;
-    if std::fs::read(&to).ok().as_deref() != Some(&bytes[..]) {
-        let _ = std::fs::remove_file(&to);
-        return Err("the copy did not come out the same".into());
-    }
+    name
+}
+
+/// After a new copy is in place: only the newest DAMAGED_KEPT stay (`had` is the copies from before it).
+fn prune_copies(dir: &Path, had: &[(std::time::SystemTime, String)]) {
     for (_, f) in had.iter().skip(DAMAGED_KEPT - 1) {
         let _ = std::fs::remove_file(dir.join(f));
     }
+}
+
+/// Renames `path` to `activity.json.damaged-<time>` beside it: for a file that cannot be read, so cannot be
+/// copied (a rename needs no read access). Returns the new name. Older copies are left to the caller.
+fn move_aside(path: &Path) -> Result<String, String> {
+    let dir = path.parent().ok_or("no folder")?;
+    let name = new_copy_name(dir, &copies(dir));
+    std::fs::rename(path, dir.join(&name)).map_err(|e| e.to_string())?;
     Ok(name)
 }
 
 /// Where the list goes while activity.json is on hold, so that a send made then is written down before it goes
 /// out; taken back in (and removed) once activity.json can be written again.
 const HELD_FILE: &str = "activity.json.held";
+
+fn join_notice(main: Option<String>, held: Option<&str>) -> Option<String> {
+    match (main, held) {
+        (Some(m), Some(h)) => Some(format!("{m} {h}")),
+        (Some(m), None) => Some(m),
+        (None, h) => h.map(str::to_string),
+    }
+}
 
 /// The key that tells two copies of one line apart from two lines.
 fn key(i: &Item) -> (String, Option<String>, u64, Option<u64>, u64) {
@@ -385,12 +534,47 @@ impl Activity {
     pub fn load(dir: &Path) -> Activity {
         let mut a = Activity::load_main(dir);
         // what a run kept while the file was on hold: newer than the file, so it wins where both have a line
-        if let Read::Items(items, seen, _) = read_activity(&dir.join(HELD_FILE)) {
-            let older = std::mem::replace(&mut a.items, items);
-            let older_seen = std::mem::replace(&mut a.seen, seen);
-            a.merge(older, older_seen);
-        }
+        let held = dir.join(HELD_FILE);
+        let what = match read_activity(&held) {
+            Read::Missing => return a,
+            Read::Items(items, seen, bad) => {
+                let older = std::mem::replace(&mut a.items, items);
+                let older_seen = std::mem::replace(&mut a.seen, seen);
+                a.merge(older, older_seen);
+                if bad == 0 {
+                    return a;
+                }
+                format!("{bad} lines of {HELD_FILE} could not be read and are left out")
+            }
+            Read::Unreadable(e) => {
+                a.held_keep = true;
+                a.set_held_note(Some(format!("The wallet could not read {HELD_FILE} ({e}) and keeps it as it is.")));
+                return a;
+            }
+            Read::Damaged => format!("{HELD_FILE} was damaged and could not be used"),
+        };
+        let note = match copy_aside(&held) {
+            Ok(name) => format!("{what}. The old file is saved beside it as {name}."),
+            Err(e) => {
+                a.held_keep = true;
+                format!("{what}, and it could not be copied aside ({e}), so the wallet keeps it as it is.")
+            }
+        };
+        a.set_held_note(Some(note));
         a
+    }
+
+    /// Sets (or clears) the sentence about activity.json.held, after the one about activity.json.
+    fn set_held_note(&mut self, note: Option<String>) {
+        let main = match (self.notice.take(), &self.held_note) {
+            (Some(n), Some(h)) => match n.strip_suffix(h.as_str()) {
+                Some(m) => Some(m.trim_end().to_string()).filter(|m| !m.is_empty()),
+                None => Some(n),
+            },
+            (n, _) => n,
+        };
+        self.held_note = note.map(|n| format!("{n} {SAFE}"));
+        self.notice = join_notice(main, self.held_note.as_deref());
     }
 
     fn load_main(dir: &Path) -> Activity {
@@ -413,7 +597,7 @@ impl Activity {
                         items,
                         seen,
                         notice: Some(format!("{what}. The old file is saved beside it as {name}. {SAFE}")),
-                        hold: false,
+                        ..Activity::default()
                     },
                     // never written over without a copy: the list lives in memory until a copy can be made
                     Err(e) => Activity {
@@ -421,6 +605,7 @@ impl Activity {
                         seen,
                         notice: Some(format!("{what}, and the old file could not be copied aside ({e}), so the wallet does not write over it. Restart the wallet once other programs let go of the folder. {SAFE}")),
                         hold: true,
+                        ..Activity::default()
                     },
                 }
             }
@@ -430,6 +615,9 @@ impl Activity {
     /// An error only when nothing could be written at all (then a send is not posted: it must be written down
     /// before it goes out). While activity.json is on hold the list goes to activity.json.held instead.
     pub fn save(&mut self, dir: &Path) -> Result<(), String> {
+        if self.held_keep {
+            self.read_held_again(dir);
+        }
         let held = self.hold && !self.retake(dir);
         // under what an older wallet reads back: the deepest sends in a block let go of their signed bytes first
         let mut raws: Vec<(u64, usize)> = self
@@ -454,11 +642,60 @@ impl Activity {
             v = self.to_json();
         }
         if held {
-            return write(&dir.join(HELD_FILE), &v); // activity.json stays as it is
+            return self.save_held(dir, |p| write(p, &v)); // activity.json stays as it is
         }
         write(&dir.join("activity.json"), &v)?;
-        let _ = std::fs::remove_file(dir.join(HELD_FILE));
+        if self.held_keep {
+            // activity.json has moved on past it: it must not win over the file at the next start
+            if let Ok(name) = move_aside(&dir.join(HELD_FILE)) {
+                self.held_is_aside(dir, &name);
+            }
+        } else {
+            let _ = std::fs::remove_file(dir.join(HELD_FILE));
+        }
         Ok(())
+    }
+
+    /// Writes a new held file with `put`. An old one that was kept is put aside first (if that fails, go on: a
+    /// send is never refused over this), and comes back when the new one cannot be written (a full disk): the
+    /// next start then still reads its good lines.
+    fn save_held(&mut self, dir: &Path, put: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
+        let path = dir.join(HELD_FILE);
+        let aside = if self.held_keep { move_aside(&path).ok() } else { None };
+        let r = put(&path);
+        match aside {
+            Some(name) if r.is_ok() || std::fs::rename(dir.join(&name), &path).is_err() => self.held_is_aside(dir, &name),
+            None if r.is_ok() => self.held_keep = false, // this run's own list is there now, not an old file
+            _ => {}
+        }
+        r
+    }
+
+    /// The kept held file is now `name`: says so, and lets the oldest copies go.
+    fn held_is_aside(&mut self, dir: &Path, name: &str) {
+        self.held_keep = false;
+        self.set_held_note(Some(format!(
+            "The wallet could not use all of {HELD_FILE}, so sends in it may be missing from this list. It is saved as {name}."
+        )));
+        let had: Vec<_> = copies(dir).into_iter().filter(|(_, f)| f != name).collect();
+        prune_copies(dir, &had);
+    }
+
+    /// Another program may have let go of the kept held file since: what can be read now joins the list, as the
+    /// older copy (this run has moved on). When all of it could be read there is nothing left to keep.
+    fn read_held_again(&mut self, dir: &Path) {
+        match read_activity(&dir.join(HELD_FILE)) {
+            Read::Items(items, seen, bad) => {
+                self.merge(items, seen);
+                if bad > 0 {
+                    return;
+                }
+            }
+            Read::Missing => {}
+            Read::Unreadable(_) | Read::Damaged => return,
+        }
+        self.held_keep = false;
+        self.set_held_note(None);
     }
 
     /// Lines from another copy of the list (`theirs`, older) joined with these: one line each, these first where
@@ -501,7 +738,7 @@ impl Activity {
             return false;
         }
         self.merge(file.items, file.seen);
-        self.notice = file.notice;
+        self.notice = join_notice(file.notice, self.held_note.as_deref());
         self.hold = false;
         true
     }
@@ -509,13 +746,13 @@ impl Activity {
     /// Adds an item; past ACTIVITY_MAX the oldest settled items go. Payouts and other lines with no
     /// send's id (they come with nearly every block) have their own ACTIVITY_MAX, so they never push out
     /// a send or a receipt that has one. A send on its way is never dropped: it holds a nonce and the
-    /// signed send that is offered again.
+    /// signed send that is offered again. Nor is a refused one that may still land.
     pub fn push(&mut self, i: Item) {
         self.items.push(i);
         let mut kept: usize = self
             .items
             .iter()
-            .filter(|x| matches!(x.status, Status::InBlock(_)))
+            .filter(|x| !x.status.is_pending())
             .filter_map(|x| x.raw.as_ref().map(String::len))
             .sum();
         for x in self.items.iter_mut().filter(|x| matches!(x.status, Status::InBlock(_))) {
@@ -532,7 +769,7 @@ impl Activity {
             let mut over = self.items.iter().filter(|x| of_it(x)).count().saturating_sub(ACTIVITY_MAX);
             if over > 0 {
                 self.items.retain(|x| {
-                    if over > 0 && of_it(x) && !x.status.is_pending() {
+                    if over > 0 && of_it(x) && !x.status.is_pending() && !x.may_land() {
                         over -= 1;
                         false
                     } else {
@@ -584,12 +821,16 @@ mod tests {
     }
 
     #[test]
-    fn keys_no_wallet_uses_are_dropped_from_the_file() {
+    fn keys_no_wallet_uses_are_dropped_by_a_save_not_by_a_load() {
         let dir = std::env::temp_dir().join(format!("goose-store-old-keys-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("settings.json"), r#"{"threads": 3, "tuned": {"threads": 2}, "tune_tries": 1}"#).unwrap();
-        assert_eq!(Settings::load(&dir).threads, 3);
+        let old = r#"{"threads": 3, "tuned": {"threads": 2}, "tune_tries": 1}"#;
+        std::fs::write(dir.join("settings.json"), old).unwrap();
+        let s = Settings::load(&dir);
+        assert_eq!(s.threads, 3);
+        assert_eq!(std::fs::read_to_string(dir.join("settings.json")).unwrap(), old, "a load writes nothing");
+        s.save(&dir).unwrap();
         let v: Value = serde_json::from_slice(&std::fs::read(dir.join("settings.json")).unwrap()).unwrap();
         assert!(v.get("tuned").is_none() && v.get("tune_tries").is_none(), "{v}");
         assert_eq!(v["threads"], 3, "the rest is kept");
@@ -631,6 +872,12 @@ mod tests {
         for n in 0..(ACTIVITY_MAX as u64 * 3) {
             a.push(item(if n % 2 == 0 { "pool" } else { "vault" }, None, n + 2));
         }
+        let mut b = Activity::default();
+        b.push(Item { status: Status::Refused("E_TX_FEE".into()), raw: Some("ab".into()), ..item("sent", Some("a"), 1) });
+        for n in 0..(ACTIVITY_MAX as u64 * 2) {
+            b.push(item("received", Some("b"), n + 2));
+        }
+        assert_eq!((b.items.len(), b.items[0].may_land()), (ACTIVITY_MAX, true), "receipts do not push it out");
         assert_eq!(a.items.len(), ACTIVITY_MAX + 1);
         assert_eq!(a.items[0].kind, "sent", "the send is still there");
         assert_eq!(a.items.last().unwrap().height, Some(ACTIVITY_MAX as u64 * 3 + 1), "the newest payouts stay");
@@ -657,6 +904,18 @@ mod tests {
             .collect();
         v.sort();
         v
+    }
+
+    #[test]
+    fn many_later_sends_do_not_push_out_the_bytes_of_a_refused_one() {
+        let mut a = Activity::default();
+        let big = || Some("a".repeat(RAW_KEPT_MAX / 10));
+        a.push(sent("00", Status::Refused("E_TX_FEE".into()), big()));
+        for i in 1..20 {
+            a.push(sent(&i.to_string(), Status::InBlock(i), big()));
+        }
+        assert!(a.items[0].may_land());
+        assert!(a.items[1].raw.is_none() && a.items[19].raw.is_some(), "the oldest settled ones go");
     }
 
     #[test]
@@ -720,6 +979,255 @@ mod tests {
         let ids: Vec<_> = Activity::load(&dir).items.into_iter().filter_map(|x| x.id).collect();
         assert_eq!(ids, ["00", "aa"]);
         assert!(!dir.join(HELD_FILE).exists(), "taken back in");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_damaged_held_file_is_kept_when_the_main_file_is_fine() {
+        let dir = tmp("held-damaged");
+        let mut good = Activity::default();
+        good.push(sent("00", Status::InBlock(3), None));
+        good.save(&dir).unwrap();
+        let bad = b"{\"items\": [ this is not json";
+        std::fs::write(dir.join(HELD_FILE), bad).unwrap();
+        let mut a = Activity::load(&dir);
+        assert_eq!(a.items.len(), 1, "the main file's list is used");
+        let note = a.notice.clone().unwrap();
+        let copies = damaged(&dir);
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        assert!(note.contains(&copies[0]) && note.contains("GOOSE is safe"), "{note}");
+        a.save(&dir).unwrap();
+        assert_eq!(std::fs::read(dir.join(&copies[0])).unwrap(), bad, "a copy with the same bytes is still there");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_good_lines_of_a_held_file_are_used_and_the_original_is_kept() {
+        let dir = tmp("held-lines");
+        let held = br#"{"items": [{"kind": "sent", "amount": "5", "id": "aa", "status": "on its way", "time": "9"}, {"amount": "1"}]}"#;
+        std::fs::write(dir.join(HELD_FILE), held).unwrap();
+        let mut a = Activity::load(&dir);
+        assert_eq!(a.items.len(), 1);
+        assert_eq!(a.items[0].id.as_deref(), Some("aa"), "the good line is in the list");
+        assert!(a.notice.as_deref().unwrap().contains("1 line"), "{:?}", a.notice);
+        a.save(&dir).unwrap();
+        assert_eq!(Activity::load(&dir).items.len(), 1);
+        let copies = damaged(&dir);
+        assert_eq!(copies.len(), 1);
+        assert_eq!(std::fs::read(dir.join(&copies[0])).unwrap(), held.to_vec(), "the original is kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file that cannot be read but can still be renamed (another program has it open, or no read permission).
+    /// None when this system lets the test read it anyway (a Linux root user).
+    #[allow(dead_code)]
+    struct Lock(#[cfg(windows)] std::fs::File);
+
+    fn lock(path: &std::path::Path) -> Option<Lock> {
+        #[cfg(windows)]
+        let l = {
+            use std::os::windows::fs::OpenOptionsExt;
+            // open for reading, sharing only delete (and so rename): nobody else may read it
+            Lock(std::fs::OpenOptions::new().read(true).share_mode(4).open(path).unwrap())
+        };
+        #[cfg(unix)]
+        let l = {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            Lock()
+        };
+        if std::fs::read(path).is_ok() {
+            unlock(l, path.parent().unwrap());
+            return None;
+        }
+        Some(l)
+    }
+
+    /// Lets go, and makes every activity file in the folder readable again (a locked file may have been renamed).
+    fn unlock(l: Lock, dir: &std::path::Path) {
+        #[cfg(windows)]
+        drop(l);
+        #[cfg(not(windows))]
+        let _ = l; // nothing to let go of here: the permissions below are the lock
+        #[cfg(unix)]
+        for e in std::fs::read_dir(dir).unwrap().filter_map(Result::ok) {
+            use std::os::unix::fs::PermissionsExt;
+            if e.file_type().is_ok_and(|t| t.is_file()) {
+                let _ = std::fs::set_permissions(e.path(), std::fs::Permissions::from_mode(0o600));
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = dir;
+    }
+
+    #[test]
+    fn a_held_file_that_cannot_be_read_is_not_lost_and_does_not_win_at_the_next_start() {
+        let dir = tmp("held-unreadable");
+        // the same send, on its way, in both files
+        let mut f = Activity::default();
+        f.push(sent("bb", Status::OnItsWay, Some("ab".into())));
+        f.save(&dir).unwrap();
+        let old = std::fs::read(dir.join("activity.json")).unwrap();
+        std::fs::write(dir.join(HELD_FILE), &old).unwrap();
+        let Some(l) = lock(&dir.join(HELD_FILE)) else { return };
+        let mut a = Activity::load(&dir);
+        assert!(a.notice.as_deref().unwrap().contains(HELD_FILE), "{:?}", a.notice);
+        // the node refuses it; the person is told so
+        a.items[0].status = Status::Refused("E_TX_FUNDS".into());
+        a.items[0].raw = None;
+        assert_eq!(a.save(&dir), Ok(()), "a save never fails a send");
+        unlock(l, &dir);
+        assert!(!dir.join(HELD_FILE).exists(), "it no longer sits where the next start reads it");
+        let copies = damaged(&dir);
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        assert_eq!(std::fs::read(dir.join(&copies[0])).unwrap(), old, "and it is kept");
+        assert!(a.notice.as_deref().unwrap().contains(&copies[0]), "{:?}", a.notice);
+        let b = Activity::load(&dir);
+        assert_eq!(b.items[0].status, Status::Refused("E_TX_FUNDS".into()), "the refusal stands after a restart");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unreadable_held_file_is_not_written_over_while_the_main_file_is_on_hold_too() {
+        let dir = tmp("held-both");
+        // activity.json cannot be read (a folder stands in), and nor can the old held file
+        std::fs::create_dir_all(dir.join("activity.json")).unwrap();
+        let mut f = Activity::default();
+        f.push(sent("old", Status::OnItsWay, Some("ab".into())));
+        std::fs::write(dir.join(HELD_FILE), serde_json::to_string_pretty(&f.to_json()).unwrap()).unwrap();
+        let old = std::fs::read(dir.join(HELD_FILE)).unwrap();
+        let Some(l) = lock(&dir.join(HELD_FILE)) else { return };
+        let mut a = Activity::load(&dir);
+        assert!(a.hold && a.held_keep);
+        a.push(sent("aa", Status::OnItsWay, Some("cd".into())));
+        assert_eq!(a.save(&dir), Ok(()), "a save never fails a send");
+        unlock(l, &dir);
+        let copies = damaged(&dir);
+        assert_eq!(copies.len(), 1, "the old file is not gone: {copies:?}");
+        assert_eq!(std::fs::read(dir.join(&copies[0])).unwrap(), old);
+        let ids: Vec<_> = Activity::load(&dir).items.into_iter().filter_map(|x| x.id).collect();
+        assert_eq!(ids, ["aa"], "the new list is in the held file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_held_file_that_was_only_locked_at_the_start_is_read_before_the_save() {
+        let dir = tmp("held-unlocked");
+        let mut f = Activity::default();
+        f.push(sent("main", Status::InBlock(3), None));
+        f.save(&dir).unwrap();
+        // a send only the held file has
+        let mut h = Activity::default();
+        h.push(sent("held", Status::OnItsWay, Some("ab".into())));
+        write(&dir.join(HELD_FILE), &h.to_json()).unwrap();
+        let ids = |a: &Activity| a.items.iter().filter_map(|x| x.id.clone()).collect::<Vec<_>>();
+        let Some(l) = lock(&dir.join(HELD_FILE)) else { return };
+        let mut a = Activity::load(&dir);
+        unlock(l, &dir);
+        assert_eq!(ids(&a), ["main"]);
+        a.save(&dir).unwrap();
+        assert!(ids(&a).contains(&"held".to_string()), "the send is back in the list: {:?}", ids(&a));
+        assert!(!dir.join(HELD_FILE).exists() && damaged(&dir).is_empty(), "nothing in it is left to keep");
+        assert!(a.notice.is_none(), "{:?}", a.notice);
+        assert_eq!(ids(&Activity::load(&dir)).len(), 2, "and written down");
+        // the same with a line that cannot be read: the good line is used, the file is kept
+        let bad = br#"{"items": [{"kind": "sent", "amount": "5", "id": "more", "status": "on its way", "time": "9"}, {"amount": "1"}]}"#;
+        std::fs::write(dir.join(HELD_FILE), bad).unwrap();
+        let l = lock(&dir.join(HELD_FILE)).unwrap();
+        let mut a = Activity::load(&dir);
+        unlock(l, &dir);
+        a.save(&dir).unwrap();
+        assert!(ids(&Activity::load(&dir)).contains(&"more".to_string()));
+        let copies = damaged(&dir);
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        assert_eq!(std::fs::read(dir.join(&copies[0])).unwrap(), bad);
+        assert!(a.notice.as_deref().unwrap().contains(&copies[0]), "{:?}", a.notice);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_held_file_put_aside_comes_back_when_the_new_one_cannot_be_written() {
+        let dir = tmp("held-disk-full");
+        for k in 0..DAMAGED_KEPT {
+            std::fs::write(dir.join(format!("activity.json.damaged-{k}")), b"earlier").unwrap();
+        }
+        let old = br#"{"items": [{"kind": "sent", "amount": "5", "id": "aa", "status": "on its way", "time": "9"}, {"amount": "1"}]}"#;
+        std::fs::write(dir.join(HELD_FILE), old).unwrap();
+        // as after a start on a full disk: the held file is damaged and could not be copied
+        let mut a = Activity { hold: true, held_keep: true, ..Activity::default() };
+        a.set_held_note(Some(format!("{HELD_FILE} was damaged.")));
+        let (note, before) = (a.notice.clone(), damaged(&dir));
+        assert_eq!(a.save_held(&dir, |_| Err("disk full".into())), Err("disk full".into()));
+        assert_eq!(std::fs::read(dir.join(HELD_FILE)).ok().as_deref(), Some(&old[..]), "the next start reads it as before");
+        assert!(a.held_keep, "and it is still not written over");
+        assert_eq!((a.notice.clone(), damaged(&dir)), (note, before), "nothing else changed");
+        // there is room again
+        assert_eq!(a.save_held(&dir, |p| std::fs::write(p, b"new").map_err(|e| e.to_string())), Ok(()));
+        assert_eq!(std::fs::read(dir.join(HELD_FILE)).unwrap(), b"new");
+        assert!(!a.held_keep);
+        let left = damaged(&dir);
+        assert_eq!(left.len(), DAMAGED_KEPT, "{left:?}");
+        let name = left.iter().find(|f| std::fs::read(dir.join(f)).unwrap() == old).expect("the old file is kept");
+        assert!(a.notice.as_deref().unwrap().contains(name.as_str()), "{:?}", a.notice);
+        // no rename, but the write goes through (a lock that ends between the two): what is there now is this
+        // run's own list, which must not be read back in as an old one (a send taken out since would return)
+        std::fs::remove_file(dir.join(HELD_FILE)).unwrap();
+        a.held_keep = true;
+        assert_eq!(a.save_held(&dir, |p| std::fs::write(p, b"own").map_err(|e| e.to_string())), Ok(()));
+        assert!(!a.held_keep);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_held_file_put_aside_counts_as_the_newest_copy() {
+        let dir = tmp("held-newest");
+        let t = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::create_dir_all(dir.join("activity.json")).unwrap(); // on hold
+        std::fs::write(dir.join(HELD_FILE), b"the old list").unwrap();
+        // written long before the other copies; a rename keeps that time
+        std::fs::File::options().write(true).open(dir.join(HELD_FILE)).unwrap().set_modified(t).unwrap();
+        for k in 1..DAMAGED_KEPT {
+            std::fs::write(dir.join(format!("activity.json.damaged-{k}")), b"earlier").unwrap();
+        }
+        let mut a = Activity { hold: true, held_keep: true, ..Activity::default() };
+        a.save(&dir).unwrap();
+        std::fs::remove_dir_all(dir.join("activity.json")).unwrap();
+        std::fs::write(dir.join("activity.json"), b"damaged").unwrap();
+        let _ = Activity::load(&dir); // one more copy: the oldest goes
+        let left = damaged(&dir);
+        assert_eq!(left.len(), DAMAGED_KEPT);
+        assert!(left.iter().any(|f| std::fs::read(dir.join(f)).unwrap() == b"the old list"), "{left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_held_file_that_is_a_folder_is_not_deleted_by_a_save() {
+        let dir = tmp("held-folder");
+        std::fs::create_dir_all(dir.join(HELD_FILE)).unwrap();
+        std::fs::write(dir.join(HELD_FILE).join("keep"), b"x").unwrap();
+        let mut a = Activity::load(&dir);
+        a.push(sent("aa", Status::OnItsWay, Some("ab".into())));
+        assert_eq!(a.save(&dir), Ok(()));
+        assert!(dir.join("activity.json").exists(), "the main file is written");
+        let copies = damaged(&dir);
+        assert_eq!(copies.len(), 1);
+        assert!(dir.join(&copies[0]).join("keep").exists(), "what was there is kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_the_notice_says_about_the_held_file_survives_taking_the_main_file_back() {
+        let dir = tmp("held-notice");
+        std::fs::create_dir_all(dir.join("activity.json")).unwrap(); // on hold
+        std::fs::write(dir.join(HELD_FILE), br#"{"items": [{"kind": "sent", "amount": "5", "id": "aa", "time": "9"}, {"amount": "1"}]}"#).unwrap();
+        let mut a = Activity::load(&dir);
+        let copies = damaged(&dir);
+        assert_eq!(copies.len(), 1);
+        assert!(a.notice.as_deref().unwrap().contains(&copies[0]), "{:?}", a.notice);
+        std::fs::remove_dir_all(dir.join("activity.json")).unwrap(); // the other program lets go
+        a.save(&dir).unwrap();
+        let note = a.notice.clone().unwrap();
+        assert!(note.contains(&copies[0]) && !note.contains("could not read its activity list"), "{note}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

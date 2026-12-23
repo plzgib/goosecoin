@@ -12,10 +12,10 @@
   // Every error carries a code. "locked" sends the person to the unlock screen, "no_wallet" to setup.
   const coded = e => !!e && (e.code === 'locked' || e.code === 'no_wallet');
   const call = (name, args) => G.call(name, args || {}).catch(e => { onCode(e); throw e; });
+  // The wallet itself says which screen that is: setup is never offered while it still holds a wallet.
   function onCode(e) {
     if (S.mode !== 'app' || !coded(e)) return;
-    S.info = Object.assign({}, S.info, e.code === 'locked' ? { wallet: 'locked' } : { wallet: 'none', address: null, protected: false, passphrase: false });
-    route();
+    G.call('app.info').then(i => { if (S.mode !== 'app' || i.wallet === 'open') return; S.info = i; route(); }, () => {});
   }
   const put = (key, text) => $$(`[data-b="${key}"]`).forEach(e => { if (e.textContent !== String(text)) e.textContent = text; });
 
@@ -146,7 +146,7 @@
     S.tab = id; S.path = V[tab] ? path : []; closeSheet(); document.body.dataset.tab = id;
     const st = $('#stage'); st.innerHTML = V[id]();
     if (WIRE[id]) WIRE[id](came);
-    paintChain(); upBar(); placeToasts(); rbPaint();
+    paintChain(); upBar(); keyBar(); setBar(); placeToasts(); rbPaint();
     $$('[data-tab]').forEach(a => { const on = a.dataset.tab === id; a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
     if (came) { st.scrollTop = 0; st.classList.remove('in'); void st.offsetWidth; st.classList.add('in'); }
     if (mq.matches) scrollTo(0, 0);
@@ -156,11 +156,21 @@
   function paintChain() {
     const c = S.chain, p = $('#pill-chain'); if (!p) return;
     const h = tipHeight(), t = testnet() ? 'Testnet · ' : '', n = h == null ? '…' : num(h);
-    put('chain', c && !c.synced ? t + 'catching up, block ' + n : (t ? t + 'block ' : 'Block ') + n);
+    put('chain', nodeDown() ? t + 'Your node is not running' : c && !c.synced ? t + 'catching up, block ' + n : (t ? t + 'block ' : 'Block ') + n);
     p.style.setProperty('--d', c && !c.synced ? 'var(--yolk-d)' : 'var(--mint-d)'); p.classList.toggle('wait', !!c && !c.synced);
     put('peers', !c ? '' : c.peers == null ? 'Chain from the goose pool' : c.peers + (c.peers === 1 ? ' peer' : ' peers') + ', your node');
     const ps = $('#pill-src'); if (ps) ps.hidden = !c;
+    paintNode();
   }
+  // the wallet's own node is not running, or stopped and was started again (chain.status `trouble`): the Wallet tab and
+  // Settings say why, and the sheet has the ways out. In light mode it is the switch to the own node that failed
+  // (settings.get `node_trouble`)
+  const nodeTrouble = () => (mini() ? S.settings && S.settings.node_trouble : S.chain && S.chain.trouble) || null;
+  const nodeDown = () => !mini() && !!nodeTrouble() && !nodeTrouble().running;
+  const nodeTitle = t => t.running ? 'Your own node had a problem' : 'Your own node is not running';
+  const nodeWords = t => dot(cap(t.text)) + (t.running ? ' The wallet started it again.' : t.retry != null ? ' The wallet starts it again by itself, after a pause.' : '');
+  function paintNode() { const b = $('#w-node'), t = mini() ? null : nodeTrouble(); if (!b) return;
+    if (t) { put('w-node-h', nodeTitle(t)); put('w-node-t', nodeWords(t)); } if (b.hidden === !t) return; b.hidden = !t; paintWallet(); }
 
   /* ---------- sheets ---------- */
   let sheetWipe = null, sheetFrom = null;   // sheetFrom: what had the keyboard when the sheet opened. It gets it back.
@@ -186,7 +196,7 @@
   /* ---------- pulling data ---------- */
   // what comes from the wallet is made into plain numbers once, here, before any screen uses it
   const tidyMining = m => Object.assign({}, m, { on: !!m.on, threads: int(m.threads), max_threads: Math.max(1, int(m.max_threads)), hashrate: Number(m.hashrate) || 0, shares: int(m.shares), blocks: int(m.blocks), state: String(m.state || '') });
-  const tidySettings = s => Object.assign({}, s, { threads: int(s.threads), max_threads: Math.max(1, int(s.max_threads)), proxy: String(s.proxy || ''), start_mining: !!s.start_mining, mining_toasts: !!s.mining_toasts, idle_lock: !!s.idle_lock, idle_lock_minutes: Math.max(1, int(s.idle_lock_minutes) || 15), keep_in_tray: s.keep_in_tray !== false, own_node: !!s.own_node, classic_mining: !!s.classic_mining });
+  const tidySettings = s => Object.assign({}, s, { threads: int(s.threads), max_threads: Math.max(1, int(s.max_threads)), proxy: String(s.proxy || ''), start_mining: !!s.start_mining, mining_toasts: !!s.mining_toasts, idle_lock: !!s.idle_lock, idle_lock_minutes: Math.max(1, int(s.idle_lock_minutes) || 15), keep_in_tray: s.keep_in_tray !== false, own_node: !!s.own_node, classic_mining: !!s.classic_mining, unread: typeof s.unread === 'string' ? s.unread.slice(0, 300) : '' });
   const tidyScience = s => Object.assign({}, s, { temp_limit_c: int(s.temp_limit_c) || 80, gpu_pct: Math.max(30, Math.min(100, int(s.gpu_pct) || 100)), team: s.team == null ? 79 : int(s.team), paused_until: s.paused_until == null ? null : int(s.paused_until),
     temp_c: s.temp_c == null || !Number.isFinite(Number(s.temp_c)) ? null : Math.round(Number(s.temp_c)), boinc: String(s.boinc == null ? 'connected' : s.boinc).slice(0, 90), stop_unsure: s.stop_unsure === true,
     link: LINKS.includes(s.link) ? s.link : s.linked ? 'linked' : 'none', user: s.user == null || s.user === '' ? null : String(s.user).slice(0, 20),
@@ -197,11 +207,12 @@
     account_name: typeof s.account_name === 'string' && s.account_name ? s.account_name.slice(0, 60) : null, team_state: ['joined', 'not joined', 'unknown'].includes(s.team_state) ? s.team_state : 'unknown',
     setup_note: String(s.setup_note == null ? '' : s.setup_note).slice(0, 400), installed_account: s.installed_account === true });
   const LINKS = ['none', 'waiting for the code', 'linked', 'move waiting'];
-  async function pullChain() { try { const c = await call('chain.status'); c.height = int(c.height); c.block_seconds = int(c.block_seconds) || 30; S.chain = c; if (c.tip_time != null) S.tip = int(c.tip_time); noteBlock(c.height, S.tip); paintChain(); if (S.tab === 'mine') mineUpd(); else if (S.tab === 'settings') setUpd(); else if (S.tab === 'explorer') exTick(); } catch (e) {} }
+  async function pullChain() { try { const c = await call('chain.status'); if (c.height != null) c.height = int(c.height); c.block_seconds = int(c.block_seconds) || 30; S.chain = c; if (c.tip_time != null) S.tip = int(c.tip_time); noteBlock(c.height, S.tip); paintChain(); if (S.tab === 'mine') mineUpd(); else if (S.tab === 'settings') setUpd(); else if (S.tab === 'explorer') exTick(); } catch (e) {} }
   let wPulling = false, wSeq = 0;
   async function pullWallet(force) {
     if ((wPulling && !force) || S.mode !== 'app') return; wPulling = true; const seq = ++wSeq;
-    try { const [b, a] = await Promise.all([call('wallet.balance'), call('wallet.activity')]); if (seq !== wSeq) return; S.bal = b; S.actNote = typeof a.notice === 'string' ? a.notice.slice(0, 600) : ''; setItems(Array.isArray(a.items) ? a.items.filter(x => x && typeof x === 'object') : []); paintWallet(); if (S.tab === 'science') sciUpd(); else if (S.tab === 'mine') mineUpd(); }
+    try { const [b, a] = await Promise.all([call('wallet.balance').catch(e => { if (coded(e)) throw e; return S.bal; }), call('wallet.activity')]);   // the list shows also while the chain cannot be asked
+      if (seq !== wSeq) return; S.bal = b; S.actNote = typeof a.notice === 'string' ? a.notice.slice(0, 600) : ''; setItems(Array.isArray(a.items) ? a.items.filter(x => x && typeof x === 'object') : []); paintWallet(); if (S.tab === 'science') sciUpd(); else if (S.tab === 'mine') mineUpd(); }
     catch (e) {} finally { if (seq === wSeq) wPulling = false; }
   }
   async function pullMining() { try { setMining(await call('mining.status')); } catch (e) {} }
@@ -289,10 +300,12 @@
   const pending = () => S.items.filter(a => a.kind === 'sent' && a.status === 'on its way');
   const cap = t => { t = String(t || ''); return t.charAt(0).toUpperCase() + t.slice(1); };
   // the balance in two parts, the whole GOOSE big and four decimals small. Anything that is not plain digits is "?".
-  const balParts = () => { const m = /^(\d+)(?:\.(\d+))?$/.exec(String(S.bal ? S.bal.balance_goose : '0').trim()); return m ? [grp(m[1]), '.' + ((m[2] || '') + '0000').slice(0, 4)] : ['?', '']; };
+  // A node that is not running and never told one: no number, a 0 would be a wrong one.
+  const balParts = () => { if (!S.bal && nodeDown()) return ['–', '']; const m = /^(\d+)(?:\.(\d+))?$/.exec(String(S.bal ? S.bal.balance_goose : '0').trim()); return m ? [grp(m[1]), '.' + ((m[2] || '') + '0000').slice(0, 4)] : ['?', '']; };
   // where the numbers come from. In light mode every balance says "reported by the pool", also before the first answer.
   const srcWords = () => S.bal ? src() : mini() ? 'reported by the pool' : '';
   V.wallet = () => head('Wallet', 'Everything he has brought back so far.', upHome()) + `<div class="page home">
+      <div class="warn" id="w-node" role="status" hidden><b data-b="w-node-h"></b><span data-b="w-node-t"></span><span><button class="link" data-act="node-help">What you can do</button></span></div>
       <div class="hero">
         <section class="bal" aria-label="Your balance">
           <div class="amtbox"><p class="eyebrow">Available<span class="src" data-b="src"></span></p>
@@ -388,7 +401,7 @@
     if (S.tab !== 'wallet' || !$('#w-bal')) return;
     const b = S.bal || {}, [i, f] = balParts(), w = srcWords();
     put('bal-i', i); put('bal-f', f); fitBal();
-    put('src', w ? ' · ' + w : S.bal ? '' : ' · counting your GOOSE…'); put('t-src', mini() ? w : '');   // light mode: the two balance tiles say so too
+    put('src', w ? ' · ' + w : S.bal ? '' : nodeDown() ? ' · waits for your node' : ' · counting your GOOSE…'); put('t-src', mini() ? w : '');   // light mode: the two balance tiles say so too
     const parts = [toBase(b.balance_goose), toBase(b.dripping_goose), toBase(b.held_goose)], all = parts[0] + parts[1] + parts[2], bar = $('#w-bar');
     put('bal-sp', fmt(b.balance_goose)); put('drip', fmt(b.dripping_goose)); put('held', fmt(b.held_goose));
     bar.classList.toggle('empty', all === 0n);
@@ -405,7 +418,7 @@
     const ar = $('#act-rows'); if (ar) { const f = actRows(); if (ar.dataset.h !== f) { ar.dataset.h = f; ar.innerHTML = f; } }
     paintRun();
   }
-  WIRE.wallet = () => { paintUpHome(); paintWallet(); pullWallet(); pullScience(); if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitBal); every(() => { if (!wPulling) paintWallet(); }, 20000); every(pullScience, 30000); };
+  WIRE.wallet = () => { paintUpHome(); paintNode(); paintWallet(); pullWallet(); pullScience(); if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitBal); every(() => { if (!wPulling) paintWallet(); }, 20000); every(pullScience, 30000); };
 
   // the filter on the "See all" sheet: one pick at a time; a line that came in while the wallet was closed counts as received
   const ACT_F = [['all', 'All'], ['received', 'Received'], ['sent', 'Sent'], ['mined', 'Mined'], ['pool', 'Pool'], ['vault', 'Vault']];
@@ -498,13 +511,14 @@
       ${q.reserved ? `<div class="warn"><b>${esc(q.reserved_warning || RES_HINT)}</b><label class="sw-t"><input type="checkbox" id="s-res-ok"><span>${esc(RES_YES[q.reserved] || 'Yes, send to this address')}</span></label></div>` : ''}
       <div class="rows">${qRow('Arrives', `next block, about ${secs} seconds`)}${quoteRows(q)}</div>
       ${q.fee_high ? `<div class="warn"><b>This fee is over 100 times the smallest fee.</b><p>You would pay ${esc(fmt(q.fee_goose, 0, 8))} GOOSE just to send. Go back if that is not what you want.</p><label class="sw-t"><input type="checkbox" id="s-fee-ok"><span>Yes, send with this high fee</span></label></div>` : ''}
+      ${q.maybe_paid ? `<div class="warn"><b>${esc(q.maybe_paid)}</b><label class="sw-t"><input type="checkbox" id="s-again-ok"><span>Yes, I checked: send it</span></label></div>` : ''}
       <p class="err" id="s-err" role="alert"></p>
-      <div class="btns"><button class="btn big" data-act="send-back">Back</button><button class="btn go big grow hold" id="s-now" data-hold="send-now" aria-describedby="s-hold-hint"${q.fee_high || q.reserved ? ' disabled' : ''}><span class="fill" aria-hidden="true"></span><span class="hl">${A.glyph('send')}<span id="s-now-l">Hold to send</span></span></button></div>
+      <div class="btns"><button class="btn big" data-act="send-back">Back</button><button class="btn go big grow hold" id="s-now" data-hold="send-now" aria-describedby="s-hold-hint"${q.fee_high || q.reserved || q.maybe_paid ? ' disabled' : ''}><span class="fill" aria-hidden="true"></span><span class="hl">${A.glyph('send')}<span id="s-now-l">Hold to send</span></span></button></div>
       <p class="hint center" id="s-hold-hint" style="margin:0">Press and hold for a moment. The Enter key works too.</p>
       <p class="center strong">Once it is in a block it cannot be undone.</p>${dots(2)}`);
-    const f = $('#s-res-ok') || $('#s-fee-ok') || $('#s-now'); if (f) f.focus(); };
-  // Send wakes up only when every switch on this screen is on (a high fee, a burn or pool address, or both)
-  CH['s-fee-ok'] = CH['s-res-ok'] = () => { const b = $('#s-now'); if (b) b.disabled = $$('#s-fee-ok,#s-res-ok').some(x => !x.checked); };
+    const f = $('#s-res-ok') || $('#s-fee-ok') || $('#s-again-ok') || $('#s-now'); if (f) f.focus(); };
+  // Send wakes up only when every switch on this screen is on (a high fee, a burn or pool address, a refused send that may have landed)
+  CH['s-fee-ok'] = CH['s-res-ok'] = CH['s-again-ok'] = () => { const b = $('#s-now'); if (b) b.disabled = $$('#s-fee-ok,#s-res-ok,#s-again-ok').some(x => !x.checked); };
   ACT['send-back'] = sendForm;
   ACT['send-now'] = async t => {
     if (!quoteFits()) return;   // what goes out is what the review screen showed
@@ -513,6 +527,7 @@
     if (SEND.quote && SEND.quote.fee_high) { const ok = $('#s-fee-ok'); if (!ok || !ok.checked) return; args.fee_high_ok = true; }
     // the same for the burn or pool address: reserved_ok goes out only with its switch on
     if (SEND.quote && SEND.quote.reserved) { const ok = $('#s-res-ok'); if (!ok || !ok.checked) return; args.reserved_ok = true; }
+    if (SEND.quote && SEND.quote.maybe_paid) { const ok = $('#s-again-ok'); if (!ok || !ok.checked) return; args.again_ok = true; }
     t.disabled = true; if (lab) lab.textContent = 'Signing…';
     try { const r = await call('wallet.send', args); if (r.id) S.pend.add(r.id);
       sheetBody(`<svg class="done" viewBox="0 0 84 84" aria-hidden="true"><circle class="d-sh" cx="46" cy="46" r="36"/><circle class="d-fc" cx="42" cy="42" r="36"/><path d="M27 43l10.5 10.5L58 31"/></svg><h2 class="center sent">Sent</h2><p class="center donetxt"><b>${esc(fmt(r.amount_goose || SEND.amt, 0, 8))} GOOSE</b> is ${esc(r.status || 'on its way')}. It lands in the next block. The goose honks when it does, and Activity shows the block.</p>${warnUL(r.warnings)}<div class="btns" style="justify-content:center"><button class="btn go big" data-act="close" data-focus>Done</button></div>${dots(3)}`);
@@ -1431,7 +1446,7 @@
     const c = S.chain, h = tipHeight();
     put('ex-tip', h == null ? 'Block …' : 'Block ' + num(h));
     put('ex-src', !c ? 'Asking for the chain…' : mini() ? 'Every block of the chain, as the goose pool’s node reports it. With “Run my own node” in Settings, this wallet checks each one itself.'
-      : c.synced ? 'Every block of the chain, checked by your own node.' : 'Your node is still catching up with the chain. The list fills in as it goes.');
+      : nodeDown() ? 'Your own node is not running, so the wallet cannot read the chain. The Wallet tab says why.' : c.synced ? 'Every block of the chain, checked by your own node.' : 'Your node is still catching up with the chain. The list fills in as it goes.');
   }
   const exStat = (k, v, sub) => `<div class="ex-stat"><p class="eyebrow">${k}</p><b>${v}</b><span>${sub}</span></div>`;
   function exStats() {
@@ -1618,7 +1633,7 @@
     const kv = (k, b) => `<div class="kv"><span>${k}</span><span class="v" data-b="${b}">…</span></div>`;
     const facts = (name, dot, list) => `<div><p class="eyebrow"><i class="dot" style="background:var(--${dot})"></i>${name}</p><ul>${list.map(t => `<li>${t}</li>`).join('')}</ul></div>`;
     const links = linkBtn('source', 'Source code', 'btn') + linkBtn('explorer', 'Chain explorer', 'btn');
-    return head('Settings', 'One thing to set. The rest is already done.', '', langBtn()) + `<div class="page st">
+    return head('Settings', 'One thing to set. The rest is already done.', '', langBtn()) + `<div class="page st"><div id="st-unread">${unreadCard(S.settings)}</div>
       <p class="eyebrow st-secl" id="st-wallet-h">Your wallet</p>
       <section class="card st-links st-tiles" aria-labelledby="st-wallet-h">
         <div class="st-link"><h3 class="st-tile-h">Backup</h3><p class="mut">24 words that bring this wallet back on any PC. Write them on paper. Anyone who has them can take your GOOSE.${i.passphrase ? ' This wallet also has a passphrase: the words alone do not open it.' : ''}</p>
@@ -1715,7 +1730,7 @@
             <section class="st-blk st-node" id="st-node-cell" aria-labelledby="st-node-h"><h3 id="st-node-h">This wallet’s node <span class="pill" id="st-node-pill"><i></i><span data-b="st-node-n">…</span></span></h3>
               ${sw('st-node', 'Run my own node', s.own_node)}
               <p class="mut" id="st-node-s"><span class="n-off"><b>Off:</b> light and quick, trusts the goose pool for your balance.</span> <span class="n-on"><b>On:</b> checks everything itself, uses more disk and memory, syncs first.</span></p>
-              <p class="mut st-busy" role="status" data-b="st-node-busy"></p><p class="mut bad" role="alert" data-b="st-node-err"></p>
+              <p class="mut st-busy" role="status" data-b="st-node-busy"></p><p class="mut bad" role="alert" data-b="st-node-err"></p><p class="mut" id="st-node-fix" hidden><button class="link" type="button" data-act="node-help">What you can do</button></p>
               ${kv('Status', 'st-n-status')}${kv('Chain height', 'st-n-height')}
             </section>
           </div>
@@ -1783,6 +1798,7 @@
     const c = S.chain, m = S.mining, s = S.sci, i = S.info, h = tipHeight(), blk = monoS('block ' + (h == null ? '…' : num(h))), A1 = [], B1 = [];
     if (!c) A1.push(['wait', 'Asking for the chain']);
     else if (mini()) A1.push(c.synced ? ['ok', `Chain from the goose pool, at ${blk}`] : ['wait', `The goose pool is catching up, at ${blk}`]);
+    else if (nodeDown()) A1.push(['bad', 'Your own node is not running. See Advanced, This wallet’s node.']);
     else A1.push(c.synced ? ['ok', `Your own node is in sync at ${blk}`] : ['wait', `Your own node is catching up, at ${blk}`]);
     if (!m) A1.push(['wait', 'Asking about mining']);
     else if (m.state === 'pool not answering') A1.push(['bad', 'The goose pool is not answering right now']);
@@ -1809,13 +1825,14 @@
       if (s.temp_c != null) B1.push(s.temp_c > s.temp_limit_c ? ['bad', `The GPU is at ${s.temp_c} °C, over its limit of ${s.temp_limit_c} °C`] : ['ok', `The GPU is at ${s.temp_c} °C`]);
       if (s.on_battery) B1.push(['info', s.pause_on_battery ? 'On battery, so GPU science holds' : 'This PC is on battery']);
     }
-    B1.push(i.protected ? ['ok', 'The key file is sealed with your password'] : ['info', 'No password: the key file is not sealed']);
+    if (keyLost()) B1.push(['bad', keyLine()]);
+    else B1.push(i.protected ? ['ok', 'The key file is sealed with your password'] : ['info', 'No password: the key file is not sealed']);
     const k = upShown(), ver = monoS((k && k.version) || i.version || '');
     if (k && k.withdrawn) B1.push(['bad', `Wallet version ${ver} was withdrawn. See Updates, below.`]);
     else if (k && (k.state === 'refused' || k.state === 'failed')) B1.push(['bad', `Wallet version ${ver}. ${esc(upView().title)}.`]);
     else if (k && k.state === 'up to date') B1.push(['ok', `Wallet version ${ver}, up to date`]);
     else if (k && k.state === 'waiting' && k.latest) B1.push(['wait', `Wallet version ${ver}. Version ${monoS(k.latest)} is out.`]);
-    else if (k && k.state === 'installed' && k.latest) B1.push(['wait', `Version ${monoS(k.latest)} ${UP_ROW[+upByHand()]}`]);
+    else if (k && k.state === 'installed' && k.latest && !keyLost()) B1.push(['wait', `Version ${monoS(k.latest)} ${UP_ROW[+upByHand()]}`]);
     else B1.push(['info', `Wallet version ${ver}`]);
     return [A1, B1];
   }
@@ -1833,7 +1850,7 @@
     const hr = $('#st-heat'); hr.disabled = !sc || sc.client === 'none'; if (sc) { if (Date.now() - ST.heatAt < 2500) sc.temp_limit_c = Math.max(60, Math.min(95, +hr.value | 0)); else hr.value = sc.temp_limit_c; } paintDial('g');
     const wr = $('#st-gpu'); wr.disabled = !sc || sc.client === 'none'; if (sc) { if (Date.now() - ST.workAt < 2500) sc.gpu_pct = Math.max(30, Math.min(100, +wr.value | 0)); else wr.value = sc.gpu_pct; } paintDial('p');
     const tr = $('#st-th'); tr.disabled = !s; if (s) { tr.max = Math.max(1, s.max_threads); if (document.activeElement !== tr) tr.value = s.threads; } paintDial('c'); markPresets();
-    paintChecks(); schPaint();
+    paintChecks(); schPaint(); swap($('#st-unread'), unreadCard(s));
     if (sc) { setupPaint(sc); sxSheetPaint(); }
     if (!s) return;
     $('#st-start').checked = !!s.start_mining; $('#st-mtoast').checked = !!s.mining_toasts; $('#st-tray').checked = s.keep_in_tray !== false; $('#st-classic').checked = !!s.classic_mining; const idl = $('#st-idle'); if (idl) idl.checked = !!s.idle_lock;
@@ -1843,9 +1860,10 @@
     put('st-px-n', s.proxy ? 'Proxy on' : 'No proxy'); $('#st-px-pill').style.setProperty('--d', s.proxy ? 'var(--mint-d)' : 'var(--faint)');
     const own = NODE.busy ? NODE.want : s.own_node, nc = $('#st-node-cell'), nb = $('#st-node');
     nc.classList.toggle('busy', NODE.busy); nc.classList.toggle('on', own); nb.checked = own; nb.disabled = NODE.busy;
-    put('st-node-busy', !NODE.busy ? '' : NODE.want ? 'Starting your own node. This can take a few seconds…' : 'Switching to light mode. This can take a few seconds…'); put('st-node-err', NODE.busy ? '' : NODE.err);
-    put('st-node-n', NODE.busy ? 'Switching…' : mini() ? 'Light mode' : 'Own node'); $('#st-node-pill').style.setProperty('--d', NODE.busy ? 'var(--yolk-d)' : mini() ? 'var(--clay)' : 'var(--mint-d)'); $('#st-node-pill').classList.toggle('wait', NODE.busy);
-    put('st-n-status', !c ? '…' : c.peers == null ? (c.synced ? 'Chain from the goose pool' : 'The goose pool is catching up') : (c.synced ? 'In sync' : 'Catching up') + ', ' + c.peers + (c.peers === 1 ? ' peer' : ' peers'));
+    put('st-node-busy', !NODE.busy ? '' : NODE.want ? 'Starting your own node. This can take a few seconds…' : 'Switching to light mode. This can take a few seconds…'); 
+    const nt = NODE.busy ? null : nodeTrouble(); put('st-node-err', NODE.busy ? '' : nt ? nodeWords(nt) : NODE.err); $('#st-node-fix').hidden = !nt;
+    put('st-node-n', NODE.busy ? 'Switching…' : mini() ? 'Light mode' : 'Own node'); $('#st-node-pill').style.setProperty('--d', NODE.busy ? 'var(--yolk-d)' : mini() || nt ? 'var(--clay)' : 'var(--mint-d)'); $('#st-node-pill').classList.toggle('wait', NODE.busy);
+    put('st-n-status', !c ? '…' : nodeDown() ? 'Not running' : c.peers == null ? (c.synced ? 'Chain from the goose pool' : 'The goose pool is catching up') : (c.synced ? 'In sync' : 'Catching up') + ', ' + c.peers + (c.peers === 1 ? ' peer' : ' peers'));
     put('st-n-height', tipHeight() == null ? '…' : num(tipHeight())); put('st-ed', edWords());
   }
   async function setSet(args) { try { S.settings = tidySettings(await call('settings.set', args)); if (S.mining && args.threads) S.mining.threads = S.settings.threads; setUpd(); rbPaint(); return true; } catch (e) { oops(e); pullSettings(); return false; } }
@@ -1900,20 +1918,46 @@
   // "Run my own node": the wallet switches between light mode and its own node without a restart. It can take a few
   // seconds and it can fail. Afterwards app.info is read again (the edition may have changed) and everything that
   // depends on it is painted again: where the balance comes from, the peers, the mining line.
-  CH['st-node'] = async t => {
+  CH['st-node'] = t => {
     if (NODE.busy || !S.settings) { t.checked = !t.checked; return; }
-    Object.assign(NODE, { busy: true, want: t.checked, err: '', at: Date.now() }); setUpd();
+    return nodeGo(t.checked);
+  };
+  // renew: node.renew first, the person's word that the node starts in a new folder (the old one is kept)
+  async function nodeGo(want, renew) {
+    Object.assign(NODE, { busy: true, want, err: '', at: Date.now() }); setUpd();
     let gone = false;
     try {
-      S.settings = tidySettings(await call('settings.set', { own_node: NODE.want }));
+      if (renew) NODE.kept = (await call('node.renew')).kept;
+      S.settings = tidySettings(await (renew ? call('settings.get') : call('settings.set', { own_node: want })));
       const i = await call('app.info'); S.info = i; gone = i.wallet !== 'open';
       if (!gone) await Promise.all([pullChain(), pullWallet(true), pullMining()]);
-    } catch (e) { if (coded(e)) gone = true; else { NODE.err = (e && e.message) || 'It did not switch. Try again in a moment.'; await pullSettings(); } }
+    } catch (e) { if (coded(e)) gone = true; else { NODE.err = (e && e.message) || 'It did not switch. Try again in a moment.'; await Promise.all([pullSettings(), pullChain()]); } }
     NODE.busy = false;
     if (gone) { if (S.mode === 'app') route(); return; }
     if (S.mode !== 'app') return;
     paintEd(); paintChain();
     if (S.tab === 'settings') setUpd(); else if (!$('.sheet')) show();   // Settings patches itself, so the switch keeps its place
+  }
+  // the own node is not running: what is wrong and the ways out. Nothing here happens without a click, and the old
+  // folder is never deleted
+  ACT['node-help'] = () => {
+    const t = nodeTrouble(); if (!t) return;
+    const way = (how, name, words) => `<div class="node-way"><button class="btn" type="button" data-act="node-way" data-how="${how}">${name}</button><p class="mut">${words}</p></div>`;
+    openSheet(nodeTitle(t), `<p>${esc(nodeWords(t))}</p><p>Your keys and your GOOSE are safe: the node only keeps a copy of the chain.</p>`
+      + (t.running ? '' : way('again', 'Try again', 'Starts the node now, in the folder it has.'))
+      + (mini() ? '' : way('light', 'Use light mode', 'The goose pool tells the wallet its balance, so the pool sees your address. You can turn your own node on again in Settings.'))
+      + (t.renew ? way('renew', 'Start with a new folder', 'What the node saved on this PC cannot be used. The node downloads the chain again, which takes time and disk space. The old folder is kept beside the new one: nothing is deleted.') : '')
+      + '<p class="mut" id="node-msg" role="status"></p>');
+  };
+  ACT['node-way'] = async t => {
+    if (NODE.busy) return;
+    const how = t.dataset.how, m = $('#node-msg'), btns = $$('.node-way .btn');
+    btns.forEach(b => { b.disabled = true; }); m.className = 'mut'; m.textContent = 'This can take a few seconds…';
+    await nodeGo(how !== 'light', how === 'renew');
+    if (!m.isConnected) return;   // the sheet was closed, or the wallet locked
+    if (NODE.err) { btns.forEach(b => { b.disabled = false; }); m.className = 'mut bad'; m.textContent = dot(cap(NODE.err)); return; }
+    closeSheet(); if (S.tab !== 'settings') show();
+    toast(how === 'light' ? 'Light mode is on' : 'Your own node is running', how === 'light' ? 'The goose pool reports your balance.' : how === 'renew' ? 'It downloads the chain again. The old folder is kept: ' + NODE.kept : 'It catches up with the chain by itself.', how === 'renew' ? 15000 : 6000, 'calm');
   };
   CH['st-start'] = t => setSet({ start_mining: t.checked });
   CH['st-mtoast'] = t => setSet({ mining_toasts: t.checked });
@@ -1921,7 +1965,7 @@
   CH['st-tray'] = t => setSet({ keep_in_tray: t.checked });
   CH['st-classic'] = t => setSet({ classic_mining: t.checked });
   FORMS.proxy = async () => { const m = $('#st-proxy-msg'), v = $('#st-proxy').value.trim(); m.className = 'mut'; m.textContent = 'Saving…';
-    try { S.settings = tidySettings(await call('settings.set', { proxy: v })); setUpd(); m.textContent = S.settings.proxy ? 'Saved. Traffic goes through it.' : 'Saved. Traffic goes direct.'; }
+    try { S.settings = tidySettings(await call('settings.set', { proxy: v })); setUpd(); m.textContent = S.settings.unread ? 'Kept. Press “Use these settings” at the top of this page to go online with it.' : S.settings.proxy ? 'Saved. Traffic goes through it.' : 'Saved. Traffic goes direct.'; }
     catch (e) { m.className = 'mut bad'; m.textContent = e.message; } };
   // update.check is asked once each time Settings opens (the wallet itself allows one look at the log a minute)
   WIRE.settings = came => { if (SX.goSetup) { SX.goSetup = false; requestAnimationFrame(() => { const h = $('#sx-setup-title'); if (h) h.scrollIntoView({ block: 'center', behavior: RM ? 'auto' : 'smooth' }); }); } if (!NODE.busy && Date.now() - (NODE.at || 0) > 60000) NODE.err = ''; setUpd(); pullSettings(); pullScience();
@@ -1930,8 +1974,10 @@
     const sch = $('#st-sch'); sch.addEventListener('toggle', () => { ST.sch = sch.open; });   // closed until asked, kept open while the page is redrawn
     if (ST.goUp) { ST.goUp = false; after(() => into($('#set-up')), 80); } };
   ACT.lock = async () => { try { await call('wallet.lock'); S.info = await call('app.info'); route(); } catch (e) { oops(e); } };
-  ACT.quit = () => openSheet('Quit the wallet?', `<p>Quitting stops mining, GPU science in BOINC (for every project on this PC) and the wallet's own node. Then the window closes. Nothing keeps running behind your back.</p><p>Your GOOSE stays where it is, on the chain.</p><p class="err" id="q-err" role="alert"></p><div style="display:flex;gap:10px"><button class="btn" data-act="close">Stay</button><button class="btn ink big" style="flex:1" data-act="quit-now" data-focus>Quit wallet</button></div>`);
-  ACT['quit-now'] = async t => { t.disabled = true; t.textContent = 'Stopping everything…'; try { await call('app.quit'); sheetBody('<p>Everything is stopped. You can close this window.</p>'); } catch (e) { const m = $('#q-err'); if (m) m.textContent = e.message; t.disabled = false; t.textContent = 'Quit wallet'; } };
+  ACT.quit = async () => { await keyLook();
+    if (keyLost()) return openSheet('Quit without the key file?', `<p><b>${S.info.key_file_gone ? 'Your key file is gone from this PC' : 'The key file on this PC is damaged, or another file took its place'}, and this wallet holds the last copy of your key.</b> If you quit now, only your 24 words${S.info.passphrase ? ' and your passphrase' : ''} can bring your GOOSE back.</p><p>Put the key file back first, or make sure you have all 24 words on paper.</p><p class="err" id="q-err" role="alert"></p><div class="btns"><button class="btn go big" type="button" data-act="key-back" data-focus>Put the key file back</button><button class="btn" type="button" data-act="close">Stay</button><button class="btn" type="button" data-act="quit-now">Quit without the key file</button></div>`);
+    openSheet('Quit the wallet?', `<p>Quitting stops mining, GPU science in BOINC (for every project on this PC) and the wallet's own node. Then the window closes. Nothing keeps running behind your back.</p><p>Your GOOSE stays where it is, on the chain.</p><p class="err" id="q-err" role="alert"></p><div style="display:flex;gap:10px"><button class="btn" data-act="close">Stay</button><button class="btn ink big" style="flex:1" data-act="quit-now" data-focus>Quit wallet</button></div>`); };
+  ACT['quit-now'] = async t => { const was = t.textContent; t.disabled = true; t.textContent = 'Stopping everything…'; try { await call('app.quit'); sheetBody('<p>Everything is stopped. You can close this window.</p>'); } catch (e) { const m = $('#q-err'); if (m) m.textContent = e.message; t.disabled = false; t.textContent = was; } };
   /* Report a bug (report.send): what went wrong, and if the person likes, what they were doing and a Discord name for a
      reply. The wallet adds its version, system, edition, the tab they came from, uptime, mining and science state and,
      unless unticked, its recent log scrubbed of addresses, keys, paths and IPs. "See what gets sent" shows it all. */
@@ -1943,7 +1989,7 @@
     <label class="lab" for="r-doing">What were you doing? <span class="mut">(optional)</span></label><textarea class="field" id="r-doing" rows="2" ${FIELD_OFF}></textarea>
     <label class="lab" for="r-contact">Your Discord name, for a reply <span class="mut">(optional)</span></label><input class="field" id="r-contact" maxlength="40" ${FIELD_OFF}>
     <label class="sw-t"><input type="checkbox" id="r-log" checked><span>Add the recent log (addresses, keys, paths and IPs are taken out first)</span></label>
-    <details id="r-prev-box"><summary>See what gets sent</summary><pre class="proofbox" id="r-prev" style="height:180px">…</pre></details>
+    <details id="r-prev-box"><summary>See what gets sent</summary><pre class="proofbox" translate="no" id="r-prev" style="height:180px">…</pre></details>
     <p class="mut">Sent to your goose pool and read by the team. Do not paste keys, passwords or secret words.</p>
     <p class="err" id="r-warn" role="status"></p>
     <p class="err" id="r-err" role="alert">${REPORT.solo() ? 'Reports go through your goose pool.' : ''}</p>
@@ -1966,8 +2012,9 @@
     try { const r = await call('report.send', REPORT.args()); if (!f.isConnected) return;
       sheetBody('<p class="center" role="status"><b>Sent' + (r && /^[0-9A-F]{4}$/.test(r.id || '') ? ' as report #' + r.id : '') + '.</b> Thank you. The team will read it' + (named ? ' and may reply on Discord.' : '.') + '</p><div class="btns" style="justify-content:center"><button class="btn go big" data-act="close" data-focus>Done</button></div>'); const d = $('.sheet [data-focus]'); if (d) d.focus(); }
     catch (e) { if (!f.isConnected) return; $('#r-err').textContent = 'Not sent: ' + dot(e && e.message); btn.disabled = inp.readOnly = false; btn.textContent = 'Send'; inp.focus(); } };
-  /* the 24 words again, behind the password. Shown only in this sheet; wiped when it closes. */
-  const wordsOL = w => `<ol class="words">${w.map(x => `<li><span>${esc(x)}</span></li>`).join('')}</ol>`;
+  /* the 24 words again, behind the password. Shown only in this sheet; wiped when it closes. translate="no" (here and
+     where they are typed back): a browser that translates the page must never change one. */
+  const wordsOL = w => `<ol class="words" translate="no">${w.map(x => `<li><span>${esc(x)}</span></li>`).join('')}</ol>`;
   const warnUL = w => Array.isArray(w) && w.length ? `<ul class="warn">${w.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
   ACT.words = () => openSheet('Your 24 words', `<form data-form="words"><p>These words open this wallet on any PC. Anyone who sees them can take your GOOSE, so make sure nobody is looking at your screen.</p>
     ${S.info.protected ? '<label class="lab" for="w-pw">Your password</label><input class="field" type="password" id="w-pw" autocomplete="current-password">' : ''}
@@ -2013,9 +2060,9 @@
   IN['m-text'] = t => { $('#m-go').disabled = !t.value; $('#m-err').textContent = ''; };
   FORMS['msg-sign'] = async f => { const inp = $('#m-text'), btn = $('#m-go'); if (!inp.value || btn.disabled) return; btn.disabled = inp.readOnly = true; btn.textContent = 'Signing…';
     try { const r = await call('message.sign', { text: inp.value }); if (!f.isConnected) return;   // the sheet was closed meanwhile
-      sheetBody(`<div class="paperpad"><span class="lab" style="margin:0">Signed by</span><span class="mono-wrap">${esc(r.address)}</span><span class="lab" style="margin:6px 0 0">You signed</span><span class="said">${esc(r.message)}</span></div>
+      sheetBody(`<div class="paperpad"><span class="lab" style="margin:0">Signed by</span><span class="mono-wrap">${esc(r.address)}</span><span class="lab" style="margin:6px 0 0">You signed</span><span class="said" translate="no">${esc(r.message)}</span></div>
         <p>Pasting this proof shows the bot which address is yours.</p>
-        <span class="lab" id="m-proof-l">Proof</span><pre class="proofbox" id="m-proof" tabindex="0" aria-labelledby="m-proof-l">${esc(r.proof)}</pre>
+        <span class="lab" id="m-proof-l">Proof</span><pre class="proofbox" translate="no" id="m-proof" tabindex="0" aria-labelledby="m-proof-l">${esc(r.proof)}</pre>
         <div style="display:flex;gap:10px"><button class="btn" data-act="close">Done</button><button class="btn go big" style="flex:1" data-act="msg-copy">Copy proof</button></div>
         <p>Paste it to the bot. Discord turns a long paste into a file; that is fine.</p>`);
       $('.sheet [data-act="msg-copy"]').focus(); }
@@ -2029,7 +2076,7 @@
     try { const r = await call('message.verify', { proof: ta.value }); if (!f.isConnected) return;
       sheetBody(`<p class="hint ok" style="margin:0" role="status">The proof is good. Whoever holds this address signed this message.</p>
         <div class="paperpad"><span class="lab" style="margin:0">Signed by</span><span class="mono-wrap">${esc(r.address)}</span>${r.mine === true ? '<span class="chip m" style="align-self:flex-start">This is your wallet</span>' : ''}
-          <span class="lab" style="margin:6px 0 0">Message</span><span class="said">${esc(r.message)}</span></div>
+          <span class="lab" style="margin:6px 0 0">Message</span><span class="said" translate="no">${esc(r.message)}</span></div>
         <p>A proof does not say when it was signed, or for whom.</p>
         <div style="display:flex;gap:10px"><button class="btn" data-act="msg-check">Check another</button><button class="btn go big" style="flex:1" data-act="close">Done</button></div>`);
       $('.sheet [data-act="close"].btn').focus(); }
@@ -2072,7 +2119,7 @@
     checking: () => ({ tone: 'y', title: 'Looking for a newer version…' }),
     'up to date': (k, note) => ({ tone: 'm', title: 'Up to date', lines: note }),
     waiting: (k, note, ver) => ({ tone: 'y', now: k.update_now, title: ver + ' is out', lines: [[`It installs by itself ${when(k.ready_at)}.`, 'plain']].concat(note) }),
-    installed: (k, note, ver) => ({ tone: 'm', title: ver + ' is installed', lines: [[UP_CARD[+upByHand()], 'plain']].concat(k.note === `Version ${k.latest} is installed and checked.` ? [] : note) }),
+    installed: (k, note, ver) => ({ tone: 'm', title: ver + ' is installed', lines: [[keyLost() ? keyLine() : UP_CARD[+upByHand()], 'plain']].concat(k.note === `Version ${k.latest} is installed and checked.` ? [] : note) }),
     offline: (k, note) => ({ title: 'Could not check', lines: note }),
     failed: (k, note) => ({ tone: 'c', title: k.latest ? 'The update was not installed' : 'The check did not finish', lines: note }),
     refused: k => ({ tone: 'c', check: false, title: 'A safety check failed', lines: [[k.note || 'Updates are stopped.', 'plain']] }),
@@ -2123,6 +2170,44 @@
       + (S.mode === 'app' && S.tab !== 'settings' ? '<a class="link" href="#settings" data-act="see-up">See Updates</a>' : '')
       + (k.update_now && !inst ? upBtn('up-now', 'btn sm ink', 'Update now', UP.busy || upLooking()) : ''));
   }
+  /* the key file is gone from this PC, damaged or swapped while the wallet holds its key (app.info key_file_gone and
+     key_file_wrong, the key_file event): a bar above every tab and above the unlock screen until the file is back. Quitting would drop the last copy of the key. */
+  const keyLost = () => !!S.info && (S.info.key_file_gone === true || S.info.key_file_wrong === true);
+  const keyLine = () => S.info.key_file_gone ? 'The key file is gone from this PC. See the bar above.' : 'The key file on this PC is damaged, or another file. See the bar above.';
+  const keySet = (gone, wrong) => { S.info = Object.assign({}, S.info, { key_file_gone: gone === true, key_file_wrong: wrong === true }); };
+  function keyBar() {
+    const bar = $('#keybar'); if (!bar) return;
+    const on = keyLost() && S.mode != null, was = bar.hidden;
+    bar.hidden = !on; if (was === on) placeToasts();
+    swap(bar, !on ? '' : `<i class="up-g">${A.head(38)}</i><p>${S.info.key_file_gone ? '<b>Your key file is gone from this PC.</b> The wallet still holds your key, but only until it quits. Put the key file back now, and make sure you have your 24 words on paper.' : '<b>The key file on this PC is not the one this wallet opened.</b> It is damaged, or another file took its place. The wallet still holds your key, but only until it quits. Make sure you have your 24 words on paper, move that file away, then put yours back.'}</p>`
+      + (S.mode === 'app' ? '<button class="link" type="button" data-act="words">See my 24 words</button>' : '')
+      + '<button class="btn sm ink" type="button" data-act="key-back">Put the key file back</button>');
+  }
+  /* settings.json could not be read at this start (app.info settings_unread, settings.get unread): the wallet is offline
+     and does not mine until the person has looked at the settings and pressed the button on the card in Settings. */
+  function setBar() {
+    const bar = $('#setbar'); if (!bar) return;
+    const on = !!S.info && S.info.settings_unread === true && S.mode != null, was = bar.hidden;
+    bar.hidden = !on; if (was === on) placeToasts();
+    swap(bar, !on ? '' : `<i class="up-g">${A.head(38)}</i><p><b>Your settings could not be read.</b> The wallet stays offline and does not mine until you have looked at Settings.</p>`
+      + (S.mode === 'app' && S.tab !== 'settings' ? '<a class="btn sm ink" href="#settings">Look at Settings</a>' : ''));
+  }
+  const unreadCard = s => !s || !s.unread ? '' : `<section class="card st-auto" aria-labelledby="su-h"><h2 class="st-h2" id="su-h">Look at these settings first</h2>
+    <p style="margin:0"><b>The wallet could not read your settings, so everything on this page is as in a new wallet.</b> It connects to nothing and does not mine until you press the button here.</p>
+    <p style="margin:0">If you use a proxy, such as Tor, type it in again. Without it, the goose pool and other servers see the internet address of this PC. Look at the idle lock, start-up mining, the schedule, science and your own node below too.</p>
+    <form data-form="unread" style="display:grid;gap:12px;justify-items:start"><label class="lab" for="su-proxy">Proxy address (leave it empty for none)</label><input class="field mono" id="su-proxy" placeholder="socks5://host:port" autocomplete="off" autocapitalize="none" spellcheck="false" value="${esc(s.proxy)}">
+    <p class="mut">Goose pool: ${s.pool_url ? monoS(s.pool_url) : 'none'}</p>
+    <p class="err" id="su-err" role="alert"></p><button class="btn go big">Use these settings</button></form>
+    <p class="mut">Why: ${esc(s.unread)}. That file is not lost: it stays in the wallet’s folder, under a name with “damaged” in it once you press the button. If another program is only holding the file, quit the wallet, close that program and open the wallet again: your old settings are then back.</p></section>`;
+  FORMS.unread = async f => { const btn = f.querySelector('button'), e = $('#su-err'); btn.disabled = true; e.textContent = '';
+    try { S.settings = tidySettings(await call('settings.set', { proxy: $('#su-proxy').value.trim(), checked: true })); S.info = await call('app.info'); setBar(); show();
+      pullChain(); pullWallet(); pullMining(); pullScience(); toast('Settings saved', S.settings.proxy ? 'The wallet is online again, through your proxy.' : 'The wallet is online again, with no proxy.'); }
+    catch (x) { e.textContent = dot(x && x.message); btn.disabled = false; } };
+  const keyLook = async () => { try { const i = await G.call('app.info'); keySet(i.key_file_gone, i.key_file_wrong); } catch (e) {} keyBar(); };
+  ACT['key-back'] = async t => { t.disabled = true;
+    try { await call('wallet.put_back'); await keyLook(); if ($('.sheet')) closeSheet(); toast('Your key file is back', 'It is the same file as before.'); }
+    catch (e) { const m = $('#q-err'), why = String((e && e.message) || 'Try again in a moment.'); await keyLook();
+      if (m) m.textContent = why; else toast('The key file is not back', why.charAt(0).toUpperCase() + why.slice(1), 15000, 'calm', 'key-back'); t.disabled = false; } };
   function upPaint() { upBar(); paintUpHome(); const box = $('#set-up'); if (box) { swap(box, upCard()); paintChecks(); } }
   // Home's one line while a newer version waits out its day before it installs by itself: "1.0.1 is ready · Update
   // now". Only while "Update now" may install it (update_now: never during a release-key move), not when this version
@@ -2178,7 +2263,7 @@
         <div class="gate-lang">${langBtn()}</div>
         <p class="fine">${esc(i.version || '')} · ${esc(i.net || '')}</p>`,
       rwords: () => `${tag}<h1>Type your 24 words</h1><p class="why">${forgot ? 'They bring back the wallet on this PC with a new password. Words for another wallet change nothing.' : 'In the order you wrote them, one after another.'}</p>
-        <form class="card key gcard" data-form="g-rwords"><label class="lab" for="g-rw">The 24 words</label><textarea class="field" id="g-rw" rows="4" autocomplete="off" autocapitalize="none" spellcheck="false"></textarea>
+        <form class="card key gcard" data-form="g-rwords"><label class="lab" for="g-rw">The 24 words</label><textarea class="field" id="g-rw" translate="no" rows="4" autocomplete="off" autocapitalize="none" spellcheck="false"></textarea>
         <p class="hint" id="g-rw-n" style="margin:0">0 of 24 words</p><p class="err" id="g-err" role="alert"></p>
         <div class="acts"><button type="button" class="link" data-act="g-back">Back</button><button class="btn go big">Continue</button></div>${steps(1, 2)}</form>`,
       kfile: () => `${tag}<h1>Open a key file copy</h1><p class="why">A copy you saved from your wallet. It opens with the password the wallet had when you saved it.</p>
@@ -2209,7 +2294,7 @@
         <div class="card key gcard">${wordsOL(GATE.words)}${warnUL(GATE.warnings)}<div class="acts"><span></span><button class="btn go big" data-act="g-wrote">I wrote them down</button></div>${steps(2, 3)}</div>`,
       check: () => `${tag}<h1>Check two of them</h1><p class="why">Read them from your paper, not from memory.</p>
         <form class="card key gcard" data-form="g-check">
-        <div class="pair"><div><label class="lab" for="g-c1">Word ${GATE.ask[0] + 1}</label><input class="field mono" id="g-c1" autocomplete="off" autocapitalize="none" spellcheck="false"></div><div><label class="lab" for="g-c2">Word ${GATE.ask[1] + 1}</label><input class="field mono" id="g-c2" autocomplete="off" autocapitalize="none" spellcheck="false"></div></div>
+        <div class="pair"><div><label class="lab" for="g-c1">Word ${GATE.ask[0] + 1}</label><input class="field mono" id="g-c1" translate="no" autocomplete="off" autocapitalize="none" spellcheck="false"></div><div><label class="lab" for="g-c2">Word ${GATE.ask[1] + 1}</label><input class="field mono" id="g-c2" translate="no" autocomplete="off" autocapitalize="none" spellcheck="false"></div></div>
         <p class="err" id="g-err" role="alert"></p><div class="acts"><button type="button" class="link" data-act="g-again">Show the words again</button><button class="btn go big">Open my wallet</button></div>${steps(3, 3)}</form>`,
       restored: () => `${tag}<h1>Your wallet is back.</h1><p class="why">Before you go in, read this once.</p>
         <div class="card key gcard">${warnUL(GATE.warnings)}<div class="acts"><span></span><button class="btn go big" data-act="g-enter">Open my wallet</button></div></div>`,
@@ -2221,7 +2306,7 @@
         ${i.protected ? '<div><button type="button" class="link" data-act="g-forgot">Forgot your password? Use your 24 words</button></div>' : ''}</form>`,
     };
     root.innerHTML = `<div class="gate"><div class="gate-wrap"><div class="gate-art">${A.gateArt(GPROP[step])}</div><main class="gate-in">${H[step]()}</main></div></div>`;
-    gateMove(); upBar(); placeToasts(); const f = $('.gate-in input, .gate-in textarea') || (step === 'welcome' || step === 'unlock' ? $('.gate-in .choice.go, .gate-in .btn.go') : null); if (f && !mq.matches) f.focus(); if (mq.matches) scrollTo(0, 0);
+    gateMove(); upBar(); keyBar(); setBar(); placeToasts(); const f = $('.gate-in input, .gate-in textarea') || (step === 'welcome' || step === 'unlock' ? $('.gate-in .choice.go, .gate-in .btn.go') : null); if (f && !mq.matches) f.focus(); if (mq.matches) scrollTo(0, 0);
   }
   // the unlock screen's warning; only its own box is painted, so a password being typed stays
   function gateMove() { const e = $('#g-move'); if (!e) return; const u = S.info && S.info.science_move; e.hidden = !u; if (e.dataset.u === String(u || '')) return; e.dataset.u = String(u || '');
@@ -2280,7 +2365,7 @@
   async function enterFresh() { gateWipe(); try { S.info = await call('app.info'); } catch (e) {} route(); if (S.mode === 'app') toast('Your wallet is ready', 'The goose is on watch.'); }
   FORMS.unlock = async f => { const pw = $('#u-pw'), btn = f.querySelector('button.btn'); btn.disabled = true;
     try { await call('wallet.unlock', { password: pw && pw.value ? pw.value : null }); if (pw) pw.value = ''; S.info = await call('app.info'); route(); }
-    catch (e) { if (e && e.code === 'no_wallet') { S.info = Object.assign({}, S.info, { wallet: 'none', address: null, protected: false, passphrase: false }); gateWipe(); return route(); }
+    catch (e) { if (e && e.code === 'no_wallet') { try { S.info = await call('app.info'); gateWipe(); return route(); } catch (x) {} }
       btn.disabled = false; gateErr(e.message); if (pw) pw.select(); } };
 
   /* ---------- wiring: one listener per kind of event ---------- */
@@ -2359,6 +2444,7 @@
       G.on('schedule', () => { if (S.mode === 'app') { pullSettings(); pullMining(); pullScience(); } });
       G.on('landed', l => { if (S.mode === 'app') onLanded(l); });
       G.on('refused', r => { if (S.mode === 'app') onRefused(r); });
+      G.on('node', () => { if (S.mode === 'app') { pullChain(); pullMining(); if (S.tab === 'settings') pullSettings(); } });   // the own node stopped, or runs again
       // the idle lock locked the wallet: back to the unlock screen, with a toast that says why
       G.on('locked', async () => { if (S.mode !== 'app') return; try { S.info = await call('app.info'); } catch (e) {} route(); toast('The wallet is locked', `Locked after ${(S.settings && S.settings.idle_lock_minutes) || 15} minutes without use.`, 8000, 'calm', 'idle-locked'); });
     }
@@ -2382,10 +2468,12 @@
   }
   async function boot() {
     document.body.insertAdjacentHTML('afterbegin', A.symbols()); gateWipe();
-    root.insertAdjacentHTML('beforebegin', '<div class="upbar" id="upbar" role="status" hidden></div>');
+    root.insertAdjacentHTML('beforebegin', '<div class="upbar" id="keybar" role="alert" hidden></div><div class="upbar" id="setbar" role="alert" hidden></div><div class="upbar" id="upbar" role="status" hidden></div>');
     if (G && G.on) G.on('update', setUpdate);   // updates also come while the wallet is locked: they never touch the keys
     if (G && G.on) G.on('science_move', onMove);   // also while the wallet is locked: it cannot cancel the move then, but it says so
     setInterval(() => { if (S.mode === 'gate' && $('#g-move')) call('app.info').then(i => { if (S.mode === 'gate' && S.info) { S.info.science_move = i.science_move || null; gateMove(); } }, () => {}); }, 30000);
+    // the key file went or changed, or is back. With `quit`, the person asked to quit from the tray or by closing the window
+    if (G && G.on) G.on('key_file', d => { keySet(d.gone, d.wrong); keyBar(); if (S.tab === 'settings') paintChecks(); if (d.quit && S.mode) ACT.quit(); });
     // the first close to the tray: the window stays a few seconds, and the wallet says it is still running
     if (G && G.on) G.on('tray', () => { const st = S.settings || {}; toast('Still running in the tray', (st.idle_lock && S.info && S.info.protected ? `Science carries on. Mining stops when the wallet locks after ${st.idle_lock_minutes} minutes. ` : 'Mining and science carry on. ') + 'To stop everything, choose Quit from the goose icon’s menu.', 5000, 'calm', 'tray'); });
     if (!G || !G.call) { root.innerHTML = `<div class="gate"><div class="gate-wrap"><div class="gate-art">${A.gateArt()}</div><main class="gate-in"><h1>The wallet is not here.</h1><p class="why">These screens only work inside the GOOSECOIN WALLET app. To try them in a browser, open ui/dev/index.html.</p></main></div></div>`; return; }

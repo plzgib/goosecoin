@@ -5,7 +5,7 @@
 
 use std::fs::File;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Map, Value};
@@ -108,12 +108,55 @@ pub fn merge_peers(answered: Vec<String>, earlier: &[String]) -> Vec<String> {
     v
 }
 
+/// Why the wallet's own node is not running, in words for the person.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Trouble {
+    pub text: String,
+    /// What the node keeps in its folder does not open: a new folder would help. Never set for a folder in use, a
+    /// full disk or a file that may not be read or written: those pass, or need the person elsewhere.
+    pub renew: bool,
+    /// The node ran and stopped; false when it did not start.
+    pub stopped: bool,
+}
+
+impl From<String> for Trouble {
+    fn from(text: String) -> Trouble {
+        Trouble { text, renew: false, stopped: false }
+    }
+}
+
+/// The words for what a new folder does not cure: the store's own (SQLite's messages, and the system's: "(os error N)"),
+/// and a mistake in the program itself.
+const NOT_THE_FOLDER: [&str; 6] = ["os error", "disk is full", "unable to open", "is locked", "readonly", "panicked"];
+
+/// A fault of the node's core, as the person reads it.
+pub fn store_trouble(what: &str, fault: &str) -> Trouble {
+    let renew = !NOT_THE_FOLDER.iter().any(|w| fault.contains(w));
+    Trouble { text: format!("{what}: {fault}"), renew, stopped: false }
+}
+
+/// Puts the node's folder aside under a new name in the data folder and gives that place back: nothing in it is
+/// changed or deleted. Only on the person's word. A folder that another program uses stays where it is.
+pub fn set_aside(data: &Path) -> Result<std::path::PathBuf, String> {
+    let dir = data.join("node");
+    drop(lock_folder(&dir)?);
+    let mut to = data.join("node-old");
+    let mut n = 1;
+    while to.symlink_metadata().is_ok() {
+        n += 1;
+        to = data.join(format!("node-old-{n}"));
+    }
+    std::fs::rename(&dir, &to).map_err(|e| format!("cannot put the node's folder aside: {e}"))?;
+    Ok(to)
+}
+
 pub struct FullNode {
     pub node: Arc<Node>,
     pub url: String,
     dir: std::path::PathBuf,
     earlier: Vec<String>,
-    _lock: File,
+    /// Held while the node has its folder: let go at `stop`, so that the next one can open it.
+    lock: Mutex<Option<File>>,
 }
 
 fn lock_folder(dir: &Path) -> Result<File, String> {
@@ -132,13 +175,13 @@ fn lock_folder(dir: &Path) -> Result<File, String> {
 impl FullNode {
     /// `pool`: the goose pool's node, the first peer when no peers were given (it is a node the
     /// person already chose to trust for light mode).
-    pub fn start(cfg: &Config, p: Arc<Params>, pool: &str) -> Result<FullNode, String> {
+    pub fn start(cfg: &Config, p: Arc<Params>, pool: &str) -> Result<FullNode, Trouble> {
         let peers = first_peers(&cfg.net, &cfg.peers, pool)?;
         let dir = cfg.data.join("node");
         std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make the node's folder: {e}"))?;
         let lock = lock_folder(&dir)?;
         let core = Core::open(p, &dir, None, &[], U512::ZERO, Limits::default())
-            .map_err(|f| format!("the node cannot start: {}", f.0))?;
+            .map_err(|f| store_trouble("the node cannot start", &f.0))?;
         let opts = Options {
             host: "127.0.0.1".into(),
             port: 0, // any free port, on this PC only
@@ -175,7 +218,7 @@ impl FullNode {
             })
             .ok();
         let url = format!("http://127.0.0.1:{}", node.port());
-        Ok(FullNode { node, url, dir, earlier, _lock: lock })
+        Ok(FullNode { node, url, dir, earlier, lock: Mutex::new(Some(lock)) })
     }
 
     /// Mining to `miner` alone, or for the pool at `pool` with the wallet's sign-in.
@@ -219,6 +262,17 @@ impl FullNode {
         self.node.request_stop("the wallet closed");
         let _ = self.node.wait_stop(Duration::from_secs(5));
         self.node.stop();
+        // the store is closed now; whoever still holds this node does not keep its folder from the next one, nor does a
+        // program that is just being started and has a copy of the open file for a moment
+        if let Some(f) = self.lock.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = f.unlock();
+        }
+    }
+
+    /// Why the node cannot go on, when its store or its core failed (a full disk, a damaged file). It stays that way:
+    /// only a new start reads the store again.
+    pub fn fault(&self) -> Option<String> {
+        self.node.fault.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 
@@ -228,6 +282,30 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn a_new_folder_is_offered_only_for_what_it_cures() {
+        for f in [
+            "the store failed: file is not a database",
+            "the store failed: database disk image is malformed",
+            "the store failed: disk I/O error",
+            "the store has another schema version",
+            "the store belongs to another CHAIN_ID",
+            "the tip has no body in the store",
+        ] {
+            assert!(store_trouble("the node cannot start", f).renew, "{f}");
+        }
+        for f in [
+            "the store failed: database or disk is full",
+            "the store failed: attempt to write a readonly database",
+            "the store cannot begin: database is locked",
+            "the store cannot be opened: unable to open database file: node/goosenode.sqlite3",
+            "a state file cannot be written: No space left on device (os error 28)",
+            "a tick of the core thread panicked",
+        ] {
+            assert!(!store_trouble("the node cannot start", f).renew, "{f}");
+        }
     }
 
     #[test]

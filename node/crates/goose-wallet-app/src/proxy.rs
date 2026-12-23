@@ -8,6 +8,12 @@ pub fn set(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The settings could not be read, so whether there is a proxy is not known: nothing goes out until the person has
+/// looked at them (`Settings::unread`).
+pub fn hold(on: bool) {
+    goose_node::net::client::set_closed(on);
+}
+
 /// Checks the setting without using it (None: no proxy).
 pub fn parse(text: &str) -> Result<Option<goose_node::net::client::Proxy>, String> {
     let t = text.trim();

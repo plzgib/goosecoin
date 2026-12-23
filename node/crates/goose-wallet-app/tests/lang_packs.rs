@@ -4,6 +4,7 @@
 
 const INDEX: &str = include_str!("../ui/lang/index.js");
 const ENGINE: &str = include_str!("../ui/lang/i18n.js");
+const APP: &str = include_str!("../ui/app.js");
 
 fn packs() -> Vec<(String, String)> {
     INDEX
@@ -172,5 +173,25 @@ fn every_pack_has_the_installed_update_sentences() {
                 "{code}: {old:?}"
             );
         }
+    }
+}
+
+#[test]
+fn signed_messages_and_proofs_are_never_translated() {
+    // A proof is copied and checked byte for byte, and a signed message must show what was signed, so the engine skips
+    // them. Read the SKIP line itself, and the markup in app.js that a browser's own translator obeys.
+    let skip = ENGINE
+        .lines()
+        .find(|l| l.trim_start().starts_with("const SKIP ="))
+        .expect("i18n.js has no SKIP line");
+    for sel in [".said", ".proofbox"] {
+        assert!(skip.contains(sel), "{sel} is translated: it is not in SKIP");
+    }
+    for mark in [
+        r#"<span class="said" translate="no">"#,
+        r#"<pre class="proofbox" translate="no" id="m-proof""#,
+        r#"<pre class="proofbox" translate="no" id="r-prev""#,
+    ] {
+        assert!(APP.contains(mark), "app.js lost {mark}");
     }
 }

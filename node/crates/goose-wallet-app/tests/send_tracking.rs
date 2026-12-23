@@ -49,6 +49,9 @@ enum Tx {
     LostOnce,
 }
 
+/// What a test has the stand-in do between making an `/api/account` answer and sending it.
+type Meanwhile = Box<dyn FnOnce() + Send>;
+
 struct Pool {
     url: String,
     height: Arc<AtomicU64>,
@@ -60,6 +63,8 @@ struct Pool {
     asked: Arc<AtomicU64>,
     /// Another chain's block at the same height: the tip's id changes.
     tip_id: Arc<AtomicU64>,
+    /// How old the tip is, in seconds (a node that is syncing has an old one).
+    tip_age: Arc<AtomicU64>,
     /// The next lookups: the first `skip` are answered, then `lose` are lost (503).
     skip: Arc<AtomicU64>,
     lose: Arc<AtomicU64>,
@@ -77,6 +82,8 @@ struct Pool {
     drips: Arc<Mutex<serde_json::Map<String, Value>>>,
     /// What `GET /api/block?height=` answers (hex); a height not here is not found.
     blocks: Arc<Mutex<std::collections::HashMap<u64, String>>>,
+    /// Run once, after the next `/api/account` answer is made and before it goes out.
+    meanwhile: Arc<Mutex<Option<Meanwhile>>>,
 }
 
 fn read_request(s: &TcpStream) -> Option<(String, String, Vec<u8>)> {
@@ -121,6 +128,7 @@ fn pool(p: &Params) -> Pool {
         post: Arc::new(Mutex::new(json!({"ok": true, "status": "known"}))),
         asked: Arc::new(AtomicU64::new(0)),
         tip_id: Arc::new(AtomicU64::new(1)),
+        tip_age: Arc::new(AtomicU64::new(0)),
         skip: Arc::new(AtomicU64::new(0)),
         lose: Arc::new(AtomicU64::new(0)),
         posts: Arc::new(Mutex::new(vec![])),
@@ -130,6 +138,7 @@ fn pool(p: &Params) -> Pool {
         asked_ids: Arc::new(Mutex::new(vec![])),
         drips: Arc::new(Mutex::new(Default::default())),
         blocks: Arc::new(Mutex::new(Default::default())),
+        meanwhile: Arc::new(Mutex::new(None)),
     };
     let (height, nonce, balance, tx, post, asked) = (
         f.height.clone(),
@@ -142,6 +151,8 @@ fn pool(p: &Params) -> Pool {
     let post_for = f.post_for.clone();
     let drips = f.drips.clone();
     let blocks = f.blocks.clone();
+    let meanwhile = f.meanwhile.clone();
+    let tip_age = f.tip_age.clone();
     let (tx_for, asked_ids) = (f.tx_for.clone(), f.asked_ids.clone());
     let (tip_id, skip, lose, posts, blocks_asked) = (
         f.tip_id.clone(),
@@ -151,11 +162,15 @@ fn pool(p: &Params) -> Pool {
         f.blocks_asked.clone(),
     );
     let chain = goose_rules::codec::to_hex(&p.chain_id());
+    let params = p.clone();
     std::thread::spawn(move || {
         for s in l.incoming().flatten() {
             let post_for = post_for.clone();
             let drips = drips.clone();
             let blocks = blocks.clone();
+            let meanwhile = meanwhile.clone();
+            let tip_age = tip_age.clone();
+            let params = params.clone();
             let (tx_for, asked_ids) = (tx_for.clone(), asked_ids.clone());
             let (tip_id, skip, lose, posts, blocks_asked) = (
                 tip_id.clone(),
@@ -180,12 +195,17 @@ fn pool(p: &Params) -> Pool {
                     answer(
                         s,
                         200,
-                        &json!({"ok": true, "chain_id": chain, "height": tip.to_string(), "time": now().to_string(),
+                        &json!({"ok": true, "chain_id": chain, "height": tip.to_string(),
+                                "time": (now() - tip_age.load(Ordering::SeqCst)).to_string(),
                                 "tip": format!("{:064x}", tip_id.load(Ordering::SeqCst))}),
                     );
                 } else if t.starts_with("/api/account") {
                     let mut a = json!({"ok": true, "balance": balance.load(Ordering::SeqCst).to_string(), "nonce": nonce.load(Ordering::SeqCst).to_string()});
                     a.as_object_mut().unwrap().extend(drips.lock().unwrap().clone());
+                    let run = meanwhile.lock().unwrap().take();
+                    if let Some(run) = run {
+                        run();
+                    }
                     answer(s, 200, &a);
                 } else if t.starts_with("/api/quote") {
                     answer(s, 200, &json!({"ok": true, "enough": true}));
@@ -238,7 +258,12 @@ fn pool(p: &Params) -> Pool {
                     blocks_asked.fetch_add(1, Ordering::SeqCst);
                     let at = t.split(['?', '&']).find_map(|kv| kv.strip_prefix("height=")?.parse::<u64>().ok());
                     if let Some(b) = at.and_then(|h| blocks.lock().unwrap().get(&h).cloned()) {
-                        answer(s, 200, &json!({"ok": true, "block": b}));
+                        let head = goose_rules::codec::from_hex(&b).unwrap();
+                        let id = goose_rules::codec::to_hex(&goose_rules::codec::block_id(
+                            &params,
+                            &head[..goose_rules::codec::HEADER_LEN],
+                        ));
+                        answer(s, 200, &json!({"ok": true, "block": b, "id": id}));
                         return;
                     }
                     answer(
@@ -956,6 +981,36 @@ fn a_deep_send_that_the_node_does_not_have_stays_in_its_block() {
     }
 }
 
+#[test]
+fn a_send_whose_block_was_replaced_while_the_wallet_was_closed_for_long_is_offered_again() {
+    for answer in [Tx::Unknown, Tx::Waiting] {
+        let mut r = rig("deep-replaced");
+        r.lands(5000);
+        r.w.tick();
+        assert_eq!(r.status(), "in block 5000");
+        let raw = r.raw_text();
+        // while the wallet is closed the block is replaced and the chain goes far on: the number is free again
+        r.w.stop_engines();
+        r.unlands();
+        *r.pool.tx.lock().unwrap() = answer;
+        r.pool.height.fetch_add(DEEP + 50, Ordering::SeqCst);
+        r.pool.posts.lock().unwrap().clear();
+        reopen(&mut r);
+        r.w.tick();
+        assert_eq!(r.status(), "on its way", "{answer:?}");
+        r.w.offer_sends_again_now();
+        r.w.tick();
+        let posts = r.pool.posts.lock().unwrap().clone();
+        assert!(!posts.is_empty() && posts.iter().all(|t| *t == raw), "the same signed bytes");
+        // it lands in a new block
+        let at = r.pool.height.load(Ordering::SeqCst);
+        r.lands(at);
+        r.block();
+        r.w.tick();
+        assert_eq!(r.status(), format!("in block {at}"));
+    }
+}
+
 /// The wallet with a second send (number 1) that the node refuses over a gap: number 0 is refused for another
 /// reason, so nothing of the wallet fills the gap.
 fn gap_rig(name: &str) -> Rig {
@@ -1239,10 +1294,10 @@ fn what_the_drips_pay_is_labelled_pool_and_vault() {
     assert_eq!(lines, [("received", "0.00000005"), ("vault", "0.00000001"), ("pool", "0.00000007")], "{a}");
 }
 
-/// A block holding these sends to `to`, as `(sender's secret byte, amount)`. The wallet reads who sent what;
-/// it does not check the chain's own rules.
+/// A block holding these sends to `to`, as `(sender's secret byte, amount)`. The wallet reads who sent what and
+/// checks that the sends are the ones the header names; it does not check the chain's own rules.
 fn block_with(p: &Params, height: u64, to: [u8; 32], sends: &[(u8, u64)]) -> String {
-    use goose_rules::codec::{Body, Header, Send, Tx, PK_LEN, SIG_LEN};
+    use goose_rules::codec::{Body, Send, Tx, PK_LEN, SIG_LEN};
     let txs = sends
         .iter()
         .map(|&(who, amount)| {
@@ -1257,6 +1312,12 @@ fn block_with(p: &Params, height: u64, to: [u8; 32], sends: &[(u8, u64)]) -> Str
             })
         })
         .collect();
+    block_of(p, height, Body::new(vec![], vec![], txs))
+}
+
+/// A block at `height` holding this body, its header naming that body.
+fn block_of(p: &Params, height: u64, body: goose_rules::codec::Body) -> String {
+    use goose_rules::codec::Header;
     let head = Header {
         version: 1,
         height,
@@ -1264,14 +1325,20 @@ fn block_with(p: &Params, height: u64, to: [u8; 32], sends: &[(u8, u64)]) -> Str
         time: now(),
         target: [255; 32],
         miner: [9; 32],
-        body_root: [0; 32],
+        body_root: goose_rules::codec::body_root(p, &body),
         state_root: [0; 32],
         extranonce: 0,
         nonce: 0,
     };
     let mut b = head.encode().to_vec();
-    b.extend_from_slice(&Body::new(vec![], vec![], txs).encode());
+    b.extend_from_slice(&body.encode());
     goose_rules::codec::to_hex(&b)
+}
+
+/// The header of one block with the body of another: a block the node's word is not enough for.
+fn spliced(p: &Params, header_of: &str, body_of: &str) -> String {
+    let n = p.header_len() * 2;
+    format!("{}{}", &header_of[..n], &body_of[n..])
 }
 
 #[test]
@@ -1302,6 +1369,82 @@ fn each_send_received_is_its_own_line_with_its_sender_and_block() {
     );
     assert_eq!(got[3]["other"], Keys::from_secret(&[2; 32]).address());
     assert!(got[3]["id"].as_str().is_some_and(|i| i.len() == 64));
+}
+
+#[test]
+fn a_block_whose_sends_are_not_the_ones_its_header_names_gives_no_sender() {
+    let r = rig("receipts-spliced");
+    let me = r.w.call("app.info", &json!({}))["address"].as_str().unwrap().to_string();
+    let me = goose_wallet::addr::decode(&me).unwrap();
+    // the header is block 5001's; the sends in it were made up by whoever answered (sender 3, not sender 2)
+    let made_up = block_with(&r.p, 5001, me, &[(3, 100)]);
+    let honest = block_with(&r.p, 5001, me, &[(2, 100)]);
+    r.pool.blocks.lock().unwrap().insert(5001, spliced(&r.p, &honest, &made_up));
+    r.pool.balance.fetch_add(100, Ordering::SeqCst);
+    r.block();
+    r.w.tick();
+    r.w.tick();
+    let a = r.w.call("wallet.activity", &json!({}));
+    let got: Vec<&Value> = a["items"].as_array().unwrap().iter().filter(|x| x["kind"] == "received").collect();
+    assert_eq!(got.len(), 1, "what came in is still shown once: {a}");
+    assert!(!got[0]["other"].is_string(), "no sender is named for a block that does not check out: {a}");
+}
+
+/// The wallet's first send, as the body of a block would hold it.
+fn first_send_body(r: &Rig) -> goose_rules::codec::Body {
+    let raw = goose_rules::codec::from_hex(&r.raw_text()).unwrap();
+    let tx = goose_rules::offer::decode_tx(&r.p, r.pool.height.load(Ordering::SeqCst), &raw).unwrap();
+    goose_rules::codec::Body::new(vec![], vec![], vec![tx])
+}
+
+#[test]
+fn an_older_pools_block_with_other_sends_than_its_header_names_does_not_show_a_send_as_mined() {
+    let r = rig("scan-spliced");
+    // an older pool: the number passes the send and nothing finds it by id
+    *r.pool.tx.lock().unwrap() = Tx::NoCall;
+    r.pool.nonce.store(1, Ordering::SeqCst);
+    r.pool.balance.fetch_sub(r.p.coin / 2 + r.p.min_fee, Ordering::SeqCst);
+    r.block();
+    let tip = r.pool.height.load(Ordering::SeqCst);
+    // the tip block holds the wallet's send, but its header names an empty body
+    let empty = block_with(&r.p, tip, [7; 32], &[]);
+    let honest = block_of(&r.p, tip, first_send_body(&r));
+    r.pool.blocks.lock().unwrap().insert(tip, spliced(&r.p, &empty, &honest));
+    for _ in 0..6 {
+        r.w.tick();
+    }
+    assert_eq!(r.status(), "on its way", "a send in a block that does not check out is not taken as mined");
+    assert!(
+        r.pool.blocks_asked.load(Ordering::SeqCst) <= 6,
+        "the look stops at the bad block: {} block requests",
+        r.pool.blocks_asked.load(Ordering::SeqCst)
+    );
+    // those looks spent none of the send's tries: the real block is found at the next block
+    r.pool.blocks.lock().unwrap().insert(tip, honest);
+    r.block();
+    r.w.tick();
+    assert_eq!(r.status(), format!("in block {tip}"));
+}
+
+#[test]
+fn the_explorer_refuses_a_block_whose_sends_are_not_the_ones_its_header_names() {
+    let r = rig("explorer-spliced");
+    let me = Keys::from_secret(&[1u8; 32]).addr;
+    let honest = block_with(&r.p, 5001, me, &[(2, 100)]);
+    let made_up = block_with(&r.p, 5001, me, &[(3, 100)]);
+    r.pool.blocks.lock().unwrap().insert(5001, honest.clone());
+    let b = ok(r.w.call("chain.block", &json!({"height": 5001})));
+    assert_eq!(b["height"], 5001);
+    r.pool.blocks.lock().unwrap().insert(5001, spliced(&r.p, &honest, &made_up));
+    let e = r.w.call("chain.block", &json!({"height": 5001}));
+    assert_ne!(e["ok"], Value::Bool(true), "{e}");
+    assert!(e["error"].as_str().is_some_and(|m| m.contains("other sends")), "{e}");
+    // a good block, but of another height: the text that the language packs have
+    let other = block_with(&r.p, 5002, me, &[(2, 100)]);
+    r.pool.blocks.lock().unwrap().insert(5001, other);
+    let e = r.w.call("chain.block", &json!({"height": 5001}));
+    assert_ne!(e["ok"], Value::Bool(true), "{e}");
+    assert!(e["error"].as_str().is_some_and(|m| m.contains("not the one asked for")), "{e}");
 }
 
 impl Rig {
@@ -1345,6 +1488,85 @@ fn coins_that_came_in_while_the_wallet_was_closed_get_one_line_and_none_when_not
     assert_eq!(r.received_lines(), 0);
 }
 
+/// The wallet reads the chain from another node from now on: what it measured changes from is let go, as the
+/// switch between light mode and its own node does.
+fn moved(r: &Rig) {
+    ok(r.w.call("wallet.lock", &json!({})));
+    ok(r.w.call("wallet.unlock", &json!({"password": null})));
+}
+
+#[test]
+fn income_is_not_listed_again_while_another_node_that_is_behind_catches_up() {
+    income_behind("behind-income", true);
+}
+
+#[test]
+fn income_is_not_listed_again_while_a_pool_that_fell_behind_catches_up() {
+    // the pool started again from an older copy, or mining left the backup pool for a main pool that lags
+    income_behind("behind-pool", false);
+}
+
+fn income_behind(name: &str, moves: bool) {
+    let r = rig_n(name, false);
+    let set = |height: u64, balance: u64, left: u64| {
+        r.pool.height.store(height, Ordering::SeqCst);
+        r.pool.balance.store(balance, Ordering::SeqCst);
+        let v = json!({"vesting": [{"orig": "1000", "left": left.to_string()}]});
+        *r.pool.drips.lock().unwrap() = v.as_object().unwrap().clone();
+        r.w.tick();
+    };
+    let lines = || -> Vec<(String, String)> {
+        let a = r.w.call("wallet.activity", &json!({}));
+        let text = |x: &Value, k: &str| x[k].as_str().unwrap().to_string();
+        a["items"].as_array().unwrap().iter().map(|x| (text(x, "kind"), text(x, "amount_goose"))).collect()
+    };
+    // two payouts are listed, up to block 5002
+    let start = 10 * r.p.coin;
+    set(5000, start, 1000);
+    set(5001, start + 300, 700);
+    set(5002, start + 400, 600);
+    let listed = lines();
+    assert_eq!(listed, [("pool", "0.000001"), ("pool", "0.000003")].map(|(k, a)| (k.to_string(), a.to_string())));
+    // the node read from now on starts far below and passes the same payouts
+    if moves {
+        moved(&r);
+    }
+    set(3000, 0, 1000);
+    set(3500, start, 1000);
+    set(5001, start + 300, 700);
+    assert_eq!(lines(), listed, "what was listed before is not listed again");
+    assert_eq!(r.w.call("wallet.balance", &json!({}))["balance_base"], (start + 300).to_string());
+    // it passes the block of the last look: what came in since then is one line, and later payouts are listed as ever
+    set(5004, start + 450, 550);
+    assert_eq!(lines()[0], ("received".to_string(), "0.0000005".to_string()));
+    set(5005, start + 470, 530);
+    assert_eq!(lines()[0], ("pool".to_string(), "0.0000002".to_string()));
+    assert_eq!(lines().len(), 4);
+}
+
+#[test]
+fn a_wallet_opened_on_a_node_that_is_behind_waits_for_it_with_the_line_for_what_came_in_while_closed() {
+    let mut r = rig_n("behind-closed", false);
+    let start = 10 * r.p.coin;
+    r.w.stop_engines();
+    r.pool.height.store(4000, Ordering::SeqCst);
+    r.pool.balance.store(0, Ordering::SeqCst);
+    reopened(&mut r);
+    r.w.tick();
+    r.pool.height.store(4990, Ordering::SeqCst);
+    r.pool.balance.store(start, Ordering::SeqCst);
+    r.w.tick();
+    assert_eq!((r.received_lines(), r.lines_of("closed").len()), (0, 0), "the balance it had is no income");
+    r.pool.height.store(5010, Ordering::SeqCst);
+    r.pool.balance.store(start + 100, Ordering::SeqCst);
+    r.w.tick();
+    r.w.tick();
+    assert_eq!(r.received_lines(), 0);
+    let closed = r.lines_of("closed");
+    assert_eq!(closed.len(), 1, "{closed:?}");
+    assert_eq!(closed[0]["amount_goose"], "0.000001");
+}
+
 #[test]
 fn a_second_send_behind_one_the_node_does_not_hold_is_kept_and_goes_out_behind_it() {
     let r = rig("second-behind");
@@ -1374,12 +1596,532 @@ fn a_second_send_behind_one_the_node_does_not_hold_is_kept_and_goes_out_behind_i
 }
 
 #[test]
-fn a_first_send_the_node_refuses_over_its_number_is_still_not_kept() {
+fn a_first_send_the_node_refuses_over_its_number_is_refused() {
     let r = rig_n("first-nonce", false);
     let to = Keys::from_secret(&[1u8; 32]).address();
     *r.pool.post.lock().unwrap() = json!({"ok": false, "status": "rejected", "code": "E_TX_NONCE"});
     let e = r.w.call("wallet.send", &json!({"to": to, "amount": "0.01"}));
     assert_eq!(e["ok"], Value::Bool(false), "{e}");
     assert!(e.to_string().contains("did not take this send"), "{e}");
-    assert!(r.statuses().is_empty(), "nothing is left on its way");
+    assert_eq!(r.statuses(), ["refused (E_TX_NONCE)"], "nothing is left on its way");
+}
+
+/// The numbers of the sends the pool was given (01 §7.1: the type, the sender, the recipient, the amount, the fee,
+/// the number).
+fn numbers_posted(r: &Rig) -> Vec<u64> {
+    let of = |t: &String| goose_rules::codec::from_hex(&t[162..178]).unwrap().try_into().unwrap();
+    r.pool.posts.lock().unwrap().iter().map(|t| u64::from_le_bytes(of(t))).collect()
+}
+
+#[test]
+fn a_send_a_pool_refused_and_kept_is_not_paid_twice() {
+    let r = rig_n("refused-kept", false);
+    let to = Keys::from_secret(&[1u8; 32]).address();
+    let pay = json!({"to": to, "amount": "0.5"});
+    let sure = json!({"to": to, "amount": "0.5", "again_ok": true});
+    let may = |w: &Backend| ok(w.call("wallet.quote", &pay))["maybe_paid"].is_string();
+    let refuse = |code: &str| *r.pool.post.lock().unwrap() = json!({"ok": false, "status": "rejected", "code": code});
+    // refused, and made again: the same number, so only one of them can land, and nothing is asked
+    refuse("E_TX_FEE");
+    for _ in 0..2 {
+        assert!(!may(&r.w));
+        let e = r.w.call("wallet.send", &pay);
+        assert!(e.to_string().contains("did not take this send"), "{e}");
+        assert_eq!(r.statuses(), ["refused (E_TX_FEE)"]);
+    }
+    assert_eq!(numbers_posted(&r), [0, 0]);
+    // the pool put it in a block all the same: the next send would be a second one, so the person is asked first
+    r.pool.nonce.store(1, Ordering::SeqCst);
+    *r.pool.post.lock().unwrap() = json!({"ok": true, "status": "known"});
+    // after a restart too, beside a refused send with the same number of another wallet used in the folder
+    let path = r.tmp.join("w/activity.json");
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    v["items"].as_array_mut().unwrap().push(json!({"kind": "sent", "amount": "5", "fee": "1", "other": to, "id": "ab",
+        "nonce": "0", "time": "9", "status": "refused (E_TX_FEE)", "raw": "f".repeat(200)}));
+    std::fs::write(&path, v.to_string()).unwrap();
+    let w = open(&r.tmp.join("w"), r.genesis, &r.pool.url);
+    ok(w.call("wallet.unlock", &json!({"password": null})));
+    for w in [&r.w, &w] {
+        assert!(may(w));
+        let e = w.call("wallet.send", &pay);
+        assert!(e.to_string().contains("may have arrived after all"), "{e}");
+    }
+    assert_eq!(numbers_posted(&r).len(), 2, "nothing was signed for it");
+    // the yes is for this wallet's send: the other wallet's line is not asked about here, and stays for that wallet
+    ok(w.call("wallet.send", &sure));
+    assert!(!may(&w));
+    let v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let raws: Vec<bool> = v["items"].as_array().unwrap().iter().map(|i| i["raw"].is_string()).collect();
+    assert_eq!(raws, [false, true, true]);
+    w.stop_engines();
+    // a send on its way that is refused later is the same
+    ok(r.w.call("wallet.send", &sure));
+    assert!(!may(&r.w), "asked about once");
+    refuse("E_TX_FUNDS");
+    r.w.offer_sends_again_now();
+    r.w.tick();
+    assert_eq!(r.statuses(), ["refused (E_TX_FEE)", "refused (E_TX_FUNDS)"]);
+    assert!(!may(&r.w), "its number is still free: made again it takes the same one");
+    r.pool.nonce.store(2, Ordering::SeqCst);
+    assert!(may(&r.w));
+    let posted = numbers_posted(&r).len();
+    assert_eq!(r.w.call("wallet.send", &pay)["ok"], Value::Bool(false));
+    assert_eq!(numbers_posted(&r).len(), posted);
+}
+
+#[test]
+fn a_quote_and_the_spendable_figure_count_a_send_on_its_way() {
+    // 10 GOOSE, and 0.5 and its fee on their way. The stand-in, like a node, quotes from the balance alone
+    let r = rig("quote-counts");
+    let to = Keys::from_secret(&[1u8; 32]).address();
+    let show = |units: u64| goose_wallet::send::show_amount(units, r.p.coin);
+    let left = 10 * r.p.coin - r.p.coin / 2 - r.p.min_fee;
+    // all that is left, to the last unit, can be sent
+    let most = left - r.p.min_fee;
+    let q = ok(r.w.call("wallet.quote", &json!({"to": to, "amount": show(most)})));
+    assert_eq!(q["enough"], Value::Bool(true), "{q}");
+    assert_eq!(q["why"], Value::Null, "{q}");
+    // one unit more cannot, and the screen hears it before the send
+    let over = json!({"to": to, "amount": show(most + 1)});
+    let q = ok(r.w.call("wallet.quote", &over));
+    assert_eq!(q["enough"], Value::Bool(false), "{q}");
+    assert_eq!(q["why"], "not enough GOOSE for the amount and the fee", "{q}");
+    let posted = r.pool.posts.lock().unwrap().len();
+    let e = r.w.call("wallet.send", &over);
+    assert_eq!(e["error"], "not enough GOOSE for the amount and the fee", "{e}");
+    assert_eq!(r.pool.posts.lock().unwrap().len(), posted, "nothing went out");
+    assert_eq!(r.statuses(), ["on its way"]);
+    // "You can spend" says the same
+    let b = ok(r.w.call("wallet.balance", &json!({})));
+    assert_eq!(b["spendable_goose"], show(left).as_str(), "{b}");
+    assert_eq!(b["balance_goose"], "10", "the balance itself is as the node says it");
+}
+
+#[test]
+fn a_send_the_balance_has_paid_for_is_not_taken_off_twice() {
+    let r = rig("quote-once");
+    let to = Keys::from_secret(&[1u8; 32]).address();
+    let show = |units: u64| goose_wallet::send::show_amount(units, r.p.coin);
+    let left = 10 * r.p.coin - r.p.coin / 2 - r.p.min_fee;
+    let all = json!({"to": to, "amount": show(left - r.p.min_fee)});
+    let check = |when: &str| {
+        assert_eq!(r.statuses(), ["on its way"], "{when}");
+        let b = ok(r.w.call("wallet.balance", &json!({})));
+        assert_eq!(b["balance_goose"], show(left).as_str(), "{when}: {b}");
+        assert_eq!(b["spendable_goose"], b["balance_goose"], "{when}: {b}");
+        let q = ok(r.w.call("wallet.quote", &all));
+        assert_eq!(q["enough"], Value::Bool(true), "{when}: {q}");
+    };
+    // the send landed, and the wallet has not looked yet
+    r.lands(5001);
+    *r.pool.tx.lock().unwrap() = Tx::Unknown;
+    check("before the look");
+    // it looked, and the node does not say where the send is: the line stays "on its way"
+    r.block();
+    r.w.tick();
+    check("after the look");
+}
+
+#[test]
+fn a_send_that_lands_while_the_balance_is_read_is_still_counted() {
+    // the node gives the balance from before the block, and the wallet marks the send "in block N" before it has it
+    for what in ["wallet.quote", "wallet.balance"] {
+        let r = rig("quote-meanwhile");
+        let to = Keys::from_secret(&[1u8; 32]).address();
+        let left = 10 * r.p.coin - r.p.coin / 2 - r.p.min_fee;
+        let (w, height, nonce, tx) = (r.w.clone(), r.pool.height.clone(), r.pool.nonce.clone(), r.pool.tx.clone());
+        *r.pool.meanwhile.lock().unwrap() = Some(Box::new(move || {
+            height.store(5001, Ordering::SeqCst);
+            nonce.store(1, Ordering::SeqCst);
+            *tx.lock().unwrap() = Tx::Mined(5001);
+            w.tick();
+        }));
+        let a = ok(r.w.call(what, &json!({"to": to, "amount": "9.5"})));
+        assert_eq!(r.statuses(), ["in block 5001"], "{what}: it landed meanwhile");
+        if what == "wallet.quote" {
+            assert_eq!(a["enough"], Value::Bool(false), "{a}");
+        } else {
+            assert_eq!(a["balance_goose"], "10", "{a}");
+            assert_eq!(a["spendable_goose"], goose_wallet::send::show_amount(left, r.p.coin).as_str(), "{a}");
+        }
+    }
+}
+
+#[test]
+fn a_send_in_a_block_counts_while_the_node_is_behind_that_block() {
+    // it landed, and then the wallet talks to a pool that is still below its block: the old balance and number
+    let r = rig("quote-behind");
+    let to = Keys::from_secret(&[1u8; 32]).address();
+    let show = |units: u64| goose_wallet::send::show_amount(units, r.p.coin);
+    let left = 10 * r.p.coin - r.p.coin / 2 - r.p.min_fee;
+    r.lands(5000);
+    r.w.tick();
+    assert_eq!(r.status(), "in block 5000");
+    r.unlands();
+    r.pool.height.store(4000, Ordering::SeqCst);
+    let b = ok(r.w.call("wallet.balance", &json!({})));
+    assert_eq!(b["spendable_goose"], show(left).as_str(), "{b}");
+    let over = json!({"to": to, "amount": show(left - r.p.min_fee + 1)});
+    let q = ok(r.w.call("wallet.quote", &over));
+    assert_eq!(q["enough"], Value::Bool(false), "{q}");
+    // the next send takes the next number, not the one already used
+    ok(r.w.call("wallet.send", &json!({"to": to, "amount": "0.25"})));
+    assert_eq!(r.statuses(), ["in block 5000", "on its way"]);
+    assert_eq!(last_number(&r), "1");
+}
+
+#[test]
+fn a_send_in_a_block_without_its_bytes_holds_no_number() {
+    // it cannot be offered again: if its block is gone, a send numbered after it would wait for ever
+    let mut r = rig("quote-no-bytes");
+    let to = Keys::from_secret(&[1u8; 32]).address();
+    r.lands(5000);
+    r.w.tick();
+    r.w.stop_engines();
+    edit_activity(&r, |v| v[0]["raw"] = Value::Null);
+    reopen(&mut r);
+    r.unlands();
+    let b = ok(r.w.call("wallet.balance", &json!({})));
+    assert_eq!(b["spendable_goose"], "10", "{b}");
+    ok(r.w.call("wallet.send", &json!({"to": to, "amount": "0.25"})));
+    assert_eq!(r.statuses(), ["in block 5000", "on its way"]);
+    assert_eq!(last_number(&r), "0");
+}
+
+#[test]
+fn a_send_an_older_pool_lost_holds_its_number_for_2880_blocks_at_most() {
+    // an older pool (no look by id) never says that the send's block was replaced: the line and its bytes stay
+    let r = rig("quote-older-pool");
+    let to = Keys::from_secret(&[1u8; 32]).address();
+    let spendable = || ok(r.w.call("wallet.balance", &json!({})))["spendable_goose"].as_str().unwrap().to_string();
+    r.lands(5000);
+    r.w.tick();
+    r.unlands();
+    *r.pool.tx.lock().unwrap() = Tx::NoCall;
+    r.pool.height.store(5000 + DEEP - 1, Ordering::SeqCst);
+    r.w.tick();
+    let left = 10 * r.p.coin - r.p.coin / 2 - r.p.min_fee;
+    assert_eq!(spendable(), goose_wallet::send::show_amount(left, r.p.coin), "its block may only be out of sight");
+    r.block();
+    r.w.tick();
+    assert!(r.raw_kept(), "nothing told the wallet to let its bytes go");
+    assert_eq!(spendable(), "10");
+    ok(r.w.call("wallet.send", &json!({"to": to, "amount": "0.25"})));
+    assert_eq!(r.statuses(), ["in block 5000", "on its way"]);
+    assert_eq!(last_number(&r), "0");
+}
+
+#[test]
+fn another_wallets_sends_in_the_same_folder_take_nothing_from_the_open_wallet() {
+    // the first wallet's send is in a block, or still on its way; then its key file is moved aside by hand and
+    // another wallet is made in the same folder, beside the same activity.json
+    for was in ["in block 5000", "on its way"] {
+        let mut r = rig("quote-other-wallet");
+        let show = |units: u64| goose_wallet::send::show_amount(units, r.p.coin);
+        let to = Keys::from_secret(&[1u8; 32]).address();
+        let most = show(10 * r.p.coin - r.p.min_fee);
+        let left = show(10 * r.p.coin - r.p.coin / 4 - r.p.min_fee);
+        if was != "on its way" {
+            r.lands(5000);
+            r.w.tick();
+            r.unlands(); // the other wallet's account: 10 GOOSE, and no number used
+        }
+        assert_eq!(r.statuses(), [was]);
+        assert!(r.raw_kept(), "{was}");
+        r.w.stop_engines();
+        std::fs::rename(r.tmp.join("w/wallet.key"), r.tmp.join("first.key")).unwrap();
+        r.w = open(&r.tmp.join("w"), r.genesis, &r.pool.url);
+        ok(r.w.call("wallet.create", &json!({"password": null, "passphrase": null})));
+        assert_eq!(r.statuses(), [was], "the list is still the folder's");
+        let b = ok(r.w.call("wallet.balance", &json!({})));
+        assert_eq!(b["spendable_goose"], b["balance_goose"], "{was}: {b}");
+        let q = ok(r.w.call("wallet.quote", &json!({"to": to, "amount": most})));
+        assert_eq!(q["enough"], Value::Bool(true), "{was}: {q}");
+        ok(r.w.call("wallet.send", &json!({"to": to, "amount": "0.25"})));
+        assert_eq!(last_number(&r), "0", "{was}: its first send");
+        // its own send counts
+        let b = ok(r.w.call("wallet.balance", &json!({})));
+        assert_eq!(b["spendable_goose"], left.as_str(), "{was}: {b}");
+        ok(r.w.call("wallet.send", &json!({"to": to, "amount": "0.25"})));
+        assert_eq!(last_number(&r), "1", "{was}: its second send");
+    }
+}
+
+/// The number of the newest line in the activity file.
+fn last_number(r: &Rig) -> String {
+    let v: Value = serde_json::from_slice(&std::fs::read(r.tmp.join("w/activity.json")).unwrap()).unwrap();
+    v["items"].as_array().unwrap().last().unwrap()["nonce"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_block_that_does_not_check_out_does_not_cost_a_received_line() {
+    let r = rig("scan-spliced-receipts");
+    let start = r.pool.height.load(Ordering::SeqCst);
+    let empty = |h: u64| block_with(&r.p, h, [7; 32], &[]);
+    {
+        let mut b = r.pool.blocks.lock().unwrap();
+        for h in start.saturating_sub(110)..=start + 45 {
+            b.insert(h, empty(h));
+        }
+        // one block of an older pool holds other sends than its header names
+        let other = block_with(&r.p, start + 1, [7; 32], &[(3, 100)]);
+        b.insert(start + 1, spliced(&r.p, &empty(start + 1), &other));
+    }
+    *r.pool.tx.lock().unwrap() = Tx::NoCall;
+    r.pool.nonce.store(1, Ordering::SeqCst);
+    r.pool.balance.fetch_sub(r.p.coin / 2 + r.p.min_fee, Ordering::SeqCst);
+    for k in 1..=40 {
+        r.block();
+        if k == 3 || k == 25 {
+            r.pool.balance.fetch_add(100, Ordering::SeqCst);
+        }
+        r.w.tick();
+    }
+    assert_eq!(r.received_lines(), 2);
+}
+
+#[test]
+fn an_older_pools_look_ends_at_the_first_block_of_a_short_chain() {
+    let r = rig("scan-genesis");
+    *r.pool.tx.lock().unwrap() = Tx::NoCall;
+    {
+        let mut b = r.pool.blocks.lock().unwrap();
+        for h in 1..=8 {
+            b.insert(h, block_with(&r.p, h, [7; 32], &[]));
+        }
+        // a node answers the genesis as a header with no body behind it
+        let first = block_with(&r.p, 0, [7; 32], &[]);
+        b.insert(0, first[..r.p.header_len() * 2].to_string());
+    }
+    r.pool.height.store(2, Ordering::SeqCst);
+    r.w.tick();
+    // another copy of the wallet used the send's number: the send is in no block
+    r.pool.nonce.store(1, Ordering::SeqCst);
+    r.pool.balance.fetch_sub(r.p.coin / 2 + r.p.min_fee, Ordering::SeqCst);
+    let mut asked = vec![];
+    for k in 1..=6 {
+        r.block();
+        if k == 2 {
+            r.pool.balance.fetch_add(100, Ordering::SeqCst);
+        }
+        r.w.tick();
+        asked.push(r.pool.blocks_asked.load(Ordering::SeqCst));
+    }
+    assert_eq!(r.received_lines(), 1, "what came in has its line");
+    assert!(asked[0] > 0);
+    assert_eq!(asked[2], asked[5], "no more block requests after the third look: {asked:?}");
+}
+
+/// The wallet reads the chain from a node that is still syncing (its own, just turned on, or a pool that started
+/// again): the tip is at `h` and as old as that, and the account has nothing there yet.
+fn syncing(r: &Rig, h: u64) {
+    r.pool.height.store(h, Ordering::SeqCst);
+    r.pool.tip_age.store((5000 - h) * r.p.block_time, Ordering::SeqCst);
+    r.pool.balance.store(0, Ordering::SeqCst);
+    *r.pool.post.lock().unwrap() = json!({"ok": false, "status": "rejected", "code": "E_TX_FUNDS"});
+}
+
+/// It has caught up to `tip`, where the account held `balance` before the send landed in block `at`.
+fn caught_up(r: &Rig, balance: u64, tip: u64, at: u64) {
+    r.pool.balance.store(balance, Ordering::SeqCst);
+    r.lands(at);
+    *r.pool.post.lock().unwrap() = json!({"ok": false, "status": "rejected", "code": "E_TX_NONCE"});
+    r.pool.tip_age.store(0, Ordering::SeqCst);
+    r.pool.height.store(tip, Ordering::SeqCst);
+}
+
+/// One tick in which the sends on their way are offered again.
+fn offered(r: &Rig) {
+    r.w.offer_sends_again_now();
+    r.w.tick();
+}
+
+#[test]
+fn a_node_below_the_last_look_refuses_nothing_and_the_send_lands() {
+    // a first send: the wallet has no block of its own sends to go by. In one run, and closed and opened mid-sync
+    for (name, again) in [("below-look", false), ("below-look-again", true)] {
+        let mut r = rig(name);
+        let balance = r.pool.balance.load(Ordering::SeqCst);
+        syncing(&r, 0);
+        offered(&r);
+        assert_eq!(r.status(), "on its way", "{name}");
+        if again {
+            reopen(&mut r);
+        }
+        for h in [10, 2000, 4999] {
+            syncing(&r, h);
+            offered(&r);
+            assert_eq!(r.status(), "on its way", "{name}: at {h}");
+        }
+        assert!(r.raw_kept(), "{name}: its signed bytes are kept");
+        assert!(!r.events().contains(&"refused".to_string()), "{name}");
+        // the send landed at the pool meanwhile; the node gets there far past its block
+        caught_up(&r, balance, 5200, 5001);
+        offered(&r);
+        assert_eq!(r.status(), "in block 5001", "{name}");
+        assert_eq!(r.received_lines(), 0, "{name}");
+    }
+}
+
+#[test]
+fn a_node_between_the_last_send_that_landed_and_the_last_look_refuses_nothing() {
+    // number 0 landed in block 5001; another copy of the wallet used number 1 and money came in, both by block
+    // 5021; number 2 is on its way
+    let r = rig("between");
+    r.lands(5001);
+    r.block();
+    r.w.tick();
+    assert_eq!(r.status(), "in block 5001");
+    r.pool.height.store(5021, Ordering::SeqCst);
+    r.pool.nonce.store(2, Ordering::SeqCst);
+    r.pool.balance.fetch_add(50 * r.p.coin, Ordering::SeqCst);
+    r.w.tick();
+    r.pool.tx_for.lock().unwrap().insert(r.id.clone(), Tx::Mined(5001));
+    *r.pool.tx.lock().unwrap() = Tx::Unknown;
+    let to = Keys::from_secret(&[3u8; 32]).address();
+    ok(r.w.call("wallet.send", &json!({"to": to, "amount": "40"})));
+    assert!(!r.raw_of(2).is_empty());
+    // a node past the first send's block that has neither the other copy's send nor the money
+    r.pool.height.store(5005, Ordering::SeqCst);
+    r.pool.nonce.store(1, Ordering::SeqCst);
+    r.pool.balance.fetch_sub(50 * r.p.coin, Ordering::SeqCst);
+    for code in ["E_TX_FUNDS", "E_TX_NONCE"] {
+        *r.pool.post.lock().unwrap() = json!({"ok": false, "status": "rejected", "code": code});
+        offered(&r);
+        assert_eq!(r.statuses(), ["in block 5001", "on its way"], "{code}");
+    }
+    assert!(!r.events().contains(&"refused".to_string()));
+}
+
+#[test]
+fn a_node_that_has_come_as_far_as_the_last_look_refuses_a_send() {
+    for (name, again) in [("level", false), ("level-again", true)] {
+        let mut r = rig(name);
+        syncing(&r, 4000);
+        offered(&r);
+        assert_eq!(r.status(), "on its way", "{name}");
+        if again {
+            reopen(&mut r);
+        }
+        syncing(&r, 5000); // the block of the last look, and the money is not there
+        offered(&r);
+        assert_eq!(r.status(), "refused (E_TX_FUNDS)", "{name}");
+        assert!(r.events().contains(&"refused".to_string()), "{name}");
+        // its number is free for the next send, once there is money again
+        *r.pool.post.lock().unwrap() = json!({"ok": true});
+        let to = Keys::from_secret(&[3u8; 32]).address();
+        r.pool.balance.store(10 * r.p.coin, Ordering::SeqCst);
+        ok(r.w.call("wallet.send", &json!({"to": to, "amount": "0.1"})));
+        assert_eq!(last_number(&r), "0", "{name}");
+    }
+}
+
+#[test]
+fn a_last_look_that_the_chain_cannot_reach_does_not_keep_a_send_from_being_refused() {
+    // a wrong height from a pool, kept in the file: a node at the tip still refuses the send
+    let mut r = rig("unreached-look");
+    r.w.stop_engines();
+    let path = r.tmp.join("w/activity.json");
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    v["seen"]["height"] = json!("900000");
+    std::fs::write(&path, v.to_string()).unwrap();
+    reopen(&mut r);
+    *r.pool.post.lock().unwrap() = json!({"ok": false, "status": "rejected", "code": "E_TX_FUNDS"});
+    r.block();
+    offered(&r);
+    assert_eq!(r.status(), "refused (E_TX_FUNDS)");
+}
+
+#[test]
+fn a_refused_first_send_is_not_asked_about_at_a_node_below_the_last_look() {
+    // refused by a node that had come far enough; the wallet is opened again on one that is syncing
+    let mut r = rig("recheck-below");
+    let balance = r.pool.balance.load(Ordering::SeqCst);
+    *r.pool.post.lock().unwrap() = json!({"ok": false, "status": "rejected", "code": "E_TX_FUNDS"});
+    offered(&r);
+    assert_eq!(r.status(), "refused (E_TX_FUNDS)");
+    reopen(&mut r);
+    let asked = asks_for(&r, &r.id);
+    for h in [1000, 1100, 1200, 1300, 4999] {
+        syncing(&r, h);
+        r.w.tick();
+    }
+    assert_eq!(asks_for(&r, &r.id), asked, "nothing is asked of a node that is behind");
+    // the time in which it is asked about starts once the node is there: it landed after all
+    caught_up(&r, balance, 5200, 5001);
+    r.w.tick();
+    assert_eq!(r.status(), "in block 5001");
+}
+
+#[test]
+fn a_switch_to_the_own_node_in_the_middle_of_a_look_refuses_nothing() {
+    let r = rig("switch-mid");
+    // the account is read, then the send lands and the person turns on "Run my own node", which starts empty: the
+    // look goes on with the pool alone, and does not ask the new node where the send is
+    let (nonce, tx, height, w) = (r.pool.nonce.clone(), r.pool.tx.clone(), r.pool.height.clone(), r.w.clone());
+    *r.pool.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        nonce.store(1, Ordering::SeqCst);
+        height.store(5001, Ordering::SeqCst);
+        *tx.lock().unwrap() = Tx::Mined(5000);
+        ok(w.call("settings.set", &json!({"own_node": true})));
+    }));
+    *r.pool.post.lock().unwrap() = json!({"ok": false, "status": "rejected", "code": "E_TX_NONCE"});
+    offered(&r);
+    assert!(r.pool.meanwhile.lock().unwrap().is_none(), "the switch came in the middle of the tick");
+    assert_eq!(r.w.call("settings.get", &json!({}))["own_node"], Value::Bool(true));
+    assert_eq!(r.status(), "on its way");
+    assert!(!r.events().contains(&"refused".to_string()));
+}
+
+#[test]
+fn a_node_that_does_not_have_the_last_sends_yet_gets_no_send_with_a_used_number() {
+    let mut r = rig("used-number");
+    let to = Keys::from_secret(&[3u8; 32]).address();
+    // number 0 landed long ago: its signed bytes are let go, so it holds no number by itself
+    r.lands(5000);
+    r.w.tick();
+    r.pool.height.store(5000 + DEEP, Ordering::SeqCst);
+    r.w.tick();
+    assert!(!r.raw_kept());
+    let posted = r.pool.posts.lock().unwrap().len();
+    // a node with an older copy of the chain, before that send, and with GOOSE enough: before the first look at it
+    // (the wallet was opened on it) and after
+    r.unlands();
+    r.pool.height.store(4000, Ordering::SeqCst);
+    r.pool.tip_age.store((1000 + DEEP) * r.p.block_time, Ordering::SeqCst);
+    reopen(&mut r);
+    for looked in [false, true] {
+        if looked {
+            r.w.tick();
+        }
+        let e = r.w.call("wallet.send", &json!({"to": to, "amount": "0.7"}));
+        assert_eq!(e["ok"], Value::Bool(false), "looked {looked}: {e}");
+        assert!(e.to_string().contains("still catching up"), "looked {looked}: {e}");
+    }
+    assert_eq!(r.statuses(), ["in block 5000"], "nothing is written down");
+    assert_eq!(r.pool.posts.lock().unwrap().len(), posted, "and nothing goes out");
+    // it is still behind, but has the wallet's last send: a send goes out with the next number
+    r.lands(5000);
+    r.pool.height.store(5010, Ordering::SeqCst);
+    r.pool.tip_age.store((DEEP - 10) * r.p.block_time, Ordering::SeqCst);
+    r.w.tick();
+    ok(r.w.call("wallet.send", &json!({"to": to, "amount": "0.7"})));
+    assert_eq!(last_number(&r), "1");
+}
+
+#[test]
+fn a_number_that_is_free_again_at_the_tip_is_used_again() {
+    // the block of the last send was replaced, and the wallet was closed until its bytes were let go: a node at the
+    // tip says the number is free, and that is no node that is behind
+    let r = rig("free-number");
+    r.lands(5000);
+    r.w.tick();
+    r.pool.height.store(5000 + DEEP, Ordering::SeqCst);
+    r.w.tick();
+    r.unlands();
+    r.block();
+    r.w.tick();
+    let to = Keys::from_secret(&[3u8; 32]).address();
+    ok(r.w.call("wallet.send", &json!({"to": to, "amount": "0.7"})));
+    assert_eq!(last_number(&r), "0");
 }

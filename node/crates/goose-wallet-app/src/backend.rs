@@ -6,8 +6,9 @@
 //!   every balance (g's pick, 12-02), and mines for the pool with [`crate::light`].
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
@@ -19,6 +20,7 @@ use goose_wallet::keys::Keys;
 use goose_wallet::node::NodeClient;
 use goose_wallet::{addr, send, signin, words};
 
+use crate::full::Trouble;
 use crate::income;
 use crate::pool_switch::{self, Step};
 use crate::store::{Activity, Item, Seen, Settings};
@@ -171,6 +173,16 @@ pub const MAIN_FETCHERS: [&str; 3] = [
     "https://fetcher-c.plzgib.info",
 ];
 
+/// The goose pool a network's wallet uses until the person sets another.
+pub fn default_pool(net: &str) -> Option<&'static str> {
+    match net {
+        "goosecoin-3-test" => Some(TEST_NET_POOL),
+        "goosecoin-3" => Some(LAUNCH_POOL),
+        "goosecoin-main" => Some(MAIN_POOL),
+        _ => None,
+    }
+}
+
 pub struct Config {
     /// The way to start: None takes the saved `own_node` setting (one app, switched in Settings).
     pub edition: Option<Edition>,
@@ -201,8 +213,16 @@ pub struct Backend {
     inner: Mutex<Inner>,
     events: Mutex<Vec<(String, Value)>>,
     engine: Mutex<Engine>,
-    /// Held through each mining start, stop or move (`apply_mining`): a move by the tick never lands after the
-    /// person's stop and turns mining on again.
+    /// Held while the engine is changed for another (`switch`, `node.renew`): one change at a time.
+    engine_gate: Mutex<()>,
+    /// Why the wallet's own node did not start or stopped (`chain.status`), until it has run well for a while or
+    /// light mode is chosen.
+    trouble: Mutex<Option<Trouble>>,
+    again: Mutex<Again>,
+    /// The settings could not be saved as the wallet opened: said once more on the Wallet tab.
+    save_note: Option<String>,
+    /// Held through each mining start, stop or move (`apply_mining`) and the whole of a wallet lock: a move by the
+    /// tick never lands after the person's stop and turns mining on again. Taken before `inner`, never inside it.
     mining_gate: Mutex<()>,
     /// When this wallet started: a bug report says how long it had been running.
     started: std::time::Instant,
@@ -221,6 +241,8 @@ pub struct Backend {
     science_resume: AtomicBool,
     /// This start is a restart into an update and mining was on: it starts again when the wallet opens.
     restart_mining: AtomicBool,
+    /// What the screens were last told about the key file (a `KeyFile`; the `key_file` event): said once each way.
+    key_file_said: AtomicU8,
     /// The science thread could not be started: the tick looks at science instead.
     science_in_tick: AtomicBool,
     /// When the person last used the wallet (`app.touch`, or opening it): the idle lock counts from here.
@@ -234,15 +256,57 @@ pub struct Backend {
     looks: Mutex<tracker::Schedule>,
 }
 
+/// When an own node that is not running is started again by itself (`node_watch`): soon after the first failure, then
+/// less and less often while the cause lasts.
+#[derive(Default)]
+struct Again {
+    /// Failures since the node last ran well.
+    failures: usize,
+    /// Those of them where the store of a running node failed (a start that had to wait is not one).
+    stops: usize,
+    /// The next start, while the node is not running.
+    at: Option<Instant>,
+    /// When the node was started again after a failure.
+    up: Option<Instant>,
+}
+
+/// The pauses, in seconds; the last one repeats.
+const AGAIN_AFTER: [u64; 5] = [10, 30, 60, 120, 300];
+/// A node started again is well once it has run this long: its trouble leaves the screen and the pauses start over.
+const WELL_AFTER: Duration = Duration::from_secs(600);
+
+impl Again {
+    fn failed(&mut self) {
+        let pause = AGAIN_AFTER[self.failures.min(AGAIN_AFTER.len() - 1)];
+        *self = Again {
+            failures: self.failures + 1,
+            stops: self.stops,
+            at: Some(Instant::now() + Duration::from_secs(pause)),
+            up: None,
+        };
+    }
+}
+
 /// What runs below the wallet: its own node (Full) or the light member that uses the pool's node
-/// (Mini). One app; `settings.set {own_node}` switches between them while it runs.
+/// (Mini). One app; `settings.set {own_node}` switches between them while it runs. A Full engine with no node in it
+/// is an own node that is not running: `trouble` says why, and nobody else is asked in its place.
 struct Engine {
     edition: Edition,
     full: Option<Arc<crate::full::FullNode>>,
     light: Option<Arc<crate::light::Light>>,
 }
 
-fn start_engine(cfg: &Config, p: &Arc<Params>, ed: Edition, pool: &str) -> Result<Engine, String> {
+/// Why mining that is on is told again where to go (`refresh_mining`).
+enum Tell {
+    /// What runs below the wallet is new: it knows nothing of the mining yet.
+    Engine,
+    /// The built-in pool moved. Nothing to do when mining is not for it.
+    PoolMove,
+    /// The miner's sign-in is about to end. Nothing to do while it is still good.
+    SignIn,
+}
+
+fn start_engine(cfg: &Config, p: &Arc<Params>, ed: Edition, pool: &str) -> Result<Engine, Trouble> {
     Ok(match ed {
         Edition::Full => Engine {
             edition: ed,
@@ -305,15 +369,22 @@ struct Inner {
     /// A preset's mining start failed (the pool did not answer): tried again from this time (0: nothing to retry).
     schedule_retry: u64,
     keys: Option<Arc<Keys>>,
+    /// The text of the key file of the wallet opened in this run, as it was last read or written. It stays when the
+    /// wallet locks: with the file gone from the disk, or damaged, it is the last copy of the key
+    /// (`Backend::key_text`, `Backend::key_file_state`).
+    key_kept: Option<Zeroizing<String>>,
     settings: Settings,
     activity: Activity,
     contacts: crate::contacts::Book,
     mining_on: bool,
+    /// The wallet locked but its own node did not take the stop: the address it mines to, for `stop_again`.
+    stop_owed: Option<goose_rules::hash::Addr>,
     last: Option<(u64, u64)>, // balance and nonce at the last tick
     closed_check: bool, // the first whole look after a start has not yet compared with what was saved on disk
+    catching_up: bool, // the node had not reached the block of the last look: nothing is measured until it does
     drips: Option<income::Snapshot>, // the account's drips at the same tick: set and kept with `last`
     height: Option<u64>,
-    signin_until: u64,
+    signin_until: u64, // when the pool sign-in the miner holds ends; 0: it may hold none
     pool_name: Option<String>,
     /// The built-in pool's backup (`pool_switch`): mining is on it while the main pool is silent.
     pool_switch: pool_switch::Switch,
@@ -769,6 +840,25 @@ fn refusal_words(code: &str) -> String {
     .to_string()
 }
 
+/// What these sends (`Backend::open_sends`) will still take from a balance. `nonce` is the account's, read
+/// with that balance: a send with a lower number is paid for in it already, whatever its line says.
+fn unpaid(sends: &[(u64, u64)], nonce: u64) -> u64 {
+    sends.iter().filter(|(n, _)| *n >= nonce).fold(0u64, |sum, (_, cost)| sum.saturating_add(*cost))
+}
+
+/// `wallet.send` through a node that does not have this wallet's last sends yet.
+const NODE_CATCHING_UP: &str = "the node is still catching up with the chain and does not have your last sends yet. \
+     Nothing was sent: try again when it has caught up";
+
+/// The number of a wallet's next send: after its open sends (`Backend::open_sends`) and the account's own number.
+fn next_nonce(sends: &[(u64, u64)], nonce: u64) -> u64 {
+    sends.iter().filter_map(|(n, _)| n.checked_add(1)).max().unwrap_or(0).max(nonce)
+}
+
+/// `wallet.send` after a refused send that may have landed (`Backend::refused_may_land`).
+const MAYBE_PAID: &str = "The node refused an earlier send, but that send's number has been used since: it may have \
+     arrived after all. Check with the person you paid, or on another node, before you send again.";
+
 /// The tip block's time (seconds), from /api/status.
 fn tip_time(st: &serde_json::Map<String, Value>) -> Option<u64> {
     match st.get("time")? {
@@ -819,7 +909,7 @@ fn save_copy(dir: &std::path::Path, tag: &str, text: &str) -> Result<PathBuf, St
     for n in 1..100 {
         let name = if n == 1 { format!("goose3-key-copy-{tag}.key") } else { format!("goose3-key-copy-{tag}-{n}.key") };
         let p = dir.join(name);
-        if p.exists() || p.with_extension("new").exists() {
+        if p.exists() || keyfile::side_file(&p).exists() {
             continue;
         }
         keyfile::write_new(&p, text)?;
@@ -983,6 +1073,12 @@ impl Backend {
         if let Some(ed) = cfg.edition {
             settings.own_node = ed == Edition::Full;
         }
+        // the settings could not be read: the window opens all the same, on the network's own pool, so that the person
+        // can look at them. Until then nothing goes out and nothing is saved (`Settings::unread`)
+        let unread = settings.unread.is_some();
+        if unread && settings.pool_url.is_empty() {
+            settings.pool_url = default_pool(&cfg.net).unwrap_or_default().to_string();
+        }
         // the public test network: its fetchers, unless the person set others
         if settings.fetchers.is_empty()
             && cfg.net == "goosecoin-3-test"
@@ -1005,18 +1101,34 @@ impl Backend {
         }
         settings.threads = settings.threads.clamp(1, max_threads());
         goose_node::mine::rx::set_classic(settings.classic_mining);
-        if save {
-            settings.save(&cfg.data)?;
-        }
+        // a save that fails (a full disk) does not keep the wallet from opening: the settings count for this run
+        let save_note = if save { settings.save(&cfg.data).err() } else { None }.map(|e| {
+            goose_node::net::guard::log::warn(&format!("the settings were not saved at the start: {e}"));
+            format!("The wallet could not save its settings ({e}). Free some space on the disk, then restart the wallet. Your keys and your GOOSE are safe.")
+        });
+        crate::proxy::hold(unread);
         crate::proxy::set(&settings.proxy)?;
-        let engine = start_engine(&cfg, &p, edition, &settings.pool_url)?;
+        // an own node that cannot start does not keep the wallet from opening: it opens without one and says why
+        // (`chain.status`). A look (--check) is there to find out, so it fails
+        let (engine, trouble) = match start_engine(&cfg, &p, edition, &settings.pool_url) {
+            Ok(e) => (e, None),
+            Err(t) if !save => return Err(t.text),
+            Err(t) => {
+                goose_node::net::guard::log::error(&format!("the wallet opens without its own node: {}", t.text));
+                (Engine { edition, full: None, light: None }, Some(t))
+            }
+        };
+        let mut again = Again::default();
+        if trouble.is_some() {
+            again.failed();
+        }
         let watch = crate::science::Watch::with_bundle(crate::bundle::Bundle::find(&cfg.net));
         // a restart into an update: mining and science carry on as they were. Science resumes only if the
         // person's own switch still says on (never a pause, never science that was off).
         // After a crash nothing carries on, whatever a note says.
         let note = take_restart_note(&cfg.data).filter(|_| !after_crash);
         let science_again = note.is_some_and(|(_, sci)| sci) && settings.gpu_on && settings.paused_until == 0;
-        let mining_again = note.is_some_and(|(m, _)| m);
+        let mining_again = note.is_some_and(|(m, _)| m) && !unread;
         let throttle = crate::throttle::Throttle::new(&cfg.data);
         let b = Arc::new(Backend {
             started: std::time::Instant::now(),
@@ -1026,12 +1138,15 @@ impl Backend {
             file_lock: Mutex::new(()),
             inner: Mutex::new(Inner {
                 keys: None,
+                key_kept: None,
                 settings,
                 activity: Activity::load(&cfg.data),
                 contacts: crate::contacts::Book::load(&cfg.data),
                 mining_on: false,
+                stop_owed: None,
                 last: None,
                 closed_check: true,
+                catching_up: false,
                 drips: None,
                 height: None,
                 signin_until: 0,
@@ -1049,6 +1164,10 @@ impl Backend {
             p,
             cfg,
             engine: Mutex::new(engine),
+            engine_gate: Mutex::new(()),
+            trouble: Mutex::new(trouble),
+            again: Mutex::new(again),
+            save_note,
             mining_gate: Mutex::new(()),
             science_abort: watch.abort_handle(),
             science: Arc::new(Mutex::new(watch)),
@@ -1057,6 +1176,7 @@ impl Backend {
             closed: AtomicBool::new(false),
             science_resume: AtomicBool::new(science_again),
             restart_mining: AtomicBool::new(mining_again),
+            key_file_said: AtomicU8::new(KeyFile::Good as u8),
             science_in_tick: AtomicBool::new(false),
             last_touch: AtomicU64::new(now()),
             update,
@@ -1094,6 +1214,7 @@ impl Backend {
             "wallet.backup" => self.backup(),
             "wallet.show_copy" => self.show_copy(),
             "wallet.import" => self.import(args),
+            "wallet.put_back" => self.put_back(),
             "app.touch" => {
                 self.touch();
                 Ok(json!({}))
@@ -1114,6 +1235,7 @@ impl Backend {
             "mining.status" => self.mining_status(),
             "mining.set" => self.mining_set(args),
             "chain.status" => self.chain_status(),
+            "node.renew" => self.node_renew(),
             "chain.blocks" => self.chain_blocks(args),
             "chain.block" => self.chain_block(args),
             "chain.tx" => self.chain_tx(args),
@@ -1154,7 +1276,7 @@ impl Backend {
                 // a fixed word for the two states a screen acts on
                 let code = match e.as_str() {
                     "the wallet is locked" => Value::from("locked"),
-                    "there is no wallet yet" => Value::from("no_wallet"),
+                    NO_WALLET => Value::from("no_wallet"),
                     _ => Value::Null,
                 };
                 json!({"ok": false, "error": e, "code": code})
@@ -1187,46 +1309,176 @@ impl Backend {
 
     /// Light mode and the wallet's own node, switched while the app runs: the new one starts first
     /// (so a failure leaves the old one running), then mining moves over and the old one stops.
+    ///
+    /// Choosing the own node again while it is not running tries to start it again.
     fn switch(&self, own_node: bool) -> Result<(), String> {
+        let _one = lock(&self.engine_gate);
+        self.switch_gated(own_node)
+    }
+
+    fn switch_gated(&self, own_node: bool) -> Result<(), String> {
         let ed = if own_node { Edition::Full } else { Edition::Mini };
-        if ed == self.edition() {
+        if ed == self.edition() && !self.node_down() {
+            if ed == Edition::Mini {
+                *lock(&self.trouble) = None; // light mode is chosen: a switch that failed before is over
+            }
             return Ok(());
         }
         let pool = lock(&self.inner).settings.pool_url.clone();
         if ed == Edition::Mini && pool.is_empty() {
             return Err("light mode needs a goose pool: type its address in the Mine tab first".into());
         }
-        let new = start_engine(&self.cfg, &self.p, ed, &pool)?;
+        // the wallet's own next try stays when it was: the person's click does not put it off
+        let new = start_engine(&self.cfg, &self.p, ed, &pool).map_err(|t| {
+            *lock(&self.trouble) = Some(t.clone());
+            t.text
+        })?;
         // saved before the switch: a save that fails leaves the old engine running and the setting as it was
         {
             let mut i = lock(&self.inner);
-            i.settings.own_node = own_node;
+            let was = std::mem::replace(&mut i.settings.own_node, own_node);
             if let Err(e) = i.settings.save(&self.cfg.data) {
-                i.settings.own_node = !own_node;
+                i.settings.own_node = was;
                 drop(i);
                 stop_engine(&new);
                 return Err(e);
             }
         }
         let old = std::mem::replace(&mut *lock(&self.engine), new);
+        *lock(&self.trouble) = None;
+        *lock(&self.again) = Again::default();
         stop_engine(&old);
-        let on = {
+        {
             let mut i = lock(&self.inner);
             i.last = None; // the other source's balance is not a change to report
             i.height = None;
-            i.mining_on
-        };
-        if on && self.keys().is_ok() {
-            // a failed sign-in leaves mining off, with the reason in mining.status
-            let _ = self.apply_mining(true, None);
         }
+        // mining that is on moves over (also mining that was switched on while the node was not running)
+        let _ = self.refresh_mining(Tell::Engine);
         Ok(())
     }
 
-    fn url(&self) -> String {
-        match self.full() {
-            Some(f) => f.url.clone(),
-            None => self.mining_pool_url(),
+    /// Every tick, also of a locked wallet: an own node whose store failed is stopped, since it cannot go on (blocks it
+    /// had taken off its lists come back only when the store is read again), and one that is not running is started
+    /// again after a pause. Its folder stays as it is.
+    fn node_watch(&self) {
+        let _one = lock(&self.engine_gate);
+        if self.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        match self.engine_now() {
+            (Edition::Full, Some(f)) => {
+                if let Some(fault) = f.fault() {
+                    let mut t = crate::full::store_trouble("the node stopped", &fault);
+                    t.stopped = true;
+                    {
+                        let mut a = lock(&self.again);
+                        t.renew &= a.stops > 0; // once can pass: starting again comes first
+                        a.stops += 1;
+                        a.failed();
+                    }
+                    *lock(&self.trouble) = Some(t);
+                    lock(&self.engine).full = None;
+                    f.stop();
+                    self.event("node", self.trouble());
+                } else if lock(&self.again).up.is_some_and(|t| t.elapsed() >= WELL_AFTER) {
+                    *lock(&self.again) = Again::default();
+                    *lock(&self.trouble) = None;
+                    self.event("node", Value::Null);
+                }
+            }
+            (Edition::Full, None) if lock(&self.again).at.is_some_and(|t| Instant::now() >= t) => self.node_again(),
+            _ => {}
+        }
+    }
+
+    fn node_again(&self) {
+        let pool = lock(&self.inner).settings.pool_url.clone();
+        match start_engine(&self.cfg, &self.p, Edition::Full, &pool) {
+            Ok(new) => {
+                {
+                    let mut e = lock(&self.engine);
+                    if self.closed.load(Ordering::SeqCst) {
+                        drop(e);
+                        return stop_engine(&new); // the wallet closed meanwhile
+                    }
+                    *e = new;
+                }
+                {
+                    let mut a = lock(&self.again);
+                    (a.at, a.up) = (None, Some(Instant::now()));
+                }
+                // the folder has just opened: what a failed start said against it no longer holds
+                if let Some(t) = lock(&self.trouble).as_mut() {
+                    t.renew &= t.stopped;
+                }
+                goose_node::net::guard::log::info("the wallet's own node was started again");
+                lock(&self.inner).solo_seen = 0; // its count of blocks found alone starts again
+                let _ = self.refresh_mining(Tell::Engine);
+            }
+            Err(t) => {
+                goose_node::net::guard::log::warn(&format!("the wallet's own node did not start again: {}", t.text));
+                *lock(&self.trouble) = Some(t);
+                lock(&self.again).failed();
+            }
+        }
+        self.event("node", self.trouble());
+    }
+
+    /// The person's own word (never by itself): the folder of an own node that cannot start, or that keeps stopping, is
+    /// put aside, whole, and the node starts in a new one, where it downloads the chain again. Also from light mode,
+    /// after a switch to the own node that failed.
+    fn node_renew(&self) -> R {
+        let _one = lock(&self.engine_gate);
+        let full = self.full();
+        if full.is_some() && lock(&self.trouble).is_none() {
+            return Err("your own node is running: its folder stays as it is".into());
+        }
+        if !lock(&self.trouble).as_ref().is_some_and(|t| t.renew) {
+            return Err("a new folder would not help your own node: its folder stays as it is".into());
+        }
+        if let Some(f) = full {
+            lock(&self.engine).full = None;
+            lock(&self.again).failed(); // should the rest fail, it is started again as it was
+            f.stop();
+        }
+        let kept = crate::full::set_aside(&self.cfg.data)?.display().to_string();
+        goose_node::net::guard::log::info(&format!("the node's folder is kept as {kept}; the node starts in a new one"));
+        self.switch_gated(true).map_err(|e| format!("{e} (the old folder is kept as {kept})"))?;
+        Ok(json!({"kept": kept}))
+    }
+
+    /// The wallet is set to its own node, and that is not running.
+    fn node_down(&self) -> bool {
+        matches!(self.engine_now(), (Edition::Full, None))
+    }
+
+    /// The edition and its node in one look (the two never come from either side of a change).
+    fn engine_now(&self) -> (Edition, Option<Arc<crate::full::FullNode>>) {
+        let e = lock(&self.engine);
+        (e.edition, e.full.clone())
+    }
+
+    /// `trouble` as the screens get it, or null: `{text, renew, running, retry}`.
+    fn trouble(&self) -> Value {
+        let running = self.full().is_some();
+        let retry = lock(&self.again).at.map(|t| t.saturating_duration_since(Instant::now()).as_secs());
+        lock(&self.trouble).as_ref().map_or(Value::Null, |t| {
+            json!({"text": t.text, "renew": t.renew, "running": running, "retry": retry})
+        })
+    }
+
+    /// Where the chain is read: the own node, or the pool in light mode. Never the pool in place of an own node that
+    /// is not running: it would learn the wallet's address, which the person chose against.
+    fn url(&self) -> Result<String, String> {
+        let (edition, full) = self.engine_now();
+        match (edition, full) {
+            (_, Some(f)) => Ok(f.url.clone()),
+            (Edition::Mini, None) => Ok(self.mining_pool_url()),
+            (Edition::Full, None) => {
+                let why = lock(&self.trouble).as_ref().map(|t| format!(": {}", t.text)).unwrap_or_default();
+                Err(format!("your own node is not running{why}"))
+            }
         }
     }
 
@@ -1269,7 +1521,7 @@ impl Backend {
             Step::ToMain => "mining moved back to the goose pool: it answers again",
             _ => return,
         };
-        match self.refresh_mining(true) {
+        match self.refresh_mining(Tell::PoolMove) {
             Ok(true) => {
                 goose_node::net::guard::log::info(to);
                 if self.light().is_some() {
@@ -1298,15 +1550,24 @@ impl Backend {
         built_in && self.mode() == "pool"
     }
 
+    /// Mining for a pool is on and the miner's sign-in is in its last hour, or it never got one.
+    fn signin_due(&self) -> bool {
+        let due = {
+            let i = lock(&self.inner);
+            i.mining_on && i.signin_until < now() + 3600
+        };
+        due && self.mode() == "pool"
+    }
+
     /// Mining that is on, told again where to go and with a fresh sign-in (a pool move, the sign-in renewed).
-    /// Checked under the mining gate, so a stop that came first is never undone. Ok(false): nothing was on
-    /// (or, with `builtin_only`, mining is not for the built-in pool).
-    fn refresh_mining(&self, builtin_only: bool) -> Result<bool, String> {
+    /// Checked under the mining gate, so a stop that came first is never undone. Ok(false): nothing to do, as
+    /// `why` says.
+    fn refresh_mining(&self, why: Tell) -> Result<bool, String> {
         let _gate = lock(&self.mining_gate);
-        let still = if builtin_only {
-            self.mining_builtin_pool()
-        } else {
-            lock(&self.inner).mining_on
+        let still = match why {
+            Tell::Engine => lock(&self.inner).mining_on,
+            Tell::PoolMove => self.mining_builtin_pool(),
+            Tell::SignIn => self.signin_due(),
         };
         if !still || self.keys().is_err() {
             return Ok(false);
@@ -1315,7 +1576,7 @@ impl Backend {
     }
 
     fn client(&self) -> Result<NodeClient, String> {
-        let url = self.url();
+        let url = self.url()?;
         if self.full().is_none() {
             self.pool_url_ok(&url)?;
         }
@@ -1343,14 +1604,103 @@ impl Backend {
     }
 
     fn keys(&self) -> Result<Arc<Keys>, String> {
-        lock(&self.inner).keys.clone().ok_or_else(|| {
-            if self.file.exists() {
+        let i = lock(&self.inner);
+        i.keys.clone().ok_or_else(|| {
+            if i.key_kept.is_some() || self.file.exists() {
                 "the wallet is locked"
             } else {
-                "there is no wallet yet"
+                NO_WALLET
             }
             .to_string()
         })
+    }
+
+    /// The key file's text, for every command that reads it: the text kept from when this run opened the wallet, or
+    /// else the file on the disk. A file that was damaged since, or put there by somebody else, is never asked.
+    fn key_text(&self) -> Result<Zeroizing<String>, String> {
+        if let Some(kept) = lock(&self.inner).key_kept.clone() {
+            return Ok(kept);
+        }
+        std::fs::read_to_string(&self.file).map(Zeroizing::new).map_err(|_| NO_WALLET.to_string())
+    }
+
+    /// How the key file on the disk compares with the one this run opened or wrote.
+    fn key_file_state(&self) -> KeyFile {
+        use std::io::Read;
+        let Some(kept) = lock(&self.inner).key_kept.clone() else { return KeyFile::Good };
+        let mut file = Zeroizing::new(Vec::new());
+        match std::fs::File::open(&self.file).and_then(|f| f.take(64 * 1024).read_to_end(&mut file)) {
+            Ok(_) if same_json(&file, kept.as_bytes()) => KeyFile::Good,
+            Ok(_) => KeyFile::Wrong,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => KeyFile::Gone,
+            Err(_) if self.file.is_dir() => KeyFile::Wrong,
+            Err(_) => KeyFile::Unknown,
+        }
+    }
+
+    /// The key file on the disk is gone, damaged or another one, so this run holds the last copy of the key it
+    /// knows of: the person is asked before the wallet quits.
+    pub fn key_at_risk(&self) -> bool {
+        matches!(self.key_file_state(), KeyFile::Gone | KeyFile::Wrong)
+    }
+
+    /// The address of the wallet opened in this run: with its key file gone, only this wallet may be written there.
+    fn kept_address(&self) -> Option<String> {
+        let kept = lock(&self.inner).key_kept.clone()?;
+        keyfile::read_head(&kept).ok().map(|h| h.addr)
+    }
+
+    /// Every tick, also of a locked wallet: the screens hear when the key file went or changed, and when it is back.
+    fn key_file_look(&self) {
+        // a command that writes the key file right now: the next tick looks
+        let Ok(_one) = self.file_lock.try_lock() else { return };
+        let s = self.key_file_state();
+        if s != KeyFile::Unknown && self.key_file_said.swap(s as u8, Ordering::SeqCst) != s as u8 {
+            self.event("key_file", s.to_json());
+        }
+    }
+
+    /// The `key_file` event that makes the screens ask before a quit.
+    pub fn key_file_quit_event(&self) -> Value {
+        let mut v = self.key_file_state().to_json();
+        v["quit"] = json!(true);
+        v
+    }
+
+    /// Writes the key file again, byte for byte as it was, where it is gone. Never over a file that is there.
+    fn put_back(&self) -> R {
+        let _one = lock(&self.file_lock);
+        let kept = lock(&self.inner).key_kept.clone();
+        let Some(text) = kept else {
+            return Err(if self.file.exists() { "the wallet is locked" } else { NO_WALLET }.into());
+        };
+        let there = || std::fs::read(&self.file).map(Zeroizing::new).is_ok_and(|b| b.as_slice() == text.as_bytes());
+        if self.file.exists() {
+            if there() {
+                return Ok(json!({}));
+            }
+            return Err(format!(
+                "another file, or a damaged one, is in the key file's place: move wallet.key out of the folder {} first. \
+                 Nothing was written.",
+                self.cfg.data.display()
+            ));
+        }
+        make_data_dir(&self.cfg.data)?;
+        keyfile::write_new(&self.file, &text)?;
+        if !there() {
+            return Err("the key file did not stay where it was written. Something on this PC may be taking it away, such as an antivirus: write down your 24 words now.".into());
+        }
+        Ok(json!({}))
+    }
+
+    /// Puts a newly sealed key file in place: over the old one (`keyfile::replace`: the same key only), or as a new
+    /// file when it is gone.
+    fn write_sealed(&self, text: &str) -> Result<(), String> {
+        if self.key_file_state() == KeyFile::Gone {
+            make_data_dir(&self.cfg.data)?;
+            return keyfile::write_new(&self.file, text);
+        }
+        keyfile::replace(&self.file, text)
     }
 
     fn source(&self) -> &'static str {
@@ -1363,21 +1713,21 @@ impl Backend {
     // ------------------------------------------------------------------ the app
     fn info(&self) -> R {
         let moving = self.move_seen().map(|u| u.to_string());
-        let i = lock(&self.inner);
-        let head = std::fs::read_to_string(&self.file)
-            .ok()
-            .and_then(|t| keyfile::read_head(&t).ok());
-        let wallet = match (&i.keys, &head) {
-            (Some(_), _) => "open",
-            (None, Some(_)) => "locked",
-            (None, None) => "none",
+        let open = lock(&self.inner).keys.is_some();
+        let head = self.key_text().ok().and_then(|t| keyfile::read_head(&t).ok());
+        let file = self.key_file_state();
+        let wallet = match (open, &head) {
+            (true, _) => "open",
+            (false, Some(_)) => "locked",
+            (false, None) => "none",
         };
         Ok(
             json!({"edition": self.edition().name(), "version": VERSION, "net": self.cfg.net, "wallet": wallet,
                   "protected": head.as_ref().is_some_and(|h| h.protected),
                   "passphrase": head.as_ref().is_some_and(|h| h.passphrase),
-                  "address": head.map(|h| h.addr),
+                  "address": head.map(|h| h.addr), "key_file_gone": file == KeyFile::Gone, "key_file_wrong": file == KeyFile::Wrong,
                   "science_move": moving.filter(|_| wallet == "locked"),
+                  "settings_unread": lock(&self.inner).settings.unread.is_some(),
                   "links": {"kessler_team": LINKS[0], "source": LINKS[1], "explorer": LINKS[2], "kessler_signup": LINKS[3]},
                   "kessler_invite": crate::kessler::INVITE}),
         )
@@ -1398,6 +1748,10 @@ impl Backend {
         if self.file.exists() {
             return Err("this PC has a wallet already".into());
         }
+        let kept = self.kept_address();
+        if kept.is_some() && from_words.is_none() {
+            return Err(KEY_FILE_GONE.into());
+        }
         let pw = new_password_arg(a, "password", "password")?;
         let pp = secret_arg(a, "passphrase", "passphrase")?;
         if let Some(pp) = &pp {
@@ -1408,7 +1762,11 @@ impl Backend {
             Some(w) => Keys::from_words(w, pps)?,
             None => Keys::generate(pps)?,
         };
-        let text = keyfile::seal(&keys, &self.cfg.net, pw.as_ref().map(|p| p.as_bytes()))?;
+        if kept.is_some_and(|k| k != keys.address()) {
+            return Err(KEY_FILE_GONE.into());
+        }
+        make_data_dir(&self.cfg.data)?;
+        let text = Zeroizing::new(keyfile::seal(&keys, &self.cfg.net, pw.as_ref().map(|p| p.as_bytes()))?);
         keyfile::write_new(&self.file, &text)?;
         let mut warnings = vec![];
         if pw.is_none() {
@@ -1421,7 +1779,7 @@ impl Backend {
         if from_words.is_none() {
             v["words"] = Value::from(keys.words().as_str());
         }
-        self.opened(Arc::new(keys));
+        self.opened(Arc::new(keys), text);
         Ok(v)
     }
 
@@ -1440,9 +1798,7 @@ impl Backend {
         if lock(&self.inner).keys.is_some() {
             return Err("the wallet is open: change its password in Settings".into());
         }
-        let text = Zeroizing::new(
-            std::fs::read_to_string(&self.file).map_err(|_| "there is no wallet yet".to_string())?,
-        );
+        let text = self.key_text()?;
         let head = keyfile::read_head(&text)?;
         let w = words::from_words(arg_str(a, "words")?)?;
         let pw = new_password_arg(a, "password", "password")?;
@@ -1463,13 +1819,14 @@ impl Backend {
             .into());
         }
         let new = self.seal_checked(&keys, &head.net, pw.as_ref().map(|p| p.as_bytes()))?;
-        keyfile::replace(&self.file, &new)?;
+        self.write_sealed(&new)?;
+        self.remove_old_leftover(&head.addr);
         let mut warnings = vec![];
         if pw.is_none() {
             warnings.push("No password: anyone who can read the wallet's file on this PC can spend from it.");
         }
         let address = keys.address();
-        self.opened(Arc::new(keys));
+        self.opened(Arc::new(keys), new);
         Ok(json!({"address": address, "warnings": warnings}))
     }
 
@@ -1478,9 +1835,7 @@ impl Backend {
     fn change_password(&self, a: &Value) -> R {
         let _one = lock(&self.file_lock);
         let open = self.keys()?;
-        let text = Zeroizing::new(
-            std::fs::read_to_string(&self.file).map_err(|_| "there is no wallet yet".to_string())?,
-        );
+        let text = self.key_text()?;
         let head = keyfile::read_head(&text)?;
         let cur = secret_arg(a, "password", "password")?;
         if head.protected && cur.is_none() {
@@ -1492,8 +1847,26 @@ impl Backend {
             return Err("the key file on this PC is not the open wallet's: nothing changed".into());
         }
         let sealed = self.seal_checked(&keys, &head.net, Some(new.as_bytes()))?;
-        keyfile::replace(&self.file, &sealed)?;
+        self.write_sealed(&sealed)?;
+        lock(&self.inner).key_kept = Some(sealed);
+        self.remove_old_leftover(&head.addr);
         Ok(json!({"protected": true}))
+    }
+
+    /// Versions up to 1.0.3 wrote the key file as `wallet.new` first, and a crash could leave that behind: for a
+    /// wallet without a password, the key in plain text. Once the key file is sealed again it goes, if it is a
+    /// key file for this same address (`addr`); anything else there is somebody's own file and stays.
+    fn remove_old_leftover(&self, addr: &str) {
+        use std::io::Read;
+        let old = self.file.with_extension("new");
+        if !old.is_file() {
+            return;
+        }
+        let mut text = Zeroizing::new(String::new());
+        let read = std::fs::File::open(&old).and_then(|f| f.take(64 * 1024).read_to_string(&mut text));
+        if read.is_ok() && keyfile::read_head(&text).is_ok_and(|h| h.addr == addr) {
+            let _ = std::fs::remove_file(&old);
+        }
     }
 
     /// A key file's text for `keys`, opened once with `password` before it may take the old file's place:
@@ -1507,19 +1880,21 @@ impl Backend {
     }
 
     fn unlock(&self, a: &Value) -> R {
-        let text = std::fs::read_to_string(&self.file).map_err(|_| "there is no wallet yet".to_string())?;
+        let _one = lock(&self.file_lock); // no other wallet is made while this one opens
+        let text = self.key_text()?;
         let pw = secret_arg(a, "password", "password")?;
         let (_, keys) = keyfile::open(&text, pw.as_ref().map(|p| p.as_bytes()))?;
         let address = keys.address();
-        self.opened(Arc::new(keys));
+        self.opened(Arc::new(keys), text);
         Ok(json!({"address": address}))
     }
 
-    /// A wallet just opened: mining starts if the setting says so.
-    fn opened(&self, keys: Arc<Keys>) {
+    /// A wallet just opened, from the key file text `text`: mining starts if the setting says so.
+    fn opened(&self, keys: Arc<Keys>, text: Zeroizing<String>) {
         let start = {
             let mut i = lock(&self.inner);
             i.keys = Some(keys);
+            i.key_kept = Some(text);
             self.last_touch.store(now(), Ordering::SeqCst);
             i.last = None;
             i.signin_until = 0;
@@ -1537,9 +1912,37 @@ impl Backend {
     }
 
     fn lock(&self) -> R {
-        let _ = self.apply_mining(false, None);
-        lock(&self.inner).keys = None;
+        let _gate = lock(&self.mining_gate); // held until the keys are gone: a start that waits finds a locked wallet
+        // the keys go whatever becomes of the stop: an error or a bug in it never leaves the wallet open
+        let stop = std::panic::AssertUnwindSafe(|| self.apply_mining_gated(false, None));
+        let stopped = matches!(std::panic::catch_unwind(stop), Ok(Ok(())));
+        let mut i = lock(&self.inner);
+        if let Some(keys) = i.keys.take() {
+            i.stop_owed = (!stopped).then_some(keys.addr);
+            if !stopped {
+                goose_node::net::guard::log::warn("the wallet locked, but mining did not take the stop");
+            }
+        }
         Ok(json!({}))
+    }
+
+    /// Every tick, also of a locked wallet: the own node is told again to stop when it did not take a lock's stop
+    /// (too busy, say). Its address is enough for that, not the keys. A start since then wins.
+    fn stop_again(&self) {
+        if lock(&self.inner).stop_owed.is_none() {
+            return;
+        }
+        let _gate = lock(&self.mining_gate);
+        let (owed, threads) = {
+            let i = lock(&self.inner);
+            (i.stop_owed.filter(|_| !i.mining_on), i.settings.threads)
+        };
+        if let (Some(addr), Some(f)) = (owed, self.full()) {
+            if f.set_mining(false, threads, addr, None).is_err() {
+                return; // the next tick tries again
+            }
+        }
+        lock(&self.inner).stop_owed = None;
     }
 
     /// A copy of the sealed key file in the person's Documents folder (their home folder when Documents cannot be
@@ -1547,7 +1950,7 @@ impl Backend {
     fn backup(&self) -> R {
         let _one = lock(&self.file_lock);
         let keys = self.keys()?;
-        let text = Zeroizing::new(std::fs::read_to_string(&self.file).map_err(|_| "there is no wallet yet".to_string())?);
+        let text = self.key_text()?;
         let head = keyfile::read_head(&text)?;
         if !head.protected {
             return Err("add a password first: a copy without one would hold your key in plain sight".into());
@@ -1608,24 +2011,28 @@ impl Backend {
         if head.net != self.cfg.net {
             return Err(format!("this key file is for {}, and this wallet runs {}", head.net, self.cfg.net));
         }
+        if self.kept_address().is_some_and(|k| k != keys.address()) {
+            return Err(KEY_FILE_GONE.into());
+        }
         let clean = Zeroizing::new(keyfile::seal(&keys, &head.net, Some(pw.as_bytes()))?);
         match keyfile::open(&clean, Some(pw.as_bytes())) {
             Ok((_, k)) if k.addr == keys.addr && k.words().as_str() == keys.words().as_str() => {}
             _ => return Err("the key file did not open again once sealed: nothing was kept".into()),
         }
+        make_data_dir(&self.cfg.data)?;
         keyfile::write_new(&self.file, &clean)?;
         let mut warnings = vec![];
         if keys.has_passphrase() {
             warnings.push(PASSPHRASE_WARNING);
         }
         let address = keys.address();
-        self.opened(Arc::new(keys));
+        self.opened(Arc::new(keys), clean);
         Ok(json!({"address": address, "warnings": warnings}))
     }
 
     fn words(&self, a: &Value) -> R {
         let keys = self.keys()?;
-        let text = std::fs::read_to_string(&self.file).map_err(|e| e.to_string())?;
+        let text = self.key_text()?;
         let head = keyfile::read_head(&text)?;
         if head.protected {
             // the words are shown only after the password is typed again
@@ -1642,6 +2049,7 @@ impl Backend {
         let keys = self.keys()?;
         let c = self.client()?;
         let st = c.status()?;
+        let sends = self.open_sends(&keys.addr);
         let acc = c.account(&keys.addr)?;
         let coin = self.p.coin;
         let sum = |k: &str, f: &str| -> u64 {
@@ -1656,13 +2064,40 @@ impl Backend {
                 })
                 .unwrap_or(0)
         };
+        let spendable = acc.balance.saturating_sub(unpaid(&sends, acc.nonce));
         Ok(
             json!({"balance_base": acc.balance.to_string(), "balance_goose": send::show_amount(acc.balance, coin),
+                  "spendable_goose": send::show_amount(spendable, coin),
                   "held_goose": send::show_amount(income::vault_held(&acc.raw, height_of(&st), self.p.vault_drip_blocks), coin),
                   "dripping_goose": send::show_amount(sum("vesting", "left"), coin),
                   "nonce": acc.nonce.to_string(), "height": json!(height_of(&st)),
                   "source": self.source()}),
         )
+    }
+
+    /// The sends still open: the number of each, and its amount and fee together. One in a block counts while its
+    /// signed bytes are kept and the block is not [`tracker::DEEP`] blocks down: a node that is behind that block
+    /// still gives the balance and the number from before it. (An older pool never says that a block was replaced:
+    /// without the limit, a send lost that way would hold back every later one for ever.) Taken before the node is
+    /// asked for the balance, so that a send which lands in between is in the one or the other (see `unpaid`).
+    /// Only the sends of `me`, the open wallet.
+    fn open_sends(&self, me: &goose_rules::hash::Addr) -> Vec<(u64, u64)> {
+        let i = lock(&self.inner);
+        let tip = i.height.unwrap_or(0);
+        let open = |x: &&Item| match x.status {
+            Status::InBlock(at) => x.raw.is_some() && tip.saturating_sub(at) < tracker::DEEP,
+            _ => x.status.is_pending(),
+        };
+        (i.activity.items.iter().filter(|x| x.sent_by(me)).filter(open))
+            .filter_map(|x| Some((x.nonce?, x.amount.saturating_add(x.fee))))
+            .collect()
+    }
+
+    /// A send of `me` was refused, and a send with the number `next` could be mined beside it: a refusal is only the
+    /// node's word, and its signed bytes are out. Its bytes are kept until the next send is made (`send`).
+    fn refused_may_land(&self, me: &goose_rules::hash::Addr, next: u64) -> bool {
+        let i = lock(&self.inner);
+        i.activity.items.iter().any(|x| x.may_land() && x.sent_by(me) && x.nonce.is_some_and(|n| n < next))
     }
 
     /// A signed message (node/docs/SIGNED-MESSAGES.md): proof that this wallet holds its address.
@@ -1778,20 +2213,31 @@ impl Backend {
             Some(_) => return Err("fee is text, like \"0.01\"".into()),
         };
         let keys = self.keys()?;
-        let q = self.client()?.quote(&keys.addr, amount, fee)?;
-        let enough = q.get("enough") == Some(&Value::Bool(true));
-        let why = if enough {
-            Value::Null
-        } else {
-            Value::from(refusal_words(&node_word(q.get("code"))))
-        };
+        let c = self.client()?;
+        let sends = self.open_sends(&keys.addr);
+        let q = c.quote(&keys.addr, amount, fee)?;
         let total = amount.checked_add(fee).ok_or("too large")?;
+        let mut enough = q.get("enough") == Some(&Value::Bool(true));
+        let mut code = node_word(q.get("code"));
+        // the node quotes from the balance alone, and then refuses a send that the sends before it leave no
+        // GOOSE for: say so here, before the person confirms it
+        let mut maybe_paid = false;
+        if enough && (!sends.is_empty() || self.refused_may_land(&keys.addr, u64::MAX)) {
+            let acc = c.account(&keys.addr)?;
+            if unpaid(&sends, acc.nonce).saturating_add(total) > acc.balance {
+                enough = false;
+                code = "E_TX_FUNDS".into();
+            }
+            maybe_paid = self.refused_may_land(&keys.addr, next_nonce(&sends, acc.nonce));
+        }
+        let why = if enough { Value::Null } else { Value::from(refusal_words(&code)) };
         let fee_high = fee > self.p.min_fee.saturating_mul(FEE_HIGH_TIMES);
         Ok((
             json!({"to": addr::encode(&to), "amount_goose": send::show_amount(amount, coin),
                    "fee_goose": send::show_amount(fee, coin), "total_goose": send::show_amount(total, coin),
                    "enough": enough, "why": why, "fee_high": fee_high,
-                   "reserved": reserved, "reserved_warning": reserved_warning}),
+                   "reserved": reserved, "reserved_warning": reserved_warning,
+                   "maybe_paid": maybe_paid.then_some(MAYBE_PAID)}),
             to,
             amount,
             fee,
@@ -1817,17 +2263,10 @@ impl Backend {
         let keys = self.keys()?;
         let c = self.client()?;
         let acc = c.account(&keys.addr)?;
-        // a send still on its way holds the next nonce: count it
+        // a send still open holds the next nonce: count it
         let nonce = {
-            let i = lock(&self.inner);
-            let waiting: Vec<u64> = i
-                .activity
-                .items
-                .iter()
-                .filter(|x| x.kind == "sent" && x.status.is_pending())
-                .filter_map(|x| x.nonce)
-                .filter(|&n| n >= acc.nonce)
-                .collect();
+            let mut waiting = self.open_sends(&keys.addr);
+            waiting.retain(|(n, _)| *n >= acc.nonce);
             if waiting.len() >= ON_ITS_WAY_MAX {
                 return Err(format!(
                     "{ON_ITS_WAY_MAX} sends are on their way: wait for one to land"
@@ -1837,13 +2276,24 @@ impl Backend {
             if acc.nonce > NONCE_BELIEVABLE {
                 return Err("the node's answer for this wallet is not believable: send nothing through it".into());
             }
-            waiting
-                .iter()
-                .filter_map(|n| n.checked_add(1))
-                .max()
-                .unwrap_or(0)
-                .max(acc.nonce)
+            next_nonce(&waiting, acc.nonce)
         };
+        if self.refused_may_land(&keys.addr, nonce) && a.get("again_ok") != Some(&Value::Bool(true)) {
+            return Err(format!("{MAYBE_PAID} Go back to confirm it."));
+        }
+        // the number is lower than the last look saw: a node that has not come as far as that look does not show a send of
+        // this wallet that has used it, and one made with it could never land. At the tip the number is free again (the
+        // block that used it was replaced)
+        let lower = {
+            let i = lock(&self.inner);
+            i.activity.seen.as_ref().is_some_and(|s| s.addr == addr::encode(&keys.addr) && nonce < s.nonce)
+        };
+        if lower {
+            let st = c.status()?;
+            if self.behind_last_look(&lock(&self.inner).activity, &keys.addr, &st) {
+                return Err(NODE_CATCHING_UP.into());
+            }
+        }
         // this send's number is above the account's: sends of this wallet are still waiting before it
         let behind_earlier = nonce > acc.nonce;
         let (txid, raw) = send::build_send(&self.p, &keys, to, amount, fee, nonce)?;
@@ -1852,6 +2302,16 @@ impl Backend {
         // again), so the person is never led to send the same GOOSE twice
         {
             let mut i = lock(&self.inner);
+            let was = i.activity.items.clone();
+            // the person was told of the refused sends before this one's number, and one with the same number cannot
+            // land beside this one: not asked about again
+            for x in i.activity.items.iter_mut().filter(|x| x.may_land() && x.sent_by(&keys.addr)) {
+                if x.nonce.is_some_and(|n| n <= nonce) {
+                    x.raw = None;
+                }
+            }
+            // a refused send made again with the same number is the same send
+            i.activity.items.retain(|x| x.id.as_deref() != Some(id.as_str()));
             i.activity.push(Item {
                 kind: "sent".into(),
                 amount,
@@ -1868,7 +2328,7 @@ impl Backend {
             if let Err(e) = i.activity.save(&self.cfg.data) {
                 // an error means it was not sent: the send must not stay "on its way" in memory, or the
                 // minute's re-offer would post it after the person was told it failed
-                i.activity.items.retain(|x| x.id.as_deref() != Some(id.as_str()));
+                i.activity.items = was;
                 return Err(e);
             }
         }
@@ -1886,10 +2346,12 @@ impl Backend {
                 );
             }
             Ok(r) => {
-                // the node said no: the send is not on its way
+                // the node said no: the send is not on its way, by its word alone (see `refused_may_land`)
                 let code = node_word(r.get("code"));
                 let mut i = lock(&self.inner);
-                i.activity.items.retain(|x| x.id.as_deref() != Some(id.as_str()));
+                for x in i.activity.items.iter_mut().filter(|x| x.id.as_deref() == Some(id.as_str())) {
+                    x.status = Status::Refused(code.clone());
+                }
                 let _ = i.activity.save(&self.cfg.data);
                 return Err(format!("the node did not take this send: {}", refusal_words(&code)));
             }
@@ -1919,7 +2381,8 @@ impl Backend {
                        "height": x.height, "time": x.time, "status": x.status.text()})
             })
             .collect();
-        Ok(json!({"items": items, "notice": i.activity.notice}))
+        let notice: Vec<&str> = [&self.save_note, &i.activity.notice].into_iter().flatten().map(String::as_str).collect();
+        Ok(json!({"items": items, "notice": (!notice.is_empty()).then(|| notice.join(" "))}))
     }
 
     // ------------------------------------------------------------------ mining
@@ -1931,8 +2394,8 @@ impl Backend {
         }
     }
 
-    /// A sign-in for the pool, signed by the wallet (the node never signs).
-    fn signin(&self, keys: &Keys) -> Result<Value, String> {
+    /// A sign-in for the pool, signed by the wallet (the node never signs), and when it ends.
+    fn signin(&self, keys: &Keys) -> Result<(Value, u64), String> {
         let name = {
             let i = lock(&self.inner);
             i.pool_name.clone()
@@ -1973,9 +2436,7 @@ impl Backend {
             }
         };
         let until = now() + SIGNIN_HOURS * 3600;
-        let s = signin::sign_in(&self.p, keys, &name, until)?;
-        lock(&self.inner).signin_until = until;
-        Ok(s)
+        Ok((signin::sign_in(&self.p, keys, &name, until)?, until))
     }
 
     fn apply_mining(&self, on: bool, threads: Option<usize>) -> Result<(), String> {
@@ -1989,6 +2450,9 @@ impl Backend {
             lock(&self.inner).pool_switch = pool_switch::Switch::default();
         }
         let keys = self.keys()?;
+        if on {
+            self.settings_known()?;
+        }
         let threads = {
             let mut i = lock(&self.inner);
             if let Some(t) = threads {
@@ -1997,12 +2461,18 @@ impl Backend {
             }
             i.settings.threads
         };
+        if on && self.node_down() {
+            // mining is on and waits, as it does for the chain: it starts with the node (`switch`, `node_again`)
+            lock(&self.inner).mining_on = true;
+            return Ok(());
+        }
         let pool_url = self.mining_pool_url();
-        let signin = if on && self.mode() == "pool" {
+        let (signin, until) = if on && self.mode() == "pool" {
             self.pool_url_ok(&pool_url)?;
-            Some(self.signin(&keys)?)
+            let (s, until) = self.signin(&keys)?;
+            (Some(s), until)
         } else {
-            None
+            (None, 0)
         };
         lock(&self.inner).mining_on = on;
         if let Some(f) = self.full() {
@@ -2013,7 +2483,10 @@ impl Backend {
                 )),
                 None => None,
             };
-            f.set_mining(on, threads, keys.addr, pool)?;
+            if let Err(e) = f.set_mining(on, threads, keys.addr, pool) {
+                lock(&self.inner).signin_until = 0; // the node may not have it: the next tick brings another
+                return Err(e);
+            }
         }
         if let Some(l) = self.light() {
             l.set(crate::light::Want {
@@ -2023,6 +2496,8 @@ impl Backend {
                 signin,
             });
         }
+        // only now, and only here: any other sign-in (a bug report's) says nothing about the miner's
+        lock(&self.inner).signin_until = until;
         Ok(())
     }
 
@@ -2044,7 +2519,8 @@ impl Backend {
             None
         };
         let mut v = json!({"on": on, "threads": threads, "max_threads": max_threads(), "mode": mode, "pool": pool,
-                           "hashrate": 0, "shares": 0, "blocks": 0, "state": "stopped"});
+                           "hashrate": 0, "shares": 0, "blocks": 0,
+                           "state": if on { "waiting for the chain" } else { "stopped" }});
         if let Some(f) = self.full() {
             let d = f.status();
             let mining = d.get("mining") == Some(&Value::Bool(true));
@@ -2131,19 +2607,22 @@ impl Backend {
 
     // ------------------------------------------------------------------ the chain
     fn chain_status(&self) -> R {
+        let (edition, full) = self.engine_now();
+        if edition == Edition::Full && full.is_none() {
+            let height = lock(&self.inner).height; // the last one it told, if any
+            return Ok(json!({"height": height, "synced": false, "peers": 0, "source": "your node",
+                "block_seconds": self.p.block_time, "tip_time": null, "trouble": self.trouble()}));
+        }
         let st = self.client()?.status()?;
         let height = json!(height_of(&st));
-        let (peers, synced) = match self.full() {
-            Some(f) => (json!(f.peers()), f.synced()),
-            None => (Value::Null, true),
+        let (peers, synced, source) = match &full {
+            Some(f) => (json!(f.peers()), f.synced(), "your node".to_string()),
+            None => (Value::Null, true, self.mining_pool_url()),
         };
-        let source = match self.full() {
-            Some(_) => "your node".to_string(),
-            None => self.url(),
-        };
+        let trouble = if full.is_some() { self.trouble() } else { Value::Null };
         Ok(
             json!({"height": height, "synced": synced, "peers": peers, "source": source,
-                  "block_seconds": self.p.block_time, "tip_time": tip_time(&st)}),
+                  "block_seconds": self.p.block_time, "tip_time": tip_time(&st), "trouble": trouble}),
         )
     }
 
@@ -2167,18 +2646,15 @@ impl Backend {
                 if bytes.len() < goose_rules::codec::HEADER_LEN {
                     return Err("the node's block is too short".into());
                 }
-                let hdr = goose_rules::codec::Header::decode(&bytes[..goose_rules::codec::HEADER_LEN])
-                    .map_err(|_| "the node's block header does not read".to_string())?;
                 let own_id = goose_rules::codec::to_hex(&goose_rules::codec::block_id(
                     &self.p,
                     &bytes[..goose_rules::codec::HEADER_LEN],
                 ));
-                if own_id != id.to_ascii_lowercase()
-                    || height.is_some_and(|h| h != hdr.height)
-                    || want_id.is_some_and(|w| w != own_id)
-                {
+                if own_id != id.to_ascii_lowercase() || want_id.is_some_and(|w| w != own_id) {
                     return Err("the node gave a block that is not the one asked for".into());
                 }
+                // the height and the body are the node's word too: both are checked against the header
+                crate::explorer::read(&self.p, &bytes, height)?;
                 Ok(Some((own_id, bytes, num_text(o.get("confirmations")))))
             }
             Err(e) if e.contains("not_found") => Ok(None),
@@ -2394,7 +2870,7 @@ impl Backend {
         self.pool_url_ok(&url)?;
         // the desk takes a report only from a signed-in session (a sign-in names this pool and is signed by the wallet)
         let keys = self.keys().map_err(|_| "Unlock your wallet to send a report: the desk takes reports from signed-in wallets.".to_string())?;
-        let hello = self.signin(&keys).map_err(|_| "The goose pool did not answer. Try again in a moment.".to_string())?;
+        let (hello, _) = self.signin(&keys).map_err(|_| "The goose pool did not answer. Try again in a moment.".to_string())?;
         let (scheme, host, port) =
             goose_node::net::wire::peer_address(&url).ok_or("the pool's address does not read")?;
         let lim = goose_node::net::limits::NetLimits::default();
@@ -2493,6 +2969,7 @@ impl Backend {
         let height = lock(&self.inner).height.map(|h| format!(" {h}")).unwrap_or_default();
         let node = match self.full() {
             Some(f) => format!(" {} {} peers", if f.synced() { "synced" } else { "catching up" }, f.peers()),
+            None if self.edition() == Edition::Full => " node down".into(),
             None => " light".into(),
         };
         let chain = format!("{}{height}{node}", self.cfg.net);
@@ -2521,15 +2998,43 @@ impl Backend {
     // ------------------------------------------------------------------ settings
     fn settings_get(&self) -> R {
         let (now_l, next_l) = self.schedule_at();
+        let trouble = self.trouble();
         let i = lock(&self.inner);
         let s = &i.settings;
         Ok(
             json!({"threads": s.threads, "max_threads": max_threads(), "proxy": s.proxy, "pool_url": s.pool_url,
                   "start_mining": s.start_mining, "mining_waits": s.mining_waits, "mining_toasts": s.mining_toasts, "idle_lock": s.idle_lock,
-                  "idle_lock_minutes": IDLE_LOCK_SECONDS / 60, "keep_in_tray": s.keep_in_tray, "language": s.language, "own_node": s.own_node, "classic_mining": s.classic_mining,
+                  "idle_lock_minutes": IDLE_LOCK_SECONDS / 60, "keep_in_tray": s.keep_in_tray, "language": s.language, "own_node": s.own_node, "node_trouble": trouble, "classic_mining": s.classic_mining,
+                  "unread": s.unread,
                   "schedule_on": s.schedule_on, "schedule": crate::schedule::to_json(&s.schedule),
                   "schedule_now": now_l.map(|(l, _)| l.name()), "schedule_next": next_l.map(|(m, l)| json!({"level": l.name(), "at": m}))}),
         )
+    }
+
+    /// The settings are the person's own, or the person has looked at the ones that stand in for them: mining and
+    /// science may start.
+    fn settings_known(&self) -> Result<(), String> {
+        match lock(&self.inner).settings.unread {
+            None => Ok(()),
+            Some(_) => Err("your settings could not be read, so the wallet is offline: look at Settings first".into()),
+        }
+    }
+
+    /// The person has looked at the settings that stand in for a file that could not be read: they are written, and
+    /// the wallet goes online with them.
+    fn settings_checked(&self) -> Result<(), String> {
+        let proxy = {
+            let mut i = lock(&self.inner);
+            if i.settings.unread.is_none() {
+                return Ok(());
+            }
+            i.settings.take_over(&self.cfg.data)?;
+            i.settings.proxy.clone()
+        };
+        // the proxy first, then the way out
+        crate::proxy::set(&proxy)?;
+        crate::proxy::hold(false);
+        Ok(())
     }
 
     /// The schedule's change in force now and the next one, (level, week minute), when the schedule is on, has
@@ -2694,6 +3199,7 @@ impl Backend {
                     .ok_or("language is a code like en or zh-CN")
             })
             .transpose()?;
+        let checked = flag("checked")?.unwrap_or(false);
         let own_node = flag("own_node")?;
         let classic_mining = flag("classic_mining")?;
         let schedule_on = flag("schedule_on")?;
@@ -2801,6 +3307,10 @@ impl Backend {
                 self.schedule_tick();
             }
             self.science_step_with(true, false); // a Rest that ended, or began, is seen at once
+        }
+        // last of all: what was set in this same call is what the wallet goes online with
+        if checked {
+            self.settings_checked()?;
         }
         self.settings_get()
     }
@@ -3165,6 +3675,7 @@ impl Backend {
     }
 
     fn start_account_job(&self, job: crate::account::Job) -> R {
+        self.settings_known()?;
         self.settle_sign_out(); // the last sign-out's end is settled before the next job can sign in again
         if self.closed.load(Ordering::SeqCst) {
             return Err("the wallet is closing".into());
@@ -3179,6 +3690,9 @@ impl Backend {
     }
 
     fn science_set(&self, a: &Value) -> R {
+        if a.get("gpu").and_then(Value::as_str) == Some("on") {
+            self.settings_known()?;
+        }
         let mut resume = false;
         let ended_wait;
         // the dial is checked first, so a refused value changes nothing else
@@ -3443,6 +3957,7 @@ impl Backend {
     /// `science.allow_move {to}`: the person's other wallet (goose1...) that this wallet's Kessler
     /// account may move to without this wallet cancelling it; null clears it.
     fn science_allow_move(&self, a: &Value) -> R {
+        self.keys()?;
         let hex = match a.get("to") {
             None | Some(Value::Null) => String::new(),
             Some(_) => {
@@ -3551,7 +4066,7 @@ impl Backend {
             }
             l.locked_next = t + 60;
         }
-        let head = std::fs::read_to_string(&self.file).ok().and_then(|x| keyfile::read_head(&x).ok());
+        let head = self.key_text().ok().and_then(|x| keyfile::read_head(&x).ok()); // of this run, not a file put in its place
         let Some(me) = head.and_then(|h| addr::decode(&h.addr)) else { return };
         let Ok(c) = self.client() else { return };
         // a node that is still catching up shows moves that ended long ago
@@ -3668,12 +4183,13 @@ impl Backend {
     /// Never while a send is being made: the send reads the keys again after it asks the node for its quote.
     fn idle_lock_due(&self) -> bool {
         let Ok(_no_send) = self.sending.try_lock() else { return false };
-        lock(&self.inner).settings.idle_lock
-            && now().saturating_sub(self.last_touch.load(Ordering::SeqCst)) >= IDLE_LOCK_SECONDS
-            && std::fs::read_to_string(&self.file)
-                .ok()
-                .and_then(|t| keyfile::read_head(&t).ok())
-                .is_none_or(|h| h.protected)
+        let on = lock(&self.inner).settings.idle_lock;
+        on && now().saturating_sub(self.last_touch.load(Ordering::SeqCst)) >= IDLE_LOCK_SECONDS && self.key_protected()
+    }
+
+    /// The open wallet's key file has a password (also when it cannot be told).
+    fn key_protected(&self) -> bool {
+        self.key_text().ok().and_then(|t| keyfile::read_head(&t).ok()).is_none_or(|h| h.protected)
     }
 
     /// Makes the last use `secs` ago. For tests.
@@ -3718,6 +4234,9 @@ impl Backend {
         if self.update.take_changed() {
             self.event("update", self.update.status());
         }
+        self.node_watch();
+        self.stop_again();
+        self.key_file_look();
         let Ok(keys) = self.keys() else { return self.locked_look() };
         // the idle lock: as the Lock button does (mining stops; science is not touched), then the screens hear
         if self.idle_lock_due() {
@@ -3727,15 +4246,18 @@ impl Backend {
         }
         self.schedule_tick();
         // the pool sign-in is signed again an hour before it ends
-        let (on, until) = {
-            let i = lock(&self.inner);
-            (i.mining_on, i.signin_until)
-        };
-        if on && self.mode() == "pool" && until < now() + 3600 {
-            let _ = self.refresh_mining(false);
+        if self.signin_due() {
+            let _ = self.refresh_mining(Tell::SignIn);
         }
         self.pool_switch_tick();
-        let Ok(c) = self.client() else { return };
+        // the whole tick asks one node, also when the person switches between light mode and the own node meanwhile:
+        // the new one may be far behind, and says of a send that it is nowhere
+        let full = self.full();
+        let c = match &full {
+            Some(f) => NodeClient::new(&f.url, &self.p),
+            None => self.client(),
+        };
+        let Ok(c) = c else { return };
         let Ok(st) = c.status() else { return };
         let Ok(acc) = c.account(&keys.addr) else { return };
         let height = height_of(&st);
@@ -3765,9 +4287,11 @@ impl Backend {
             let tip = height.unwrap_or(0);
             let inb = sched.in_block(&i.activity.items, tip);
             let mut asks = tracker::watched(&i.activity.items, &sched, tip);
-            // the highest block this wallet has seen for itself: a node below it is still syncing
+            // the highest block this wallet has seen for itself: a node below it is still syncing. So is one that has
+            // not come as far as the last look
             let floor = tracker::own_send_floor(&i.activity.items);
-            let rechecks = sched.recheck(&i.activity.items, height, floor);
+            let there = height.filter(|_| !self.behind_last_look(&i.activity, &keys.addr, &st));
+            let rechecks = sched.recheck(&i.activity.items, there, floor);
             // the sends whose number the account has used: the only ones an older pool is looked through for
             let consumed: std::collections::HashSet<String> = i
                 .activity
@@ -3794,7 +4318,6 @@ impl Backend {
                         nonce: acc.nonce,
                     };
                     if lock(&self.looks).due(&key) {
-                        let full = self.full();
                         let eyes = tracker::Eyes {
                             client: &c,
                             local: full.as_ref().map(|f| &f.node),
@@ -3839,8 +4362,8 @@ impl Backend {
         let receipts = looked_receipts.unwrap_or_default();
         let landed = std::mem::take(&mut moves.landed);
         let moved = moves.changed;
-        let solo_found = self
-            .full()
+        let solo_found = full
+            .as_ref()
             .and_then(|f| f.status().get("solo").and_then(|s| s.get("blocks")).and_then(Value::as_u64));
         let changed;
         let mut seen_changed = false;
@@ -3885,6 +4408,15 @@ impl Backend {
                         x.absorbed = false;
                     }
                 }
+            }
+            // a node that is behind the last look (a wallet's own node that starts empty, a pool that lags): what
+            // its balance gains until it gets there was listed already, so nothing is measured from it
+            let me = addr::encode(&keys.addr);
+            let behind = self.behind_last_look(&i.activity, &keys.addr, &st);
+            let balance_was = i.last.map(|l| l.0);
+            if behind {
+                i.last = None;
+                i.catching_up = true;
             }
             if let Some((bal, _)) = i.last {
                 // what came in: the change in balance that the sends which landed do not explain. While a
@@ -3954,16 +4486,17 @@ impl Backend {
                 }
                 changed = bal != acc.balance;
             } else {
-                changed = true;
+                changed = !behind || balance_was.is_some_and(|b| b != acc.balance);
                 // the first look after a start: what came in while the wallet was closed is one plain line
                 // (only for the same address, and only when the account's number did not move, so that no
-                // send made elsewhere is taken for a receipt)
-                if !undecided && i.closed_check {
-                    let me = addr::encode(&keys.addr);
+                // send made elsewhere is taken for a receipt). The same for what came in while a node that was
+                // behind caught up
+                if !undecided && (i.closed_check || i.catching_up) {
                     if let Some(s) = i.activity.seen.clone().filter(|s| s.addr == me && s.nonce == acc.nonce && height.is_some_and(|h| h >= s.height)) {
                         if acc.balance > s.balance {
+                            let kind = if i.closed_check { "closed" } else { "received" };
                             i.activity.push(Item {
-                                kind: "closed".into(),
+                                kind: kind.into(),
                                 amount: acc.balance - s.balance,
                                 fee: 0,
                                 other: None,
@@ -3980,16 +4513,14 @@ impl Backend {
                 }
             }
             if !undecided {
-                i.closed_check = false;
+                // a look from a node that is behind does not replace a later one
                 let seen = Seen {
-                    addr: addr::encode(&keys.addr),
+                    addr: me,
                     balance: acc.balance,
                     nonce: acc.nonce,
                     height: height.unwrap_or(0),
                 };
-                // a look from a node that is behind (a lower height) does not replace a later one
-                let later = i.activity.seen.as_ref().is_some_and(|o| o.addr == seen.addr && seen.height < o.height);
-                if !later && i.activity.seen.as_ref() != Some(&seen) {
+                if !behind && i.activity.seen.as_ref() != Some(&seen) {
                     i.activity.seen = Some(seen);
                     seen_changed = true;
                 }
@@ -4003,8 +4534,12 @@ impl Backend {
                         x.absorbed = true;
                     }
                 }
-                i.last = Some((acc.balance, acc.nonce));
-                i.drips = drips;
+                if !behind {
+                    i.closed_check = false;
+                    i.catching_up = false;
+                    i.last = Some((acc.balance, acc.nonce));
+                    i.drips = drips;
+                }
             }
             if moved || changed || seen_changed || !receipts.is_empty() {
                 let _ = i.activity.save(&self.cfg.data);
@@ -4013,7 +4548,7 @@ impl Backend {
         for (id, height) in landed {
             self.event("landed", json!({"id": id, "height": height}));
         }
-        self.resend(&c, &keys.addr, acc.nonce, height);
+        self.resend(&c, full.as_ref().map(|f| &f.node), &keys.addr, acc.nonce, &st);
         self.link_step(&keys, height, &acc);
         if changed {
             if let Ok(b) = self.balance() {
@@ -4027,17 +4562,42 @@ impl Backend {
         }
     }
 
+    /// The node (`st`: its /api/status) has not come as far as the block of the last look at `addr` (`Activity::seen`,
+    /// kept over a restart): it may not have the money or the sends that look saw. See [`income::behind`] for a last
+    /// look that this chain cannot reach.
+    fn behind_last_look(
+        &self,
+        a: &Activity,
+        addr: &goose_rules::hash::Addr,
+        st: &serde_json::Map<String, Value>,
+    ) -> bool {
+        a.seen.as_ref().is_some_and(|s| {
+            s.addr == addr::encode(addr)
+                && income::behind(s.height, height_of(st), tip_time(st), now(), self.p.block_time)
+        })
+    }
+
     /// Sends still on their way are offered again every minute: a node that restarted or dropped
     /// one takes it back, and one the chain now refuses is marked refused, so its nonce is free for
     /// the next send. A send is refused only by the node's own word, and only by a node that is not behind
-    /// this wallet's own sends: for a number the account has used, the node says the number is used, the
+    /// this wallet's own sends nor behind its last look (a node that is syncing does not have the money yet, while
+    /// the send waits elsewhere and lands): for a number the account has used, the node says the number is used, the
     /// account (read again) shows it used, no lower-numbered send of this wallet is still open, and the
     /// node's lookup finds the send in no block and not waiting. Not finding a send never refuses it.
-    fn resend(&self, c: &NodeClient, addr: &goose_rules::hash::Addr, nonce: u64, tip: Option<u64>) {
+    fn resend(
+        &self,
+        c: &NodeClient,
+        local: Option<&Arc<goose_node::net::node::Node>>,
+        addr: &goose_rules::hash::Addr,
+        nonce: u64,
+        st: &serde_json::Map<String, Value>,
+    ) {
+        let tip = height_of(st);
         // (id, signed bytes, number) of the sends on their way; the numbers of the sends still open (on their
-        // way, or in a block not yet deep); the highest block any send of this wallet is in
+        // way, or in a block not yet deep); whether the node has not reached the highest block any send of this wallet
+        // is in, or the last look, or its height is not believable: then it is not asked for a refusal
         type Due = Vec<(String, String, Option<u64>)>;
-        let (due, open, top): (Due, Vec<u64>, u64) = {
+        let (due, open, behind): (Due, Vec<u64>, bool) = {
             let mut i = lock(&self.inner);
             if now() < i.resent_at + RESEND_SECONDS {
                 return;
@@ -4053,18 +4613,15 @@ impl Backend {
                     .filter(|x| x.status.is_pending() || matches!(x.status, Status::InBlock(_)) && x.raw.is_some())
                     .filter_map(|x| x.nonce)
                     .collect(),
-                sent().filter_map(|x| x.height).max().unwrap_or(0),
+                tip.is_none_or(|t| sent().filter_map(|x| x.height).any(|h| t < h))
+                    || self.behind_last_look(&i.activity, addr, st),
             )
         };
-        let full = self.full();
         let eyes = tracker::Eyes {
             client: c,
-            local: full.as_ref().map(|f| &f.node),
+            local,
             p: &self.p,
         };
-        // a node that has not reached a block this wallet's sends are in, or whose height is not believable,
-        // is not asked for a refusal
-        let behind = tip.is_none_or(|t| t < top);
         let mut refused = vec![];
         for (k, raw, n) in due {
             let Ok(bytes) = goose_rules::codec::from_hex(&raw) else { continue };
@@ -4103,6 +4660,8 @@ impl Backend {
         if refused.is_empty() {
             return;
         }
+        // not while a send is made: it would miss the refusal
+        let _one = lock(&self.sending);
         let mut i = lock(&self.inner);
         for (id, code) in &refused {
             for x in i
@@ -4113,7 +4672,6 @@ impl Backend {
             {
                 if x.status.is_pending() {
                     x.status = Status::Refused(code.clone());
-                    x.raw = None;
                 }
             }
         }
@@ -4217,20 +4775,21 @@ impl Backend {
 
     /// The update is in place and the wallet is idle (see [`restart_ok`]): time to restart into it.
     pub fn restart_due(&self) -> bool {
-        if self.closed.load(Ordering::SeqCst) || !self.update.restart_wanted() {
-            return false;
+        !self.closed.load(Ordering::SeqCst) && self.update.restart_wanted() && self.restart_safe()
+    }
+
+    /// The program may end and start again now: nothing the person has is lost by it, and nothing they left running
+    /// would wait for them.
+    pub fn restart_safe(&self) -> bool {
+        if self.key_file_state() != KeyFile::Good {
+            return false; // a restart would drop the last copy of the key (or nobody can tell right now)
         }
         let Ok(_making_one) = self.sending.try_lock() else { return false };
         let (sending, open) = {
             let i = lock(&self.inner);
             (i.activity.items.iter().any(|x| x.kind == "sent" && x.status.is_pending()), i.keys.is_some())
         };
-        let protected = open
-            && std::fs::read_to_string(&self.file)
-                .ok()
-                .and_then(|t| keyfile::read_head(&t).ok())
-                .is_none_or(|h| h.protected);
-        restart_ok(true, sending, protected)
+        restart_ok(true, sending, open && self.key_protected())
     }
 
     /// The program a restart starts: where the update was put.
@@ -4321,6 +4880,37 @@ pub const MOVE_WHILE_LOCKED: &str = "Someone who knows your Kessler@Home passwor
 another wallet. This wallet cannot cancel it while it is locked. Open it now and keep it open until this warning is \
 gone, then change your Kessler password. A move that is not cancelled is made about 7 days after it was asked for.";
 
+const NO_WALLET: &str = "there is no wallet yet";
+/// Why no other wallet is made or taken in while the one of this run has lost its key file.
+const KEY_FILE_GONE: &str = "the wallet that was open here still holds its key, but its key file is gone from this PC: \
+put the key file back first. No other wallet was made. To start another wallet all the same, make sure the 24 words of \
+this one are on paper, then quit the wallet and open it again.";
+
+/// The key file on the disk, next to the text this run keeps of it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum KeyFile {
+    /// It is there as this run knows it, or no wallet was opened in this run.
+    Good,
+    Gone,
+    /// Something is there, but damaged or another file.
+    Wrong,
+    /// It cannot be looked at right now (another program holds it, a network drive).
+    Unknown,
+}
+
+impl KeyFile {
+    fn to_json(self) -> Value {
+        json!({"gone": self == KeyFile::Gone, "wrong": self == KeyFile::Wrong})
+    }
+}
+
+/// The same bytes, or the same JSON with other blanks or line ends: it opens the same way.
+fn same_json(a: &[u8], b: &[u8]) -> bool {
+    let read = |t: &[u8]| serde_json::from_slice::<Value>(t).ok();
+    a == b || read(a).is_some_and(|v| Some(v) == read(b))
+}
+
 pub const PASSPHRASE_WARNING: &str = "With a passphrase, the 24 words restore this wallet only together with the same \
 passphrase. Nobody can recover a forgotten passphrase: forgetting it means losing access for good.";
 
@@ -4404,15 +4994,15 @@ mod early_start_tests {
     #[test]
     fn an_update_that_fails_as_the_wallet_opens_is_put_back() {
         let dir = updated("back");
-        std::fs::write(dir.join("node"), b"a file where the node's folder goes").unwrap();
-        // the wallet's own values, its settings and its node: each fails at another place
+        // the wallet's own values, its pool and its proxy: each fails at another place
         let e = failed_open(&dir, "no-such-network", Edition::Mini, true);
         assert_eq!(launch(&dir).starts, 1, "{e}");
         let e = failed_open(&dir, "goosecoin-3-test", Edition::Mini, true);
         assert!(e.contains("needs a goose pool"), "{e}");
         assert_eq!(launch(&dir).starts, 2);
+        std::fs::write(dir.join("settings.json"), r#"{"proxy": "no proxy at all"}"#).unwrap();
         let e = failed_open(&dir, "goosecoin-3-test", Edition::Full, true);
-        assert!(e.contains("the node's folder"), "{e}");
+        assert!(e.contains("proxy"), "{e}");
         assert_eq!(launch(&dir).starts, MAX_START_TRIES);
         assert_eq!(program(&dir), b"program 1.0.1", "it still had a try left");
         failed_open(&dir, "goosecoin-3-test", Edition::Mini, true);
@@ -4444,5 +5034,560 @@ mod team_state_tests {
         assert_eq!(team_from_client(" goosecoin "), "joined");
         assert_eq!(team_from_client("Another team"), "not joined");
         assert_eq!(team_from_client(""), "unknown");
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::{lock, Backend, Config, Edition};
+    use goose_node::net::jobs::{Class, JobErr};
+    use serde_json::json;
+    use std::path::{Path, PathBuf};
+    use std::sync::{mpsc, Arc, TryLockError};
+    use std::time::{Duration, Instant};
+
+    /// An open wallet without a password; no pool or peer answers it, and it never sees a real BOINC.
+    pub(super) fn wallet(edition: Edition, name: &str) -> (Arc<Backend>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("goose-app-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let b = Backend::open(Config {
+            edition: Some(edition),
+            data: dir.clone(),
+            net: "goosecoin-3-test".into(),
+            test_params: vec![],
+            genesis_time: None,
+            peers: vec!["http://127.0.0.1:9".into()],
+            pool_url: Some("http://127.0.0.1:9".into()),
+            allow_private_peers: true,
+        })
+        .unwrap();
+        b.set_science_port(9);
+        let made = b.call("wallet.create", &json!({"password": null, "passphrase": null}));
+        assert_eq!(made["ok"], true, "{made}");
+        (b, dir)
+    }
+
+    pub(super) fn done(b: &Backend, dir: &Path) {
+        b.stop_engines();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A mining start that waits for the gate while the wallet locks must find no keys. Not left to luck: the
+    /// lock is stopped halfway on the engine, then right before it takes the keys.
+    #[test]
+    fn locking_keeps_mining_starts_out_until_the_keys_are_gone() {
+        let (b, dir) = wallet(Edition::Mini, "lock-gate");
+        lock(&b.inner).mining_on = true;
+
+        let engine = lock(&b.engine);
+        let locker = {
+            let b = b.clone();
+            std::thread::spawn(move || b.call("wallet.lock", &json!({})))
+        };
+        let t = Instant::now();
+        while lock(&b.inner).mining_on {
+            assert!(t.elapsed() < Duration::from_secs(30), "the lock never turned mining off");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // mining is off and the lock waits for the engine: from here it cannot get at the keys either
+        let inner = lock(&b.inner);
+        drop(engine);
+        let mut gate_free = false;
+        let t = Instant::now();
+        while !gate_free && t.elapsed() < Duration::from_millis(300) {
+            gate_free = !matches!(b.mining_gate.try_lock(), Err(TryLockError::WouldBlock));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let keys_there = inner.keys.is_some();
+        drop(inner);
+        let locked = locker.join().unwrap();
+        let late = b.apply_mining(true, None);
+        let (keys, on) = {
+            let i = lock(&b.inner);
+            (i.keys.is_some(), i.mining_on)
+        };
+        done(&b, &dir);
+        assert!(keys_there, "the test held the keys in place");
+        assert!(!gate_free, "a mining start could run while the keys were still there");
+        assert_eq!(locked["ok"], true, "{locked}");
+        assert_eq!((keys, on), (false, false));
+        assert_eq!(late.unwrap_err(), "the wallet is locked");
+    }
+
+    /// Light mode's stop hits a bug: the wallet is locked all the same, and says so.
+    #[test]
+    fn the_keys_go_also_when_stopping_mining_panics() {
+        let (b, dir) = wallet(Edition::Mini, "lock-panic");
+        lock(&b.inner).mining_on = true;
+        b.light().unwrap().break_set();
+        let locked = b.call("wallet.lock", &json!({}));
+        let keys = lock(&b.inner).keys.is_some();
+        done(&b, &dir);
+        assert!(!keys, "the keys stayed in memory");
+        assert_eq!(locked["ok"], true, "{locked}");
+    }
+
+    /// The wallet's own node is too busy to take the stop: the keys go at once, and a tick of the locked wallet
+    /// stops the node as soon as it listens again.
+    #[test]
+    fn a_node_that_missed_the_locks_stop_is_stopped_by_a_tick() {
+        let (b, dir) = wallet(Edition::Full, "lock-busy-node");
+        assert_eq!(b.call("settings.set", &json!({"pool_url": ""}))["ok"], true); // mining alone
+        let on = b.call("mining.set", &json!({"on": true, "threads": 1}));
+        assert_eq!(on["ok"], true, "{on}");
+        let f = b.full().unwrap();
+        let mining = || f.status()["mining"] == true;
+        assert!(mining());
+
+        // one job holds the core thread, and the queue behind it is full
+        let ((started, begun), (free, held)) = (mpsc::channel::<()>(), mpsc::channel::<()>());
+        let node = f.node.clone();
+        let holder = std::thread::spawn(move || {
+            node.jobs.call(Class::Control, 60.0, move |_| {
+                let _ = started.send(());
+                let _ = held.recv();
+                Ok(())
+            })
+        });
+        begun.recv_timeout(Duration::from_secs(30)).unwrap();
+        while !matches!(f.node.jobs.call(Class::Control, 0.0, |_| Ok(())), Err(JobErr::Busy)) {}
+        let locked = b.call("wallet.lock", &json!({}));
+        let keys = lock(&b.inner).keys.is_some();
+        let missed = mining();
+        b.tick(); // still busy: nothing is given up
+        drop(free);
+        let _ = holder.join();
+        let t = Instant::now();
+        while mining() && t.elapsed() < Duration::from_secs(10) {
+            b.tick();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let (still, open) = (mining(), lock(&b.inner).keys.is_some());
+        done(&b, &dir);
+        assert_eq!(locked["ok"], true, "{locked}");
+        assert!(!keys && !open, "the wallet is locked");
+        assert!(missed, "the node took the stop: this test showed nothing");
+        assert!(!still, "the node went on mining in a locked wallet");
+    }
+
+    /// The end of the sign-in the light miner holds.
+    fn miner_until(b: &Backend) -> u64 {
+        let s = b.light().unwrap().signin().expect("the miner has a sign-in");
+        s["expiry"].as_str().unwrap().parse().unwrap()
+    }
+
+    /// Mining moves over with the switch, also while the sign-in the miner had is still good for hours.
+    #[test]
+    fn mining_moves_over_when_the_own_node_is_switched() {
+        let (b, dir) = wallet(Edition::Mini, "switch-signin");
+        lock(&b.inner).pool_name = Some("testpool".into());
+        assert_eq!(b.call("mining.set", &json!({"on": true, "threads": 1}))["ok"], true);
+        miner_until(&b);
+        assert_eq!(b.call("settings.set", &json!({"own_node": true}))["ok"], true);
+        assert!(b.full().unwrap().status().get("member").is_some_and(|m| m.is_object()), "the own node does not mine for the pool");
+        assert_eq!(b.call("settings.set", &json!({"own_node": false}))["ok"], true);
+        miner_until(&b);
+        done(&b, &dir);
+    }
+
+    /// A bug report signs the wallet in for itself: the miner still gets its own new sign-in in time.
+    #[test]
+    fn a_report_does_not_put_off_the_miners_new_sign_in() {
+        let (b, dir) = wallet(Edition::Mini, "report-signin");
+        lock(&b.inner).pool_name = Some("testpool".into());
+        let on = b.call("mining.set", &json!({"on": true, "threads": 1}));
+        assert_eq!(on["ok"], true, "{on}");
+        assert_eq!(miner_until(&b), lock(&b.inner).signin_until);
+
+        // the miner's sign-in is five and a half hours old
+        let old = super::now() + 1800;
+        let keys = b.keys().unwrap();
+        b.light().unwrap().update_signin(super::signin::sign_in(&b.p, &keys, "testpool", old).unwrap());
+        lock(&b.inner).signin_until = old;
+        // no pool is there, so the report fails; it has signed all the same
+        let r = b.call("report.send", &json!({"text": "something broke"}));
+        let kept = lock(&b.inner).signin_until;
+        b.tick();
+        let (miner, wallet) = (miner_until(&b), lock(&b.inner).signin_until);
+        done(&b, &dir);
+        assert_eq!(r["ok"], false, "{r}");
+        assert_eq!(kept, old, "the report moved the miner's renewal");
+        assert!(miner > old, "the miner kept the sign-in that runs out");
+        assert_eq!(miner, wallet);
+    }
+
+    /// The wallet's own node is too busy to take a new sign-in: that one does not count, and a later tick brings another.
+    #[test]
+    fn a_sign_in_the_node_did_not_take_is_brought_again() {
+        let (b, dir) = wallet(Edition::Full, "signin-busy-node");
+        lock(&b.inner).pool_name = Some("testpool".into());
+        let on = b.call("mining.set", &json!({"on": true, "threads": 1}));
+        assert_eq!(on["ok"], true, "{on}");
+        let f = b.full().unwrap();
+        assert_eq!(f.status()["member"]["signin_expiring"], false);
+
+        let ((started, begun), (free, held)) = (mpsc::channel::<()>(), mpsc::channel::<()>());
+        let node = f.node.clone();
+        let holder = std::thread::spawn(move || {
+            node.jobs.call(Class::Control, 60.0, move |_| {
+                let _ = started.send(());
+                let _ = held.recv();
+                Ok(())
+            })
+        });
+        begun.recv_timeout(Duration::from_secs(30)).unwrap();
+        while !matches!(f.node.jobs.call(Class::Control, 0.0, |_| Ok(())), Err(JobErr::Busy)) {}
+        let missed = b.call("mining.set", &json!({"on": true, "threads": 1}));
+        let owed = b.signin_due();
+        drop(free);
+        let _ = holder.join();
+        let t = Instant::now();
+        while b.signin_due() && t.elapsed() < Duration::from_secs(10) {
+            b.tick();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let (still, member) = (b.signin_due(), f.status()["member"]["signin_expiring"].clone());
+        done(&b, &dir);
+        assert_eq!(missed["ok"], false, "the node took it: this test showed nothing");
+        assert!(owed, "a sign-in the node never got counts as handed over");
+        assert!(!still, "the node was not given another");
+        assert_eq!(member, false);
+    }
+}
+
+#[cfg(test)]
+mod own_node_tests {
+    use super::lock_tests::{done, wallet};
+    use super::{lock, Backend, Config, Edition};
+    use goose_node::core::Core;
+    use goose_node::limits::Limits;
+    use goose_node::net::jobs::Class;
+    use goose_node::Fault;
+    use goose_rules::bigint::U512;
+    use goose_rules::params::Params;
+    use goose_rules::pow;
+    use serde_json::{json, Value};
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    /// A write to the node's store fails once, as on a disk that is full for a moment.
+    fn fault(b: &Backend, words: &str) {
+        let words = words.to_string();
+        let r = b.full().unwrap().node.job(Class::Control, 30.0, move |_| Err::<(), _>(Fault(words)));
+        assert!(r.is_err());
+    }
+
+    fn chain(b: &Backend) -> Value {
+        let v = b.call("chain.status", &json!({}));
+        assert_eq!(v["ok"], true, "{v}");
+        v
+    }
+
+    const FULL_DISK: &str = "a state file cannot be written: No space left on device (os error 28)";
+
+    #[test]
+    fn a_node_stopped_by_a_disk_error_starts_again_after_a_pause_and_mines_on() {
+        let (b, dir) = wallet(Edition::Full, "fault");
+        assert_eq!(b.call("settings.set", &json!({"pool_url": ""}))["ok"], true); // mining alone
+        assert_eq!(b.call("mining.set", &json!({"on": true, "threads": 1}))["ok"], true);
+        let first = b.full().unwrap();
+        fault(&b, FULL_DISK);
+        b.tick();
+        let c = chain(&b);
+        let m = b.call("mining.status", &json!({}));
+        let down = b.full().is_none();
+        let t = Instant::now();
+        while b.full().is_none() && t.elapsed() < Duration::from_secs(60) {
+            b.tick();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let waited = t.elapsed();
+        let (now, after) = (b.full(), chain(&b));
+        let mines = now.as_ref().is_some_and(|f| f.status()["mining"] == true);
+        done(&b, &dir);
+        assert!(down, "the wallet went on with a node that its store stopped");
+        assert!(c["trouble"]["text"].as_str().unwrap().contains(FULL_DISK), "{c}");
+        assert_eq!((c["trouble"]["running"].as_bool(), c["trouble"]["renew"].as_bool()), (Some(false), Some(false)), "{c}");
+        assert_eq!((m["on"].as_bool(), m["state"].as_str()), (Some(true), Some("waiting for the chain")), "{m}");
+        assert!(waited > Duration::from_secs(5), "no pause: {waited:?}");
+        assert!(now.is_some_and(|f| !Arc::ptr_eq(&f, &first)), "the node never started again");
+        assert!(mines, "mining did not go on");
+        // the reason stays on the screen for a while after the node runs again
+        assert_eq!(after["trouble"]["running"], true, "{after}");
+        assert_eq!(after["trouble"]["text"], c["trouble"]["text"]);
+    }
+
+    /// The pause is over.
+    fn due(b: &Backend) {
+        let mut a = lock(&b.again);
+        assert!(a.at.is_some(), "no start is planned");
+        a.at = Some(Instant::now());
+    }
+
+    fn trouble(b: &Backend) -> Value {
+        chain(b)["trouble"].clone()
+    }
+
+    #[test]
+    fn the_pauses_grow_and_a_node_that_runs_well_is_forgotten() {
+        let (b, dir) = wallet(Edition::Full, "pauses");
+        const MALFORMED: &str = "the store failed: database disk image is malformed";
+        for (n, pause) in [10, 30, 60, 120, 300, 300].into_iter().enumerate() {
+            fault(&b, MALFORMED);
+            b.tick();
+            let t = trouble(&b);
+            let retry = t["retry"].as_u64().unwrap();
+            assert!(retry <= pause && retry + 5 > pause, "failure {n}: {t}");
+            // one failure can pass; a node that keeps failing over its store may get a new folder
+            assert_eq!(t["renew"], n > 0, "failure {n}: {t}");
+            b.tick();
+            assert!(b.full().is_none(), "it started before the pause was over");
+            due(&b);
+            b.tick();
+            let t = trouble(&b);
+            assert_eq!((t["running"].as_bool(), &t["retry"]), (Some(true), &Value::Null), "{t}");
+        }
+        // the person's word also counts while the node runs again, and nothing else changes the folder
+        let kept = b.call("node.renew", &json!({}));
+        assert_eq!(kept["ok"], true, "{kept}");
+        assert!(std::path::Path::new(kept["kept"].as_str().unwrap()).join("goosenode.sqlite3").exists());
+        assert_eq!(trouble(&b), Value::Null);
+
+        fault(&b, FULL_DISK);
+        b.tick();
+        due(&b);
+        b.tick();
+        b.tick();
+        assert_eq!(trouble(&b)["running"], true, "too soon to call it well");
+        let Some(long_ago) = Instant::now().checked_sub(super::WELL_AFTER) else { return done(&b, &dir) };
+        lock(&b.again).up = Some(long_ago);
+        b.tick();
+        assert_eq!(trouble(&b), Value::Null);
+        assert_eq!(lock(&b.again).failures, 0);
+        done(&b, &dir);
+    }
+
+    #[test]
+    fn light_mode_chosen_again_ends_the_reason_of_a_failed_switch() {
+        let (b, dir) = wallet(Edition::Mini, "switch-back");
+        std::fs::create_dir_all(dir.join("node")).unwrap();
+        std::fs::write(dir.join("node").join("goosenode.sqlite3"), b"this is not a database ".repeat(400)).unwrap();
+        assert_eq!(b.call("settings.set", &json!({"own_node": true}))["ok"], false);
+        assert_ne!(b.call("settings.get", &json!({}))["node_trouble"], Value::Null);
+        assert_eq!(b.call("settings.set", &json!({"own_node": false}))["node_trouble"], Value::Null);
+        done(&b, &dir);
+    }
+
+    #[test]
+    fn a_start_that_had_to_wait_does_not_count_as_a_store_failure() {
+        // the folder is still in use as the wallet opens: the node starts later, and then its store fails once
+        let (b, dir) = wallet(Edition::Full, "waited");
+        b.stop_engines();
+        drop(b);
+        let held = std::fs::OpenOptions::new().read(true).append(true).open(dir.join("node").join("node.lock")).unwrap();
+        held.try_lock().unwrap();
+        let b = Backend::open(Config {
+            edition: Some(Edition::Full),
+            data: dir.clone(),
+            net: "goosecoin-3-test".into(),
+            test_params: vec![],
+            genesis_time: None,
+            peers: vec!["http://127.0.0.1:9".into()],
+            pool_url: Some("http://127.0.0.1:9".into()),
+            allow_private_peers: true,
+        })
+        .unwrap();
+        b.set_science_port(9);
+        assert_eq!((&trouble(&b)["running"], &trouble(&b)["renew"]), (&Value::Bool(false), &Value::Bool(false)));
+        drop(held);
+        due(&b);
+        b.tick();
+        assert!(b.full().is_some());
+        for again in [false, true] {
+            fault(&b, "the store failed: disk I/O error");
+            b.tick();
+            assert_eq!(trouble(&b)["renew"], again, "{}", trouble(&b));
+            due(&b);
+            b.tick();
+        }
+        done(&b, &dir);
+    }
+
+    #[test]
+    fn a_node_that_could_not_start_is_tried_again_also_while_the_wallet_is_locked() {
+        let (b, dir) = wallet(Edition::Full, "again-locked");
+        assert_eq!(b.call("settings.set", &json!({"pool_url": ""}))["ok"], true);
+        assert_eq!(b.call("mining.set", &json!({"on": true, "threads": 1}))["ok"], true);
+        fault(&b, FULL_DISK);
+        b.tick();
+        assert_eq!(b.call("wallet.lock", &json!({}))["ok"], true);
+        // its folder is in use as the pause ends: the reason on the screen is the new one, and it is tried again
+        let held = std::fs::OpenOptions::new().read(true).append(true).open(dir.join("node").join("node.lock")).unwrap();
+        held.try_lock().expect("the stopped node let go of its folder");
+        due(&b);
+        b.tick();
+        let t = trouble(&b);
+        assert!(t["text"].as_str().unwrap().contains("another wallet or node"), "{t}");
+        assert_eq!((t["running"].as_bool(), t["renew"].as_bool()), (Some(false), Some(false)), "{t}");
+        drop(held);
+        due(&b);
+        b.tick();
+        let f = b.full().expect("it runs again");
+        assert_ne!(f.status()["mining"], true, "a locked wallet mines");
+        done(&b, &dir);
+    }
+
+    #[test]
+    fn a_closed_wallet_or_light_mode_starts_no_node() {
+        let (b, dir) = wallet(Edition::Full, "no-again");
+        fault(&b, FULL_DISK);
+        b.tick();
+        assert_eq!(b.call("settings.set", &json!({"own_node": false}))["ok"], true);
+        b.tick();
+        assert_eq!((b.edition(), b.full().is_none()), (Edition::Mini, true));
+        assert_eq!(b.call("settings.get", &json!({}))["node_trouble"], Value::Null);
+        assert!(lock(&b.again).at.is_none());
+
+        assert_eq!(b.call("settings.set", &json!({"own_node": true}))["ok"], true);
+        fault(&b, FULL_DISK);
+        b.tick();
+        due(&b);
+        b.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        b.tick();
+        assert!(b.full().is_none());
+        done(&b, &dir);
+    }
+
+    /// The node's folder has just opened, so a new one would cure nothing: not offered, and not made.
+    #[test]
+    fn a_node_that_starts_after_all_keeps_its_folder() {
+        let (b, dir) = wallet(Edition::Full, "good-again");
+        let node = dir.join("node");
+        fault(&b, FULL_DISK);
+        b.tick();
+        // at the next start the database does not read; at the one after that it does
+        let files = ["goosenode.sqlite3", "goosenode.sqlite3-wal", "goosenode.sqlite3-shm"];
+        for f in files {
+            let _ = std::fs::rename(node.join(f), dir.join(f));
+        }
+        std::fs::write(node.join(files[0]), b"this is not a database ".repeat(400)).unwrap();
+        due(&b);
+        b.tick();
+        let t = trouble(&b);
+        assert_eq!((t["running"].as_bool(), t["renew"].as_bool()), (Some(false), Some(true)), "{t}");
+        for f in files {
+            let _ = std::fs::rename(dir.join(f), node.join(f));
+        }
+        due(&b);
+        b.tick();
+        let t = trouble(&b);
+        assert!(t["text"].as_str().unwrap().contains("not a database"), "the reason stays for a while: {t}");
+        assert_eq!((t["running"].as_bool(), t["renew"].as_bool()), (Some(true), Some(false)), "{t}");
+        let runs = b.full().unwrap();
+        assert_eq!(b.call("node.renew", &json!({}))["ok"], false);
+        assert!(b.full().is_some_and(|f| Arc::ptr_eq(&f, &runs)) && !dir.join("node-old").exists());
+        done(&b, &dir);
+    }
+
+    #[test]
+    fn trying_again_by_hand_does_not_put_off_the_wallets_own_next_try() {
+        let (b, dir) = wallet(Edition::Full, "by-hand");
+        fault(&b, FULL_DISK);
+        b.tick();
+        let held = std::fs::OpenOptions::new().read(true).append(true).open(dir.join("node").join("node.lock")).unwrap();
+        held.try_lock().expect("the stopped node let go of its folder");
+        for _ in 0..4 {
+            assert_eq!(b.call("settings.set", &json!({"own_node": true}))["ok"], false);
+            let t = trouble(&b);
+            assert!(t["retry"].as_u64().is_some_and(|s| s <= 10), "{t}");
+            assert!(t["text"].as_str().unwrap().contains("another wallet or node"), "{t}");
+        }
+        drop(held);
+        due(&b);
+        b.tick();
+        assert!(b.full().is_some());
+        done(&b, &dir);
+    }
+
+    /// Five blocks for the test chain of `p`, made by another core in `dir`.
+    fn blocks(p: &Arc<Params>, dir: &Path, now: u64) -> Vec<Vec<u8>> {
+        std::fs::create_dir_all(dir).unwrap();
+        let mut c = Core::open(p.clone(), dir, None, &[], U512::ZERO, Limits::default()).unwrap();
+        let mut made = Vec::new();
+        for _ in 0..5 {
+            let t = c.template([7; 32], &[], c.tip.time + 30, 0).unwrap();
+            let mut b = [t.header.unwrap(), vec![0; 8]].concat();
+            let target: [u8; 32] = b[50..82].try_into().unwrap();
+            let mut nonce = 0u64;
+            while !pow::meets_target(&pow::pow_hash(p, &b), &target) {
+                nonce += 1;
+                b[HEADER - 8..].copy_from_slice(&nonce.to_le_bytes());
+            }
+            b.extend(t.body.unwrap());
+            assert_eq!(c.offer_block(&None, &b, now).unwrap().status, "accepted");
+            made.push(b);
+        }
+        made
+    }
+
+    const HEADER: usize = 194;
+
+    /// What the start is for: a block whose body waited for its parent as the disk failed is on no list of the running
+    /// node any more, and is connected once the wallet has started the node again.
+    #[test]
+    fn blocks_left_behind_by_a_disk_error_are_connected_after_the_start() {
+        let dir = std::env::temp_dir().join(format!("goose-app-left-behind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let easy = |name: &str, bits: u32| format!("{name}={}", U512::pow2(bits).to_decimal());
+        let b = Backend::open(Config {
+            edition: Some(Edition::Full),
+            data: dir.clone(),
+            net: "goosecoin-3-test".into(),
+            test_params: vec![easy("START_TARGET", 248), easy("POW_LIMIT", 252)],
+            genesis_time: Some(now as i128 - 3600),
+            peers: vec!["http://127.0.0.1:9".into()],
+            pool_url: Some("http://127.0.0.1:9".into()),
+            allow_private_peers: true,
+        })
+        .unwrap();
+        b.set_science_port(9);
+        let made = blocks(&b.p, &dir.join("maker"), now);
+        let node = dir.join("node");
+        let (tell, told) = std::sync::mpsc::channel();
+        let r = b.full().unwrap().node.job(Class::Control, 30.0, move |c| {
+            c.limits.state_every = 3;
+            c.offer_headers(&None, &made.iter().map(|b| b[..HEADER].to_vec()).collect::<Vec<_>>(), now)?;
+            let ids: Vec<_> = made.iter().map(|b| c.bid(&b[..HEADER])).collect();
+            for i in [3, 2, 1] {
+                assert_eq!(c.offer_body(&None, &ids[i], &made[i][HEADER..], now)?.status, "pending_parent");
+            }
+            // the state file of block 3 cannot be written for a moment
+            let name: String = ids[2][..8].iter().map(|x| format!("{x:02x}")).collect();
+            let in_the_way = node.join(format!("state-3-{name}.tmp"));
+            std::fs::create_dir(&in_the_way).unwrap();
+            let failed = c.offer_body(&None, &ids[0], &made[0][HEADER..], now);
+            std::fs::remove_dir(&in_the_way).unwrap();
+            for b in &made {
+                c.offer_block(&None, b, now)?;
+            }
+            c.tick(now)?;
+            tell.send(c.tip.height).unwrap();
+            failed.map(|_| ())
+        });
+        assert!(r.is_err(), "the write did not fail");
+        assert_eq!(told.recv().unwrap(), 2, "every block was offered again, and the running node stays where it is");
+        b.tick();
+        assert!(trouble(&b)["text"].as_str().unwrap().contains("a state file cannot be written"));
+        due(&b);
+        b.tick();
+        let t = Instant::now();
+        while chain(&b)["height"] != 5 && t.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let c = chain(&b);
+        done(&b, &dir);
+        assert_eq!(c["height"], 5, "{c}");
     }
 }
