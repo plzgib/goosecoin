@@ -5,12 +5,26 @@ import collections
 import ipaddress
 import json
 import os
+import sys
+import traceback
 
 from goose3.errors import CodecError
 from goose3.state import ZERO32
 
 from .recs import better, get_rec
 from .xmlread import shows_code
+
+
+def to_stderr(text=None):
+    """One line, or without text the traceback of the current error. stderr can be a file on a full disk: that
+    must not end the task that reports."""
+    try:
+        if text is None:
+            traceback.print_exc()
+        else:
+            print(text, file=sys.stderr, flush=True)
+    except OSError:
+        pass
 
 
 def sender_key(text):
@@ -37,6 +51,7 @@ class Store:
         self.rr = {"keep": collections.deque(), "request": collections.deque()}
         self.wake = asyncio.Event()
         self.sender_uids = collections.defaultdict(set)   # for the abuse report
+        self.highest = 0                             # the highest tip seen, also before a restart
         self.dirty = False
         self.path = os.path.join(fx.conf["data_dir"], "records.json")
 
@@ -84,14 +99,18 @@ class Store:
         fut = asyncio.get_event_loop().create_future()
         try:
             rec = get_rec(rtype, raw)
-        except (CodecError, ValueError) as e:
+        except (CodecError, ValueError, TypeError) as e:
+            if rtype not in ("request", "keep"):
+                rtype = "unknown"            # the caller's own text stays out of the log
             self._finish(fut, None, rtype, 0, sender, "refused", "layout: %s" % e)
             return fut
         if source == "wallet":
             self.sender_uids[sender].add(rec.uid)
         cur = self.held[rtype].get(rec.uid)
         asd = self.aside[rtype].get(rec.uid)
-        if (cur is not None and cur.h == rec.h) or (asd is not None and asd.h == rec.h):
+        if (cur is not None and cur.h == rec.h) or (
+                asd is not None and asd.h == rec.h and rec.made > self.fx.chain.tip):
+            # one set aside although its `made` is reached (see on_tip) is tested again when it comes again
             self._finish(fut, rec, rtype, rec.uid, sender, "known", "already held")
             return fut
         why = self.cheap(rec)
@@ -139,8 +158,7 @@ class Store:
             try:
                 self._process(rec, fut, sender, source)
             except Exception:
-                import traceback
-                traceback.print_exc()
+                to_stderr()
                 self._finish(fut, rec, rec.type, rec.uid, sender, "refused", "internal error")
             await asyncio.sleep(0)
 
@@ -189,15 +207,25 @@ class Store:
     # ------------------------------------------------------------ tip and file changes
     def on_tip(self):
         """Check again the records set aside whose made the tip has reached; delete what 10.3 says."""
-        tip = self.fx.chain.tip
+        fx = self.fx
+        tip = fx.chain.tip
+        life = fx.knobs["request_life_blocks"] + fx.params.SNAP_AGE_BLOCKS
+        # what would be refused only because the copy is short, or because there is no file yet, stays aside
+        ready = {"request": lambda r: fx.newest is not None or r.made + life < tip,
+                 "keep": lambda r: self._caught_up() or self.cheap(r) is None}
         for rtype in ("request", "keep"):
             for uid, rec in list(self.aside[rtype].items()):
-                if rec.made <= tip:
+                if rec.made <= tip and ready[rtype](rec):
                     del self.aside[rtype][uid]
                     self.dirty = True
-                    if self.cheap(rec) is None and rec.valid(self.fx.params):
+                    if self.cheap(rec) is None and rec.valid(fx.params):
                         self._take(rec)
         self.sweep()
+
+    def _caught_up(self):
+        """A copy that is short for a while (a restart, a reset, a node that syncs again) does not show the user's
+        link yet: no keep goes before the copy has caught up."""
+        return self.fx.chain.synced and self.fx.chain.tip >= self.highest
 
     def sweep(self):
         fx = self.fx
@@ -211,10 +239,14 @@ class Store:
             if gone:
                 del self.held["request"][uid]
                 self.dirty = True
+        caught_up = self._caught_up()
+        if tip > self.highest:
+            self.highest = tip
+            self.dirty = True
         S = fx.chain.state().sci
         for uid, rec in list(self.held["keep"].items()):
             U = S.users.get(uid)
-            if U is None or U.addr != rec.addr:
+            if caught_up and rec.made <= tip and (U is None or U.addr != rec.addr):
                 del self.held["keep"][uid]
                 self.dirty = True
         for uid, rec in list(self.aside["request"].items()):
@@ -226,15 +258,24 @@ class Store:
 
     # ------------------------------------------------------------ disk
     def save(self):
-        out = []
+        out = [{"highest": self.highest}]
         for st, d in (("held", self.held), ("aside", self.aside)):
             for rtype in ("request", "keep"):
                 for rec in d[rtype].values():
                     out.append({"state": st, "type": rtype, "hex": rec.raw.hex()})
         tmp = self.path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(out, f)
-        os.replace(tmp, self.path)
+        try:
+            with open(tmp, "w") as f:
+                json.dump(out, f)
+                f.flush()
+                os.fsync(f.fileno())          # on the disk before it replaces the old file
+            os.replace(tmp, self.path)
+        except Exception:
+            try:
+                os.remove(tmp)                # the half-written copy must not keep the disk full
+            except OSError:
+                pass
+            raise
         self.dirty = False
 
     def load(self):
@@ -244,20 +285,30 @@ class Store:
             return
         for it in data:
             try:
+                if "highest" in it:
+                    h = it["highest"]
+                    self.highest = h if type(h) is int and h >= 0 else 0
+                    continue
                 rec = get_rec(it["type"], bytes.fromhex(it["hex"]))
+                d = self.held if it["state"] == "held" else self.aside
+                if not rec.valid(self.fx.params):
+                    continue
             except Exception:
                 continue
-            d = self.held if it["state"] == "held" else self.aside
             cur = d[rec.type].get(rec.uid)
             if cur is None or better(rec, cur):
                 d[rec.type][rec.uid] = rec
             self.passed.add(rec.h)
 
     async def flusher(self):
+        failed = False
         while True:
             await asyncio.sleep(0.5)
             if self.dirty:
                 try:
                     self.save()
-                except OSError:
-                    pass
+                    failed = False
+                except OSError as e:
+                    if not failed:                   # the first failure of a run
+                        to_stderr("fetcher c: the held records could not be saved: %r" % e)
+                    failed = True

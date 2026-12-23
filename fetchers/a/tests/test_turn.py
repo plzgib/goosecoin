@@ -33,12 +33,13 @@ def make(pos, users, files_users, work):
     S = State.from_accounts({}, sci=SciState(g.sci.oracles, users=users))
     f.chain.hc = HeaderChain.synthetic(p, 100)
     f.chain.states = {h: S for h in range(0, 101)}
+    f.chain.synced = True
     f.chain._pub()
     f.refresh_idx()
     f.files[E] = FileData(E, bytes(32), files_users, E + 1, ready)
     f.newest_export = E
     f.sent = []
-    f.out.post = lambda key, url, obj, headers=None: f.sent.append((key, url, obj))
+    f.out.put = lambda key, m: f.sent.append(({"u0": 0, "u1": 1, "u2": 2}.get(key, key), m.url, json.loads(m.body)))
     return f, p
 
 
@@ -48,7 +49,7 @@ def test_answer_round_and_proposal_back():
     fu = {21: ("n [%s]" % C.code_of(ws[2].addr), 79, 5), 22: ("m [%s]" % C.code_of(ws[3].addr), 79, 7)}
     a, p = make(0, users, fu, tempfile.mkdtemp())
     b, _ = make(1, users, fu, tempfile.mkdtemp())
-    assert a.my_idx == 0 and b.my_idx == 1
+    assert a.pos == 0 and b.pos == 1
 
     def req(uid, w, made, old=None):
         o = None if old is None else (old.pk, old.sk)
@@ -63,11 +64,10 @@ def test_answer_round_and_proposal_back():
     props = [m for m in a.sent if m[1].endswith("/oracle/proposal")]
     assert {m[0] for m in props} == {1, 2}
     msg = props[0][2]
-    assert C.parse_core(bytes.fromhex(msg["core"]))[3] == [(21, ws[2].addr, 0)] and len(msg["records"]) == 1
+    assert C.parse_core(bytes.fromhex(msg["core"]))[3] == [(21, ws[2].addr, 0)] and msg["records"] == []
     a.sent.clear()
-    # B takes the proposal: it holds the agreed request and the proposer's one; its build differs
+    # B takes the proposal: it holds the agreed request, which gives no candidate; its build differs. B answers.
     b.on_proposal(msg, 0)
-    # the proposer's request is also in B's turn records, but the agreed one wins: no candidate. B answers.
     ans = [m for m in b.sent if m[1].endswith("/oracle/answer")]
     assert len(ans) == 1 and ans[0][0] == 0
     body = ans[0][2]
@@ -83,7 +83,8 @@ def test_answer_round_and_proposal_back():
     assert {m[0] for m in props} == {1, 2}
     msg2 = props[0][2]
     assert msg2["core"] != msg["core"] and C.parse_core(bytes.fromhex(msg2["core"]))[3] == []
-    assert r_b.raw.hex() in {r["hex"] for r in msg2["records"]}      # every record of its turn for user 21
+    assert msg2["user_ids"] == [21] and msg2["records"] == []        # A uses the record that B sent, B has it
+    assert "user_ids" not in props[1][2] and props[1][2]["records"] == []
     assert r_b.raw in a.pt.answers
     b.sent.clear()
     b.on_proposal(msg2, 0)

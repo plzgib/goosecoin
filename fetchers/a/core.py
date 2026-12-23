@@ -156,7 +156,12 @@ def make_entries(params, S, fdata, confirmed_new):
 
 
 class Built:
-    __slots__ = ("core", "snap", "recs_by_uid", "first_links", "first_links_low")
+    __slots__ = ("core", "snap", "reqs", "keeps", "first_links", "first_links_low")
+
+    def used(self, uids):
+        """The request and the keep record this build chose for each of these user IDs: all that its result
+        for them depends on."""
+        return [d[u] for u in uids for d in (self.reqs, self.keeps) if u in d]
 
 
 def build(params, knobs, S, base, fdata, tip, records):
@@ -171,7 +176,7 @@ def build(params, knobs, S, base, fdata, tip, records):
     sn = Snapshot(fdata.export_time, base, confirms, entries, 0, (), fdata.file_hash)
     b = Built()
     b.snap, b.core = sn, sn.core
-    b.recs_by_uid = {c.uid: c.rec for c in chosen}
+    b.reqs, b.keeps = reqs, keeps
     fl = [c for c in cands if c.group == G_FIRST]
     b.first_links = len(fl)
     b.first_links_low = sum(1 for c in fl if fdata.users[c.uid][2] < 1_000_000)

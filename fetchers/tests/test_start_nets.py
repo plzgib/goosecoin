@@ -6,6 +6,7 @@ import signal
 import socket
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -40,17 +41,16 @@ def free_port():
         return k.getsockname()[1]
 
 
-def start_rehearsal(tmp_path, **extra):
+def start_rehearsal(tmp_path, program=(START,), stderr=subprocess.DEVNULL, **extra):
     """Start the fetcher on the main rehearsal in its own process group; return (process, config path)."""
-    p = subprocess.Popen([sys.executable, START], env=dict(
+    p = subprocess.Popen([sys.executable, *program], env={**dict(
         os.environ, NET_ID="goosecoin-main-rehearsal", POSITION="1", NODE_URL="http://127.0.0.1:1",
-        DATA_DIR=str(tmp_path), BRIDGE_PORT=str(free_port()), PORT=str(free_port()), **extra),
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        DATA_DIR=str(tmp_path), BRIDGE_PORT=str(free_port()), PORT=str(free_port())), **extra},
+        stdout=subprocess.DEVNULL, stderr=stderr, start_new_session=True)
     return p, tmp_path / "a" / "conf.json"
 
 
 def read_conf(p, conf):
-    import time
     try:
         for _ in range(50):
             if conf.exists() and conf.stat().st_size:
@@ -72,3 +72,68 @@ def test_main_rehearsal_without_a_time_uses_the_built_in_one(tmp_path):
     from goose3 import params as P
     d = read_conf(*start_rehearsal(tmp_path))
     assert d["genesis_time"] == P.MAIN_REHEARSAL_GENESIS_TIME
+
+
+def test_the_proxys_header_can_be_turned_off(tmp_path):
+    from fetchers import wire
+    assert read_conf(*start_rehearsal(tmp_path / "1"))["client_ip_header"] == "X-Real-IP"
+    d = read_conf(*start_rehearsal(tmp_path / "2", CLIENT_IP_HEADER=""))
+    named = {"X-Real-IP": "192.0.2.1"}.get                # the caller's own word: it does not count
+    assert wire.visitor(d, named, "198.51.100.7") == wire.client_address(d, named, "198.51.100.7") == "198.51.100.7"
+    assert wire.per_address_cap(d) == wire.MAX_PER_ADDRESS
+
+
+MAINNET = dict(NET_ID="goosecoin-main", GENESIS_TIME="")
+
+
+def with_launch_keys(*secrets):
+    """The program, in a build whose launch oracle keys are those of these secrets."""
+    return ("-c", "import runpy, sys; sys.path[:0] = [%r]; from goose3 import crypto, params as P; "
+                  "keys = tuple(crypto.wallet_keys(bytes.fromhex(s))[0] for s in %r); "
+                  "real = P.main_launch_keys(); P.main_launch_keys = lambda: (real[0], real[1], keys); "
+                  "runpy.run_path(%r, run_name='__main__')" % (
+                      os.path.join(os.path.dirname(START), "..", "..", "chain3"), secrets, START))
+
+
+def test_a_key_that_replaced_a_launch_key_starts_and_is_told_to_wait(tmp_path):
+    with open(tmp_path / "stderr", "w+") as err:
+        p, conf = start_rehearsal(tmp_path, stderr=err, FETCHER_SECRET_HEX="5a" * 32, **MAINNET)
+        d = read_conf(p, conf)
+        err.seek(0)
+        said = err.read()
+    assert (d["net"], d["position"], d["secret_hex"]) == ("goosecoin-main", 1, "5a" * 32)
+    assert "none of the ORACLE_KEYS" in said and "5a" * 32 not in said
+
+
+def test_a_launch_key_starts_only_at_its_own_number(tmp_path):
+    program = with_launch_keys("5a" * 32, "5b" * 32, "5c" * 32)
+    said = refusal(tmp_path, program=program, FETCHER_SECRET_HEX="5c" * 32, **MAINNET)
+    assert "POSITION must be 2" in said and "5c" * 32 not in said
+    assert read_conf(*start_rehearsal(tmp_path, program=program, FETCHER_SECRET_HEX="5b" * 32,
+                                      **MAINNET))["position"] == 1
+
+
+@pytest.mark.parametrize("secret", ["00" * 31 + "02", "00" * 31 + "03", "00" * 31 + "01"])
+def test_mainnet_refuses_every_public_test_secret(tmp_path, secret):
+    assert "public test secrets" in refusal(tmp_path, FETCHER_SECRET_HEX=secret, **MAINNET)
+
+
+def refusal(tmp_path, **kw):
+    """Start a fetcher that must stop before it writes its config; return what it said."""
+    with open(tmp_path / "stderr", "w+") as err:
+        p, conf = start_rehearsal(tmp_path, stderr=err, **kw)
+        try:
+            for _ in range(150):
+                if p.poll() is not None or conf.exists():
+                    break
+                time.sleep(0.2)
+            assert not conf.exists(), "the config was written"
+            assert p.poll() == 1
+        finally:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass                           # it stopped by itself, as it should
+            p.wait()
+        err.seek(0)
+        return err.read()

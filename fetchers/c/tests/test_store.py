@@ -9,6 +9,8 @@ from test_build import P, W, keep, req, state
 
 
 class FakeChain:
+    synced = True
+
     def __init__(self, tip, S):
         self.tip, self.S = tip, S
 

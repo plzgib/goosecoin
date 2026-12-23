@@ -3,6 +3,7 @@ import collections
 import hashlib
 import json
 import os
+import sys
 import threading
 import time
 
@@ -10,6 +11,7 @@ from goose3 import codec, crypto, get_params, science
 from goose3.codec import _Reader, _frame_snapshot
 
 from .. import wire
+from ..eventlog import EventLog, say
 from . import build, files
 from .chainview import ChainView
 from . import net
@@ -37,9 +39,11 @@ class Copy:
         self.proposer, self.key, self.taken = proposer, key, taken
         self.rs = rs                         # the fixed set, plus what the proposer sends in this turn
         self.sent = set()                    # hashes of records the proposer sent in this turn
-        self.answered = set()                # user IDs that earlier answers named
-        self.answer_sent = set()             # hashes of records earlier answers carried
+        self.asked_core = None               # the core that `asked` belongs to
+        self.asked = set()                   # user IDs that answers named, hashes of records they carried
+        self.open = None                     # the last answer until its proposal is back: (user IDs, tip then)
         self.props = {}                      # core -> Prop
+        self.newest = None                   # the Prop that came last: only this one is answered
 
 
 class Prop:
@@ -73,26 +77,26 @@ class Oracle:
         self.params = get_params(conf.get("net", "goosecoin-3-test"), genesis_time=conf["genesis_time"],
                                  **dict(conf.get("params_overrides", {})))
         self.clock = Clock.from_conf(conf["clock"])
-        self.pos = conf["position"]
         self.pk, self.sk = crypto.wallet_keys(bytes.fromhex(conf["secret_hex"]))
         self.lk = threading.RLock()
         self.view = conf.get("view", "")
         self.node = conf["node"].rstrip("/")
         self.kessler = conf["kessler"].rstrip("/")
-        self.peers = {int(k): v for k, v in conf.get("peers", {}).items()}
+        self.noted = None                    # what was last said about the oracle list
+        self.seat = wire.Seat((), None, {})  # the list in force, the own position in it and the peers' addresses
         self.data_dir = conf["data_dir"]
         os.makedirs(self.data_dir, exist_ok=True)
-        self._ev = open(os.path.join(self.data_dir, "events.jsonl"), "a", buffering=1)
+        self._ev = EventLog(os.path.join(self.data_dir, "events.jsonl"))
         self._evlk = threading.Lock()
-        self.chain = ChainView(self.params, self.node, self.view)
-        self.sender = Sender(self.pos)
+        self.chain = ChainView(self.params, self.node, self.view, base_step=self.knobs["base_step"])
+        self.sender = Sender(conf["position"])
         self.files = {}
         self.newest = 0
         self.store = Store(self, os.path.join(self.data_dir, "records.json"))
         self.inbox = collections.deque()
         self.copies = {}
         self.pt = None
-        self.sigs = {}
+        self.sigs = {}                       # core -> {oracle key: sig}
         self.finished = {}
         self.ready_logged = set()
         self.abuse_logged = set()
@@ -100,13 +104,21 @@ class Oracle:
         self.live_count = 0
         self.pending = {}
         self.stop = False
+        self.follow_list()
 
     # ------------------------------------------------------------ small things
+    pos = property(lambda self: self.seat.pos)
+    peers = property(lambda self: self.seat.peers)
+
     def log(self, ev, **kw):
         d = {"ev": ev, "vt": self.clock.now()}
         d.update(kw)
+        line = json.dumps(d) + "\n"
         with self._evlk:
-            self._ev.write(json.dumps(d) + "\n")
+            try:
+                self._ev.write(line)
+            except OSError:
+                pass                          # a full disk costs log lines, it must not end the loop that logs
 
     @property
     def tip(self):
@@ -126,6 +138,33 @@ class Oracle:
                 return i
         return None
 
+    def follow_list(self):
+        """The own position and the peers', from the oracle list in force on the chain (PROTOCOL.md 3b)."""
+        ch, was = self.chain, self.seat.keys
+        self.seat, line = wire.place(ch.seats, ch.tip_state().sci, ch.tip + 1, self.pk, self.conf)
+        if ch.synced and line != self.noted:
+            self.noted = line
+            self.log("note", msg=line)
+            say("fetcher b: " + line, sys.stderr)
+        if was in ((), self.seat.keys):
+            return
+        # a position may now name another oracle: the copies, proposals and own turn under way end. Signatures
+        # are kept by key and still count; a finished snapshot names positions, so one that no longer passes
+        # is dropped. Whatever has its signatures under this list is put together from them, also what was dropped
+        # before when the chain went back over a change.
+        for cp in list(self.copies.values()):
+            self._drop_copy(cp, "new oracle list")
+        self.pending.clear()
+        self.pt = None
+        last = ch.tip_state().sci.last_export
+        old = [c for c, f in self.finished.items() if f.export_time > last and not self._passes(f.snap)]
+        for core in old:
+            del self.finished[core]
+        k, keys = ch.oracles()
+        for core in [c for c, by in self.sigs.items() if sum(pk in keys for pk in by) >= k]:
+            if build.parse_core(core)[3] > last:
+                self._try_finish(core)
+
     def passon(self, rec):
         """08 §10.3: a record taken or set aside goes once to the other oracles."""
         msg = {"records": [{"type": rec.kind, "hex": rec.raw.hex()}]}
@@ -134,10 +173,12 @@ class Oracle:
 
     def send_peer(self, j, path, obj):
         """One message to oracle j, signed for the wire (PROTOCOL.md 3a)."""
-        url = self.peers.get(j)
-        if url:
-            self.sender.post(url + path, obj,
-                             headers=wire.sign_headers(self.params, self.sk, self.pos, j, path, obj))
+        if j in self.peers:
+            self.sender.post_peer(wire.PeerMessage(self, j, path, obj))
+
+    def head_peer(self, path, header):
+        """The key of the peer that signed the head of a request, or None (wire.Door)."""
+        return self.seat.signer(self.params, path, header)
 
     def send_all(self, path, obj):
         for j in self.peers:
@@ -211,24 +252,47 @@ class Oracle:
                 self.log("error", where="chain", what=repr(e))
             time.sleep(0.15)
 
+    _save_failed = False
+
+    def save_records(self):
+        """A save that fails (a full disk) must not stop the loop: the store tries again after a second, and only
+        the first failure of a run is logged, and said on stderr: a log on the same full disk cannot say it."""
+        try:
+            self.store.save()
+            if not self.store.dirty:                 # a save held back by the one-second limit is no success
+                self._save_failed = False
+        except OSError as e:
+            if not self._save_failed:
+                self._save_failed = True
+                self.log("error", where="save", what=repr(e))
+                try:
+                    print("fetcher b: the held records could not be saved: %r" % e, file=sys.stderr, flush=True)
+                except OSError:
+                    pass
+
     def tick_loop(self):
         while not self.stop:
             try:
+                self.sender.resend()
                 self.tick()
-                self.store.save()
+                self.save_records()
             except Exception as e:
                 import traceback
                 self.log("error", where="tick", what=repr(e), tb=traceback.format_exc()[-800:])
             time.sleep(0.05)
 
     # ------------------------------------------------------------ messages in
-    def post_in(self, kind, msg, frm):
+    def post_in(self, kind, msg, pk):
+        """pk: the key of the peer that sent it. The list may change before the message is read."""
         with self.lk:
-            self.inbox.append((kind, msg, frm))
+            self.inbox.append((kind, msg, pk))
 
     def _drain(self):
         while self.inbox:
-            kind, msg, frm = self.inbox.popleft()
+            kind, msg, pk = self.inbox.popleft()
+            frm = self.seat.peer(pk)
+            if frm is None:
+                continue
             try:
                 if kind == "proposal":
                     self._on_proposal(msg, frm)
@@ -281,6 +345,7 @@ class Oracle:
     def tick(self):
         with self.lk:
             now = self.clock.now()
+            self.follow_list()
             self._drain()
             key = (self.chain.version, self.newest, self.live_count)
             for cp in list(self.copies.values()):
@@ -331,7 +396,7 @@ class Oracle:
     def _passes(self, snap):
         try:
             t = max(int(self.clock.now()), self.tip_time() + 1)
-            science.check_snapshot(self.params, self.chain.tip_state(), snap, self.tip + 1, t, verify_sigs=False)
+            science.check_snapshot(self.params, self.chain.tip_state(), snap, self.tip + 1, t)
             return True
         except Exception:
             return False
@@ -344,6 +409,8 @@ class Oracle:
                 and ch.tip - b < self.params.SNAP_AGE_BLOCKS:
             return b
         b = ch.choose_base(self.knobs["base_step"], self.knobs["base_depth"])
+        if ch.state_at(b) is None:
+            b = None
         pt["base"] = b
         pt["base_id"] = ch.id_at(b) if b is not None else None
         return b
@@ -353,7 +420,9 @@ class Oracle:
         return build.build_core(self.params, S, b, F.users, E, F.file_hash, self._recset(rs), self.tip,
                                 self.verify, self.knobs["request_life_blocks"]), S
 
-    def _propose(self, pt, F, answer_from=None, uids=None):
+    def _propose(self, pt, F, answer_from=None, uids=(), had=()):
+        """A proposal carries no records. The one that goes back after an answer brings those of the user IDs the
+        answer named (at most PART_USERS), without the ones the answer itself carried."""
         E = pt["E"]
         pt["seen"] = (self.chain.version, self.newest, self.live_count)
         if self._finished_passing(E) and answer_from is None:
@@ -364,23 +433,23 @@ class Oracle:
         built, S = self._build(E, F, b, pt["rs"])
         core = built.core
         sig = crypto.sign(self.sk, self.params.CHAIN_ID + core, self.params.CTX_SNAP)
-        mp = self.my_position()
         self._abuse(E, built, S, b)
-        self._add_sig(core, mp, sig)
-        recs = {r.h: r for r in built.recs}
+        self._add_sig(core, self.pk, sig)
+        recs, back = [], {}
         if answer_from is None:
             if core == pt["last_core"]:
                 return
             to = sorted(self.peers)
         else:
             to = [answer_from]
-            for r in pt["rs"].for_uids(uids or ()):
-                recs[r.h] = r
+            back = {"user_ids": sorted(uids)[:wire.PART_USERS]}
+            for u in back["user_ids"]:
+                recs += [r for r in built.chosen_for(u) if r.h not in had]
         pt["last_core"] = core
         pt.setdefault("proposed", set()).add(core)
         msg = {"export_time": E, "t": pt["t"], "core": core.hex(), "sig": sig.hex(),
                "b_hash": self.chain.id_at(b).hex(),
-               "records": [{"type": r.kind, "hex": r.raw.hex()} for r in recs.values()]}
+               "records": [{"type": r.kind, "hex": r.raw.hex()} for r in recs], **back}
         for j in to:
             self.send_peer(j, "/oracle/proposal", msg)
         self.log("propose", export_time=E, t=pt["t"], base_height=b, core_sha3=build.sha3(core).hex(),
@@ -398,14 +467,16 @@ class Oracle:
             return
         if core not in pt.get("proposed", ()):
             return                                       # an answer counts only for a core this turn proposed
+        had = set()
         for r in self._decode_recs(msg.get("records", [])):
             if r is not None:
+                had.add(r.h)
                 pt["rs"].add(r)
                 self.store.submit(r.kind, r.raw, "oracle:%d" % frm, wait=0)
         F = self.files.get(pt["E"])
         if F is None:
             return
-        self._propose(pt, F, answer_from=frm, uids=set(msg.get("user_ids", [])))
+        self._propose(pt, F, answer_from=frm, uids=set(msg.get("user_ids", [])), had=had)
 
     def _abuse(self, E, built, S, b):
         if E in self.abuse_logged:
@@ -429,12 +500,13 @@ class Oracle:
         p = Prop(msg, core, frm)
         p.seen_vt = self.clock.now()
         # item 1 before anything is kept: the proposal is signed by the key whose turn its (E, t) names
-        t = msg.get("t")
+        t = msg.get("t") if isinstance(msg.get("t"), int) else None      # it is logged below
         _, keys = self.chain.oracles()
         owner = None
         if isinstance(t, int) and t >= 0 and keys and msg.get("export_time") == pc[3]:
             owner = (pc[3] // self.knobs["export_period"] + t) % len(keys)
-        if owner is None or owner == self.my_position() \
+        # and it comes from that oracle: no other oracle can send an old one again
+        if owner is None or self.my_position() in (None, owner) or frm != owner \
                 or not crypto.verify(keys[owner], self.params.CHAIN_ID + core, self.params.CTX_SNAP, p.sig):
             self.log("check", export_time=pc[3], t=t, proposer=owner, core_sha3=build.sha3(core).hex(),
                      result="drop", item=1)
@@ -447,6 +519,9 @@ class Oracle:
                 p0.msg = msg
                 p0.added = False
                 p0.done = False
+                if p0.memo is None or p0.memo[0] != "signed":
+                    p0.last = None                       # check again even if it brings no new record
+                c.newest = p0
                 return
         if p.h in self.pending:
             return
@@ -503,6 +578,7 @@ class Oracle:
             self.copies[owner] = cp
             self.log("copy", role="signer", export_time=E, t=t, proposer=owner, records=rs.count())
         cp.props[p.h] = p
+        cp.newest = p
         self._work(cp, p, now)
         return True
 
@@ -527,6 +603,8 @@ class Oracle:
         if not p.added:
             p.added = True
             p.recs = self._decode_recs(p.msg.get("records", []))
+            if cp.open is not None and p.msg.get("user_ids") == cp.open[0]:
+                cp.open = None
             for r in p.recs:
                 if r is not None:
                     cp.rs.add(r)
@@ -592,26 +670,47 @@ class Oracle:
             self.log("signed", export_time=E, t=t, proposer=cp.proposer, core_sha3=build.sha3(p.core).hex())
             # 08 §9 Finished: "A signer has the proposer's signature from the proposal" (fix by the lead:
             # without this a proposer that keeps the snapshot to itself held it back, N3b-2)
-            self._add_sig(p.core, cp.proposer, p.sig)
-            self._add_sig(p.core, self.my_position(), sig)
+            self._add_sig(p.core, ch.oracles()[1][cp.proposer], p.sig)
+            self._add_sig(p.core, self.pk, sig)
             self.send_all("/oracle/signature", {"core": p.core.hex(), "position": self.my_position(),
                                                 "sig": sig.hex()})
             return
-        theirs = build.parse_core(p.core)
-        mine = build.parse_core(built.core)
-        uids = build.differing_uids(theirs, mine)
-        recs = [r for r in cp.rs.for_uids(uids) if r.h not in cp.sent and r.h not in cp.answer_sent]
-        new_uids = uids - cp.answered
-        if new_uids or recs:
-            cp.answered |= uids
-            for r in recs:
-                cp.answer_sent.add(r.h)
+        uids, recs = self._next_part(cp, p, built) if cp.newest is p else ([], [])
+        if uids:
             self.send_peer(cp.proposer, "/oracle/answer",
-                           {"export_time": E, "t": t, "core": p.core.hex(), "user_ids": sorted(uids),
+                           {"export_time": E, "t": t, "core": p.core.hex(), "user_ids": uids,
                             "records": [{"type": r.kind, "hex": r.raw.hex()} for r in recs]})
-            self._check_log(p, E, t, "answer", 5, sorted(uids))
+            self._check_log(p, E, t, "answer", 5, uids)
         else:
             self._check_log(p, E, t, "wait", 5)
+
+    def _next_part(self, cp, p, built):
+        """What the next answer names and carries: the lowest PART_USERS of the user IDs for which the builds
+        differ, leaving out those that an answer for the same core has named already, unless there is a record to
+        send that none has carried. Nothing while the proposal for the last answer is still to come; but if the
+        tip has moved since, that one counts as lost and its user IDs are named again."""
+        tip_id = self.chain.tip_id()
+        if cp.open is not None and cp.open[1] == tip_id:
+            return [], []
+        if cp.asked_core != p.core:
+            cp.asked_core, cp.asked = p.core, set()
+        if cp.open is not None:
+            cp.asked -= set(cp.open[0])
+            cp.open = None
+        uids, recs = [], []
+        for u in sorted(build.differing_uids(build.parse_core(p.core), build.parse_core(built.core))):
+            own = [r for r in built.chosen_for(u) if r.h not in cp.sent]
+            if u in cp.asked and all(r.h in cp.asked for r in own):
+                continue
+            uids.append(u)
+            recs.extend(own)
+            if len(uids) >= wire.PART_USERS:
+                break
+        cp.asked.update(uids)
+        cp.asked.update(r.h for r in recs)
+        if uids:
+            cp.open = (uids, tip_id)
+        return uids, recs
 
     # ------------------------------------------------------------ signatures and finishing
     def _on_signature(self, msg):
@@ -625,21 +724,22 @@ class Oracle:
             return
         if not crypto.verify(keys[pos], self.params.CHAIN_ID + core, self.params.CTX_SNAP, sig):
             return
-        self._add_sig(core, pos, sig)
+        self._add_sig(core, keys[pos], sig)
 
-    def _add_sig(self, core, pos, sig):
-        if pos is None:
-            return
-        d = self.sigs.setdefault(core, {})
-        d[pos] = sig
+    def _add_sig(self, core, pk, sig):
+        self.sigs.setdefault(core, {})[pk] = sig
         if len(self.sigs) > 64:
             for c in list(self.sigs)[:-32]:
                 if c not in self.finished:
                     del self.sigs[c]
+        self._try_finish(core)
+
+    def _try_finish(self, core):
         k, keys = self.chain.oracles()
+        d = {keys.index(pk): s for pk, s in self.sigs.get(core, {}).items() if pk in keys}
         if len(d) >= k and core not in self.finished:
             pc = build.parse_core(core)
-            use = sorted(p for p in d if p < len(keys))[:k]
+            use = sorted(d)[:k]
             if len(use) < k:
                 return
             sn = codec.Snapshot(pc[3], pc[4], pc[6], pc[7], sum(1 << p for p in use), [d[p] for p in use],
@@ -706,15 +806,29 @@ class Oracle:
                                   "signers": bin(f.snap.signers).count("1")} for f in self.finished.values()]}
 
     def start(self):
+        """Returns the threads that must go on for as long as the program does."""
         self.store.load()
-        # first sight of the chain, then the position check
-        while net.get_json(self.node + "/tip?view=" + self.view) is None:
+        # first sight of the chain, then the threads
+        while not self.stop and net.get_json(self.node + "/tip?view=" + self.view) is None:
             time.sleep(0.2)
-        self.chain.sync(self.lk)
-        mp = self.my_position()
-        if mp != self.pos:
-            self.log("error", where="start", what="the key at position %s is not mine (mine is %s)" % (self.pos, mp))
-            raise SystemExit("the oracle key is not at position %s of the oracle list (found %s)" % (self.pos, mp))
-        threading.Thread(target=self.store.worker, daemon=True).start()
-        for fn in (self.chain_loop, self.fetch_loop, self.tick_loop):
-            threading.Thread(target=fn, daemon=True).start()
+        # one sync() makes at most 50 rounds: part way, the state can still show an older oracle set
+        idle = 0
+        while not self.stop:
+            before = self.chain.tip_id()
+            self.chain.sync(self.lk)
+            if self.chain.synced:
+                break
+            idle = idle + 1 if self.chain.tip_id() == before else 0
+            if idle == 50:        # nothing gained for ten seconds: say why, and go on with what there is
+                self.log("error", where="chain",
+                         what=self.chain.error or "no blocks from the node above height %d" % self.chain.tip)
+                self.chain.error = None
+                break
+            time.sleep(0.2)
+        with self.lk:
+            self.follow_list()    # a key that is not in the list (yet) is no reason to stop
+        threads = [threading.Thread(target=fn, name=fn.__name__, daemon=True)
+                   for fn in (self.store.worker, self.chain_loop, self.fetch_loop, self.tick_loop)]
+        for t in threads:
+            t.start()
+        return threads

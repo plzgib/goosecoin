@@ -488,7 +488,11 @@ Every oracle MUST behave the same way, or two of them will not sign the same byt
   two downloads of the same file can differ in their compressed bytes.
 - **Who is in the file.** The file is read as XML. A file that is not well-formed XML, or
   that has a document type declaration (`<!DOCTYPE`), is not used: the oracle tries again
-  later, as for a file that is still being written. The `user` elements that are looked at
+  later, as for a file that is still being written. There is one exception: the three characters
+  `]]>` in character data, which XML does not allow there but an export can hold, are text like any
+  other characters, and the file is used. The same holds for `tables.xml`. A `]]>` that closes a
+  CDATA section still closes it, and one outside character data is judged as XML judges it.
+  `file_hash` is the hash of the file as it came. The `user` elements that are looked at
   are the children of the top element. The **text** of a child such as `id` is its
   character data, with CDATA included and comments left out. Only the five entities that
   XML itself defines (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`) and numbered character
@@ -668,7 +672,10 @@ Every oracle MUST behave the same way, or two of them will not sign the same byt
   snapshot of this export that would pass §4 in a block on its tip. It chooses `base_height`
   as above, builds the snapshot from the state after `B`, the file and the records of the
   build, signs `core`, and sends the other oracles a **proposal**: the number `t` of the
-  turn, `core`, its signature, the hash of block `B`, and the record behind every confirm.
+  turn, `core`, its signature and the hash of block `B`. It sends no records with it: an
+  oracle that lacks some builds something else and says so (Check and sign), and gets them
+  then, in parts. So the size of a message does not grow with the number of records behind
+  a snapshot.
   A signer uses the number to tell which proposals belong to one turn, and takes no
   proposal whose number is not a turn of the oracle that signed it (Check and sign, item
   1). It does not compare the number with its own clock. The proposer builds again when an
@@ -710,24 +717,40 @@ Every oracle MUST behave the same way, or two of them will not sign the same byt
   Its own chain may be a little behind, or have another block at that height for a while.
   When 3 fails because a snapshot lies above `base_height`, the proposer will
   choose a new `base_height` as soon as it has that block. When 5 fails, it sends the
-  proposer an **answer**: the user IDs for which the two builds differ, and every record
-  of the turn that it has for those user IDs. Records it holds that are not records of the
-  turn do not go into an answer. The proposer adds the
-  records of the answer to its build, builds again, and sends a proposal back in every
-  case: the new `core` and signature if the bytes have changed, the same ones if they have
-  not, and with them every record of its turn for the user IDs the answer named.
-  The signer checks that proposal like any other. Both sides now build from the same
-  records. (A record can decide a build without standing behind a confirm: a newer request
-  that has to wait takes the place of an older one that could have been confirmed at once.
-  That is why all records for a user ID travel, in both directions, also when the
-  proposer's own build has not changed: D3b-1.)
+  proposer an **answer**: the lowest 128 of the user IDs for which the two builds differ (all
+  of them if they are fewer), and for each of those the request and the keep record that its
+  own build has chosen (The records of a build), if it has one and the proposer did not send
+  it. Records it holds that are not records of the turn do not go into an answer. The
+  proposer adds the records of the answer to its build, builds again, and sends a proposal
+  back in every case: the new `core` and signature if the bytes have changed, the same ones
+  if they have not. That proposal names the user IDs of the answer, and carries for each of
+  them the request and the keep record that the proposer's build has chosen, without those
+  the answer brought. If an answer names more than 128 user IDs, the proposer takes the
+  lowest 128.
+  The signer checks that proposal like any other. For the user IDs that were named, both
+  sides now build from the same records: a build depends on no other record of a user ID than
+  the two it has chosen. (Such a record can decide a build without standing behind a confirm:
+  a newer request that has to wait takes the place of an older one that could have been
+  confirmed at once. That is why the chosen records travel in both directions, also when the
+  proposer's own build has not changed: D3b-1.) If the builds still differ, for user IDs that
+  had no place in the last answer, the next answer names the next ones, and so on.
+  A full snapshot, 2,048 sign-ups of which a signer has none, takes 16 answers.
 
-  This ends. In one turn an oracle sends a record to another oracle once, and a signer
-  answers only while it has a user ID or a record to send that its earlier answers of the
-  turn did not carry. An answer may name user IDs and carry no record. A record that was
-  sent once stays in the other side's builds for the rest of the turn, whether or not that
-  oracle took it in the ordinary way (D3b-6). If the two builds still differ after that, one
-  side holds a record
+  A signer has one answer to a proposer open at a time: it sends the next one when the
+  proposal that names the user IDs of the last one has come. A message can get lost. If the
+  signer's tip moves before that proposal has come, it sends the answer for those user IDs
+  again. The proposer keeps no list of what it has sent, so it can send it again.
+
+  This ends. For one `core` a signer names a user ID once, unless the answer that named it
+  is taken for lost or it has a record to send for it that none of its answers carried.
+  A proposer that never sends anything back gets one answer for each block, until the
+  signer's copy ends 5 minutes after it was taken; the parts do not make a copy live longer.
+  Then the turn is another oracle's. Nothing is lost by that: a record that came with a part
+  is also handed in in the ordinary way (below), so it is in the fixed set of the next turn,
+  and an oracle that is restarted between two parts has it on its disk. An answer may name
+  user IDs and carry no record. A record that was sent once stays in the other side's builds
+  for the rest of the turn, whether or not that oracle took it in the ordinary way (D3b-6).
+  If the two builds still differ after all parts, one side holds a record
   whose `made` is above the other's tip, where it does not count yet. The proposer builds
   again when its tip moves, and the signer checks again when its own does.
 
@@ -891,7 +914,9 @@ sig MUST satisfy Verify(pk, CHAIN_ID || core, CTX_KEEP, sig)
   as above when its tip reaches `made`. Only then is it taken. Until then it is not held: it
   takes no part in a build and is not sent with a proposal or an answer. Without the setting
   aside, a wallet that is one block ahead of two oracles would have its record refused by
-  both, and a keep record sent once could be lost.
+  both, and a keep record sent once could be lost. A request stays set aside while the
+  oracle has accepted no file yet, and a keep record that does not pass stays set aside until
+  the oracle's copy of the chain has caught up (below).
 - For each user ID it holds one request, the one with the highest `made` (among equal `made`,
   one whose `agreed` is 1 before one whose `agreed` is 0, then the lower bytes), and one keep
   record, the one with the highest `made` (among equals, the lower bytes). A request is
@@ -901,7 +926,9 @@ sig MUST satisfy Verify(pk, CHAIN_ID || core, CTX_KEEP, sig)
   (§9); it is held a little longer so that two oracles with different tips still build the
   same snapshot. A keep record is deleted when, in the state at the oracle's tip, its user
   no longer pays its `addr`; it could otherwise stand in the way of a keep record of the
-  address the user pays now. So an oracle never stores more than four records for a real
+  address the user pays now. No keep record is deleted before the oracle's copy of the chain
+  has caught up (after a restart, for example) and has reached its `made`: a copy that is
+  short does not show the link yet. So an oracle never stores more than four records for a real
   Kessler account (the two it holds and two set aside), and none for anyone else.
 - An oracle writes the records it holds and the ones it has set aside to disk, and has them
   again after a restart. An oracle that has lost them, or that is new in the oracle set,

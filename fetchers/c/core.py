@@ -14,11 +14,12 @@ from goose3.science import check_snapshot
 from goose3.state import ZERO32
 
 from .. import wire
+from ..eventlog import EventLog, say
 from . import snapbuild
 from .chainview import ChainView
 from .net import Server, http
 from .recs import get_rec
-from .store import Store, sender_key
+from .store import Store, sender_key, to_stderr
 from .xmlread import XmlRefused, read_update_time, read_users
 
 DEFAULT_KNOBS = {
@@ -50,7 +51,10 @@ class Copy:
         self.role, self.proposer, self.E, self.t, self.taken = role, proposer, E, t, taken
         self.fixed = fixed                 # hash -> Rec
         self.extra = {}                    # hash -> Rec: sent to us by the proposer, or came with an answer
-        self.sent_ids, self.sent_recs = set(), set()      # signer: what its answers carried already
+        self.from_proposer = set()         # signer: hashes of the records the proposer sent
+        self.latest = None                 # signer: the proposal that came last, the only one it answers
+        self.answered = (None, set(), set())      # signer: a core, the ids and records answered for it
+        self.awaited = None                # signer: (ids, tip id) of the last answer until its proposal is back
         self.dead = False
 
 
@@ -66,6 +70,7 @@ class Proposal:
                 self.recs.append(get_rec(r["type"], bytes.fromhex(r["hex"])))
             except Exception:
                 self.bad = True
+        self.back_for = body.get("user_ids")      # the ids of the answer that this one comes back for
         self.core_bad = False
         try:
             self.core_E, self.base, self.file_hash, self.confirms, self.entries = snapbuild.parse_core(self.core)
@@ -86,7 +91,6 @@ class ProposerTurn:
         self.base_id = None
         self.last_core = None
         self.proposed = set()              # every core this turn sent out: an answer names one of them
-        self.sent = {}                     # peer -> hashes of records sent for answers
 
 
 class Finished:
@@ -99,38 +103,48 @@ class Finished:
 class Fetcher:
     def __init__(self, conf):
         self.conf = conf
-        self.position = int(conf["position"])
+        self.noted = None                  # what was last said about the oracle list
+        self.seat = wire.Seat((), None, {})        # the list in force, the own position in it, the peers' addresses
         self.knobs = dict(DEFAULT_KNOBS)
         self.knobs.update(conf.get("knobs", {}))
         self.clock = Clock(conf["clock"])
         ov = dict(conf.get("params_overrides", {}))
         self.params = get_params(conf.get("net", "goosecoin-3-test"), genesis_time=conf["genesis_time"], **ov)
         self.pk, self.sk = crypto.wallet_keys(bytes.fromhex(conf["secret_hex"]))
-        self.peers = {int(k): v for k, v in conf["peers"].items()}
         os.makedirs(conf["data_dir"], exist_ok=True)
-        self.events = open(os.path.join(conf["data_dir"], "events.jsonl"), "a", buffering=1)
-        self.chain = ChainView(self.params, conf["node"], conf.get("view", ""))
+        self.events = EventLog(os.path.join(conf["data_dir"], "events.jsonl"))
+        self.chain = ChainView(self.params, conf["node"], conf.get("view", ""), self.knobs["base_step"])
         self.store = Store(self)
         self.files = {}                    # export_time -> ExportFile
         self.newest = None
         self.pturn = None
         self.scopies = {}                  # proposer position -> Copy
         self.pending = []
-        self.sigs = {}                     # core -> {position: sig}
+        self.sigs = {}                     # core -> {oracle key: sig}
         self.signed = set()
         self.fin = {}                      # core -> Finished
         self.abuse_done = set()
         self.tasks = set()
+        self.again = wire.Resend()         # messages a peer had no place for
         self.last_tip = None
+        self.started = False               # True once run() has a whole chain copy and has read the records
+        self.follow_list()
 
     # ------------------------------------------------------------ helpers
+    position = property(lambda self: self.seat.pos)
+    peers = property(lambda self: self.seat.peers)
+
     def now(self):
         return self.clock.now()
 
     def ev(self, name, **kw):
         d = {"ev": name, "vt": self.now()}
         d.update(kw)
-        self.events.write(json.dumps(d) + "\n")
+        line = json.dumps(d) + "\n"
+        try:
+            self.events.write(line)
+        except OSError:
+            pass                            # a full disk costs log lines, it must not end the task that logs
 
     def spawn(self, coro):
         t = asyncio.get_event_loop().create_task(coro)
@@ -141,23 +155,65 @@ class Fetcher:
         if headers is None:
             headers = {"X-Goose-From": str(self.position)}      # the node: nothing to sign
         try:
-            await http("POST", url, json.dumps(obj).encode(), headers, timeout=8, limit=65536)
+            # as long as a peer waits for a body: a large proposal on a slow line is not sent a second time
+            await http("POST", url, json.dumps(obj).encode(), headers, timeout=wire.BODY_DEADLINE, limit=65536)
         except Exception:
             pass                            # one-way: never wait for or care about a peer
 
     def send_to(self, pos, path, obj):
         """One message to oracle pos, signed for the wire (PROTOCOL.md 3a)."""
         if pos in self.peers:
-            hdr = wire.sign_headers(self.params, self.sk, self.position, pos, path, obj)
-            self.spawn(self._post(self.peers[pos] + path, obj, hdr))
+            self.spawn(self._deliver(self.again.add(wire.PeerMessage(self, pos, path, obj))))
+
+    async def _deliver(self, m):
+        """Like _post, but a message that did not get in is sent again a few times (tick_loop)."""
+        try:
+            if not m.ready():
+                return
+            st, _, _ = await http("POST", m.url, m.body, m.headers, timeout=wire.BODY_DEADLINE, limit=65536)
+            if st in wire.REFUSED:
+                self.again.refused(m)
+        except Exception as e:
+            if wire.refused(e):
+                self.again.refused(m)
+
+    def head_peer(self, path, header):
+        """The key of the peer that signed the head of a request, or None (wire.Door)."""
+        return self.seat.signer(self.params, path, header)
 
     def send_all(self, path, obj):
         for pos in self.peers:
-            if pos != self.position:
-                self.send_to(pos, path, obj)
+            self.send_to(pos, path, obj)
 
     def oracle_set(self):
         return self.chain.state().sci.oracles_at(self.chain.tip + 1)
+
+    def follow_list(self):
+        """The own position and the peers', from the oracle list in force on the chain (PROTOCOL.md 3b)."""
+        ch, was = self.chain, self.seat.keys
+        self.seat, line = wire.place(ch.seats, ch.state().sci, ch.tip + 1, self.pk, self.conf)
+        if ch.synced and line != self.noted:
+            self.noted = line
+            self.ev("note", msg=line)
+            say("fetcher c: " + line, sys.stderr)
+        if was in ((), self.seat.keys):
+            return
+        # a position may now name another oracle: the copies, proposals and own turn under way end. Signatures
+        # are kept by key and still count; a finished snapshot names positions, so one that no longer passes
+        # is dropped. Whatever has its signatures under this list is put together from them, also what was dropped
+        # before when the chain went back over a change.
+        for pos, c in self.scopies.items():
+            c.dead = True
+            self.ev("copy_dropped", export_time=c.E, t=c.t, proposer=pos, why="new oracle list")
+        self.scopies, self.pending, self.pturn = {}, [], None
+        self.signed.clear()
+        old = [c for c, f in self.fin.items() if f.E > ch.last_export() and not self.passes(f.snap)]
+        for core in old:
+            del self.fin[core]
+        k, keys = self.oracle_set()
+        for core in [c for c, by in self.sigs.items() if sum(pk in keys for pk in by) >= k]:
+            if snapbuild.parse_core(core)[0] > ch.last_export():
+                self.try_finish(core)
 
     def sha3(self, b):
         return hashlib.sha3_256(b).hexdigest()
@@ -198,7 +254,7 @@ class Fetcher:
         for old in [e for e in self.files if e < ut - 4 * 14400]:
             del self.files[old]
         self.ev("files", export_time=ut, file_hash=fh.hex(), users_in_file=len(users))
-        self.store.sweep()
+        self.store.on_tip()                     # also takes the requests that waited for a file
         self.process_pending()
 
     async def files_loop(self):
@@ -216,11 +272,11 @@ class Fetcher:
                 if await self.chain.sync():
                     self.on_tip()
             except Exception:
-                import traceback
-                traceback.print_exc()
+                to_stderr()
             await asyncio.sleep(0.25)
 
     def on_tip(self):
+        self.follow_list()
         self.store.on_tip()
         self.rehand()
         self.proposer_work()
@@ -251,8 +307,7 @@ class Fetcher:
     # ------------------------------------------------------------ finished snapshots
     def passes(self, snap):
         try:
-            check_snapshot(self.params, self.chain.state(), snap, self.chain.tip + 1, self.snap_time(),
-                           verify_sigs=False)
+            check_snapshot(self.params, self.chain.state(), snap, self.chain.tip + 1, self.snap_time())
             return True
         except BlockError:
             return False
@@ -260,20 +315,15 @@ class Fetcher:
     def finished_passing(self, E):
         return any(f.E == E and self.passes(f.snap) for f in self.fin.values())
 
-    def add_sig(self, core, pos, sig, verified=False):
-        k, keys = self.oracle_set()
-        if not (0 <= pos < len(keys)):
-            return
-        if not verified and not crypto.verify(keys[pos], self.params.CHAIN_ID + core, self.params.CTX_SNAP, sig):
-            return
-        self.sigs.setdefault(core, {})[pos] = sig
+    def add_sig(self, core, pk, sig):
+        self.sigs.setdefault(core, {})[pk] = sig
         self.try_finish(core)
 
     def try_finish(self, core):
         if core in self.fin:
             return
         k, keys = self.oracle_set()
-        d = {p: s for p, s in self.sigs.get(core, {}).items() if p < len(keys)}
+        d = {keys.index(pk): s for pk, s in self.sigs.get(core, {}).items() if pk in keys}
         if len(d) < k:
             return
         E, base, fh, confirms, entries = snapbuild.parse_core(core)
@@ -313,10 +363,14 @@ class Fetcher:
             self.fin[snap.core] = f
 
     def on_signature(self, body):
-        self.add_sig(bytes.fromhex(body["core"]), int(body["position"]), bytes.fromhex(body["sig"]))
+        core, pos, sig = bytes.fromhex(body["core"]), int(body["position"]), bytes.fromhex(body["sig"])
+        _, keys = self.oracle_set()
+        if 0 <= pos < len(keys) and crypto.verify(keys[pos], self.params.CHAIN_ID + core, self.params.CTX_SNAP, sig):
+            self.add_sig(core, keys[pos], sig)
 
     # ------------------------------------------------------------ turns (08 section 9, Propose)
     def tick(self):
+        self.follow_list()
         now = self.now()
         for pos, c in list(self.scopies.items()):
             if now >= c.taken + self.knobs["copy_life"]:
@@ -347,7 +401,9 @@ class Fetcher:
             self.ev("copy", role="proposer", export_time=ef.export_time, t=t, proposer=self.position, records=len(fixed))
             self.proposer_work()
 
-    def proposer_work(self, back_to=None, ids=None):
+    def proposer_work(self, back_to=None, ids=(), had=()):
+        """Builds and proposes. A proposal has no records in it, but the one that goes back to an oracle after its
+        answer has the records for the ids named there (PART_USERS of them at most) that it did not send itself."""
         pt = self.pturn
         ef = self.newest
         if pt is None or ef is None or pt.E != ef.export_time:
@@ -356,11 +412,11 @@ class Fetcher:
             return
         ch = self.chain
         if pt.base is not None:
-            if ch.id_at(pt.base) != pt.base_id or ch.flagged_above(pt.base):
+            if ch.id_at(pt.base) != pt.base_id or ch.flagged_above(pt.base) or pt.base not in ch.states:
                 pt.base = None
         if pt.base is None:
             b = ch.choose_base(self.knobs["base_step"], self.knobs["base_depth"])
-            if b is None:
+            if b is None or b not in ch.states:
                 return
             pt.base, pt.base_id = b, ch.id_at(b)
         recs = self.turn_recs(pt.copy)
@@ -369,22 +425,19 @@ class Fetcher:
         if back_to is None:
             if core == pt.last_core:
                 return
-            targets = [p for p in self.peers if p != self.position]
+            targets = list(self.peers)
         else:
             targets = [back_to]
-        out = {r.h: r for r in b.behind}
-        if back_to is not None:
-            sent = pt.sent.setdefault(back_to, set())
-            for r in recs:
-                if r.uid in (ids or ()) and r.h not in sent:
-                    out[r.h] = r
-                    sent.add(r.h)
+        ids = sorted(ids)[:wire.PART_USERS]
+        out = [r for u in ids for r in b.picked.get(u, ()) if r.h not in had]
         sig = crypto.sign(self.sk, self.params.CHAIN_ID + core, self.params.CTX_SNAP)
         pt.last_core = core
         pt.proposed.add(core)
-        self.add_sig(core, self.position, sig, verified=True)
+        self.add_sig(core, self.pk, sig)
         msg = {"export_time": pt.E, "t": pt.t, "core": core.hex(), "sig": sig.hex(), "b_hash": pt.base_id.hex(),
-               "records": [r.wire() for r in out.values()]}
+               "records": [r.wire() for r in out]}
+        if back_to is not None:
+            msg["user_ids"] = ids
         for p in targets:
             self.send_to(p, "/oracle/proposal", msg)
         self.ev("propose", export_time=pt.E, t=pt.t, base_height=pt.base, core_sha3=self.sha3(core),
@@ -398,24 +451,40 @@ class Fetcher:
             return
         if bytes.fromhex(body["core"]) not in pt.proposed:
             return                         # an answer counts only for a core this turn proposed
+        had = set()
         for r in body.get("records", []):
             try:
                 rec = get_rec(r["type"], bytes.fromhex(r["hex"]))
             except Exception:
                 continue
+            had.add(rec.h)
             pt.copy.extra[rec.h] = rec
             self.store.submit(rec.type, rec.raw, "oracle:%d" % frm, source="oracle")
-        self.proposer_work(back_to=frm, ids=set(int(x) for x in body.get("user_ids", [])))
+        self.proposer_work(back_to=frm, ids=set(int(x) for x in body.get("user_ids", [])), had=had)
 
     # ------------------------------------------------------------ check and sign
-    def on_proposal(self, body):
+    def on_proposal(self, body, frm):
         pr = Proposal(body, self.now())
-        self.pending.append(pr)
-        if len(self.pending) > 200:
-            self.pending = self.pending[-200:]
+        # a proposal counts only from the oracle whose turn it names: no other oracle can send an old one again
+        _, keys = self.oracle_set()
+        pos = (pr.E // self.knobs["export_period"] + pr.t) % len(keys) if pr.t >= 0 else -1
+        pr.proposer = pos
+        if self.position is None or frm != pos \
+                or not crypto.verify(keys[pos], self.params.CHAIN_ID + pr.core, self.params.CTX_SNAP, pr.sig):
+            return self._check_ev(pr, "drop", 1)
+        # a part comes with the same core: it takes the place of the one before, whose records are in the copy
+        self.pending = [p for p in self.pending if not p.done and not (
+            p.item1 and (p.proposer, p.E, p.t, p.core) == (pos, pr.E, pr.t, pr.core))] + [pr]
+        # each proposer has its own few places, so one proposer's messages never push out another's
+        mine = [p for p in self.pending if p.proposer == pos]
+        if len(mine) > self.PENDING_PER_PROPOSER:
+            self.pending.remove(mine[0])
         self.check_proposal(pr)
 
+    PENDING_PER_PROPOSER = 16
+
     def process_pending(self):
+        self.follow_list()                 # the copy of the chain may have moved while a file came in
         for pr in list(self.pending):
             self.check_proposal(pr)
 
@@ -457,10 +526,14 @@ class Fetcher:
             pr.proposer, pr.item1 = pos, True
             c = self.scopes_get(pos, pr.E, pr.t, now)
             pr.copy = c
+            c.latest = pr
+            if c.awaited is not None and pr.back_for == c.awaited[0]:
+                c.awaited = None
             for rec in pr.recs:
                 c.extra[rec.h] = rec
+                c.from_proposer.add(rec.h)
                 self.store.submit(rec.type, rec.raw, "oracle:%d" % pos, source="oracle")
-            self.add_sig(pr.core, pos, pr.sig, verified=True)
+            self.add_sig(pr.core, keys[pos], pr.sig)
         c = pr.copy
         if c.dead or self.scopies.get(pr.proposer) is not c:
             return self._check_ev(pr, "drop", None)
@@ -501,7 +574,7 @@ class Fetcher:
             if pr.core not in self.signed:
                 self.signed.add(pr.core)
                 sig = crypto.sign(self.sk, self.params.CHAIN_ID + pr.core, self.params.CTX_SNAP)
-                self.add_sig(pr.core, self.position, sig, verified=True)
+                self.add_sig(pr.core, self.pk, sig)
                 self.send_all("/oracle/signature", {"core": pr.core.hex(), "position": self.position, "sig": sig.hex()})
                 self.ev("signed", export_time=pr.E, t=pr.t, proposer=pr.proposer, core_sha3=self.sha3(pr.core))
             pr.done = True
@@ -512,16 +585,34 @@ class Fetcher:
         mine_e = {u: (m, tm) for u, m, tm in mine.entries}
         ids = {u for u in set(theirs_c) | set(mine_c) if theirs_c.get(u) != mine_c.get(u)}
         ids |= {u for u in set(theirs_e) | set(mine_e) if theirs_e.get(u) != mine_e.get(u)}
-        rs = [r for r in recs if r.uid in ids]
-        new_ids = ids - c.sent_ids
-        new_recs = [r for r in rs if r.h not in c.sent_recs]
-        if new_ids or new_recs:
-            c.sent_ids |= ids
-            c.sent_recs |= {r.h for r in new_recs}
-            self.send_to(pr.proposer, "/oracle/answer", {"export_time": pr.E, "t": pr.t, "core": pr.core.hex(),
-                                                         "user_ids": sorted(ids), "records": [r.wire() for r in new_recs]})
-            return self._check_ev(pr, "answer", 5, ids)
-        return self._check_ev(pr, "wait", 5)
+        # An answer names PART_USERS ids at most, and each id once for this core, unless a record has come up that
+        # no answer carried. The next answer waits for the proposal that the last one brings back. When the tip
+        # moves before that, a message may have been lost, and the ids of the last answer are named again.
+        tip_id = ch.hc.tip_id
+        if c.latest is not pr or (c.awaited is not None and c.awaited[1] == tip_id):
+            return self._check_ev(pr, "wait", 5)
+        if c.answered[0] != pr.core:
+            c.answered = (pr.core, set(), set())
+        _, named, carried = c.answered
+        if c.awaited is not None:
+            named -= set(c.awaited[0])
+            c.awaited = None
+        part, rs = [], []
+        for u in sorted(ids):
+            own = [r for r in mine.picked.get(u, ()) if r.h not in c.from_proposer]
+            if u not in named or any(r.h not in carried for r in own):
+                part.append(u)
+                rs.extend(own)
+            if len(part) == wire.PART_USERS:
+                break
+        if not part:
+            return self._check_ev(pr, "wait", 5)
+        named.update(part)
+        carried.update(r.h for r in rs)
+        c.awaited = (part, tip_id)
+        self.send_to(pr.proposer, "/oracle/answer", {"export_time": pr.E, "t": pr.t, "core": pr.core.hex(),
+                                                     "user_ids": part, "records": [r.wire() for r in rs]})
+        return self._check_ev(pr, "answer", 5, part)
 
     def scopes_get(self, pos, E, t, now):
         """The signer's copy for this proposer: taken when a proposal passed item 1 and there is none for this
@@ -542,41 +633,55 @@ class Fetcher:
     async def handle(self, method, path, query, headers, body, peer):
         if method == "GET" and path == "/status":
             return 200, self.status()
+        if not self.started:
+            return 503, {"error": "starting: the chain copy has not caught up yet"}
         if method != "POST":
             return 404, {"error": "no route"}
         if path == "/submit":
-            obj = json.loads(body)
+            try:
+                obj = json.loads(body or b"{}")
+            except Exception:
+                return 400, {"error": "bad json"}
+            try:
+                kind, raw = obj["type"], bytes.fromhex(obj["hex"])
+            except Exception:
+                return 400, {"error": "bad body"}
             sender = sender_key(wire.client_address(self.conf, lambda n: headers.get(n.lower()), peer))
-            fut = self.store.submit(obj.get("type", ""), bytes.fromhex(obj.get("hex", "")), sender)
+            fut = self.store.submit(kind, raw, sender)
             try:
                 return 200, await asyncio.wait_for(asyncio.shield(fut), 5)
             except asyncio.TimeoutError:
                 return 200, {"result": "queued", "reason": "waiting for the signature check"}
         if path.startswith("/oracle/"):
             # PROTOCOL.md 3a: the sender is the oracle whose key signed the message, never a bare header
-            obj = json.loads(body)
-            _, keys = self.oracle_set()
-            frm = wire.verified_sender(self.params, keys, self.position, path, obj,
-                                       headers.get("x-goose-from"), headers.get("x-goose-wire"))
-            if frm is None or frm not in self.peers:
+            seat = self.seat
+            try:
+                frm, obj = wire.open_message(self.params, seat.keys, seat.pos, path, body,
+                                             lambda n: headers.get(n.lower()))
+            except Exception:
+                return 400, {"error": "bad json"}
+            if frm not in seat.peers:
                 return 403, {"error": "not signed by an oracle of the list"}
-            fn = {"/oracle/proposal": lambda: self.on_proposal(obj),
-                  "/oracle/answer": lambda: self.on_answer(obj, frm),
-                  "/oracle/signature": lambda: self.on_signature(obj),
-                  "/oracle/snapshot": lambda: self.on_snapshot(obj),
-                  "/oracle/records": lambda: self.on_records(obj, frm)}.get(path)
+            fn = {"/oracle/proposal": lambda frm: self.on_proposal(obj, frm),
+                  "/oracle/answer": lambda frm: self.on_answer(obj, frm),
+                  "/oracle/signature": lambda frm: self.on_signature(obj),
+                  "/oracle/snapshot": lambda frm: self.on_snapshot(obj),
+                  "/oracle/records": lambda frm: self.on_records(obj, frm)}.get(path)
             if fn is None:
                 return 404, {"error": "no route"}
-            asyncio.get_event_loop().call_soon(self._safe, fn)
+            asyncio.get_event_loop().call_soon(self._take, fn, seat.keys[frm])
             return 200, {"queued": True}
         return 404, {"error": "no route"}
 
-    def _safe(self, fn):
+    def _take(self, fn, pk):
+        """A message from the peer with key pk. The list may have changed since its signature was checked."""
         try:
-            fn()
+            self.follow_list()
+            frm = self.seat.peer(pk)
+            if frm is not None:
+                fn(frm)
         except Exception:
-            import traceback
-            traceback.print_exc()
+            to_stderr()
 
     def on_records(self, obj, frm):
         for r in obj.get("records", []):
@@ -596,29 +701,37 @@ class Fetcher:
     async def tick_loop(self):
         while True:
             try:
+                for m in self.again.due():
+                    self.spawn(self._deliver(m))
                 self.tick()
             except Exception:
-                import traceback
-                traceback.print_exc()
+                to_stderr()
             await asyncio.sleep(0.05)
 
     async def run(self):
-        while True:
+        # the port opens first: a long first sync must not look like a dead fetcher (handle() answers only /status)
+        host, port = self.conf["listen"].rsplit(":", 1)
+        await Server(self.handle, wire.Door(self.conf, self.head_peer), lambda: self.peers).start(host, int(port))
+        say("fetcher c listening on %s" % self.conf["listen"], sys.stdout)
+        # one sync() makes at most 100 rounds: part way, the state can still show an older oracle set
+        said = None
+        while not self.chain.synced:
+            before, why = self.chain.hc.tip_id, "no blocks from the node above height %d" % self.chain.tip
             try:
                 await self.chain.sync()
-                break
-            except Exception:
+            except Exception as e:
+                why = repr(e)
+            if not self.chain.synced:
+                if self.chain.hc.tip_id != before:
+                    say("fetcher c: first sync, the chain copy is at height %d" % self.chain.tip, sys.stdout)
+                elif why != said:                    # nothing gained: say why, once
+                    said = why
+                    self.ev("error", where="chain", what=why)
                 await asyncio.sleep(0.5)
-        k, keys = self.oracle_set()
-        if self.position >= len(keys) or keys[self.position] != self.pk:
-            print("the key at position %d of the oracle list is not this fetcher's key" % self.position,
-                  file=sys.stderr)
-            sys.exit(2)
+        self.follow_list()                   # a key that is not in the list (yet) is no reason to stop
         self.store.load()
         self.store.sweep()
-        host, port = self.conf["listen"].rsplit(":", 1)
-        await Server(self.handle).start(host, int(port))
-        print("fetcher c at position %d listening on %s" % (self.position, self.conf["listen"]), flush=True)
+        self.started = True
         await asyncio.gather(self.chain_loop(), self.files_loop(), self.tick_loop(), self.store.worker(),
                              self.store.flusher())
 

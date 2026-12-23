@@ -49,7 +49,8 @@ class Relay:
     def __init__(self, port, targets, log_path, clock, params=None):
         self.port, self.targets, self.clock = port, targets, clock
         # PROTOCOL.md 3a: a message the relay delivers as sent keeps the sender's own wire signature;
-        # one a hook changed or made is signed again with the test key of the oracle it is sent as
+        # one a hook changed or made is signed again with the test key of the oracle it is sent as, under the
+        # launch list: after a key change the fetchers refuse those
         self.params = params
         self.keys = {i: crypto.wallet_keys(s)[1] for i, s in enumerate(ORACLE_SECRETS)}
         self.latency = lambda i, j, path: random.uniform(0.001, 0.005)
@@ -76,7 +77,8 @@ class Relay:
                 except Exception as e:
                     return self._send(400, {"error": repr(e)})
                 self._send(200, {"queued": True})
-                relay.route(i, j, path, obj, self.headers.get("X-Goose-Wire"))
+                sig = self.headers.get("X-Goose-Wire")
+                relay.route(i, j, path, obj, sig and (self.headers.get("X-Goose-From"), sig))
 
         ThreadingHTTPServer.allow_reuse_address = True
         self.srv = ThreadingHTTPServer(("127.0.0.1", port), H)
@@ -84,6 +86,7 @@ class Relay:
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
     def route(self, i, j, path, obj, wire_sig=None):
+        """wire_sig: the sender's (X-Goose-From, X-Goose-Wire), or None."""
         vt = self.clock.now()
         if path != "/oracle/records":
             with self.lock:
@@ -112,8 +115,9 @@ class Relay:
             self.send_later(delay, i, j, path, o, wire_sig if wire.canon(o) == original else None)
 
     def headers_for(self, i, j, path, obj, wire_sig):
-        if wire_sig is not None:
-            return {"X-Goose-From": str(i), "X-Goose-Wire": wire_sig}
+        if wire_sig is not None:                 # the sender's own position: not i after a key change
+            return {"X-Goose-From": wire_sig[0], "X-Goose-Wire": wire_sig[1],
+                    "X-Goose-Body": sha3(wire.canon(obj))}
         if self.params is None:
             return {"X-Goose-From": str(i)}
         return wire.sign_headers(self.params, self.keys[i], i, j, path, obj)
@@ -179,6 +183,7 @@ class Net:
         for i, kv in (knobs_per or {}).items():
             self.knobs[i].update(kv)
         self.skews = list(skews or [0.0] * self.n)
+        self.secrets = list(ORACLE_SECRETS)      # of each fetcher; a scenario that replaces a key changes it
         self._start_node()
         self._start_kessler()
         if start_fetchers:
@@ -211,7 +216,7 @@ class Net:
         d = os.path.join(self.dir, "f%d" % i)
         os.makedirs(d, exist_ok=True)
         clk = dict(self.clock_conf, skew=self.skews[i])
-        return dict(self.conf, position=i, secret_hex=ORACLE_SECRETS[i].hex(), trust_sender_header=True,
+        return dict(self.conf, position=i, secret_hex=self.secrets[i].hex(), trust_sender_header=True,
                     listen="127.0.0.1:%d" % (self.base_port + 101 + i), peers=peers, node=self.node_url,
                     view="v%d" % i, kessler=self.kess_url, data_dir=d, clock=clk, knobs=self.knobs[i])
 

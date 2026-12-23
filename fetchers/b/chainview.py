@@ -5,20 +5,24 @@ from goose3 import apply_block_ex
 from goose3 import block as gblock
 from goose3.difficulty import HeaderChain
 
+from .. import wire
 from . import net
 
 
 class ChainView:
-    def __init__(self, params, node_url, view, keep_states=300):
+    def __init__(self, params, node_url, view, keep_states=12, base_step=120):
         self.p = params
         self.node = node_url.rstrip("/")
         self.view = view
         self.g0 = params.GENESIS_HEIGHT
-        self.keep = keep_states
+        self.keep = keep_states         # whole states kept below the tip, for a short reorganisation
+        self.step = base_step           # and those at its multiples: a snapshot is built on one of them
         self.headers = HeaderChain(params)
         self.states = {self.g0: params.genesis_state()}
         self.marks = []                 # heights of blocks that hold a snapshot that took effect
-        self.version = 0                # bumped when the tip changes
+        self.seats = wire.Seats(params.ORACLE_KEYS)
+        self.version = 0                # bumped when the tip changes or synced becomes True
+        self.synced = False             # True once the copy has reached the node's tip, until it is cut
         self.error = None
 
     # ---- reading
@@ -62,21 +66,35 @@ class ChainView:
 
     # ---- following the node
     def _reset(self):
-        """Back to the first block: used when the height to go back to is older than the states kept."""
+        """Back to the first block: used when no state kept is old enough to go on from."""
         self.headers = HeaderChain(self.p)
         self.states = {self.g0: self.p.genesis_state()}
         self.marks = []
+        self.seats = wire.Seats(self.p.ORACLE_KEYS)
+        self.synced = False
         self.version += 1
 
+    def _bases(self, h):
+        """The heights whose states a snapshot may need while the tip is at h (08 section 9, State used)."""
+        m = h - h % self.step
+        while m >= self.g0 and h - m < self.p.SNAP_AGE_BLOCKS:
+            yield m
+            m -= self.step
+
     def _rollback(self, h):
-        if h not in self.states:
-            self._reset()                           # a reorganisation deeper than the states kept
+        """Back to h, or to the newest height below it that has its own state and all of its bases. The
+        blocks in between come from the node again and are applied again, as after a lag."""
+        h = max((x for x in self.states if x <= h and all(m in self.states for m in self._bases(x))), default=None)
+        if h is None:
+            self._reset()
             return
         self.headers = self.headers.truncated(h)
         for x in [x for x in self.states if x > h]:
             del self.states[x]
         while self.marks and self.marks[-1] > h:
             self.marks.pop()
+        self.seats.cut(h)
+        self.synced = False
         self.version += 1
 
     def _apply(self, blk):
@@ -89,10 +107,14 @@ class ChainView:
             mark = True
         self.headers.append_header(hdr, bid)
         self.states[h] = ns
+        self.seats.block(h, ns.sci.oracles_at(h + 1)[1])
         if mark:
             self.marks.append(h)
+        # a state is megabytes: past the last few, only bases stay, for twice the age a snapshot may have,
+        # so that after a rollback the older ones are still there
         for x in [x for x in self.states if x < h - self.keep]:
-            del self.states[x]
+            if x % self.step or h - x >= 2 * self.p.SNAP_AGE_BLOCKS:
+                del self.states[x]
         self.version += 1
 
     def sync(self, lock):
@@ -110,6 +132,11 @@ class ChainView:
                     if nh < self.tip:
                         self._rollback(nh)
                         changed = True
+                        if self.tip < nh:           # it went back further: apply up to nh again
+                            continue
+                    if not self.synced:
+                        self.synced = True
+                        self.version += 1           # so that the next tick sweeps the records
                     return changed
                 my_tip = self.tip
                 my_tip_id = self.tip_id().hex()

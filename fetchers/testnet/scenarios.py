@@ -425,7 +425,59 @@ def sc_p3b1_pair(impls, res):
                            "ok": c["ok"] if fixed else True, "detail": c["detail"]} for c in sub.checks)
 
 
-SCENARIOS = {"basic": sc_basic, "q3b1": sc_q3b1_pair, "q3b2": sc_q3b2, "p3b1": sc_p3b1_pair,
+# ------------------------------------------------------------------------------------- key change
+
+def sc_keychange(impls, res):
+    """The admin replaces the oracle key of the first fetcher by one that sorts last, so both others move. They
+    keep running with their old configs; the new fetcher starts before the admin's entry is in the chain. Then an
+    export by the two others alone, one after both restarted, and one by the new fetcher and one of the others."""
+    from goose3 import crypto
+    from goose3.chain import admin_wallet
+    net = Net("keychange-" + "".join(impls), impls=impls, overrides={"ORACLE_DELAY_BLOCKS": 30})
+    try:
+        old = [crypto.wallet_keys(s)[0] for s in net.secrets]
+        secret = next(s for s in (bytes([0xF1]) + i.to_bytes(31, "big") for i in range(1000))
+                      if crypto.wallet_keys(s)[0] > max(old))
+        keys = sorted(old[1:] + [crypto.wallet_keys(secret)[0]])
+        acct = Account(100000, 5000)
+        T = publish_now(net, [acct.row()])
+        r = wait_included(net, T)
+        res.check("before: signed with the launch list", r["signers"] in (0b011, 0b101, 0b110, 0b111), r)
+
+        net.stop_fetcher(0)
+        net.secrets[0] = secret
+        net.start_fetcher(0)
+        res.check("the new fetcher runs before the entry is in the chain, with no position",
+                  net.status(0)["position"] is None, net.status(0))
+        net.ctl("tx", {"hex": admin_wallet().oracle_set(net.p, 0, 2, keys).encode().hex()})
+        net.wait_height(net.tip() + 34)
+        where = lambda: [net.status(i)["position"] for i in range(3)]
+        res.check("after: all three know their positions", where() == [2, 0, 1], where())
+
+        def export(what, mask):
+            nonlocal T
+            T = T + 3600
+            net.wait_until(lambda: net.now() >= T + 2280, 7200, 30, what)
+            net.publish(T, users=[acct.row()])
+            r = wait_included(net, T)
+            res.check(what, r["signers"] & mask == mask, r)
+
+        net.stop_fetcher(0)
+        export("the two kept oracles sign alone, never restarted", 0b011)
+        for i in (1, 2):
+            net.stop_fetcher(i)
+            net.start_fetcher(i)
+        export("the two kept oracles sign alone after a restart", 0b011)
+        net.start_fetcher(0)
+        net.stop_fetcher(1)
+        export("the new oracle signs with one of the others", 0b110)
+        bad = [x for i in range(3) for x in net.events(i) if x["ev"] == "error"]
+        res.check("no fetcher logged an error", not bad, bad[:2])
+    finally:
+        net.close()
+
+
+SCENARIOS = {"basic": sc_basic, "keychange": sc_keychange, "q3b1": sc_q3b1_pair, "q3b2": sc_q3b2, "p3b1": sc_p3b1_pair,
              "p3b1-fixed": lambda i, r: sc_p3b1(i, r)}
 
 

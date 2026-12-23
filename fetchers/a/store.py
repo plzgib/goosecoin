@@ -41,13 +41,14 @@ class Job:
 
 class Store:
     """The held records, the set-aside ones, the queues of intake. `ctx` gives .params, .knobs, .pub()
-    (the tip, its state), .newest_file() and .event(...), .pass_on(rec, origin)."""
+    (the tip, its state), .chain.synced, .newest_file() and .event(...), .pass_on(rec, origin)."""
 
     def __init__(self, ctx, path=None):
         self.ctx, self.path = ctx, path
         self.lock = threading.RLock()
         self.req, self.keep = {}, {}
         self.aside_req, self.aside_keep = {}, {}
+        self.highest = 0                 # the highest tip seen, also before a restart
         self.dirty = False
         self.q = {"keep": collections.OrderedDict(), "request": collections.OrderedDict()}
         self.qcv = threading.Condition(self.lock)
@@ -62,12 +63,17 @@ class Store:
             d = json.load(open(self.path))
         except Exception:
             return
+        h = d.get("highest")
+        self.highest = h if type(h) is int and h >= 0 else 0
         for name, kind, dst in (("requests", "request", self.req), ("keeps", "keep", self.keep),
                                 ("aside_requests", "request", self.aside_req),
                                 ("aside_keeps", "keep", self.aside_keep)):
             for h in d.get(name, []):
-                r = recs.parse(kind, bytes.fromhex(h))
-                if r is not None:
+                try:
+                    r = recs.parse(kind, bytes.fromhex(h))
+                except (TypeError, ValueError):
+                    continue                  # a damaged entry costs only itself
+                if r is not None and recs.sigs_ok(self.ctx.params, r):
                     dst[r.uid] = r
 
     def save(self):
@@ -80,11 +86,22 @@ class Store:
             d = {"requests": [r.raw.hex() for r in self.req.values()],
                  "keeps": [r.raw.hex() for r in self.keep.values()],
                  "aside_requests": [r.raw.hex() for r in self.aside_req.values()],
-                 "aside_keeps": [r.raw.hex() for r in self.aside_keep.values()]}
+                 "aside_keeps": [r.raw.hex() for r in self.aside_keep.values()],
+                 "highest": self.highest}
         tmp = self.path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(d, f)
-        os.replace(tmp, self.path)
+        try:
+            with open(tmp, "w") as f:
+                json.dump(d, f)
+                f.flush()
+                os.fsync(f.fileno())          # on the disk before it replaces the old file
+            os.replace(tmp, self.path)
+        except Exception:
+            self.dirty = True                 # the change is not saved: try again at the next save
+            try:
+                os.remove(tmp)                # the half-written copy must not keep the disk full
+            except OSError:
+                pass
+            raise
 
     # ------------------------------------------------------------ views
     def counts(self):
@@ -98,11 +115,11 @@ class Store:
     def _known(self, rec):
         d = (self.req if rec.kind == "request" else self.keep)
         a = (self.aside_req if rec.kind == "request" else self.aside_keep)
-        for m in (d, a):
-            x = m.get(rec.uid)
-            if x is not None and x.raw == rec.raw:
-                return True
-        return False
+        x, y = d.get(rec.uid), a.get(rec.uid)
+        if x is not None and x.raw == rec.raw:
+            return True
+        # one that is set aside although its `made` is reached (see maintain) is tested again when it comes again
+        return y is not None and y.raw == rec.raw and rec.made > self.ctx.pub().tip
 
     # ------------------------------------------------------------ the tests
     def cheap(self, rec):
@@ -150,6 +167,8 @@ class Store:
         """A record handed in. `sender` is the sender label (an address, or "oracle:j")."""
         rec = recs.parse(kind, raw)
         if rec is None:
+            if kind not in ("request", "keep"):
+                kind = "unknown"             # the caller's own text stays out of the log
             return self._out(kind, 0, sender, "refused", "layout", None)
         if not sender.startswith("oracle:"):
             with self.lock:
@@ -232,9 +251,20 @@ class Store:
         life = self.ctx.knobs["request_life_blocks"] + self.ctx.params.SNAP_AGE_BLOCKS
         again = []
         with self.lock:
-            for d in (self.aside_req, self.aside_keep):
-                for uid in [u for u, r in d.items() if r.made <= pub.tip]:
-                    again.append(d.pop(uid))
+            # a copy that is short for a while (a restart, a reset, a node that syncs again) does not show the
+            # user's link yet: no keep goes before the copy has caught up
+            caught_up = self.ctx.chain.synced and pub.tip >= self.highest
+            if pub.tip > self.highest:
+                self.highest = pub.tip
+                self.dirty = True
+            # what would be refused only because the copy is short, or because there is no file yet, stays aside
+            for uid, r in list(self.aside_req.items()):
+                if r.made <= pub.tip and (f is not None or r.made + life < pub.tip):
+                    again.append(self.aside_req.pop(uid))
+                    self.dirty = True
+            for uid, r in list(self.aside_keep.items()):
+                if r.made <= pub.tip and (caught_up or self.cheap(r)[0]):
+                    again.append(self.aside_keep.pop(uid))
                     self.dirty = True
             for uid, r in list(self.req.items()):
                 gone = r.made + life < pub.tip
@@ -247,7 +277,7 @@ class Store:
                     self.dirty = True
             for uid, r in list(self.keep.items()):
                 U = pub.state.sci.user(uid)
-                if U is None or U.addr != r.obj.addr:
+                if caught_up and r.made <= pub.tip and (U is None or U.addr != r.obj.addr):
                     del self.keep[uid]
                     self.dirty = True
         for r in again:

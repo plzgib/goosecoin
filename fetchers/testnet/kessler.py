@@ -42,7 +42,8 @@ def user_xml(users):
 
 
 def _esc(s):
-    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    """A ">" stays as it is, as in a BOINC export: the characters ]]> can stand in a name."""
+    return s.replace("&", "&amp;").replace("<", "&lt;")
 
 
 class H(JsonHandler):

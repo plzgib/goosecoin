@@ -1,5 +1,5 @@
-"""A reorganisation, or a view that goes back, deeper than the states a fetcher keeps: the chain view
-starts again from the first block and follows the node, instead of stopping on a missing state."""
+"""A reorganisation, or a view that goes back, deeper than the last states a fetcher keeps: the chain view goes on
+from further down (here the first block) and follows the node, instead of stopping on a missing state."""
 import asyncio
 import threading
 import time
@@ -9,15 +9,23 @@ import pytest
 from fetchers.tests.helpers import GENESIS
 
 
-def chain(n, miner):
+def mined(n, miner):
     from node import Node
     nd = Node({"net": "goosecoin-3-test", "genesis_time": GENESIS, "params_overrides": {}, "miner_secret": miner,
                "clock": {"v0": GENESIS + 60, "r0": time.time(), "scale": 60.0}})
     for _ in range(n):
         nd.mine_one()
+    return nd
+
+
+def served(nd):
     hc = nd.headers
     return nd.p, [{"height": h, "id": hc.id_at(h).hex(), "prev": hc.id_at(h - 1).hex(), "hex": nd.blocks[h].hex()}
                   for h in range(1, nd.tip + 1)], hc.id_at(0).hex()
+
+
+def chain(n, miner):
+    return served(mined(n, miner))
 
 
 class FakeNode:
@@ -68,7 +76,7 @@ def test_c_follows_a_reorganisation_deeper_than_its_states(chains, monkeypatch):
     monkeypatch.setattr(CV.ChainView, "KEEP_STATES", 10)
     v = CV.ChainView(p, "http://node", "t")
     asyncio.run(v.sync())
-    assert v.tip == 40 and 0 not in v.states
+    assert v.tip == 40 and sorted(v.states) == [0, *range(30, 41)]
     node.set(b)                                  # every held block is replaced
     asyncio.run(v.sync())
     assert v.tip == 45 and v.hc.tip_id.hex() == b[-1]["id"]

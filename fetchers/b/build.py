@@ -76,13 +76,6 @@ class RecSet:
     def count(self):
         return sum(len(d) for d in self.reqs.values()) + sum(len(d) for d in self.keeps.values())
 
-    def for_uids(self, uids):
-        out = []
-        for u in sorted(uids):
-            out.extend(self.reqs.get(u, {}).values())
-            out.extend(self.keeps.get(u, {}).values())
-        return out
-
     def all(self):
         out = []
         for d in (self.reqs, self.keeps):
@@ -227,7 +220,12 @@ def entries_for(params, S, F, confirmed_new):
 # ------------------------------------------------------------------ the snapshot
 
 class Built:
-    __slots__ = ("core", "confirms", "entries", "recs", "first_links", "first_links_low", "moves_waiting")
+    __slots__ = ("core", "confirms", "entries", "recs", "reqs", "keeps", "first_links", "first_links_low",
+                 "moves_waiting")
+
+    def chosen_for(self, uid):
+        """The request and the keep record chosen for this user ID. The build depends on no other of its records."""
+        return [r for r in (self.reqs.get(uid), self.keeps.get(uid)) if r is not None]
 
 
 def build_core(params, S, b, F, export_time, fhash, recset, tip, verify, request_life):
@@ -246,6 +244,7 @@ def build_core(params, S, b, F, export_time, fhash, recset, tip, verify, request
     out.core = sn.core
     out.confirms, out.entries = confirms, entries
     out.recs = [c[3] for c in chosen]
+    out.reqs, out.keeps = reqs, keeps
     out.first_links = len(first)
     out.first_links_low = sum(1 for c in first if F[c[0]][2] < 1_000_000)
     out.moves_waiting = sum(1 for u in S.sci.users.values() if u.move_to != ZERO32)

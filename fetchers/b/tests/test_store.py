@@ -14,6 +14,8 @@ W = [Wallet.from_int(9000 + i) for i in range(6)]
 
 
 class FakeChain:
+    synced = True
+
     def __init__(self, tip, S):
         self.tip, self.S = tip, S
 

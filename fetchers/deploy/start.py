@@ -4,26 +4,38 @@ come from the service's variables:
   NET_ID         goosecoin-3 | goosecoin-3-rehearsal | goosecoin-3-test | goosecoin-main |
                  goosecoin-main-rehearsal   (required)
   FETCHER        a | b | c                         (which of the three programs)
-  POSITION       0 | 1 | 2                         (its place in the oracle list, ascending key order)
-  FETCHER_SECRET_HEX  goosecoin-3 and goosecoin-main only: this fetcher's oracle secret, 64 hex digits. Its
-                 public key must be ORACLE_KEYS[POSITION] of spec/launch-keys.json (goosecoin-main:
-                 spec/launch-keys-mainnet.json), or the fetcher does not start. It is never printed or
-                 written anywhere but the fetcher's own config file.
+  POSITION       0 | 1 | 2                         (its number: its place in the launch list, ascending key
+                 order. It never changes: a new oracle key takes the number of the key it replaces)
+  FETCHER_SECRET_HEX  goosecoin-3 and goosecoin-main only: this fetcher's oracle secret, 64 hex digits. If it
+                 makes one of the ORACLE_KEYS of spec/launch-keys.json (goosecoin-main:
+                 spec/launch-keys-mainnet.json), that must be the one at POSITION, or the fetcher does not
+                 start. With any other key it starts, says so, and signs nothing until an oracle list on the
+                 chain names that key. It is never printed or written anywhere but the fetcher's own config
+                 file.
   GENESIS_TIME   the first block time: required on goosecoin-3-test and optional on
                  goosecoin-main-rehearsal (without it the built-in one is used, the same as the seeds'
                  start script); goosecoin-3, goosecoin-3-rehearsal and goosecoin-main have it built in
                  (chain3/goose3/params.py), and where it is built in a value set must be the same
   NODE_URL       the goosenode the blocks come from (https://...)
   SNAPSHOT_URLS  space-separated goosenodes a finished snapshot goes to (default: NODE_URL)
-  PEERS          space-separated "position=https://host" of the other two fetchers
+  PEERS          space-separated "number=https://host" of the other two fetchers, numbers as for POSITION
   KESSLER        default https://kesslerathome.org (its public statistics files)
   PORT           where wallets and the other fetchers reach it (Railway sets it)
-  CLIENT_IP_HEADER  the header Railway's proxy puts the caller's address in (default X-Real-IP)
+  CLIENT_IP_HEADER  the header Railway's proxy puts the caller's address in (default X-Real-IP). Each address
+                 may hold only a few of the fetcher's places at once (fetchers/PROTOCOL.md 3a), so it must be
+                 a header that the proxy sets itself, whatever the caller sent. Set it empty when no proxy is in
+                 front: the caller's own address counts then
 
 On goosecoin-3-test, goosecoin-3-rehearsal and goosecoin-main-rehearsal the oracle keys are the PUBLIC test
 keys (goose3.params.ORACLE_SECRETS): anyone can sign a test snapshot with them, which is fine for a test
 network. goosecoin-3 and goosecoin-main refuse them: the secret comes only from FETCHER_SECRET_HEX.
-goosecoin-main also refuses to start until the build has its first time (the launch pin)."""
+goosecoin-main also refuses to start until the build has its first time (the launch pin).
+
+To replace an oracle key: the admin's entry on the chain names the new list, which is in force
+ORACLE_DELAY_BLOCKS blocks (about 7 days) later. Only FETCHER_SECRET_HEX of the service that had the old key
+changes, at any time before or after that; until the list is in force the other two sign alone. They need no change
+and no restart. If the new fetcher has another address, PEERS of the other two must name it. If one entry replaces
+two keys, the lower new key takes the lower of the two numbers: it belongs in that service."""
 
 import json
 import os
@@ -41,7 +53,8 @@ pos = int(env["POSITION"])
 if not 0 <= pos <= 2:
     sys.exit("POSITION must be 0, 1 or 2")
 if net in ("goosecoin-3", "goosecoin-main"):
-    # the launch oracle set is built in; this fetcher's secret must make the key at its position
+    # the launch oracle set is built in; a secret that makes one of its keys must make the one at this position.
+    # A key that came later is only on the chain: the fetcher itself waits until the list in force names it
     built_in = P.LAUNCH_GENESIS_TIME if net == "goosecoin-3" else P.MAIN_GENESIS_TIME
     keys_file = "spec/launch-keys.json" if net == "goosecoin-3" else "spec/launch-keys-mainnet.json"
     if built_in is None:
@@ -53,11 +66,17 @@ if net in ("goosecoin-3", "goosecoin-main"):
         secret = b""
     if len(secret) != 32:
         sys.exit("FETCHER_SECRET_HEX must be 64 hex digits (the value is not shown)")
-    want = (P.launch_keys() if net == "goosecoin-3" else P.main_launch_keys())[2][pos]
-    if crypto.wallet_keys(secret)[0] != want:
-        sys.exit("FETCHER_SECRET_HEX does not make ORACLE_KEYS[%d] of %s (the value is not shown)" % (pos, keys_file))
-    if secret in P.ORACLE_SECRETS:
-        sys.exit("%s refuses the public test oracle secrets" % net)
+    ours = (P.launch_keys() if net == "goosecoin-3" else P.main_launch_keys())[2]
+    pk = crypto.wallet_keys(secret)[0]
+    if pk in P.public_test_keys_and_addresses()[0]:
+        sys.exit("%s refuses the public test secrets" % net)
+    if pk in ours and pk != ours[pos]:
+        sys.exit("FETCHER_SECRET_HEX makes ORACLE_KEYS[%d] of %s, so POSITION must be %d, also after a change of "
+                 "the oracle list (the value is not shown)" % (ours.index(pk), keys_file, ours.index(pk)))
+    if pk not in ours:
+        print("FETCHER_SECRET_HEX makes none of the ORACLE_KEYS of %s: this fetcher signs nothing until an oracle "
+              "list on the chain names its key. If no key was replaced, the secret is wrong (the value is not shown)"
+              % keys_file, file=sys.stderr, flush=True)
     genesis_time = built_in
     if env.get("GENESIS_TIME") and int(env["GENESIS_TIME"]) != genesis_time:
         sys.exit("GENESIS_TIME %s is not %s's built-in first time %d" % (env["GENESIS_TIME"], net, genesis_time))
@@ -105,13 +124,13 @@ with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f
 del secret, conf
 here = os.path.dirname(os.path.abspath(__file__))
 snap = env.get("SNAPSHOT_URLS", node).split()
-bridge = subprocess.Popen([sys.executable, os.path.join(here, "rustnode.py"), str(bridge_port), node] + snap)
+bridge = subprocess.Popen([sys.executable, os.path.join(here, "rustnode.py"), str(bridge_port), net, node] + snap)
 time.sleep(1)
 root = os.path.abspath(os.path.join(here, "..", ".."))
 pp = os.pathsep.join([root, os.path.join(root, "chain3")])
 fetcher = subprocess.Popen([sys.executable, "-m", "fetchers." + which, path], cwd=root,
                            env=dict(env, PYTHONPATH=pp))
-print("fetcher %s on %s at position %d, node %s, peers %s" % (which, net, pos, node, peers), flush=True)
+print("fetcher %s on %s with number %d, node %s, peers %s" % (which, net, pos, node, peers), flush=True)
 # one goes, both go: the service restarts as a whole
 while bridge.poll() is None and fetcher.poll() is None:
     time.sleep(2)

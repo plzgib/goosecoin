@@ -121,7 +121,7 @@ def build_entries(params, users, SB, confirms):
 
 
 class Build:
-    __slots__ = ("core", "confirms", "entries", "cands", "first_links", "behind")
+    __slots__ = ("core", "confirms", "entries", "cands", "first_links", "behind", "picked")
 
 
 def build_snapshot(params, request_life, export_time, file_hash, users, base, SB, tip, recs):
@@ -137,6 +137,10 @@ def build_snapshot(params, request_life, export_time, file_hash, users, base, SB
     b.cands = cands
     b.first_links = [c for c in cands if c.kind == "first"]
     b.behind = [c.rec for c in kept]
+    b.picked = {}                      # user ID -> the records the build looked at for it: one request, one keep record
+    for d in (reqs, keeps):
+        for uid, rec in d.items():
+            b.picked.setdefault(uid, []).append(rec)
     return b
 
 

@@ -1,10 +1,12 @@
 """Fetcher A ChainView: old states go as blocks arrive, and a sync that stops midway still publishes the checked
 prefix it reached. Based on the tests in SidGrip's community PR #74 (fix 9)."""
+import urllib.error
 from types import SimpleNamespace
 
 import pytest
 
 from fetchers.a.chainview import ChainView
+from fetchers.wire import Seats
 
 
 def _bid(h, fork=0):
@@ -40,8 +42,10 @@ class FakeHeaderChain:
 
 def _view(keep):
     cv = ChainView.__new__(ChainView)
-    cv.p = SimpleNamespace(GENESIS_HEIGHT=0, genesis_state=lambda: {"h": 0})
-    cv.node, cv.view, cv.KEEP, cv.g0 = "http://127.0.0.1:9", "v", keep, 0
+    cv.p = SimpleNamespace(GENESIS_HEIGHT=0, SNAP_AGE_BLOCKS=240, genesis_state=lambda: {"h": 0},
+                           ORACLE_KEYS=())
+    cv.seats = Seats(())
+    cv.node, cv.view, cv.KEEP, cv.step, cv.g0 = "http://127.0.0.1:9", "v", keep, 120, 0
     cv.hc = FakeHeaderChain(0)
     cv.states = {0: {"h": 0}}
     cv.flags = {}
@@ -96,8 +100,8 @@ def test_old_states_go_while_catching_up():
     cv._get = _node(25)
     assert cv.sync() is True
     assert cv.tip == cv.pub.tip == 25
-    assert peak[0] <= cv.KEEP + 2, "states pile up during the catch-up"
-    assert min(cv.states) == 25 - cv.KEEP
+    assert peak[0] <= cv.KEEP + 3, "states pile up during the catch-up"
+    assert sorted(cv.states) == [0, *range(25 - cv.KEEP, 26)]        # 0 is a multiple of base_step
 
 
 def test_a_sync_that_stops_midway_publishes_what_it_checked():
@@ -108,7 +112,7 @@ def test_a_sync_that_stops_midway_publishes_what_it_checked():
     assert cv.tip == 10
     assert cv.pub.tip == 10 and cv.pub.tip_id == _bid(10), "the checked prefix is published"
     assert cv.pub.state == {"h": 10, "fork": 0}
-    assert min(cv.states) == 10 - cv.KEEP
+    assert sorted(cv.states) == [0, *range(10 - cv.KEEP, 11)]
 
 
 def test_an_interrupted_reorg_never_leaves_the_dropped_tip_published():
@@ -136,3 +140,42 @@ def test_nothing_new_changes_nothing():
     pub = cv.pub
     assert cv.sync() is False
     assert cv.pub == pub
+
+
+def _http_error(path, code):
+    return urllib.error.HTTPError("http://127.0.0.1:9" + path, code, "status", {}, None)
+
+
+def test_busy_node_does_not_roll_the_copy_back():
+    cv, _ = _view(keep=20)
+    cv._get = _node(10)
+    cv.sync()
+    assert cv.tip == cv.pub.tip == 10
+
+    def busy(path):
+        if path == "/tip":
+            return {"height": 11, "id": _bid(11).hex()}
+        if path.startswith("/block/"):
+            raise _http_error(path, 503)
+        raise AssertionError("unexpected call after 503: " + path)
+
+    cv._get = busy
+    with pytest.raises(urllib.error.HTTPError):
+        cv.sync()
+    assert cv.tip == 10, "a 503 must not cut the local chain"
+    assert cv.pub.tip == 10 and cv.pub.tip_id == _bid(10)
+
+
+def test_404_still_means_the_block_is_missing():
+    cv, _ = _view(keep=20)
+    cv._get = _node(10)
+    cv.sync()
+
+    def missing_10(path):
+        if path == "/block/10":
+            raise _http_error(path, 404)
+        return _node(9)(path)
+
+    cv._get = missing_10
+    assert cv._node_id(10) is None
+    assert cv._node_id(9) == _bid(9)

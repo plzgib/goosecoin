@@ -75,6 +75,9 @@ CASES = {
     "nested user": "<x>" + U % ("7", "x", "1", "") + "</x>",
     "attribute": '<user a="1"><id>7</id><name>x</name><total_credit>1</total_credit></user>',
     "unknown child with id inside": "<user><extra><id>9</id></extra><id>7</id><name>x</name><total_credit>1</total_credit></user>",
+    "name cdata end": U % ("7", "a ]]> b", "1", ""),
+    "name cdata end after cdata": U % ("7", "<![CDATA[a]]>]]>b", "1", ""),
+    "cdata end beside comment and PI": "<!-- <![CDATA[ --><?p <!-- ?>" + U % ("7", "x ]]>", "1", "") + "]]>",
     "text in user": "<user>junk<id>7</id><name>x</name><total_credit>1</total_credit></user>",
 }
 WRAP = '<?xml version="1.0" encoding="utf-8"?>\n<users>\n%s\n</users>\n'
@@ -136,7 +139,7 @@ def mutate(base, rng):
             del b[pos:pos + rng.randint(1, 4)]
         elif op < 0.6:
             b[pos:pos] = rng.choice([b"<", b">", b"&", b"&amp;", b"<![CDATA[9]]>", b"<!--x-->", b" ", b"0", b"7", b".",
-                                     b"<id>8</id>", b"</user><user>", b"[goose:abcdefghijklmnop]"])
+                                     b"<id>8</id>", b"</user><user>", b"]]>", b"]]", b"<![CDATA[", b"-->", b"[goose:abcdefghijklmnop]"])
         else:
             b[pos] = rng.randrange(32, 127)
     return bytes(b)

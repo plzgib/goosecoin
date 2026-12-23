@@ -24,6 +24,8 @@ class Rec:
                 self._valid = bool(ok and (not self.agreed or ag))
             else:
                 self._valid = bool(R.verify_keep(params, self.obj))
+            if self._valid:
+                _keep(self)
         return self._valid
 
     def key(self):
@@ -36,7 +38,14 @@ class Rec:
         return {"type": self.type, "hex": self.raw.hex()}
 
 
-_intern = {}
+_intern = {}                               # (type, bytes) -> the Rec, only of records whose signatures checked
+
+
+def _keep(r):
+    if len(_intern) > 40000:
+        for kk in list(_intern)[:20000]:
+            del _intern[kk]
+    _intern[(r.type, r.raw)] = r
 
 
 def get_rec(rtype, raw):
@@ -52,12 +61,7 @@ def get_rec(rtype, raw):
         obj = R.decode_keep(raw)
     else:
         raise CodecError("unknown record type")
-    r = Rec(rtype, raw, obj)
-    if len(_intern) > 40000:
-        for kk in list(_intern)[:20000]:
-            del _intern[kk]
-    _intern[k] = r
-    return r
+    return Rec(rtype, raw, obj)
 
 
 def better(a, b):

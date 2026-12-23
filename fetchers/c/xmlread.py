@@ -36,6 +36,28 @@ def shows_code(name, addr):
 
 # ---------------------------------------------------------------- the tree
 
+# a comment, a CDATA section or a processing instruction, whole (to the end of the file if it is not closed), or
+# a ]]> that belongs to none of them
+_PIECE = re.compile(r"<!--.*?(?:-->|\Z)|<!\[CDATA\[.*?(?:\]\]>|\Z)|<\?.*?(?:\?>|\Z)|\]\]>", re.DOTALL)
+
+
+def _parse(p, data):
+    """Gives the whole file to the expat parser p. The characters ]]> in character data are text (08 section 9), but
+    expat takes them only as ]]&gt;, so they are handed over like that."""
+    codec = {b"\xff\xfe": "utf-16-le", b"<\0": "utf-16-le",
+             b"\xfe\xff": "utf-16-be", b"\0<": "utf-16-be"}.get(bytes(data[:2]), "latin-1")     # latin-1: byte for byte
+    try:
+        if "]]>".encode(codec) in data:
+            text = _PIECE.sub(lambda m: "]]&gt;" if m[0] == "]]>" else m[0], data.decode(codec))
+            data = text.encode(codec)
+    except UnicodeDecodeError:
+        pass                            # not UTF-16: expat refuses it
+    try:
+        p.Parse(data, True)
+    except expat.ExpatError as e:
+        raise XmlRefused("not well-formed: %s" % e)
+
+
 def _parse_tree(data):
     """Returns the `user` elements (children of the top element) as lists of (child name, text or None).
     The text of a child is its character data with CDATA included and comments left out; a child with an
@@ -84,10 +106,7 @@ def _parse_tree(data):
     p.CharacterDataHandler = chars
     p.ProcessingInstructionHandler = pi
     p.StartDoctypeDeclHandler = doctype
-    try:
-        p.Parse(data, True)
-    except expat.ExpatError as e:
-        raise XmlRefused("not well-formed: %s" % e)
+    _parse(p, data)
     return users
 
 
@@ -211,10 +230,7 @@ def read_update_time(data):
     p.StartElementHandler, p.EndElementHandler, p.CharacterDataHandler = start, end, chars
     p.ProcessingInstructionHandler = pi
     p.StartDoctypeDeclHandler = doctype
-    try:
-        p.Parse(data, True)
-    except expat.ExpatError as e:
-        raise XmlRefused("not well-formed: %s" % e)
+    _parse(p, data)
     # ASCII digits only, nothing before or after them (the reading A and B take)
     if len(found) != 1 or found[0] is None or _DIGITS.fullmatch(found[0]) is None:
         raise XmlRefused("no usable update_time")

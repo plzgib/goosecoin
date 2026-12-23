@@ -42,12 +42,13 @@ class Store:
         self.keep = {}
         self.aside_req = {}
         self.aside_keep = {}
+        self.highest = 0                      # the highest tip seen, also before a restart
         self.passed = set()                   # hashes passed on
         self.vcache = {}                      # record hash -> reason string or None
         self.cv = threading.Condition()
         self.q = {"keep": collections.OrderedDict(), "request": collections.OrderedDict()}
         self.dirty = False
-        self.last_save = 0.0
+        self.last_save = float("-inf")
         self.senders = [collections.defaultdict(set), collections.defaultdict(set)]   # [older, current]
         self.cap = oracle.knobs["per_sender_queue"]
         self.stop = False
@@ -82,7 +83,7 @@ class Store:
         item = Item(kind, raw, sender)
         dropped = None
         with self.cv:
-            qs = self.q.get(kind)
+            qs = self.q.get(kind) if isinstance(kind, str) else None
             if qs is None:
                 return {"result": "refused", "reason": "unknown record type"}
             lst = qs.setdefault(sender, [])
@@ -174,11 +175,11 @@ class Store:
     def _known(self, rec):
         d = self.req if rec.kind == "request" else self.keep
         a = self.aside_req if rec.kind == "request" else self.aside_keep
-        for m in (d, a):
-            x = m.get(rec.obj.user_id)
-            if x is not None and x.h == rec.h:
-                return True
-        return False
+        x, y = d.get(rec.obj.user_id), a.get(rec.obj.user_id)
+        if x is not None and x.h == rec.h:
+            return True
+        # one that is set aside although its `made` is reached (see sweep) is tested again when it comes again
+        return y is not None and y.h == rec.h and rec.obj.made > self.o.chain.tip
 
     def _hold(self, rec):
         d = self.req if rec.kind == "request" else self.keep
@@ -204,6 +205,8 @@ class Store:
         if rec.h in self.passed:
             return
         self.passed.add(rec.h)
+        if len(self.passed) > 100000:
+            self.passed = set(list(self.passed)[50000:])
         self.o.passon(rec)
 
     # ------------------------------------------------------------ housekeeping (under the lock)
@@ -215,6 +218,12 @@ class Store:
         F = o.newest_users()
         life = o.knobs["request_life_blocks"]
         age = o.params.SNAP_AGE_BLOCKS
+        # a copy that is short for a while (a restart, a reset, a node that syncs again) does not show the user's
+        # link yet: no keep goes before the copy has caught up
+        caught_up = o.chain.synced and tip >= self.highest
+        if tip > self.highest:
+            self.highest = tip
+            self.dirty = True
         for uid, r in list(self.req.items()):
             gone = r.obj.made + life + age < tip
             if not gone and F is not None:
@@ -225,12 +234,18 @@ class Store:
                 self.dirty = True
         for uid, r in list(self.keep.items()):
             U = S.sci.users.get(uid)
-            if U is None or U.addr != r.obj.addr:
+            if caught_up and r.obj.made <= tip and (U is None or U.addr != r.obj.addr):
                 del self.keep[uid]
                 self.dirty = True
+        # what would be refused only because the copy is short, or because there is no file yet, stays aside
         for d in (self.aside_req, self.aside_keep):
             for uid, r in list(d.items()):
-                if r.obj.made <= tip:
+                if r.kind == "request":
+                    ready = F is not None or r.obj.made + life + age < tip
+                else:
+                    U = S.sci.users.get(uid)
+                    ready = caught_up or (U is not None and U.addr == r.obj.addr and U.move_to != bytes(32))
+                if r.obj.made <= tip and ready:
                     del d[uid]
                     self.dirty = True
                     with self.cv:
@@ -265,37 +280,54 @@ class Store:
     def save(self, force=False):
         if not self.dirty:
             return
-        if not force and time.time() - self.last_save < 1.0:
+        if not force and time.monotonic() - self.last_save < 1.0:
             return
         with self.o.lk:
             obj = {"requests": [r.raw.hex() for r in self.req.values()],
                    "keeps": [r.raw.hex() for r in self.keep.values()],
                    "aside_requests": [r.raw.hex() for r in self.aside_req.values()],
                    "aside_keeps": [r.raw.hex() for r in self.aside_keep.values()],
-                   "passed": [h.hex() for h in self.passed]}
+                   "passed": [h.hex() for h in self.passed],
+                   "highest": self.highest}
             self.dirty = False
+        self.last_save = time.monotonic()          # a failed save is tried again after a second, not at once
         tmp = self.path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(obj, f)
-        os.replace(tmp, self.path)
-        self.last_save = time.time()
+        try:
+            with open(tmp, "w") as f:
+                json.dump(obj, f)
+                f.flush()
+                os.fsync(f.fileno())          # on the disk before it replaces the old file
+            os.replace(tmp, self.path)
+        except Exception:
+            self.dirty = True                 # the change is not saved: try again at the next save
+            try:
+                os.remove(tmp)                # the half-written copy must not keep the disk full
+            except OSError:
+                pass
+            raise
 
     def load(self):
         try:
             obj = json.load(open(self.path))
         except Exception:
             return
+        h = obj.get("highest")
+        self.highest = h if type(h) is int and h >= 0 else 0
         for key, d, kind in (("requests", self.req, "request"), ("keeps", self.keep, "keep"),
                              ("aside_requests", self.aside_req, "request"),
                              ("aside_keeps", self.aside_keep, "keep")):
             for h in obj.get(key, []):
                 try:
                     r = build.decode(kind, bytes.fromhex(h))
-                    d[r.obj.user_id] = r
+                    if self.verify(r):
+                        d[r.obj.user_id] = r
                 except Exception:
                     pass
         for h in obj.get("passed", []):
-            self.passed.add(bytes.fromhex(h))
+            try:
+                self.passed.add(bytes.fromhex(h))
+            except (TypeError, ValueError):
+                pass
 
 
 def _uid(raw):

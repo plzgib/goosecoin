@@ -234,7 +234,7 @@ def test_oracle_body_cap_and_per_address_cap_from_conf():
     assert wire.body_limit("/oracle/proposal", "1", peers) == wire.MAX_ORACLE_BODY
     for frm in (None, "", "x", "0", "9", "-1"):
         assert wire.body_limit("/oracle/proposal", frm, peers) == wire.MAX_SUBMIT_BODY
-    assert wire.body_limit("/oracle/proposal") == wire.MAX_ORACLE_BODY  # fetcher C keeps its cap
+    assert wire.body_limit("/oracle/other", "1", peers) == wire.MAX_SUBMIT_BODY
     assert wire.body_limit("/submit", "1", peers) == wire.MAX_SUBMIT_BODY
     assert wire.per_address_cap({}) == wire.MAX_PER_ADDRESS
     assert wire.per_address_cap({"client_ip_header": "X-Real-IP"}) == 0  # behind the proxy
@@ -279,6 +279,9 @@ def _cases(post, seen):
     assert post(path, big, {"X-Goose-From": "1"})[0] in (400, 403)
 
 
+SEAT = wire.Seat(PKS, 0, {1: "", 2: ""})
+
+
 def _serve(handler):
     srv = wire.BoundedThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -295,8 +298,8 @@ def test_fetcher_a_front_door():
         return "taken", ""
 
     AF.FET = types.SimpleNamespace(
-        conf={}, params=PARAMS, pos=0, peers={1: "", 2: ""}, oracle_list=lambda: (2, PKS),
-        put=lambda name, obj, frm: seen.msgs.append((name, frm)), status=lambda: {},
+        conf={}, params=PARAMS, seat=SEAT, peers=SEAT.peers,
+        put=lambda name, obj, pk: seen.msgs.append((name, PKS.index(pk))), status=lambda: {},
         store=types.SimpleNamespace(submit=submit))
     srv, post = _serve(AF.Handler)
     try:
@@ -314,9 +317,8 @@ def test_fetcher_b_front_door():
         return {"result": "taken", "reason": ""}
 
     BM.ORACLE = types.SimpleNamespace(
-        conf={}, params=PARAMS, pos=0, peers={1: "", 2: ""},
-        chain=types.SimpleNamespace(oracles=lambda: (2, PKS)),
-        post_in=lambda kind, msg, frm: seen.msgs.append((kind, frm)), status=lambda: {},
+        conf={}, params=PARAMS, seat=SEAT, peers=SEAT.peers,
+        post_in=lambda kind, msg, pk: seen.msgs.append((kind, PKS.index(pk))), status=lambda: {},
         store=types.SimpleNamespace(submit=submit))
     srv, post = _serve(BM.H)
     try:
@@ -330,9 +332,8 @@ def test_fetcher_c_front_door():
     from fetchers.c.net import Server
     seen = Seen()
     f = object.__new__(Fetcher)
-    f.conf, f.params, f.position, f.peers = {}, PARAMS, 0, {1: "", 2: ""}
-    f.oracle_set = lambda: (2, PKS)
-    f.on_proposal = lambda obj: seen.msgs.append(("proposal", None))
+    f.conf, f.params, f.seat, f.started, f.follow_list = {}, PARAMS, SEAT, True, lambda: None
+    f.on_proposal = lambda obj, frm: seen.msgs.append(("proposal", frm))
     f.on_answer = lambda obj, frm: seen.msgs.append(("answer", frm))
     f.on_records = lambda obj, frm: seen.msgs.append(("records", frm))
 
@@ -345,7 +346,7 @@ def test_fetcher_c_front_door():
     f.store = types.SimpleNamespace(submit=submit)
     loop = asyncio.new_event_loop()
     threading.Thread(target=loop.run_forever, daemon=True).start()
-    srv = Server(f.handle)
+    srv = Server(f.handle, peers=lambda: f.peers)
     asyncio.run_coroutine_threadsafe(srv.start("127.0.0.1", 0), loop).result(5)
     port = srv.srv.sockets[0].getsockname()[1]
 
@@ -354,7 +355,6 @@ def test_fetcher_c_front_door():
         time.sleep(0.05)                                       # C hands the message on with call_soon
         return r
 
-    # C passes a proposal on without a sender: its proposer is checked inside, by item 1
     path = "/oracle/proposal"
     try:
         good = wire.sign_headers(PARAMS, KEYS[1][1], 1, 0, path, PROPOSAL)
@@ -363,7 +363,7 @@ def test_fetcher_c_front_door():
         assert post(path, body(dict(PROPOSAL, t=5)), good)[0] == 403
         assert seen.msgs == []
         assert post(path, body(PROPOSAL), good)[0] == 200
-        assert seen.msgs == [("proposal", None)]
+        assert seen.msgs == [("proposal", 1)]
         ans = {"export_time": 1, "t": 1, "core": "00", "user_ids": [], "records": []}
         assert post("/oracle/answer", body(ans), {"X-Goose-From": "2"})[0] == 403
         assert post("/oracle/answer", body(ans),

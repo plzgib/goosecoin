@@ -4,7 +4,8 @@ The XML is read with expat, set up to follow the rulebook exactly:
  * a document type declaration refuses the file;
  * the text of a child is its character data, CDATA included, comments left out;
  * only the five XML entities and numbered references are decoded (without a doctype that is all expat does);
- * a child that has an element or a processing instruction inside it has no text.
+ * a child that has an element or a processing instruction inside it has no text;
+ * the characters ]]> in character data are text, which expat alone would refuse.
 Nothing here is shared with the other fetchers.
 """
 import re
@@ -25,6 +26,41 @@ def _xmldecl(version, encoding, standalone):
 
 class Unusable(Exception):
     """The file is not used (not well-formed, has a doctype, ...): try again later."""
+
+
+_MARK = re.compile(r"<!--|<!\[CDATA\[|<\?|\]\]>")
+_ENDS = {"<!--": "-->", "<![CDATA[": "]]>", "<?": "?>"}
+
+
+def _cdata_end_as_text(data):
+    """The file with each ]]> that does not close a CDATA section written as ]]&gt;, so that expat reads it as the
+    three characters. Comments, CDATA sections and processing instructions are stepped over whole. The marks are
+    ASCII, which every encoding expat takes apart from UTF-16 has at the same bytes: Latin-1 keeps those as they are."""
+    head = data[:2]
+    codec = "utf-16-le" if head in (b"\xff\xfe", b"<\0") else "utf-16-be" if head in (b"\xfe\xff", b"\0<") else "latin-1"
+    if "]]>".encode(codec) not in data:
+        return data
+    try:
+        s = data.decode(codec)
+    except UnicodeDecodeError:
+        return data                             # expat refuses it
+    out, i = [], 0
+    while True:
+        m = _MARK.search(s, i)
+        if m is None:
+            break
+        if m.group() == "]]>":
+            out += s[i:m.start()], "]]&gt;"
+            i = m.end()
+            continue
+        end = s.find(_ENDS[m.group()], m.end())
+        if end < 0:
+            break                               # never closed: expat refuses it
+        end += len(_ENDS[m.group()])
+        out.append(s[i:end])
+        i = end
+    out.append(s[i:])
+    return "".join(out).encode(codec)
 
 
 class _Kid:
@@ -105,7 +141,7 @@ def parse_children(data):
     p.ProcessingInstructionHandler = pi
     p.StartDoctypeDeclHandler = doctype
     try:
-        p.Parse(data, True)
+        p.Parse(_cdata_end_as_text(data), True)
     except Unusable:
         raise
     except expat.ExpatError as e:

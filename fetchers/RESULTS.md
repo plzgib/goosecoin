@@ -61,9 +61,9 @@ and N3b-4 already say).
 
 ## Not tried yet
 
-Reorganisations and admin bars during a turn, an oracle set change, more than 2,048 sign-ups at
+Reorganisations and admin bars during a turn, more than 2,048 sign-ups at
 once against the real limit, a fetcher restart in the middle of a turn, clock skew between
-fetchers, and fetchers on separate machines.
+fetchers, and fetchers on separate machines. An oracle list change was added later: scenario `keychange`.
 
 ## How to run
 
@@ -76,6 +76,7 @@ python3 scenarios.py basic --impls=a,b,c                 # about 4 minutes
 python3 scenarios.py q3b1  --impls=a,b,c                 # the signer is the third; about 10 minutes
 python3 scenarios.py q3b2  --impls=b,c,a
 python3 scenarios.py p3b1  --impls=a,b,c                 # about an hour (fixed set, then the control)
+python3 scenarios.py keychange --impls=a,b,c             # the first one's key is replaced; about 4 minutes
 ```
 
 Results land in `/tmp/claude-0/fetch-runs/<name>.result.json`. `FETCH_BASE_PORT` moves the ports

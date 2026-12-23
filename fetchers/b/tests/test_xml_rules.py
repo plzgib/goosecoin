@@ -70,7 +70,7 @@ def test_doctype_refused():
 
 def test_not_well_formed():
     for bad in (b"<users><user></users>", b"<users></users><users></users>", b"text<users/>", b"",
-                b"<users>]]></users>", b"<users><a b=1/></users>", b"<users><!-- a -- b --></users>",
+                b"<users/>]]>", b"<users><a b=1/></users>", b"<users><!-- a -- b --></users>",
                 b"<users><a></b></users>", b"<users>\x00</users>", b"\xff\xfe<users/>"):
         with pytest.raises(xmlread.XMLError):
             files.read_users(bad)

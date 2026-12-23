@@ -4,7 +4,7 @@ It builds a tree of elements. Of each element it keeps the child elements and th
 data with CDATA included and comments left out, entities decoded (only the five of XML and numbered
 character references). An element that has a child element or a processing instruction inside it has no
 text (`text()` is None). A document that is not well-formed, or that has a document type declaration,
-raises XMLError.
+raises XMLError, with one exception (08 §9): the characters ]]> in character data are text.
 """
 import codecs
 import re
@@ -170,10 +170,7 @@ def parse(data):
             m = _SPECIAL.search(s, i)
             j = m.start() if m else n
             if j > i:
-                chunk = s[i:j]
-                if "]]>" in chunk:
-                    raise XMLError("]]> in character data")
-                stack[-1].parts.append(chunk)
+                stack[-1].parts.append(s[i:j])
             if not m:
                 raise XMLError("unclosed element")
             i = j
