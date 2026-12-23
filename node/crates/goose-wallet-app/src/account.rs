@@ -1,6 +1,6 @@
-//! Signing in to Kessler@Home on the wallet's own BOINC client, signing out, and joining team 79: the jobs
-//! behind `science.sign_in`, `science.sign_out` and `science.join_team` (UI-CONTRACT.md). One job at a
-//! time, each on its own thread, so that the screens never wait on the project or on BOINC.
+//! Signing in to Kessler@Home on the wallet's own BOINC client, making a new account there, signing out, and joining
+//! team 79: the jobs behind `science.sign_in`, `science.create_account`, `science.sign_out` and `science.join_team`
+//! (UI-CONTRACT.md). One job at a time, each on its own thread, so that the screens never wait on the project or on BOINC.
 //!
 //! The password is handled by `kessler::passwd_hash` and dropped at once; the account key lives in this
 //! file's `Zeroizing` strings for the length of a job and is never stored, logged or shown. See `kessler.rs`.
@@ -113,6 +113,9 @@ fn auto_link_while(web: &dyn Web, key: &str, code: &str, want: u32, replaced: &A
 pub enum Job {
     /// `link`: this wallet's code, for linking by itself after the sign-in.
     SignIn { email: String, password: Zeroizing<String>, link: Option<String> },
+    /// Make a new Kessler@Home account with what the person typed (checked with `kessler::new_account_ok` before the
+    /// job starts), then sign in to it as `SignIn` does. `link`: as for `SignIn`.
+    Create { name: String, email: String, password: Zeroizing<String>, invite: String, link: Option<String> },
     /// Use the Kessler@Home account that a BOINC installed on this PC already has (`file`: its account file,
     /// from `science::installed_account_file`), after the person said yes. `link`: as for `SignIn`.
     UseInstalled { file: std::path::PathBuf, link: Option<String> },
@@ -297,6 +300,19 @@ impl Account {
                 drop(hash);
                 drop(email);
                 self.finish_sign_in(watch, &*web, &key, link)
+            }
+            Job::Create { name, email, password, invite, link } => {
+                // as for a sign-in: BOINC's hash takes the password's place before anything is asked of the network
+                let hash = Zeroizing::new(kessler::passwd_hash(&password, &email));
+                drop(password);
+                self.say("Making your Kessler@Home account...");
+                let web = lock(&self.web).clone();
+                let key = Zeroizing::new(kessler::create_account(&*web, &name, &email, &hash, &invite)?);
+                drop(hash);
+                drop(email);
+                // from here on the account exists: a failure says so, and that signing in is what is left
+                self.finish_sign_in(watch, &*web, &key, link)
+                    .map_err(|e| format!("Your Kessler@Home account is made, but this wallet is not signed in to it yet: {e}"))
             }
             Job::UseInstalled { file, link } => {
                 self.say("Reading the account from your BOINC...");

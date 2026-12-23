@@ -100,10 +100,11 @@ fn report_preview(text: &str, os: &str, m: &Value) -> String {
     p
 }
 /// The only links `app.open_link` opens: nothing else leaves the app.
-pub const LINKS: [&str; 3] = [
+pub const LINKS: [&str; 4] = [
     "https://kesslerathome.org/team_display.php?teamid=79",
     "https://github.com/plzgib/goosecoin",
     "https://www.plzgib.info/goosecoin/explorer/",
+    "https://kesslerathome.org/signup.php",
 ];
 /// A pool sign-in lasts this long and is signed again an hour before it ends.
 pub const SIGNIN_HOURS: u64 = 6;
@@ -1111,6 +1112,7 @@ impl Backend {
             "science.link" => self.science_link(args),
             "science.allow_move" => self.science_allow_move(args),
             "science.sign_in" => self.science_sign_in(args),
+            "science.create_account" => self.science_create_account(args),
             "science.sign_out" => self.science_sign_out(),
             "science.join_team" => self.science_join_team(),
             "science.sign_in_key" => self.science_sign_in_key(args),
@@ -1356,7 +1358,8 @@ impl Backend {
                   "protected": head.as_ref().is_some_and(|h| h.protected),
                   "passphrase": head.as_ref().is_some_and(|h| h.passphrase),
                   "address": head.map(|h| h.addr),
-                  "links": {"kessler_team": LINKS[0], "source": LINKS[1], "explorer": LINKS[2]}}),
+                  "links": {"kessler_team": LINKS[0], "source": LINKS[1], "explorer": LINKS[2], "kessler_signup": LINKS[3]},
+                  "kessler_invite": crate::kessler::INVITE}),
         )
     }
 
@@ -3024,6 +3027,30 @@ impl Backend {
         self.start_account_job(crate::account::Job::SignIn {
             email: email.to_string(),
             password: pw,
+            link,
+        })
+    }
+
+    /// `science.create_account {name, email, password, invite}`: the person filled in the form for a new Kessler@Home
+    /// account. All four are checked here first; the password goes straight into the job, as for a sign-in.
+    fn science_create_account(&self, a: &Value) -> R {
+        let field = |k: &str| a.get(k).and_then(Value::as_str).map(str::trim).unwrap_or("");
+        let (name, email, invite) = (field("name"), field("email"), field("invite"));
+        let pw = zeroize::Zeroizing::new(a.get("password").and_then(Value::as_str).unwrap_or("").to_string());
+        crate::kessler::new_account_ok(name, email, &pw, invite)?;
+        if self.signed_in() {
+            return Err("this wallet is signed in to Kessler@Home already: sign out first to use another account".into());
+        }
+        let unlinked = lock(&self.inner).settings.sci_user == 0 && {
+            let l = lock(&self.link);
+            l.viewed && l.seen.as_ref().is_none_or(|s| s["user_id"].is_null())
+        };
+        let link = self.keys().ok().filter(|_| unlinked).map(|k| goose_wallet::link::code(&k));
+        self.start_account_job(crate::account::Job::Create {
+            name: name.to_string(),
+            email: email.to_string(),
+            password: pw,
+            invite: invite.to_string(),
             link,
         })
     }

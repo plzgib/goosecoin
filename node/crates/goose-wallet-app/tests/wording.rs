@@ -55,6 +55,10 @@ fn the_science_sign_and_the_kessler_sheets_say_what_happens() {
     assert!(APP.contains("adds this wallet\\'s code to your Kessler@Home user name"));
     assert_eq!(APP.matches("${sxName()}").count(), 3, "email, account key and the installed BOINC's account");
     assert!(!APP.contains("never makes or changes a Kessler account"));
+    // #104: the sign-in sheet offers a new account, the form's fields are wiped, and the web site stays the other way
+    assert!(APP.contains("${sxNew()}") && !APP.contains("never makes a Kessler account"));
+    assert!(APP.contains("$$('#k-nname,#k-nemail,#k-npw,#k-npw2').forEach(i => { i.value = ''; })"));
+    assert!(APP.contains("linkBtn('kessler_signup', 'Open the sign-up page')") && APP.contains("data-act=\"sx-invcopy\""));
     // #106: the sign-out sheet says a waiting link stops
     assert!(APP.contains("This wallet also stops asking to be linked to"));
 }

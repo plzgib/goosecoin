@@ -1,5 +1,5 @@
 //! Signing in to Kessler@Home on the wallet's own BOINC, with stand-ins for the client (`common`) and the site (Unix):
-//! the jobs behind `science.sign_in`, `science.sign_out` and `science.join_team`, and what they must never leave
+//! the jobs behind `science.sign_in`, `science.create_account`, `science.sign_out` and `science.join_team`, and what they must never leave
 //! behind: the password, its hash and the account key are in no file the wallet writes, no log and no answer.
 #![cfg(unix)]
 
@@ -39,6 +39,24 @@ impl Web for Site {
                 location: None,
             })
         };
+        if let Some(q) = target.strip_prefix("/create_account.php?") {
+            // BOINC's create_account.php: the invite code first, then the email; the same email and hash get the same key
+            let error = |n: i32, m: &str| page(&format!("<error><error_num>{n}</error_num><error_msg>{m}</error_msg></error>"));
+            let arg = |k: &str| q.split('&').find_map(|p| p.strip_prefix(k)).unwrap_or("").to_string();
+            if arg("invite_code=") == "off" {
+                return error(-1, "Please visit the project web site to create an account, then try again.");
+            }
+            if arg("invite_code=") != goose_wallet_app::kessler::INVITE {
+                return error(-1, "Invalid invitation code");
+            }
+            assert_eq!(arg("user_name="), "Pilot%20Goose");
+            assert_eq!(arg("email_addr="), goose_wallet_app::kessler::urlencode(EMAIL));
+            return if arg("passwd_hash=") == passwd_hash(PASSWORD, EMAIL) {
+                page(&format!(" <account_out>\n   <authenticator>{KEY}</authenticator>\n</account_out>\n"))
+            } else {
+                error(-137, "")
+            };
+        }
         if target.starts_with("/lookup_account.php") {
             let want = format!(
                 "email_addr={}&passwd_hash={}",
@@ -264,6 +282,105 @@ fn signing_in_signs_out_and_leaves_no_secret_behind() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Issue 104: a new account from the wallet. What will not do is refused before anything is sent; a no from the
+/// project ends in words, with nothing handed to BOINC and nothing else tried; a yes goes on as a sign-in does.
+#[test]
+fn a_new_account_is_made_signed_in_to_and_leaves_no_secret_behind() {
+    let dir = std::env::temp_dir().join(format!("goose-account-new-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let f = Fake::new("new", Kind::Good, 31987);
+    let site = site(true);
+    let b = wallet(&dir, &f, site.clone(), 31987);
+    let invite = b.call("app.info", &json!({}))["kessler_invite"].as_str().unwrap().to_string();
+    let ask = |name: &str, email: &str, pw: &str, invite: &str| {
+        b.call("science.create_account", &json!({"name": name, "email": email, "password": pw, "invite": invite}))
+    };
+
+    for (n, e, p, i) in [
+        ("", EMAIL, PASSWORD, invite.as_str()),
+        ("Pilot Goose", "no at sign", PASSWORD, invite.as_str()),
+        ("Pilot Goose", EMAIL, "short", invite.as_str()),
+        ("Pilot Goose", EMAIL, PASSWORD, ""),
+    ] {
+        let r = ask(n, e, p, i);
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(!r.to_string().contains(p), "{r}");
+    }
+    assert!(site.log.lock().unwrap().is_empty(), "nothing was sent");
+
+    // the project says no: a wrong invite code, an email that is taken, the call switched off
+    for (pw, i, words) in [
+        (PASSWORD, "old-code", "invite code"),
+        ("another password", invite.as_str(), "sign in instead"),
+        (PASSWORD, "off", "sign up on its web site"),
+    ] {
+        let before = site.log.lock().unwrap().len();
+        let r = ask("Pilot Goose", EMAIL, pw, i);
+        assert_eq!((r["ok"].as_bool(), r["account"].as_str()), (Some(true), Some("working")), "{r}");
+        let s = finish(&b);
+        assert_eq!(s["account"], "failed", "{s}");
+        assert!(s["setup_note"].as_str().unwrap().contains(words), "{s}");
+        assert_eq!(site.log.lock().unwrap().len(), before + 1, "a no is final: one request, nothing else tried");
+    }
+    assert!(!f.read("cmd.log").contains("project_attach"), "nothing is handed to BOINC");
+
+    // a yes: signed in, on the team, science still off
+    let r = ask(" Pilot Goose ", EMAIL, PASSWORD, &invite);
+    assert_eq!(r["account"], "working", "{r}");
+    let s = finish(&b);
+    assert_eq!((s["account"].as_str(), s["team_state"].as_str()), (Some("signed in"), Some("joined")), "{s}");
+    assert_eq!((s["setup_note"].as_str(), s["gpu"].as_str()), (Some(""), Some("off")), "{s}");
+    // a second one while signed in is refused
+    let again = ask("Pilot Goose", EMAIL, PASSWORD, &invite);
+    assert!(again["ok"] == false && again["error"].as_str().unwrap().contains("signed in"), "{again}");
+
+    // the password went out only as BOINC's hash, and neither it nor the key stayed anywhere
+    let hash = passwd_hash(PASSWORD, EMAIL);
+    let log = site.log.lock().unwrap().join("\n");
+    assert!(log.contains(&hash) && !log.contains(PASSWORD), "{log}");
+    until("the client has left", || {
+        b.science_tick();
+        !f.up()
+    });
+    let mut files = vec![];
+    files_under(&dir, &mut files);
+    for p in &files {
+        let text = String::from_utf8_lossy(&std::fs::read(p).unwrap()).to_string();
+        for secret in [PASSWORD, hash.as_str(), KEY, EMAIL] {
+            assert!(!text.contains(secret), "{} holds a secret", p.display());
+        }
+    }
+    for secret in [PASSWORD, hash.as_str(), EMAIL] {
+        assert!(!f.read("cmd.log").contains(secret) && !f.read("client.log").contains(secret));
+    }
+    for a in [&r, &s, &again] {
+        let t = a.to_string();
+        assert!(!t.contains(PASSWORD) && !t.contains(KEY) && !t.contains(&hash), "{t}");
+    }
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The account is made but BOINC cannot start: the words say that it exists, so nobody signs up a second time.
+#[test]
+fn an_account_that_was_made_is_said_to_exist_when_the_client_cannot_start() {
+    let dir = std::env::temp_dir().join(format!("goose-account-made-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let f = Fake::new("made", Kind::Good, 31986);
+    let b = wallet(&dir, &f, site(true), 31986);
+    std::fs::create_dir_all(f.bundle.data.join("gui_rpc_auth.cfg/x")).unwrap(); // its password file cannot be written
+    let r = b.call(
+        "science.create_account",
+        &json!({"name": "Pilot Goose", "email": EMAIL, "password": PASSWORD, "invite": goose_wallet_app::kessler::INVITE}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    let s = finish(&b);
+    assert_eq!(s["account"], "failed", "{s}");
+    assert!(s["setup_note"].as_str().unwrap().starts_with("Your Kessler@Home account is made, but"), "{s}");
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_team_join_that_fails_does_not_undo_the_sign_in_and_can_be_tried_again() {
     let dir = std::env::temp_dir().join(format!("goose-account-team-{}", std::process::id()));
@@ -312,6 +429,7 @@ fn without_a_bundled_client_the_commands_are_refused_in_words() {
     b.set_science_port(31988);
     for (n, a) in [
         ("science.sign_in", json!({"email": "a@b.c", "password": "x"})),
+        ("science.create_account", json!({"name": "G", "email": "a@b.c", "password": "sixsix", "invite": "i"})),
         ("science.join_team", json!({})),
         ("science.sign_out", json!({})),
     ] {

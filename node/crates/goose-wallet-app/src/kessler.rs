@@ -1,9 +1,9 @@
-//! The Kessler@Home account on the wallet's own BOINC client: signing in and joining team 79.
+//! The Kessler@Home account on the wallet's own BOINC client: signing in, making a new account, and joining team 79.
 //!
 //! What the person types is the Kessler@Home account's email and password. The password is used once, here:
 //!
 //! - it becomes BOINC's login hash (`md5(password + lower-case email)`, what the BOINC client itself sends to
-//!   a project's `lookup_account.php`) and is dropped; it is never written to a file, never logged, never put
+//!   a project's `lookup_account.php` and `create_account.php`) and is dropped; it is never written to a file, never logged, never put
 //!   in a command line and never sent as typed;
 //! - the project answers with the account key (its "authenticator"); the key goes to the wallet's own BOINC
 //!   client (over its control port, never on a command line) and to the project's own web site (the team join), and nowhere else.
@@ -13,8 +13,8 @@
 //! edit form, so that the wallet can put its link code in the name (`account.rs`).
 //!
 //! Every answer the project gives is turned into fixed words: nothing the server printed is passed on.
-//! All traffic goes through the wallet's proxy setting. The wallet never makes an account, and changes nothing in one
-//! but the user name, where it puts its link code.
+//! All traffic goes through the wallet's proxy setting. The wallet makes an account only when the person fills in the form
+//! for one and presses the button (issue #104), and changes nothing in one but the user name, where it puts its link code.
 
 use zeroize::Zeroizing;
 
@@ -23,6 +23,11 @@ pub const URL: &str = "https://kesslerathome.org/";
 pub const TEAM: u32 = 79;
 /// The name team 79 has on Kessler@Home, as the BOINC client reports it.
 pub const TEAM_NAME: &str = "GOOSECOIN";
+/// The invite code that Kessler@Home shows to everyone on its front page. The form fills it in, and the person can
+/// change it there when the project has.
+pub const INVITE: &str = "iridiumcosmos";
+/// The shortest password Kessler@Home takes (`min_passwd_length` of its `get_project_config.php`).
+const PASSWORD_MIN: usize = 6;
 /// The most of any page the wallet reads.
 const PAGE_MAX: usize = 512 * 1024;
 
@@ -217,6 +222,70 @@ pub fn lookup(web: &dyn Web, email: &str, hash: &str) -> Result<String, String> 
         return Err("Kessler@Home did not answer the sign-in".into());
     }
     parse_lookup(&page.body)
+}
+
+// ------------------------------------------------------------------ a new account (issue #104)
+
+/// What the person typed for a new account, checked before anything is sent (words when it will not do). The site
+/// cannot check the password itself: only its hash is sent, so its web form's own rules are applied here.
+pub fn new_account_ok(name: &str, email: &str, password: &str, invite: &str) -> Result<(), String> {
+    if name.is_empty() || email.is_empty() || password.is_empty() || invite.is_empty() {
+        return Err("a user name, an email, a password and the invite code are all needed".into());
+    }
+    // the wallet's code goes behind the name after the sign-in: a space and the code must still fit
+    if !name_ok(name) || name.chars().count() + 1 + OLD_CODE_LEN > NAME_MAX {
+        return Err(BAD_NAME.into());
+    }
+    let at = email.find('@').unwrap_or(0);
+    if at == 0 || at + 1 == email.len() || email.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("Kessler@Home does not take that email address.".into());
+    }
+    if password.len() < PASSWORD_MIN || !password.is_ascii() {
+        return Err("Kessler@Home wants a password of 6 characters or more, with no accents or other special letters.".into());
+    }
+    Ok(())
+}
+
+/// The project's answer to `create_account.php`: the new account's key, or plain words (fixed ones).
+pub fn parse_create(xml: &str) -> Result<String, String> {
+    if tag(xml, "authenticator").is_some() {
+        return parse_lookup(xml);
+    }
+    let code: i32 = tag(xml, "error_num").and_then(|c| c.parse().ok()).unwrap_or(0);
+    let said = tag(xml, "error_msg").unwrap_or("");
+    Err(match code {
+        -137 => "Kessler@Home has an account with that email already: sign in instead.".into(),
+        -188 => BAD_NAME.into(),
+        -205 => "Kessler@Home does not take that email address.".into(),
+        -1 if said.to_ascii_lowercase().contains("invit") => {
+            "Kessler@Home does not take that invite code: look for the new one on its front page.".into()
+        }
+        // switched off for programs, or anything else: the web site is the way
+        _ => NOT_MADE.into(),
+    })
+}
+
+const BAD_NAME: &str = "Kessler@Home does not take that user name: no quotes, < > or &, and not only digits.";
+/// Kessler@Home refused, or did not answer as BOINC does: the wallet stops there and points to the web site.
+const NOT_MADE: &str = "Kessler@Home did not make the account: sign up on its web site, then sign in here.";
+
+/// Makes an account with BOINC's own call for programs (`create_account.php`), as the BOINC client does. A no is
+/// final: nothing else is tried. The caller has turned the password into BOINC's hash and dropped it. Asked twice
+/// with the same email and password (a dropped connection), the project gives the key of the account it made the
+/// first time, so a retry never makes a second one.
+pub fn create_account(web: &dyn Web, name: &str, email: &str, hash: &str, invite: &str) -> Result<String, String> {
+    let target = format!(
+        "/create_account.php?email_addr={}&passwd_hash={}&user_name={}&invite_code={}",
+        urlencode(email),
+        hash,
+        urlencode(name),
+        urlencode(invite)
+    );
+    let page = web.get(&target, None)?;
+    if page.status != 200 {
+        return Err(NOT_MADE.into());
+    }
+    parse_create(&page.body)
 }
 
 // ------------------------------------------------------------------ team 79
@@ -683,6 +752,56 @@ mod tests {
         );
         assert!(parse_lookup("<authenticator>not a key</authenticator>").is_err());
         assert!(parse_lookup("").is_err());
+    }
+
+    #[test]
+    fn a_new_account_is_checked_before_anything_is_sent() {
+        let ok = |n: &str, e: &str, p: &str, i: &str| new_account_ok(n, e, p, i).is_ok();
+        assert!(ok("Pilot Goose", "a@example.com", "sixsix", INVITE));
+        for (n, e, p, i) in [
+            ("", "a@example.com", "sixsix", INVITE),
+            ("Goose", "", "sixsix", INVITE),
+            ("Goose", "a@example.com", "", INVITE),
+            ("Goose", "a@example.com", "sixsix", ""),
+            ("12345", "a@example.com", "sixsix", INVITE),
+            ("a<b", "a@example.com", "sixsix", INVITE),
+            (&"g".repeat(NAME_MAX - OLD_CODE_LEN), "a@example.com", "sixsix", INVITE),
+            ("Goose", "example.com", "sixsix", INVITE),
+            ("Goose", "@example.com", "sixsix", INVITE),
+            ("Goose", "a@", "sixsix", INVITE),
+            ("Goose", "a b@example.com", "sixsix", INVITE),
+            ("Goose", "a@example.com", "five5", INVITE),
+            ("Goose", "a@example.com", "pässword", INVITE),
+        ] {
+            let e = new_account_ok(n, e, p, i).unwrap_err();
+            assert!(p.is_empty() || !e.contains(p), "{e}");
+        }
+        assert!(ok(&"g".repeat(NAME_MAX - OLD_CODE_LEN - 1), "a@example.com", "sixsix", INVITE));
+    }
+
+    #[test]
+    fn answers_to_a_new_account_become_fixed_words() {
+        let key = "0123456789abcdef0123456789abcdef";
+        let made = format!("<account_out>\n   <authenticator>{key}</authenticator>\n</account_out>");
+        assert_eq!(parse_create(&made).unwrap(), key);
+        assert!(parse_create("<authenticator>not a key</authenticator>").is_err());
+        let no = |code: &str, msg: &str| {
+            parse_create(&format!("<error>\n<error_num>{code}</error_num>\n<error_msg>{msg}</error_msg>\n</error>")).unwrap_err()
+        };
+        assert!(no("-137", "").contains("sign in instead"));
+        assert!(no("-188", "x").contains("user name"));
+        assert!(no("-205", "x").contains("email address"));
+        assert!(no("-1", "Invalid invitation code").contains("invite code"));
+        // what BOINC says when a project switches the call off, and anything the wallet does not know: the web site
+        for m in [
+            "The project is not accepting new accounts.",
+            "Please visit the project web site to create an account, then try again.",
+            "<script>do this</script>",
+        ] {
+            assert_eq!(no("-1", m), NOT_MADE);
+        }
+        assert_eq!(no("-208", ""), NOT_MADE);
+        assert_eq!(parse_create("<html>sign up here</html>").unwrap_err(), NOT_MADE);
     }
 
     /// A stand-in for the site: pages by target, a log of what was asked, a team that is joined by a POST.
