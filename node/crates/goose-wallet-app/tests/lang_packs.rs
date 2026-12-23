@@ -90,6 +90,51 @@ fn the_tray_and_the_screens_know_the_same_languages() {
     }
 }
 
+/// Issue 104: the form for a new Kessler@Home account has its words in every pack, and no pack still says that the
+/// wallet makes none.
+#[test]
+fn every_pack_has_the_new_account_sentences() {
+    const APP: &str = include_str!("../ui/app.js");
+    const KESSLER: &str = include_str!("../src/kessler.rs");
+    for (code, text) in packs() {
+        let has = |k: &str| assert!(text.contains(&format!("    \"{k}\": \"")), "{code}: no words for {k:?}");
+        for s in [
+            "New here? Create an account",
+            "Create a Kessler@Home account",
+            "Kessler@Home runs the GPU science. The wallet uses the password once to make your account there, then drops it: it is never saved and never logged.",
+            "User name (anyone can see it)",
+            "Invite code",
+            "Create account",
+            "Creating your account…",
+            "Check the email twice: you need it if you forget the password. The wallet also adds its code to your user name, so that this account pays this wallet for its science. Science stays off until you turn it on.",
+            "You can also sign up on Kessler's web site, then sign in here. It asks for this invite code:",
+            "Open the sign-up page",
+            "I have an account",
+            "Fill in all of the fields.",
+            "Your Kessler@Home account is ready",
+            "Signing in does not turn science on.",
+        ] {
+            assert!(APP.contains(s), "the screens no longer say: {s}");
+            has(s);
+        }
+        for s in [
+            "Kessler@Home knows that email already: sign in instead, or use another email.",
+            "Kessler@Home does not take that user name: no quotes, < > or &, and not only digits.",
+            "Kessler@Home does not take that invite code: look for the new one on its front page.",
+            "Kessler@Home did not make the account: sign up on its web site, then sign in here.",
+        ] {
+            assert!(KESSLER.contains(s), "the wallet no longer says: {s}");
+            has(s);
+        }
+        has("Kessler@Home wants a password of # characters or more, with no accents or other special letters.");
+        // the wallet's own words as the form shows them: a capital first and a full stop last
+        has("The wallet could not reach Kessler@Home ({*}).");
+        has("A sign-in or sign-out is running: wait for it to end.");
+        has("Your Kessler@Home account is made, but this wallet is not signed in to it yet: {*}.");
+        assert!(!text.contains("never makes a Kessler account"), "{code}");
+    }
+}
+
 /// Issue 220: what the screens say once an update is installed has its words in every pack, for a wallet that
 /// restarts by itself and for one that is open with a password, and no pack still holds the old promise.
 #[test]

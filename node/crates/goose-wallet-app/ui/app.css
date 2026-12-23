@@ -633,6 +633,7 @@ body[data-tab=science] .top{position:sticky;top:0;z-index:5;box-shadow:8px 0 0 v
 .kl-c .eyebrow{display:flex;align-items:center;gap:4px 8px;flex-wrap:wrap;min-height:21px;color:var(--mute)}
 .kl-c .mut{overflow-wrap:anywhere}
 .kl-c .mut:empty{display:none}
+.sx-web{display:grid;gap:10px;margin-top:16px;padding-top:14px;border-top:1px solid var(--line)}
 .lk-code{display:flex;align-items:center;gap:10px;margin-top:2px;min-width:0}
 .lk-code .mono-wrap{font:500 17px/1.25 var(--mono);background:var(--paper2);border-radius:10px;padding:6px 10px;min-width:0}
 .klink .btn.sm:not(.go){background:var(--paper2)}

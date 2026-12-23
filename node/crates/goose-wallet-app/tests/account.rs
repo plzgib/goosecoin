@@ -1,5 +1,5 @@
 //! Signing in to Kessler@Home on the wallet's own BOINC, with stand-ins for the client (`common`) and the site (Unix):
-//! the jobs behind `science.sign_in`, `science.sign_out` and `science.join_team`, and what they must never leave
+//! the jobs behind `science.sign_in`, `science.create_account`, `science.sign_out` and `science.join_team`, and what they must never leave
 //! behind: the password, its hash and the account key are in no file the wallet writes, no log and no answer.
 #![cfg(unix)]
 
@@ -24,6 +24,8 @@ struct Site {
     joined: Mutex<bool>,
     /// Whether the team page has a join link (a site that changed its pages has none).
     has_link: bool,
+    /// The account's user name, for a test that looks at linking (None: the site says nothing about the account).
+    name: Mutex<Option<String>>,
 }
 
 impl Web for Site {
@@ -39,6 +41,24 @@ impl Web for Site {
                 location: None,
             })
         };
+        if let Some(q) = target.strip_prefix("/create_account.php?") {
+            // BOINC's create_account.php: the invite code first, then the email; the same email and hash get the same key
+            let error = |n: i32, m: &str| page(&format!("<error><error_num>{n}</error_num><error_msg>{m}</error_msg></error>"));
+            let arg = |k: &str| q.split('&').find_map(|p| p.strip_prefix(k)).unwrap_or("").to_string();
+            if arg("invite_code=") == "off" {
+                return error(-1, "Please visit the project web site to create an account, then try again.");
+            }
+            if arg("invite_code=") != goose_wallet_app::kessler::INVITE {
+                return error(-1, "Invalid invitation code");
+            }
+            assert_eq!(arg("user_name="), "Pilot%20Goose");
+            assert_eq!(arg("email_addr="), goose_wallet_app::kessler::urlencode(EMAIL));
+            return if arg("passwd_hash=") == passwd_hash(PASSWORD, EMAIL) {
+                page(&format!(" <account_out>\n   <authenticator>{KEY}</authenticator>\n</account_out>\n"))
+            } else {
+                error(-137, "")
+            };
+        }
         if target.starts_with("/lookup_account.php") {
             let want = format!(
                 "email_addr={}&passwd_hash={}",
@@ -52,6 +72,15 @@ impl Web for Site {
             } else {
                 page("<error><error_num>-206</error_num><error_msg>Bad password</error_msg></error>")
             };
+        }
+        if let Some(name) = self.name.lock().unwrap().as_deref() {
+            if target.starts_with("/am_get_info.php") {
+                let n = goose_wallet_app::kessler::urlencode(name);
+                return page(&format!("<am_get_info_reply><success/><id>570</id><name>{n}</name></am_get_info_reply>"));
+            }
+            if target.starts_with("/edit_user_info_form.php") {
+                return page("<form method=\"post\" action=\"edit_user_info_action.php\"><input name=\"user_name\" value=\"\"></form>");
+            }
         }
         match target {
             "/home.php" if *self.joined.lock().unwrap() => page("<a href=\"team_display.php?teamid=79\">GOOSECOIN</a>"),
@@ -68,7 +97,12 @@ impl Web for Site {
             .lock()
             .unwrap()
             .push(format!("POST {target} {form} cookie={cookie}"));
-        *self.joined.lock().unwrap() = true;
+        if let Some(n) = form.strip_prefix("user_name=") {
+            let n = n.replace("%20", " ").replace("%5B", "[").replace("%3A", ":").replace("%5D", "]");
+            *self.name.lock().unwrap() = Some(n);
+        } else {
+            *self.joined.lock().unwrap() = true;
+        }
         Ok(Page {
             status: 302,
             body: String::new(),
@@ -100,6 +134,7 @@ fn site(has_link: bool) -> Arc<Site> {
         log: Mutex::new(vec![]),
         joined: Mutex::new(false),
         has_link,
+        name: Mutex::new(None),
     })
 }
 
@@ -264,6 +299,145 @@ fn signing_in_signs_out_and_leaves_no_secret_behind() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Issue 104: a new account from the wallet. What will not do is refused before anything is sent; a no from the
+/// project ends in words, with nothing handed to BOINC and nothing else tried; a yes goes on as a sign-in does.
+#[test]
+fn a_new_account_is_made_signed_in_to_and_leaves_no_secret_behind() {
+    let dir = std::env::temp_dir().join(format!("goose-account-new-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let f = Fake::new("new", Kind::Good, 31987);
+    let site = site(true);
+    let b = wallet(&dir, &f, site.clone(), 31987);
+    let invite = b.call("app.info", &json!({}))["kessler_invite"].as_str().unwrap().to_string();
+    let ask = |name: &str, email: &str, pw: &str, invite: &str| {
+        b.call("science.create_account", &json!({"name": name, "email": email, "password": pw, "invite": invite}))
+    };
+
+    for (n, e, p, i) in [
+        ("", EMAIL, PASSWORD, invite.as_str()),
+        ("Pilot Goose", "no at sign", PASSWORD, invite.as_str()),
+        ("Pilot Goose", EMAIL, "short", invite.as_str()),
+        ("Pilot Goose", EMAIL, PASSWORD, ""),
+    ] {
+        let r = ask(n, e, p, i);
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(!r.to_string().contains(p), "{r}");
+    }
+    assert!(site.log.lock().unwrap().is_empty(), "nothing was sent");
+
+    // the project says no: a wrong invite code, an email that is taken, the call switched off
+    for (pw, i, words) in [
+        (PASSWORD, "old-code", "invite code"),
+        ("another password", invite.as_str(), "sign in instead"),
+        (PASSWORD, "off", "sign up on its web site"),
+    ] {
+        let before = site.log.lock().unwrap().len();
+        let r = ask("Pilot Goose", EMAIL, pw, i);
+        assert_eq!(r["ok"], true, "{r}");
+        let s = finish(&b);
+        assert_eq!(s["account"], "failed", "{s}");
+        assert!(s["setup_note"].as_str().unwrap().contains(words), "{s}");
+        assert_eq!(site.log.lock().unwrap().len(), before + 1, "a no is final: one request, nothing else tried");
+    }
+    assert!(!f.read("cmd.log").contains("project_attach"), "nothing is handed to BOINC");
+
+    // a yes: signed in, on the team, science still off
+    f.slow_attach();
+    let r = ask(" Pilot Goose ", EMAIL, PASSWORD, &invite);
+    assert_eq!(r["account"], "working", "answers at once with the job running: {r}");
+    let s = finish(&b);
+    assert_eq!((s["account"].as_str(), s["team_state"].as_str()), (Some("signed in"), Some("joined")), "{s}");
+    assert_eq!((s["setup_note"].as_str(), s["gpu"].as_str()), (Some(""), Some("off")), "{s}");
+    // a second one while signed in is refused
+    let again = ask("Pilot Goose", EMAIL, PASSWORD, &invite);
+    assert!(again["ok"] == false && again["error"].as_str().unwrap().contains("signed in"), "{again}");
+
+    // the password went out only as BOINC's hash, and neither it nor the key stayed anywhere
+    let hash = passwd_hash(PASSWORD, EMAIL);
+    let log = site.log.lock().unwrap().join("\n");
+    assert!(log.contains(&hash) && !log.contains(PASSWORD), "{log}");
+    until("the client has left", || {
+        b.science_tick();
+        !f.up()
+    });
+    let mut files = vec![];
+    files_under(&dir, &mut files);
+    for p in &files {
+        let text = String::from_utf8_lossy(&std::fs::read(p).unwrap()).to_string();
+        for secret in [PASSWORD, hash.as_str(), KEY, EMAIL] {
+            assert!(!text.contains(secret), "{} holds a secret", p.display());
+        }
+    }
+    for secret in [PASSWORD, hash.as_str(), EMAIL] {
+        assert!(!f.read("cmd.log").contains(secret) && !f.read("client.log").contains(secret));
+    }
+    for a in [&r, &s, &again] {
+        let t = a.to_string();
+        assert!(!t.contains(PASSWORD) && !t.contains(KEY) && !t.contains(&hash), "{t}");
+    }
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The science client cannot start: the wallet could not sign in to a new account, so it makes none.
+#[test]
+fn no_account_is_made_when_the_client_cannot_start() {
+    let dir = std::env::temp_dir().join(format!("goose-account-made-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let f = Fake::new("made", Kind::Good, 31986);
+    let site = site(true);
+    let b = wallet(&dir, &f, site.clone(), 31986);
+    std::fs::create_dir_all(f.bundle.data.join("gui_rpc_auth.cfg/x")).unwrap(); // its password file cannot be written
+    let r = b.call(
+        "science.create_account",
+        &json!({"name": "Pilot Goose", "email": EMAIL, "password": PASSWORD, "invite": goose_wallet_app::kessler::INVITE}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    let s = finish(&b);
+    assert_eq!(s["account"], "failed", "{s}");
+    assert!(s["setup_note"].as_str().unwrap().contains("science client's password"), "says why: {s}");
+    assert!(site.log.lock().unwrap().is_empty(), "nothing was asked of Kessler@Home");
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A wallet is paid by one Kessler user at most: with one linked or asked for, a second account is refused with
+/// nothing sent. With none, the new account is linked by itself: this wallet's code is in its name.
+#[cfg_attr(target_os = "macos", ignore = "macOS: the stand-in client is flaky there (issue 157)")]
+#[test]
+fn a_new_account_is_linked_and_never_made_for_a_wallet_that_has_one() {
+    let dir = std::env::temp_dir().join(format!("goose-account-newlink-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let f = Fake::new("newlink", Kind::Good, 31985);
+    let site = site(true);
+    *site.name.lock().unwrap() = Some("Pilot Goose".into());
+    let b = wallet(&dir, &f, site.clone(), 31985);
+    assert_eq!(b.call("wallet.create", &json!({"password": null}))["ok"], true);
+    let ask = || {
+        b.call(
+            "science.create_account",
+            &json!({"name": "Pilot Goose", "email": EMAIL, "password": PASSWORD, "invite": goose_wallet_app::kessler::INVITE}),
+        )
+    };
+
+    assert_eq!(b.call("science.link", &json!({"user_id": 4242}))["link"], "waiting for the code");
+    assert!(ask()["error"].as_str().unwrap().contains("waiting to be linked"));
+    assert_eq!(b.call("science.link", &json!({"user_id": null}))["link"], "none");
+    b.set_science_seen(json!({"user_id": "4242", "move_to": null}));
+    assert!(ask()["error"].as_str().unwrap().contains("linked"));
+    assert!(site.log.lock().unwrap().is_empty(), "nothing was sent");
+
+    b.set_science_seen(Value::Null);
+    let r = ask();
+    assert_eq!(r["ok"], true, "{r}");
+    let s = finish(&b);
+    assert_eq!(s["account"], "signed in", "{s}");
+    let code = s["code"].as_str().unwrap();
+    assert_eq!(site.name.lock().unwrap().as_deref(), Some(format!("Pilot Goose {code}").as_str()));
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_team_join_that_fails_does_not_undo_the_sign_in_and_can_be_tried_again() {
     let dir = std::env::temp_dir().join(format!("goose-account-team-{}", std::process::id()));
@@ -312,6 +486,7 @@ fn without_a_bundled_client_the_commands_are_refused_in_words() {
     b.set_science_port(31988);
     for (n, a) in [
         ("science.sign_in", json!({"email": "a@b.c", "password": "x"})),
+        ("science.create_account", json!({"name": "G", "email": "a@b.c", "password": "sixsix", "invite": "i"})),
         ("science.join_team", json!({})),
         ("science.sign_out", json!({})),
     ] {
@@ -515,5 +690,71 @@ fn signing_out_stops_a_waiting_link_and_leaves_a_shown_one() {
     let v: Value = serde_json::from_slice(&std::fs::read(dir.join("settings.json")).unwrap()).unwrap();
     assert_eq!(v["sci_user"], 4242, "{v}");
     b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// BOINC can take minutes to answer for the first time (#85). Meanwhile the job that waits for it must not keep the
+/// science lock: the screens go on, a sign-out is answered at once, and a wallet that is quit in the middle of it
+/// closes at once and opens again as if nothing happened.
+#[test]
+fn the_wallet_goes_on_while_a_job_waits_for_a_slow_client() {
+    let dir = std::env::temp_dir().join(format!("goose-account-slow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let f = Fake::new("slowjob", Kind::Late, 31980);
+    // in a thread of its own, so that a call that hangs fails the test in words
+    let quick = |what: &str, b: &Arc<Backend>, method: &'static str, args: Value| {
+        let (b, (tx, rx)) = (b.clone(), std::sync::mpsc::channel());
+        std::thread::spawn(move || tx.send(b.call(method, &args)));
+        rx.recv_timeout(Duration::from_secs(3)).unwrap_or_else(|_| panic!("{what}: no answer for 3 seconds"))
+    };
+    let quit = |b: Arc<Backend>| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            b.close();
+            drop(b);
+            tx.send(())
+        });
+        rx.recv_timeout(Duration::from_secs(5)).expect("the wallet does not close");
+    };
+    let new = json!({"name": "Pilot Goose", "email": EMAIL, "password": PASSWORD, "invite": goose_wallet_app::kessler::INVITE});
+
+    // a new account: the screens are answered all the way, and say what is going on
+    let b = wallet(&dir, &f, site(true), 31980);
+    let r = quick("create", &b, "science.create_account", new);
+    assert_eq!((r["ok"].as_bool(), r["account"].as_str()), (Some(true), Some("working")), "{r}");
+    until("the client is up", || f.up());
+    for _ in 0..5 {
+        let s = quick("status during a new account", &b, "science.status", json!({}));
+        assert_eq!((s["account"].as_str(), s["setup_note"].as_str()), (Some("working"), Some("Starting the science client...")), "{s}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    f.answers(true);
+    assert_eq!(finish(&b)["account"], "signed in");
+    until("the client has left", || {
+        b.science_tick();
+        !f.up()
+    });
+
+    // signing out needs the client again, and it is slow again
+    f.answers(false);
+    let r = quick("sign-out", &b, "science.sign_out", json!({}));
+    assert_eq!((r["ok"].as_bool(), r["account"].as_str()), (Some(true), Some("working")), "{r}");
+    until("the client is up again", || f.up());
+    let s = quick("status during a sign-out", &b, "science.status", json!({}));
+    assert_eq!(s["account"], "working", "{s}");
+
+    // the person closes the wallet there
+    quit(b);
+    until("nothing is left running", || !f.up());
+
+    // it opens again: not out yet, so still signed in, and signing out works
+    f.answers(true);
+    let b = wallet(&dir, &f, site(true), 31980);
+    let s = quick("status after the restart", &b, "science.status", json!({}));
+    assert_eq!((s["account"].as_str(), s["gpu"].as_str()), (Some("signed in"), Some("off")), "{s}");
+    let r = quick("the second sign-out", &b, "science.sign_out", json!({}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(finish(&b)["account"], "none");
+    quit(b);
     let _ = std::fs::remove_dir_all(&dir);
 }

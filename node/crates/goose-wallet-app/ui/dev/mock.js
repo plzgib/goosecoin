@@ -21,7 +21,8 @@
    The BOINC that comes with the wallet: &client=bundled|installed|none (default bundled) and &kessler=none|in|nogroup (the
    Kessler@Home account at load: none = signed out, in = signed in on team 79, nogroup = signed in but not on the team).
    science.sign_in {email, password} answers at once with account "working", then ends 2.5 s later: "signed in" and
-   "joined" (the password "wrong" ends as "failed" with words); science.join_team joins the team; science.sign_out signs
+   "joined" (the password "wrong" ends as "failed" with words); science.create_account {name, email, password, invite} does the
+   same for a new account (the name "taken" ends as an email that has an account, "refused" as a no from the project); science.join_team joins the team; science.sign_out signs
    out. They need &client=bundled. &installed=1: a BOINC on this PC has a Kessler account (science.status installed_account
    while signed out; science.use_installed_account signs in like science.sign_in, with nothing typed). Nothing leaves the page.
    The burn and the pool address: gooseMock.burn and gooseMock.pool hold them. A send to either is warned about and
@@ -119,7 +120,7 @@
     nextTx: 1, tip: now() - O.tip, refuseNext: O.refuse, syncUntil: 0,
   };
   if (O.pending && !fresh) for (let i = 0; i < 16; i++) st.items.unshift({ kind: 'sent', amount_goose: '0.25', other: others[i % 3], id: 'tx-wait-' + (i + 1), height: null, time: now() - 40 - i, status: 'on its way', _at: Date.now(), _stuck: true });
-  const LINKS = { kessler_team: 'https://kessler.example/team/79', source: 'https://code.example/goosecoin/goosecoin', explorer: 'https://explorer.goosecoin.example/' };
+  const LINKS = { kessler_team: 'https://kessler.example/team/79', source: 'https://code.example/goosecoin/goosecoin', explorer: 'https://explorer.goosecoin.example/', kessler_signup: 'https://kessler.example/signup' };
   const opened = [];
   const WORDS = 'goose lake river stone paper lantern coal miner honest vault science orbit debris feather winter harbor signal anchor meadow copper violin puzzle garden thunder window bridge marble forest candle pencil island rocket silver danger wisdom yellow'.split(' ');
   function poolMore() {
@@ -134,7 +135,7 @@
   const subs = {};
   const emit = (ev, data) => (subs[ev] || []).forEach(fn => { try { fn(JSON.parse(JSON.stringify(data))); } catch (e) { console.error(e); } });
   if (q.get('tray') === '1') setTimeout(() => emit('tray', { first: true }), 1500);   // ?tray=1: the first close to the tray, as the toast shows it
-  const info = () => ({ edition: O.edition, version: RUNNING, net: 'goosecoin-3-test', wallet: st.wallet, protected: st.protected, passphrase: st.passphrase, address: st.address, links: Object.assign({}, LINKS) });
+  const info = () => ({ edition: O.edition, version: RUNNING, net: 'goosecoin-3-test', wallet: st.wallet, protected: st.protected, passphrase: st.passphrase, address: st.address, links: Object.assign({}, LINKS), kessler_invite: 'made-up-code' });
   const balance = () => ({ balance_base: st.balance.toString(), balance_goose: goose(st.balance), held_goose: goose(st.held), dripping_goose: goose(st.drip), nonce: st.nonce, height: st.height, source: mini() ? 'reported by the pool' : 'your node' });
   const syncing = () => !mini() && Date.now() < st.syncUntil;
   const mstate = () => !st.mining.on ? 'stopped' : O.mstate || (syncing() ? 'waiting for the chain' : 'mining');
@@ -365,6 +366,17 @@
       s.acct = 'working'; s.setup = 'Signing in to Kessler@Home...';
       setTimeout(() => { if (pw === 'wrong') { s.acct = 'failed'; s.setup = 'Kessler@Home says the email or the password is wrong.'; return; }
         s.acct = 'signed in'; s.acctName = email.split('@')[0].slice(0, 20) || 'goose-fan'; s.team = 'joined'; s.setup = ''; }, 2500);
+      return science(); },
+    'science.create_account': a => { const s = st.sci;
+      if (O.client !== 'bundled') throw err('This wallet has no BOINC of its own on this PC, so it cannot sign you in. Use the BOINC you have.');
+      const f = k => String(a[k] || '').trim(), name = f('name');
+      if (!name || !f('email') || !a.password || !f('invite')) throw err('a user name, an email, a password and the invite code are all needed');
+      if (String(a.password).length < 6) throw err('Kessler@Home wants a password of 6 characters or more, with no accents or other special letters.');
+      if (s.acct === 'working') throw err('A sign-in is running. Wait for it to end.');
+      s.acct = 'working'; s.setup = 'Making your Kessler@Home account...';
+      setTimeout(() => { const no = { taken: 'Kessler@Home knows that email already: sign in instead, or use another email.', refused: 'Kessler@Home did not make the account: sign up on its web site, then sign in here.' }[name];
+        if (no) { s.acct = 'failed'; s.setup = no; return; }
+        s.acct = 'signed in'; s.acctName = name; s.team = 'joined'; s.setup = ''; }, 2500);
       return science(); },
     'science.sign_in_key': a => { const s = st.sci;
       if (O.client !== 'bundled') throw err('This wallet has no BOINC of its own on this PC.');

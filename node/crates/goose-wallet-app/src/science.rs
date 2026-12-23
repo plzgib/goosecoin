@@ -384,7 +384,9 @@ impl Boinc {
             return Err("the wallet is closing".into());
         }
         let deadline = Instant::now() + self.budget;
-        let mut s = TcpStream::connect_timeout(addr, self.budget.min(Duration::from_secs(4)))
+        // a program that listens here takes the connection at once; Windows takes 2 seconds to say that none does,
+        // and the caller holds the science lock
+        let mut s = TcpStream::connect_timeout(addr, self.budget.min(Duration::from_secs(1)))
             .map_err(|_| "the science client is not running".to_string())?;
         let _ = s.set_write_timeout(Some(self.budget));
         let r = self.exchange(&mut s, "<auth1/>", deadline)?;
@@ -1509,6 +1511,19 @@ impl Watch {
             return Err("the wallet is closing".into());
         }
         self.setup_hold = true;
+        // a client that was asked to leave (the last job is just over) may still answer for a moment: an account handed
+        // to it now would be lost with it, so it goes first (ended after 30 seconds, as in `end_client`)
+        if let Some(p) = self.proc.as_mut() {
+            if let Some(t) = p.quit_asked.filter(|_| p.running()) {
+                if t.elapsed() <= Duration::from_secs(30) {
+                    return Ok(None);
+                }
+                p.kill();
+                self.proc = None;
+                self.fresh = false;
+                self.silent_since = None;
+            }
+        }
         let Some(rpc) = self.rpc(Want::Run)? else {
             return match self.start_err.clone() {
                 Some(e) => Err(e),

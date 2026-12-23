@@ -727,8 +727,8 @@ fn science_starts_off_and_says_which_boinc_it_has_and_the_kessler_account_comman
         (s["account"].as_str(), s["account_name"].is_null(), s["team_state"].as_str(), s["setup_note"].as_str()),
         (Some("none"), true, Some("unknown"), Some(""))
     );
-    for c in ["science.sign_in", "science.sign_in_key", "science.sign_out", "science.join_team"] {
-        let r = b.call(c, &json!({"email": "a@b.c", "password": "x", "key": "00112233445566778899aabbccddeeff"}));
+    for c in ["science.sign_in", "science.create_account", "science.sign_in_key", "science.sign_out", "science.join_team"] {
+        let r = b.call(c, &json!({"email": "a@b.c", "password": "x", "name": "Goose", "invite": "i", "key": "00112233445566778899aabbccddeeff"}));
         assert_eq!(r["ok"], false, "{c}");
         assert!(!r.to_string().contains("\"x\""), "{r}");
     }
