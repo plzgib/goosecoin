@@ -384,7 +384,9 @@ impl Boinc {
             return Err("the wallet is closing".into());
         }
         let deadline = Instant::now() + self.budget;
-        let mut s = TcpStream::connect_timeout(addr, self.budget.min(Duration::from_secs(4)))
+        // a program that listens here takes the connection at once; Windows takes 2 seconds to say that none does,
+        // and the caller holds the science lock
+        let mut s = TcpStream::connect_timeout(addr, self.budget.min(Duration::from_secs(1)))
             .map_err(|_| "the science client is not running".to_string())?;
         let _ = s.set_write_timeout(Some(self.budget));
         let r = self.exchange(&mut s, "<auth1/>", deadline)?;

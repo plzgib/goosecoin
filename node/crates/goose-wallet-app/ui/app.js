@@ -1175,14 +1175,17 @@
     <label class="lab" for="k-ninv">Invite code</label><input class="field" id="k-ninv" value="${esc(sxInvite())}" autocomplete="off" autocapitalize="none" spellcheck="false">
     <p class="hint" style="margin:0">Check the email twice: you need it if you forget the password. The wallet also adds its code to your user name, so that this account pays this wallet for its science. Science stays off until you turn it on.</p>
     <p class="err" id="k-nerr" role="alert"></p>
-    <button class="btn go big" id="k-ngo">Create account</button></form>
+    <button class="btn go big" id="k-ngo">Create account</button><p class="hint" id="k-nsay" role="status" style="margin:0"></p></form>
     <div class="sx-web"><p>You can also sign up on Kessler's web site, then sign in here. It asks for this invite code:</p>
     <div class="lk-code"><span class="mono-wrap">${esc(sxInvite())}</span><button type="button" class="btn sm" data-act="sx-invcopy">Copy</button></div>
     <div class="btns">${linkBtn('kessler_signup', 'Open the sign-up page')}<button class="btn sm" type="button" data-act="sx-signin">I have an account</button></div></div>`,
     () => { $$('#k-nname,#k-nemail,#k-npw,#k-npw2').forEach(i => { i.value = ''; }); }); };
   ACT['sx-invcopy'] = t => copyText(sxInvite(), t);
   IN['k-nname'] = IN['k-nemail'] = IN['k-npw'] = IN['k-npw2'] = IN['k-ninv'] = () => { const e = $('#k-nerr'); if (e) e.textContent = ''; };
-  const sxNewBusy = on => { const b = $('#k-ngo'); if (b) { b.disabled = on; b.textContent = on ? 'Creating your account…' : 'Create account'; } };
+  const sxNewBusy = on => { const b = $('#k-ngo'); if (b) { b.disabled = on; b.textContent = on ? 'Creating your account…' : 'Create account'; } sxNewSay(on); };
+  // what the wallet is doing for the new account, under the button of the open form (BOINC's first start can take minutes)
+  const sxNewSay = on => { const e = $('#k-nsay'), w = on && S.sci && S.sci.account === 'working' ? S.sci.setup_note : ''; if (!e) return;
+    const t = /^Starting the science client/.test(w) ? 'Science is starting. This can take a few minutes; the wallet waits for it.' : w; if (e.dataset.w !== t) { e.dataset.w = t; e.textContent = t; } };
   // why it did not work: in the open form (true), or nowhere when that was closed (false: the caller says it in a toast)
   const sxNewFailed = why => { const er = $('#k-nerr'); if (!er) return false; er.replaceChildren(dot(cap(why || 'try again in a moment')), ' Type the password again.'); sxNewBusy(false); $('#k-npw').focus(); return true; };
   FORMS['sx-create'] = async f => {
@@ -1191,7 +1194,7 @@
     if (!name || !email || !password || !invite) { err.textContent = 'Fill in all of the fields.'; return; }
     if (password !== pw2.value) { err.textContent = 'The two passwords are not the same. Type them again.'; return; }
     SX.signing = true; pw.value = pw2.value = ''; sxNewBusy(true); err.textContent = '';   // the password leaves the fields before the call
-    try { setSci(await call('science.create_account', { name, email, password, invite })); if (S.tab === 'science') sciUpd(); else if (S.tab === 'settings') setUpd(); sxWatch(false, true); }
+    try { setSci(await call('science.create_account', { name, email, password, invite })); if (S.tab === 'science') sciUpd(); else if (S.tab === 'settings') setUpd(); sxNewSay(true); sxWatch(false, true); }
     catch (e) { if (f.isConnected) { if (coded(e)) sxNewBusy(false); else sxNewFailed(e && e.message); } }
     SX.signing = false;
   };
@@ -1246,6 +1249,7 @@
     let n = 0;
     sxTimer = setInterval(async () => {
       if (S.mode === 'app') await pullScience();
+      if (sxMade) sxNewSay(true);
       const s = S.sci; if (S.mode === 'app' && s && s.account === 'working' && ++n < 170) return;   // about six minutes at most
       const was = sxOut, made = sxMade; sxOut = sxMade = false;
       clearInterval(sxTimer); sxTimer = 0; if (S.mode !== 'app' || !s) return;

@@ -692,3 +692,69 @@ fn signing_out_stops_a_waiting_link_and_leaves_a_shown_one() {
     b.close();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// BOINC can take minutes to answer for the first time (#85). Meanwhile the job that waits for it must not keep the
+/// science lock: the screens go on, a sign-out is answered at once, and a wallet that is quit in the middle of it
+/// closes at once and opens again as if nothing happened.
+#[test]
+fn the_wallet_goes_on_while_a_job_waits_for_a_slow_client() {
+    let dir = std::env::temp_dir().join(format!("goose-account-slow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let f = Fake::new("slowjob", Kind::Late, 31980);
+    // in a thread of its own, so that a call that hangs fails the test in words
+    let quick = |what: &str, b: &Arc<Backend>, method: &'static str, args: Value| {
+        let (b, (tx, rx)) = (b.clone(), std::sync::mpsc::channel());
+        std::thread::spawn(move || tx.send(b.call(method, &args)));
+        rx.recv_timeout(Duration::from_secs(3)).unwrap_or_else(|_| panic!("{what}: no answer for 3 seconds"))
+    };
+    let quit = |b: Arc<Backend>| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            b.close();
+            drop(b);
+            tx.send(())
+        });
+        rx.recv_timeout(Duration::from_secs(5)).expect("the wallet does not close");
+    };
+    let new = json!({"name": "Pilot Goose", "email": EMAIL, "password": PASSWORD, "invite": goose_wallet_app::kessler::INVITE});
+
+    // a new account: the screens are answered all the way, and say what is going on
+    let b = wallet(&dir, &f, site(true), 31980);
+    let r = quick("create", &b, "science.create_account", new);
+    assert_eq!((r["ok"].as_bool(), r["account"].as_str()), (Some(true), Some("working")), "{r}");
+    until("the client is up", || f.up());
+    for _ in 0..5 {
+        let s = quick("status during a new account", &b, "science.status", json!({}));
+        assert_eq!((s["account"].as_str(), s["setup_note"].as_str()), (Some("working"), Some("Starting the science client...")), "{s}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    f.answers(true);
+    assert_eq!(finish(&b)["account"], "signed in");
+    until("the client has left", || {
+        b.science_tick();
+        !f.up()
+    });
+
+    // signing out needs the client again, and it is slow again
+    f.answers(false);
+    let r = quick("sign-out", &b, "science.sign_out", json!({}));
+    assert_eq!((r["ok"].as_bool(), r["account"].as_str()), (Some(true), Some("working")), "{r}");
+    until("the client is up again", || f.up());
+    let s = quick("status during a sign-out", &b, "science.status", json!({}));
+    assert_eq!(s["account"], "working", "{s}");
+
+    // the person closes the wallet there
+    quit(b);
+    until("nothing is left running", || !f.up());
+
+    // it opens again: not out yet, so still signed in, and signing out works
+    f.answers(true);
+    let b = wallet(&dir, &f, site(true), 31980);
+    let s = quick("status after the restart", &b, "science.status", json!({}));
+    assert_eq!((s["account"].as_str(), s["gpu"].as_str()), (Some("signed in"), Some("off")), "{s}");
+    let r = quick("the second sign-out", &b, "science.sign_out", json!({}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(finish(&b)["account"], "none");
+    quit(b);
+    let _ = std::fs::remove_dir_all(&dir);
+}

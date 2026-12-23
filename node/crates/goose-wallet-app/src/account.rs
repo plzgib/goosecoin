@@ -431,7 +431,10 @@ impl Account {
             if self.cancel.load(Ordering::SeqCst) {
                 return Err("the wallet is closing".into());
             }
-            match lock(watch).ensure_client()? {
+            // the lock is let go before the wait: BOINC can take minutes to answer the first time, and the screens
+            // (`science.status`), a sign-out and a quit all need it meanwhile
+            let up = lock(watch).ensure_client()?;
+            match up {
                 Some(rpc) => return Ok(rpc),
                 None if Instant::now() >= end => return Err("the science client did not start in time".into()),
                 None => std::thread::sleep(Duration::from_millis(500)),
