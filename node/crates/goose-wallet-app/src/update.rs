@@ -440,17 +440,22 @@ impl Updater {
             return;
         }
         self.last.store(now(), Ordering::Release);
-        self.set(|s| s.state = "checking");
+        let mut was = "";
+        self.set(|s| was = std::mem::replace(&mut s.state, "checking"));
         let me = self.clone();
         std::thread::spawn(move || {
             let r = me.run(by_hand, now());
-            me.set(|s| {
-                s.checked_at = Some(now());
-                if let Err(e) = r {
-                    let (state, note) = e;
+            me.set(|s| match r {
+                // the log could not be reached: a version this run put in place is still installed, and a wallet
+                // that is open with a password must go on reading that it is to be quit and opened again (issue
+                // 220). The screens keep "installed", with the time of the last look that did reach the log.
+                Err(("offline", _)) if was == "installed" && lock(&me.installed).is_some() => s.state = "installed",
+                Err((state, note)) => {
+                    s.checked_at = Some(now());
                     s.state = state;
                     s.note = note;
                 }
+                Ok(()) => s.checked_at = Some(now()),
             });
             me.busy.store(false, Ordering::Release);
         });
@@ -544,9 +549,10 @@ impl Updater {
             };
             return Err(("refused", note));
         }
-        // a version this run put in place stays "installed" at every later look of the run, also while the log's
-        // wait for it is not over ("Update now" put it in place early): a wallet that is open with a password
-        // runs on until the person quits it, and must not be offered that version again as waiting (issue 220)
+        // a version this run put in place is still "installed" at a later look that finds it the newest, also
+        // while the log's wait for it is not over ("Update now" put it in place early): a wallet that is open with
+        // a password runs on until the person quits it, and must not be offered that version again as waiting
+        // (issue 220)
         if let Some(x) = named.filter(|x| *lock(&self.installed) == Some(*x)) {
             let v = x.to_string();
             self.set(|s| {
@@ -734,6 +740,56 @@ mod tests {
         let again = Updater::with_launch(dir.clone(), src.clone(), Some(exe.clone()), "1.0.0", true, true);
         assert!(!lock(&again.st).note.contains("did not start"));
         assert!(!again.status()["note"].as_str().unwrap().contains("did not start"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Issue 220: a wallet that is open with a password waits for the person to quit it. A look that cannot reach
+    /// the log must not turn "installed" into "could not check" on its screens: the ask to quit and open the
+    /// wallet again would go with it.
+    #[test]
+    fn a_look_that_cannot_reach_the_log_leaves_an_installed_version_installed() {
+        let dir = std::env::temp_dir().join(format!("goose-update-offline-installed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("goosecoin-wallet");
+        std::fs::write(&exe, b"program").unwrap();
+        let mut src = Sources::official();
+        src.package = Some("goosecoin-wallet-test.zip".into());
+        src.log_url = "http://127.0.0.1:1/log".into(); // nothing listens there
+        src.local_test = true;
+        let u = Updater::with_launch(dir.clone(), src, Some(exe), "1.0.0", true, false);
+        let look = |u: &Arc<Updater>| {
+            u.start(false);
+            for _ in 0..400 {
+                if !u.busy.load(Ordering::Acquire) {
+                    return u.status();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            panic!("the look did not end: {}", u.status());
+        };
+        // nothing in place: the look says it could not reach the log
+        let s = look(&u);
+        assert_eq!(s["state"], "offline", "{s}");
+        assert!(s["checked_at"].as_u64().is_some_and(|t| t > 7), "{s}");
+        // 1.0.1 in place, as `run` leaves it; the last look that reached the log was at 7
+        *lock(&u.installed) = Some(Version(1, 0, 1));
+        u.set(|s| {
+            s.state = "installed";
+            s.latest = Some("1.0.1".into());
+            s.note = installed_note("1.0.1");
+            s.checked_at = Some(7);
+        });
+        let s = look(&u);
+        assert_eq!(s["state"], "installed", "{s}");
+        assert_eq!((&s["latest"], &s["checked_at"]), (&json!("1.0.1"), &json!(7)), "{s}");
+        assert_eq!(s["note"], "Version 1.0.1 is installed and checked.");
+        assert!(u.restart_wanted());
+        // no longer in place (put back): a look that fails is said as for any other wallet
+        *lock(&u.installed) = None;
+        let s = look(&u);
+        assert_eq!(s["state"], "offline", "{s}");
+        assert!(s["note"].as_str().unwrap().starts_with("Could not reach the release log"), "{s}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

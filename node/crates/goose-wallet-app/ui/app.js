@@ -2002,8 +2002,7 @@
   // what an installed version says, [a wallet that restarts by itself, one that is open with a password]: the row in
   // Settings' checks (after "Version 1.0.5") and the line on the Updates card
   const UP_ROW = ['is installed: the wallet restarts into it when no send is on its way', 'is installed: quit the wallet and open it again to finish the update'];
-  const UP_CARD = ['The wallet restarts into it when no send is on its way. Mining and science carry on as they were.',
-    'Quit the wallet and open it again to finish the update. A wallet with a password does not restart by itself while it is open: the restart would lock it and stop mining.'];
+  const UP_CARD = ['The wallet restarts into it when no send is on its way. Mining and science carry on as they were.', 'Quit the wallet and open it again to finish the update. A wallet with a password does not restart by itself while it is open: the restart would lock it and stop mining.'];
   function setUpdate(u) {
     if (!u || typeof u !== 'object') return;
     u = tidyUpdate(u); const was = UP.now;

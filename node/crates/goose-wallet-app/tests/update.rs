@@ -449,6 +449,8 @@ fn a_version_put_in_place_early_stays_installed_and_promises_no_restart() {
     assert_eq!(s["state"], "installed", "{s}");
     assert_eq!(s["note"], "Version 1.0.1 is installed and checked.");
     assert_eq!(std::fs::read(&exe).unwrap(), prog);
+    // the release's files are gone from the server: a later look that asked for any of them again would fail
+    files.lock().unwrap().retain(|path, _| path == "/log");
     // later looks of the same run, inside the day and after it: installed, with no "Update now" and no wait
     for t in [ready - 80_000, ready - 1, ready + 1] {
         u.run(false, t).unwrap();
@@ -463,7 +465,7 @@ fn a_version_put_in_place_early_stays_installed_and_promises_no_restart() {
         assert_eq!(s["withdrawn"], false);
     }
     assert!(u.restart_wanted(), "a wallet that may restart by itself still does");
-    assert_eq!(std::fs::read(&exe).unwrap(), prog, "nothing was downloaded or swapped again");
+    assert_eq!(std::fs::read(&exe).unwrap(), prog);
     // asking for it again is refused in words that hold for every wallet
     let e = u.install_now().unwrap_err();
     assert_eq!(e, "that version is already installed: it starts the next time the wallet starts");
