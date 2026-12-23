@@ -96,3 +96,22 @@ fn an_installed_update_promises_a_restart_only_to_a_wallet_that_restarts_by_itse
     assert!(UPDATE.contains(r#"format!("Version {v} is installed and checked.")"#));
     assert!(MOCK.contains("note: `Version ${NEWER} is installed and checked.` }"));
 }
+
+#[test]
+fn settings_say_whether_gpu_science_uses_the_proxy() {
+    // the wallet gives its proxy to the client it runs itself (bundle.rs); a BOINC the person installed keeps its own
+    assert!(APP.contains("Everything the wallet sends can go through a proxy of yours."));
+    assert!(APP.contains("GPU science uses it too. The science client starts again when you change it."));
+    assert!(APP.contains("GPU science does not use it: it runs in the BOINC you installed, which has a proxy setting of its own."));
+    assert!(APP.contains(r#"data-b="st-px-sci""#));
+}
+
+#[test]
+fn the_unlock_screen_says_that_a_locked_wallet_cannot_cancel_a_move() {
+    assert!(APP.contains("This wallet cannot cancel that while it is locked."));
+    // it is heard from the start of the page, not only once the wallet is open
+    let boot = APP.split("async function boot").nth(1).or_else(|| APP.split("const boot").nth(1)).expect("boot");
+    assert!(boot.contains("G.on('science_move', onMove)"));
+    // a running wallet that is locked cancels nothing, so no text may promise it
+    assert!(!APP.contains("that wallet is still running"));
+}

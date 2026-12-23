@@ -651,6 +651,40 @@ fn a_pasted_account_key_signs_in_and_is_kept_nowhere() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// With science off the client is asked to leave as soon as a sign-in or sign-out is over, and it takes a moment to
+/// go. A job that starts in that moment waits for it to be gone and starts a new one: it never talks to the client
+/// that is leaving, which could be gone before the job is done (the job then failed, or waited for a minute).
+#[test]
+fn a_job_that_starts_while_the_client_is_leaving_gets_a_new_client() {
+    let dir = std::env::temp_dir().join(format!("goose-account-leaving-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let f = Fake::new("leaving", Kind::Good, 31977);
+    f.slow_leave();
+    let b = wallet(&dir, &f, site(true), 31977);
+    let sign_in = || b.call("science.sign_in", &json!({"email": EMAIL, "password": PASSWORD}));
+    let sign_out = || b.call("science.sign_out", &json!({}));
+    let jobs: [(&dyn Fn() -> Value, &str); 4] = [(&sign_in, "signed in"), (&sign_out, "none"), (&sign_in, "signed in"), (&sign_out, "none")];
+    for (n, (job, want)) in jobs.into_iter().enumerate() {
+        assert_eq!(f.up(), n > 0, "job {n} starts while the client of the one before is still there");
+        let r = job();
+        assert_eq!(r["ok"], true, "{r}");
+        let s = finish(&b);
+        assert_eq!((s["account"].as_str(), s["setup_note"].as_str()), (Some(want), Some("")), "job {n}: {s}\n{}", f.read("cmd.log"));
+        assert_eq!(f.read("client.log").lines().count(), n + 1, "job {n} was done on the client that was leaving:\n{}", f.read("cmd.log"));
+        until("the client is asked to leave", || {
+            b.science_tick();
+            f.calls("quit").len() == n + 1
+        });
+    }
+    // each client was asked nothing more once it was asked to leave: what comes next is a new one's first setting
+    let log = f.read("cmd.log");
+    for after in log.split("quit\n").skip(1).filter(|a| !a.is_empty()) {
+        assert!(after.starts_with("set_run_mode never"), "{log}");
+    }
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #106: a link still waiting for the code stops with the sign-out, so the wallet does not keep asking for an account it
 /// is no longer signed in to (a sign-in with the wrong account is undone by signing out). A link the chain shows stays.
 // g chose (12-17) to leave this one out on macOS until science comes to the Mac (issue 157, v1.1.0): there it

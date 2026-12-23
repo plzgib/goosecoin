@@ -8,7 +8,8 @@
 //! - its tasks (`Fake::tasks`), run the way BOINC 8.2.11 runs them: CPU mode "never" holds every task, the GPU's
 //!   too (`CLIENT_STATE::check_suspend_processing`); a GPU task runs when neither the CPU mode nor the GPU mode is
 //!   "never" and nothing else holds the GPU (`state/hold`, a BOINC reason code). A task that is shown running is
-//!   logged as `cpu_ran` or `gpu_ran` in `cmd.log`. With `state/abort_fails` it refuses to end a task.
+//!   logged as `cpu_ran` or `gpu_ran` in `cmd.log`. With `state/abort_fails` it refuses to end a task, and it refuses
+//!   every request named in `state/refuse` (`Fake::refuses`).
 //! - its GPU mode, kept the way BOINC keeps it (`MODE` in `client/app_control`): a lasting mode (`state/gpu`) and
 //!   a temporary one (`state/gpu_temp` until the second in `state/gpu_until`) that is in force while it has time
 //!   left. A mode set with 0 seconds is lasting and ends the temporary one.
@@ -64,9 +65,11 @@ impl Fake {
         let client = format!(
             "#!/bin/sh\necho \"$PWD|$*\" >> '{r}/client.log'\nrm -f '{r}/quit' '{r}/up'\necho $$ > '{r}/pid'\n\
              if [ ! -s gui_rpc_auth.cfg ]; then echo made-by-the-client-itself > gui_rpc_auth.cfg; fi\n\
+             echo \"[${{NO_PROXY-}}][${{no_proxy-}}]\" > '{r}/noproxy'\n\
              cp gui_rpc_auth.cfg '{r}/state/pw'\ntouch '{r}/up'\n\
              if [ -f '{r}/family' ]; then sleep 600 & echo $! > '{r}/grand'; fi\n\
              while [ ! -f '{r}/quit' ] || [ {ends} = 0 ]; do sleep 0.05; done\n\
+             if [ -f '{r}/state/slow_leave' ]; then sleep 2; fi\n\
              if [ \"$(cat '{r}/pid')\" = \"$$\" ]; then rm -f '{r}/up'; fi\n"
         );
         std::fs::write(root.join("boinc"), client).unwrap();
@@ -136,10 +139,21 @@ impl Fake {
         }
     }
 
+    /// From now on the client answers but refuses these requests ("set_gpu_mode", "set_run_mode"); none: it obeys again.
+    pub fn refuses(&self, what: &[&str]) {
+        std::fs::write(self.root.join("state/refuse"), what.join("\n")).unwrap();
+    }
+
     /// From now on the stand-in takes 3 seconds to attach an account, so that a sign-in is still running when the
     /// wallet answers it, whatever the machine's speed (without it, a fast client can end the job first).
     pub fn slow_attach(&self) {
         std::fs::write(self.root.join("state/slow_attach"), "").unwrap();
+    }
+
+    /// From now on the client takes 2 seconds to leave once it is asked to, and answers on its port meanwhile, as
+    /// BOINC does while it ends its tasks and saves its state.
+    pub fn slow_leave(&self) {
+        std::fs::write(self.root.join("state/slow_leave"), "").unwrap();
     }
 
     pub fn read(&self, f: &str) -> String {
@@ -333,6 +347,8 @@ fn serve(mut c: std::net::TcpStream, root: &std::path::Path) {
                  <gpu_suspend_reason>{gpu_reason}</gpu_suspend_reason>\n<gpu_mode>{gpu}</gpu_mode>\n\
                  <gpu_mode_perm>{perm}</gpu_mode_perm>\n<gpu_mode_delay>{left}.000000</gpu_mode_delay>\n</cc_status>"
             )
+        } else if rd("state/refuse").lines().any(|w| req.contains(&format!("<{w}>"))) {
+            "<error>refused</error>".into()
         } else if req.contains("<set_gpu_mode>") {
             let m = mode_word(&req);
             let secs = tag(&req, "duration").and_then(|d| d.trim().parse::<f64>().ok()).unwrap_or(0.0) as u64;

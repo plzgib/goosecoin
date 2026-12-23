@@ -594,7 +594,7 @@ What follows from it, to tell g plainly:
   the Q3b-2 run on the test network shows the thief losing (fetchers/RESULTS.md). What is
   left: a cancel that reaches no honest signer before the snapshot is signed.
 - The same limit holds for the owner. An owner who starts a move from a second wallet
-  without the old wallet's signature, while the old wallet is still running, has that move
+  without the old wallet's signature, while the old wallet is open (running and unlocked), has that move
   cancelled by the old wallet. The next try waits 7 days, and 7 more to complete. The new
   wallet warns before this happens, and the old wallet can be told the new address
   beforehand, so that it lets that move through (08 §10.4).

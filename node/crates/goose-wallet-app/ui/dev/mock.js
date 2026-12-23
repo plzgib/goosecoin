@@ -135,7 +135,7 @@
   const subs = {};
   const emit = (ev, data) => (subs[ev] || []).forEach(fn => { try { fn(JSON.parse(JSON.stringify(data))); } catch (e) { console.error(e); } });
   if (q.get('tray') === '1') setTimeout(() => emit('tray', { first: true }), 1500);   // ?tray=1: the first close to the tray, as the toast shows it
-  const info = () => ({ edition: O.edition, version: RUNNING, net: 'goosecoin-3-test', wallet: st.wallet, protected: st.protected, passphrase: st.passphrase, address: st.address, links: Object.assign({}, LINKS), kessler_invite: 'made-up-code' });
+  const info = () => ({ edition: O.edition, version: RUNNING, net: 'goosecoin-3-test', wallet: st.wallet, protected: st.protected, passphrase: st.passphrase, address: st.address, science_move: st.wallet === 'locked' && st.sci.seen != null && st.sci.moveTo && st.sci.moveTo !== st.sci.allow ? String(st.sci.seen) : null, links: Object.assign({}, LINKS), kessler_invite: 'made-up-code' });
   const balance = () => ({ balance_base: st.balance.toString(), balance_goose: goose(st.balance), held_goose: goose(st.held), dripping_goose: goose(st.drip), nonce: st.nonce, height: st.height, source: mini() ? 'reported by the pool' : 'your node' });
   const syncing = () => !mini() && Date.now() < st.syncUntil;
   const mstate = () => !st.mining.on ? 'stopped' : O.mstate || (syncing() ? 'waiting for the chain' : 'mining');
@@ -172,12 +172,12 @@
     }
     if (!s.want) return ['none', null, code, `Link your Kessler@Home account: ${code ? `put ${code} in your Kessler user name, in place of any old [goose:...] code, then enter your Kessler user ID here` : 'open your wallet to see the code for your Kessler user name'}.`];
     let n = `Put ${code || 'the code'} in your Kessler@Home user name, in place of any old [goose:...] code. The link can take up to about four and a half hours to show, and a new Kessler account has to finish its first task first.`;
-    n += " If this Kessler account pays another wallet now and that wallet is still running, it cancels this move unless you first give it this wallet's address (Science, Allow a move), and after a cancel the next try waits 7 days.";
+    n += " If this Kessler account pays another wallet now, that wallet cancels this move whenever it is open (running and unlocked) in the next 7 days, unless you first give it this wallet's address (Science, Allow a move), and after a cancel the next try waits 7 days.";
     if (!O.fetchers) n += ' The fetchers that confirm links are not running on this network yet, so the link waits.'; else if (s.heard) n += ` Last answer: ${s.heard}.`;
     return ['waiting for the code', String(s.want), code, n];
   }
   const linkShows = () => { const s = st.sci; s.timers.forEach(clearTimeout); s.timers = []; s.seen = s.seen != null && !(s.moveTo && s.moveTo === s.allow) ? s.seen : s.want || 4242; s.moveTo = null; s.heard = ''; };
-  function linkMove(to) { const s = st.sci; if (s.seen == null || (s.want && s.want !== s.seen)) linkShows(); s.moveTo = to || others[0]; if (s.moveTo !== s.allow) emit('science_move', { user: String(s.seen) }); }
+  function linkMove(to) { const s = st.sci; if (s.seen == null || (s.want && s.want !== s.seen)) linkShows(); s.moveTo = to || others[0]; if (s.moveTo !== s.allow) emit('science_move', Object.assign({ user: String(s.seen) }, st.wallet === 'locked' ? { locked: true } : {})); }
   /* ---- updates: a made-up release log, in the wallet's own words (the same sentences as the backend's update.rs) ---- */
   const RUNNING = '0.1.0', NEWER = '0.1.1', LOOK_GAP = 60000;
   const OFF_NOTE = "This build does not update itself: a new version is a download from the project's release page.";

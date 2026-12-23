@@ -16,6 +16,11 @@ type Files = Arc<Mutex<HashMap<String, (u16, Vec<u8>, Option<String>)>>>;
 
 /// A web server: path -> (status, body, Location).
 fn serve() -> (String, Files) {
+    serve_with(|_| ())
+}
+
+/// [`serve`], with `on_ask` run for every path it is asked for, before the answer.
+fn serve_with(mut on_ask: impl FnMut(&str) + Send + 'static) -> (String, Files) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
     let files: Files = Arc::new(Mutex::new(HashMap::new()));
@@ -33,6 +38,7 @@ fn serve() -> (String, Files) {
             }
             let req = String::from_utf8_lossy(&buf[..got]).to_string();
             let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+            on_ask(&path);
             let (st, body, loc) = f
                 .lock()
                 .unwrap()
@@ -532,6 +538,7 @@ fn a_refused_version_is_said_once_after_the_first_look() {
     let u = Updater::new(dir.clone(), test_sources(&base, &signer), Some(exe.clone()), "1.0.0", true);
     let first = u.status()["note"].as_str().unwrap().to_string();
     assert!(first.contains("did not start") && first.contains("will not install 1.0.1 again"), "{first}");
+    u.tick(std::time::Duration::ZERO); // the wallet is open: the put back is told
     u.check_now();
     let s = wait_done(&u);
     assert_eq!(s["state"], "refused", "{s}");
@@ -544,5 +551,177 @@ fn a_refused_version_is_said_once_after_the_first_look() {
     later.check_now();
     let n = wait_done(&later)["note"].as_str().unwrap().to_string();
     assert!(n.contains("would not run well") && n.contains("will not install 1.0.1 again"), "{n}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Adds a line to the log the server gives out.
+fn add_line(files: &Files, log: &mut Vec<String>, line: String) {
+    log.push(line);
+    let text = log.join("\n") + "\n";
+    files
+        .lock()
+        .unwrap()
+        .insert("/log".into(), (200, text.into_bytes(), None));
+}
+
+fn last_hash(log: &[String]) -> Hash {
+    log.last().map(|l| sha256(l.as_bytes())).unwrap_or([0; 32])
+}
+
+/// Puts a release of `ver` in the log and its files on the server.
+fn publish(files: &Files, base: &str, s: &Signer, log: &mut Vec<String>, ver: &str, prog: &[u8]) {
+    let man = manifest(base, ver, prog);
+    let dl = format!("/dl/goosecoin-wallet-{ver}/goosecoin-wallet");
+    {
+        let mut f = files.lock().unwrap();
+        let sig = hex(&s.sign(&man)).into_bytes();
+        f.insert(format!("{dl}-manifest.json.sig"), (200, sig, None));
+        f.insert(format!("{dl}-test"), (200, prog.to_vec(), None));
+        f.insert(format!("{dl}-manifest.json"), (200, man.clone(), None));
+    }
+    let line = release_line(s, log.len(), &last_hash(log), ver, &man);
+    add_line(files, log, line);
+}
+
+fn withdraw(files: &Files, s: &Signer, log: &mut Vec<String>, ver: &str) {
+    let w = json!({"kind": "withdraw", "log": "goosecoin-wallet", "n": log.len(), "prev": hex(&last_hash(log)),
+        "time": 1_800_000_000u64, "version": ver, "why": "test"});
+    let body = serde_json::to_string(&w).unwrap();
+    let line = format!("{} {body}", hex(&s.sign(&signed_bytes(&body))));
+    add_line(files, log, line);
+}
+
+/// A moment after every line of the test logs, and the wait that follows a first look.
+const T: u64 = 1_800_000_100;
+const WAIT: u64 = goose_update::DELAY_SECONDS;
+
+/// Two updates with no restart between them (an open password wallet waits for the person): the way back is the
+/// program that ran, not the first update, which never did. Before the fix `.prev` was the first update.
+#[test]
+fn a_second_update_before_the_restart_keeps_the_way_back() {
+    let signer = Signer::new(b"app second update test key");
+    let (base, files) = serve();
+    let dir = fresh_dir("second");
+    let exe = dir.join("goosecoin-wallet");
+    let prev = dir.join("goosecoin-wallet.prev");
+    std::fs::write(&exe, b"program 1.0.0").unwrap();
+    let mut log = vec![];
+    let u = Updater::new(dir.clone(), test_sources(&base, &signer), Some(exe.clone()), "1.0.0", true);
+    publish(&files, &base, &signer, &mut log, "1.0.1", b"program 1.0.1");
+    u.run(false, T).unwrap();
+    u.run(false, T + WAIT).unwrap();
+    assert_eq!(std::fs::read(&exe).unwrap(), b"program 1.0.1");
+    publish(&files, &base, &signer, &mut log, "1.0.2", b"program 1.0.2");
+    u.run(false, T + WAIT).unwrap();
+    u.run(false, T + 2 * WAIT).unwrap();
+    assert_eq!(u.status()["state"], "installed");
+    assert_eq!(std::fs::read(&exe).unwrap(), b"program 1.0.2");
+    assert_eq!(std::fs::read(&prev).unwrap(), b"program 1.0.0", "the way back ran before");
+    let l = goose_update::Launch::from_bytes(&std::fs::read(dir.join("launch.json")).unwrap());
+    assert_eq!(l.version, Some(goose_update::Version(1, 0, 2)), "its starts are counted");
+    // 1.0.2 is withdrawn: 1.0.0 goes back (the look is inside 1.0.1's wait, so it is not installed again here)
+    withdraw(&files, &signer, &mut log, "1.0.2");
+    u.run(false, T + 1).unwrap();
+    assert_eq!(u.status()["state"], "waiting");
+    assert_eq!(std::fs::read(&exe).unwrap(), b"program 1.0.0");
+    assert!(!u.restart_wanted());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Without its start record a bad update could never be put back: a wallet that cannot save launch.json installs
+/// nothing, and finds that out before it downloads anything (it looks again every hour).
+#[test]
+fn no_update_and_no_download_when_the_start_record_cannot_be_saved() {
+    let signer = Signer::new(b"app launch record test key");
+    let asked = Arc::new(Mutex::new(vec![]));
+    let a = asked.clone();
+    let (base, files) = serve_with(move |p| a.lock().unwrap().push(p.to_string()));
+    let dir = fresh_dir("no-record");
+    let exe = dir.join("goosecoin-wallet");
+    std::fs::write(&exe, b"program 1.0.0").unwrap();
+    // a folder with something in it: no file can take its name
+    let launch = dir.join("launch.json");
+    std::fs::create_dir_all(launch.join("x")).unwrap();
+    let u = Updater::new(dir.clone(), test_sources(&base, &signer), Some(exe.clone()), "1.0.0", true);
+    publish(&files, &base, &signer, &mut vec![], "1.0.1", b"program 1.0.1");
+    u.run(false, T).unwrap();
+    for look in 0..2 {
+        let e = u.run(false, T + WAIT + look).unwrap_err();
+        assert_eq!(e.0, "failed", "{e:?}");
+        assert!(e.1.contains("launch.json"), "{}", e.1);
+    }
+    assert_eq!(std::fs::read(&exe).unwrap(), b"program 1.0.0");
+    assert!(!u.restart_wanted());
+    let asked = asked.lock().unwrap().clone();
+    assert!(asked.iter().all(|p| p == "/log"), "{asked:?}");
+    // once the file can be saved, the next look installs
+    std::fs::remove_dir_all(&launch).unwrap();
+    u.run(false, T + WAIT + 2).unwrap();
+    assert_eq!(std::fs::read(&exe).unwrap(), b"program 1.0.1");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The record is saved before the swap: when that fails (here it stops being possible during the download, after the
+/// early check), the program stays as it was.
+#[test]
+fn no_swap_when_the_start_record_fails_after_the_download() {
+    let signer = Signer::new(b"app late launch record test key");
+    let dir = fresh_dir("late-no-record");
+    let exe = dir.join("goosecoin-wallet");
+    std::fs::write(&exe, b"program 1.0.0").unwrap();
+    let launch = dir.join("launch.json");
+    let at = launch.clone();
+    let (base, files) = serve_with(move |p| {
+        if p.ends_with("/goosecoin-wallet-test") {
+            std::fs::remove_file(&at).unwrap();
+            std::fs::create_dir_all(at.join("x")).unwrap();
+        }
+    });
+    let u = Updater::new(dir.clone(), test_sources(&base, &signer), Some(exe.clone()), "1.0.0", true);
+    publish(&files, &base, &signer, &mut vec![], "1.0.1", b"program 1.0.1");
+    u.run(false, T).unwrap();
+    let e = u.run(false, T + WAIT).unwrap_err();
+    assert_eq!(e.0, "failed", "{e:?}");
+    assert!(e.1.contains("launch.json"), "{}", e.1);
+    assert!(launch.is_dir(), "it failed at the download, not before");
+    assert_eq!(std::fs::read(&exe).unwrap(), b"program 1.0.0");
+    assert!(!dir.join("goosecoin-wallet.prev").exists());
+    assert!(!u.restart_wanted());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A second update that cannot be put in place changes nothing: the first one still waits for the restart, its
+/// starts are still counted, and the way back is still there.
+#[test]
+fn a_second_update_that_fails_leaves_the_first_one_s_record() {
+    let signer = Signer::new(b"app failed swap test key");
+    let (base, files) = serve();
+    let dir = fresh_dir("failed-swap");
+    let exe = dir.join("goosecoin-wallet");
+    std::fs::write(&exe, b"program 1.0.0").unwrap();
+    let mut log = vec![];
+    let u = Updater::new(dir.clone(), test_sources(&base, &signer), Some(exe.clone()), "1.0.0", true);
+    publish(&files, &base, &signer, &mut log, "1.0.1", b"program 1.0.1");
+    u.run(false, T).unwrap();
+    u.run(false, T + WAIT).unwrap();
+    let record = std::fs::read(dir.join("launch.json")).unwrap();
+    assert_eq!(
+        goose_update::Launch::from_bytes(&record).version,
+        Some(goose_update::Version(1, 0, 1))
+    );
+    // a folder with something in it where the program was: the update cannot take its name
+    std::fs::remove_file(&exe).unwrap();
+    std::fs::create_dir_all(exe.join("x")).unwrap();
+    publish(&files, &base, &signer, &mut log, "1.0.2", b"program 1.0.2");
+    u.run(false, T + WAIT).unwrap();
+    let e = u.run(false, T + 2 * WAIT).unwrap_err();
+    assert_eq!(e.0, "failed", "{e:?}");
+    assert!(e.1.contains("put the update in place"), "{}", e.1);
+    assert_eq!(std::fs::read(dir.join("launch.json")).unwrap(), record);
+    assert_eq!(
+        std::fs::read(dir.join("goosecoin-wallet.prev")).unwrap(),
+        b"program 1.0.0"
+    );
+    assert!(u.restart_wanted(), "1.0.1 still waits for the restart");
     let _ = std::fs::remove_dir_all(&dir);
 }

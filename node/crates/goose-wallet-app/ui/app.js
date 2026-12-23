@@ -1286,8 +1286,9 @@
      escaped or set as plain text. ---------- */
   const LK = { err: '', mvErr: '', busy: false };
   const MOVE_WORDS = 'Someone who knows your Kessler@Home password asked to move your science pay to another wallet. This wallet cancels it by itself. Change your Kessler@Home password.';
+  const MOVE_OPEN = 'It can do that only while it is open. Keep it open and online until this warning is gone.';
   // said before Link is pressed, not only after the request is on its way
-  const LK_BEFORE = 'Before you link: if this Kessler account pays another wallet now and that wallet is still running, it cancels this move unless you first give it this wallet\'s address there (Science, Allow a move). After a cancel the next try waits 7 days.';
+  const LK_BEFORE = 'Before you link: if this Kessler account pays another wallet now, that wallet cancels this move whenever it is open (running and unlocked) in the next 7 days, unless you first give it this wallet\'s address there (Science, Allow a move). After a cancel the next try waits 7 days.';
   // light mode: the wallet sees a move only as the goose pool tells it
   const LK_LIGHT = 'This wallet hears of moves through the goose pool. Run my own node to see them yourself.';
   const lkLight = () => mini() ? `<span class="mut">${LK_LIGHT}</span>` : '';
@@ -1301,7 +1302,7 @@
         <span class="mut" id="lk-msg" aria-live="polite"></span>`;
   function linkHtml(s) {
     const st = lkState(s), user = lkUser(s), title = 'Link your Kessler@Home account';
-    if (st === 'move waiting') return lkTop('wide', user ? ' · user ' + esc(user) : '', 'Change your Kessler@Home password', `<span class="mut">${esc(s.link === st && s.link_note ? s.link_note : MOVE_WORDS)}</span>${lkLight()}`) + lkAllow();
+    if (st === 'move waiting') return lkTop('wide', user ? ' · user ' + esc(user) : '', 'Change your Kessler@Home password', `<span class="mut">${esc(s.link === st && s.link_note ? s.link_note : MOVE_WORDS)}</span><span class="mut">${MOVE_OPEN}</span>${lkLight()}`) + lkAllow();
     if (st === 'linked') { const t = user ? `Kessler@Home user ${user} pays this wallet` : 'Your Kessler@Home account pays this wallet', n = s.link_note.startsWith(t + '.') ? s.link_note.slice(t.length + 1).trim() : s.link_note;
       return lkTop('wide', ' <span class="chip m">linked</span>', esc(t), `<span class="mut">${esc(n)}</span>${lkLight()}`) + lkAllow(); }
     if (st === 'waiting for the code') return lkTop('lk-wait', ` <span class="chip y">${esc(st)}</span>`, title, lkCode(s.code)
@@ -1356,9 +1357,11 @@
   FORMS['sci-allow'] = f => { const i = $('#lk-to'), v = i.value.trim().toLowerCase();
     if (!v) { LK.mvErr = 'Paste the goose1 address of your other wallet.'; return lkMsgs(); }
     lkCall('science.allow_move', { to: v }, f.querySelector('button.btn'), 'mvErr', () => { i.value = ''; }); };
-  // the chain shows someone asking to move this wallet's Kessler account away. The wallet cancels it by itself.
+  // the chain shows someone asking to move this wallet's Kessler account away. An open wallet cancels it by itself; a
+  // locked one cannot, and says so on the unlock screen for as long as the move waits (app.info science_move)
   function onMove(m) {
     const u = m && m.user != null ? String(m.user).slice(0, 20) : '';
+    if (m && m.locked) { if (S.mode === 'gate' && S.info) { S.info.science_move = u; gateMove(); } return; }
     toast('Change your Kessler@Home password', `Someone asked to move ${u ? 'Kessler@Home user ' + u : 'your Kessler@Home account'} to another wallet. This wallet cancels it by itself.`, 15000, 'calm');
     if (S.mode !== 'app') return;
     S.moved = u; if (S.tab === 'science') sciUpd(); pullScience();
@@ -1699,6 +1702,7 @@
             </section>
             <section class="st-blk" aria-labelledby="st-px-h"><h3 id="st-px-h">Proxy <span class="pill" id="st-px-pill" style="--d:var(--faint)"><i></i><span data-b="st-px-n">…</span></span></h3>
               <p class="mut">Everything the wallet sends can go through a proxy of yours. Leave it empty for none.</p>
+              <p class="mut" data-b="st-px-sci"></p>
               <form class="st-proxy" data-form="proxy"><input class="field mono" id="st-proxy" placeholder="socks5://host:port" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Proxy address" value="${esc(s.proxy)}"><button class="btn">Save</button></form>
               <p class="mut" id="st-proxy-msg" role="status"></p>
             </section>
@@ -1834,6 +1838,8 @@
     if (!s) return;
     $('#st-start').checked = !!s.start_mining; $('#st-mtoast').checked = !!s.mining_toasts; $('#st-tray').checked = s.keep_in_tray !== false; $('#st-classic').checked = !!s.classic_mining; const idl = $('#st-idle'); if (idl) idl.checked = !!s.idle_lock;
     const px = $('#st-proxy'); if (document.activeElement !== px) px.value = s.proxy || '';
+    // whose BOINC it is decides: the wallet gives its proxy to the client it runs itself, and never touches one the person installed
+    put('st-px-sci', !sc || sc.client === 'none' ? '' : sc.client === 'installed' ? 'GPU science does not use it: it runs in the BOINC you installed, which has a proxy setting of its own.' : 'GPU science uses it too. The science client starts again when you change it.');
     put('st-px-n', s.proxy ? 'Proxy on' : 'No proxy'); $('#st-px-pill').style.setProperty('--d', s.proxy ? 'var(--mint-d)' : 'var(--faint)');
     const own = NODE.busy ? NODE.want : s.own_node, nc = $('#st-node-cell'), nb = $('#st-node');
     nc.classList.toggle('busy', NODE.busy); nc.classList.toggle('on', own); nb.checked = own; nb.disabled = NODE.busy;
@@ -2210,12 +2216,16 @@
       unlock: () => `${tag}<h1>The goose is guarding your wallet.</h1><p class="why">${i.protected ? 'Type your password to open it.' : 'It has no password. Open it when you are ready.'}</p>
         <form class="card key gcard" data-form="unlock"><p class="eyebrow" title="${esc(i.address || '')}">${esc(shortA(i.address))}</p>
         ${i.protected ? '<label class="lab" for="u-pw">Password</label><input class="field" type="password" id="u-pw" autocomplete="current-password">' : ''}
+        <div class="warn" id="g-move" role="alert" hidden></div>
         <p class="err" id="g-err" role="alert"></p><div class="acts"><button type="button" class="link" data-act="quit">Quit wallet</button><button class="btn go big">${i.protected ? 'Unlock' : 'Open my wallet'}</button></div>
         ${i.protected ? '<div><button type="button" class="link" data-act="g-forgot">Forgot your password? Use your 24 words</button></div>' : ''}</form>`,
     };
     root.innerHTML = `<div class="gate"><div class="gate-wrap"><div class="gate-art">${A.gateArt(GPROP[step])}</div><main class="gate-in">${H[step]()}</main></div></div>`;
-    upBar(); placeToasts(); const f = $('.gate-in input, .gate-in textarea') || (step === 'welcome' || step === 'unlock' ? $('.gate-in .choice.go, .gate-in .btn.go') : null); if (f && !mq.matches) f.focus(); if (mq.matches) scrollTo(0, 0);
+    gateMove(); upBar(); placeToasts(); const f = $('.gate-in input, .gate-in textarea') || (step === 'welcome' || step === 'unlock' ? $('.gate-in .choice.go, .gate-in .btn.go') : null); if (f && !mq.matches) f.focus(); if (mq.matches) scrollTo(0, 0);
   }
+  // the unlock screen's warning; only its own box is painted, so a password being typed stays
+  function gateMove() { const e = $('#g-move'); if (!e) return; const u = S.info && S.info.science_move; e.hidden = !u; if (e.dataset.u === String(u || '')) return; e.dataset.u = String(u || '');
+    e.innerHTML = u ? `<b>Someone asked to move your science pay</b><p>Kessler@Home user ${esc(u)} is to be paid to another wallet. This wallet cannot cancel that while it is locked.</p><p>Open it now and keep it open until the warning on the Science tab is gone, then change your Kessler@Home password. A move that is not cancelled is made about 7 days after it was asked for.</p>` : ''; }
   // an error shows under the fields, and the goose shakes his head
   const gateErr = m => { const e = $('#g-err'); if (e) e.textContent = m || ''; const g = $('#gate-goose'); if (m && g && !RM) { g.classList.remove('nope'); void g.getBoundingClientRect(); g.classList.add('nope'); } };
   ACT['g-kfile'] = () => { GATE.mode = 'kfile'; gate('kfile'); };
@@ -2349,7 +2359,6 @@
       G.on('schedule', () => { if (S.mode === 'app') { pullSettings(); pullMining(); pullScience(); } });
       G.on('landed', l => { if (S.mode === 'app') onLanded(l); });
       G.on('refused', r => { if (S.mode === 'app') onRefused(r); });
-      G.on('science_move', onMove);
       // the idle lock locked the wallet: back to the unlock screen, with a toast that says why
       G.on('locked', async () => { if (S.mode !== 'app') return; try { S.info = await call('app.info'); } catch (e) {} route(); toast('The wallet is locked', `Locked after ${(S.settings && S.settings.idle_lock_minutes) || 15} minutes without use.`, 8000, 'calm', 'idle-locked'); });
     }
@@ -2375,6 +2384,8 @@
     document.body.insertAdjacentHTML('afterbegin', A.symbols()); gateWipe();
     root.insertAdjacentHTML('beforebegin', '<div class="upbar" id="upbar" role="status" hidden></div>');
     if (G && G.on) G.on('update', setUpdate);   // updates also come while the wallet is locked: they never touch the keys
+    if (G && G.on) G.on('science_move', onMove);   // also while the wallet is locked: it cannot cancel the move then, but it says so
+    setInterval(() => { if (S.mode === 'gate' && $('#g-move')) call('app.info').then(i => { if (S.mode === 'gate' && S.info) { S.info.science_move = i.science_move || null; gateMove(); } }, () => {}); }, 30000);
     // the first close to the tray: the window stays a few seconds, and the wallet says it is still running
     if (G && G.on) G.on('tray', () => { const st = S.settings || {}; toast('Still running in the tray', (st.idle_lock && S.info && S.info.protected ? `Science carries on. Mining stops when the wallet locks after ${st.idle_lock_minutes} minutes. ` : 'Mining and science carry on. ') + 'To stop everything, choose Quit from the goose icon’s menu.', 5000, 'calm', 'tray'); });
     if (!G || !G.call) { root.innerHTML = `<div class="gate"><div class="gate-wrap"><div class="gate-art">${A.gateArt()}</div><main class="gate-in"><h1>The wallet is not here.</h1><p class="why">These screens only work inside the GOOSECOIN WALLET app. To try them in a browser, open ui/dev/index.html.</p></main></div></div>`; return; }

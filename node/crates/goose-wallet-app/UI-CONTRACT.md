@@ -35,7 +35,7 @@ be unlocked first), "no_wallet" (there is none yet), or null.
 
 | name | args | answer |
 |---|---|---|
-| `app.info` | | `edition` ("mini": light mode, no node; "full": the wallet's own node. One app: it changes when `own_node` is switched, so read it again after a switch), `version`, `net` ("goosecoin-3" by default; "goosecoin-3-test" in a build without the launch pin), `wallet` ("none", "locked" or "open"), `protected` (bool, the key file has a password), `passphrase` (bool), `address` (or null when there is no wallet), `links` (`{kessler_team, source, explorer, kessler_signup}`: the only links `app.open_link` opens), `kessler_invite` (the invite code Kessler@Home shows to everyone on its front page: the form for a new account starts with it) |
+| `app.info` | | `edition` ("mini": light mode, no node; "full": the wallet's own node. One app: it changes when `own_node` is switched, so read it again after a switch), `version`, `net` ("goosecoin-3" by default; "goosecoin-3-test" in a build without the launch pin), `wallet` ("none", "locked" or "open"), `protected` (bool, the key file has a password), `passphrase` (bool), `address` (or null when there is no wallet), `science_move` (while the wallet is locked: the Kessler user whose science pay someone asked to move to another wallet, as a string, or null; the unlock screen then says that a locked wallet cannot cancel it), `links` (`{kessler_team, source, explorer, kessler_signup}`: the only links `app.open_link` opens), `kessler_invite` (the invite code Kessler@Home shows to everyone on its front page: the form for a new account starts with it) |
 | `app.open_link` | `url` | opens one of `app.info`'s `links` in the person's own browser |
 | `app.touch` | | the person is using the wallet now (the screens send it on their clicks and keys, at most twice a minute, while `idle_lock` is on). Nothing else |
 
@@ -143,6 +143,8 @@ BOINC's own command-line tool (`boinccmd`, which finds that BOINC's password its
   (at once when science is off or the wallet quits, after a minute otherwise), `boinc` then says why in
   words, and the wallet does not start it again by itself for five minutes (turning science on tries
   again at once). Another BOINC on the PC, or one left over with its own password, cannot get in the way.
+  It uses the wallet's proxy setting, names looked up by the proxy too; when the setting changes the wallet starts it
+  again (node/docs/BOINC.md, "Traffic and the proxy setting").
   Science runs on the GPU only: BOINC may use one CPU core (to feed the GPU), and any task that would compute
   on the CPU is ended. At each start of the client the wallet first sets the CPU mode, and the GPU mode unless
   science may run, to "never" (a crash may have left "auto" saved), ends the CPU tasks, and only then sets the
@@ -151,6 +153,7 @@ BOINC's own command-line tool (`boinccmd`, which finds that BOINC's password its
   failed one: when Kessler keeps sending them (3 or more), or one cannot be ended, `note` says so.
 - **"installed"**: a BOINC already on this PC (Linux where the distribution's BOINC client or `setpriv` is
   missing, or a build of the wallet without the bundle). The wallet drives it as above and never installs, starts, signs in or stops it.
+  It does not use the wallet's proxy: `note` says so while science is on and a proxy is set, and so does Settings.
 - **"none"**: no BOINC was found. `boinc` says so in plain words.
 
 A stop is "never" in BOINC and stays until the person turns science on or resumes it in the wallet: off,
@@ -250,7 +253,7 @@ wallet has no network listener for any of this.
 | `mining` | what `mining.status` gives, every few seconds while mining |
 | `schedule` | `{level}`: a change of the weekly schedule acted (read `settings.get`, `mining.status` and `science.status` again) |
 | `landed` | `{id, height}` when a send of this wallet is in a block (the screen pings) |
-| `science_move` | `{user}` once when the chain shows someone asking to move this wallet's Kessler account to another wallet: the wallet cancels it by itself every 5 minutes; the screen tells the person to change their Kessler password |
+| `science_move` | `{user}` once when the chain shows someone asking to move this wallet's Kessler account to another wallet: an open wallet cancels it by itself every 5 minutes; the screen tells the person to change their Kessler password. A locked wallet asks its node or goose pool for its account every 5 minutes and sends `{user, locked: true}` once instead: it has no keys, so it cannot cancel the move. The app then shows its window, and the unlock screen says so for as long as the move waits (`app.info` `science_move`) |
 | `refused` | `{id, code}` when a send on its way is now refused by the chain (its GOOSE stays in the wallet, but unless the code is `nonce_used_elsewhere` or a check that never changes (`E_TX_AMOUNT`, `E_TX_FEE`, `E_TX_ADDR`, `E_TX_KEY`, `E_TX_SIG`) the signed send could still land until the wallet's next send uses its number: the screens say so) |
 | `update` | what `update.check` gives, when it changes |
 | `locked` | `{why: "idle"}` when the idle lock locked the wallet: the screens go back to the unlock screen and show a toast, "Locked after 15 minutes without use." (the time is `idle_lock_minutes`) |

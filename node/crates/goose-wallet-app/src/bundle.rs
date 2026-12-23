@@ -26,6 +26,7 @@
 //!   one it wrote, in memory only. So a BOINC installed on the PC, or one left over in `C:\ProgramData\BOINC`
 //!   with its own password, cannot get in the way.
 
+use goose_node::net::client::Proxy;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -151,8 +152,39 @@ fn over_old(path: &Path) -> std::io::Result<std::fs::File> {
     std::fs::OpenOptions::new().write(true).truncate(true).open(path)
 }
 
-const CC_CONFIG: &str = "<cc_config>\n  <options>\n    <dont_contact_ref_site>1</dont_contact_ref_site>\n  \
-    </options>\n</cc_config>\n";
+/// The client's own options, with the wallet's proxy when there is one. BOINC reads this file at its start, before any
+/// contact (8.2.11: `read_config_file`, then `proxy_info_startup`), and sends all its requests to that proxy:
+///
+/// - `socks5_remote_dns`: the SOCKS proxy looks the names up, not this PC (`CURLPROXY_SOCKS5_HOSTNAME`). An HTTP
+///   proxy always does.
+/// - `no_autodetect`: Windows is not asked for a proxy of its own (that question can look names up on the network).
+///
+/// A proxy BOINC may read another way than the wallet does is an error, so the client is not started without it.
+fn cc_config(proxy: Option<&Proxy>) -> Result<String, String> {
+    let proxy = match proxy {
+        None => String::new(),
+        Some(p) => {
+            let (kind, host, port) = match p {
+                Proxy::Socks5 { host, port } => ("socks", host, port),
+                Proxy::Http { host, port } => ("http", host, port),
+            };
+            if !host.chars().all(|c| c.is_ascii_alphanumeric() || ".-_:".contains(c)) {
+                return Err("science cannot use the proxy in Settings: its address has characters BOINC may not take".into());
+            }
+            // libcurl takes an IPv6 address in brackets only
+            let host = if host.contains(':') { format!("[{host}]") } else { host.clone() };
+            let dns = if kind == "socks" { "      <socks5_remote_dns>1</socks5_remote_dns>\n" } else { "" };
+            format!(
+                "    <proxy_info>\n      <{kind}_server_name>{host}</{kind}_server_name>\n      \
+                 <{kind}_server_port>{port}</{kind}_server_port>\n{dns}      <no_autodetect>1</no_autodetect>\n    \
+                 </proxy_info>\n"
+            )
+        }
+    };
+    Ok(format!(
+        "<cc_config>\n  <options>\n    <dont_contact_ref_site>1</dont_contact_ref_site>\n{proxy}  </options>\n</cc_config>\n"
+    ))
+}
 
 /// The client the wallet runs: its program(s) and its data folder.
 #[derive(Clone, Debug)]
@@ -346,8 +378,9 @@ impl Bundle {
     }
 
     /// Writes the wallet's settings for the client into its folder (never anything of the person's: this folder
-    /// is the wallet's own), with `pw` as the control password the client loads when it starts.
-    fn prepare(&self, pw: &str) -> Result<(), String> {
+    /// is the wallet's own), with `pw` as the control password the client loads when it starts, and the wallet's proxy.
+    fn prepare(&self, pw: &str, proxy: Option<&Proxy>) -> Result<(), String> {
+        let cc_config = cc_config(proxy)?;
         std::fs::create_dir_all(&self.data).map_err(|e| format!("cannot make the science folder: {e}"))?;
         #[cfg(unix)]
         {
@@ -356,17 +389,19 @@ impl Bundle {
             std::fs::set_permissions(&self.data, std::fs::Permissions::from_mode(0o700))
                 .map_err(|e| format!("cannot protect the science folder: {e}"))?;
         }
-        for (name, text) in [("global_prefs_override.xml", GLOBAL_PREFS_OVERRIDE), ("cc_config.xml", CC_CONFIG)] {
+        for (name, text) in [("global_prefs_override.xml", GLOBAL_PREFS_OVERRIDE), ("cc_config.xml", &cc_config)] {
             std::fs::write(self.data.join(name), text).map_err(|e| format!("cannot write {name}: {e}"))?;
         }
         write_password(&self.data, pw)
     }
 
-    /// Starts the client, hidden, with its own folder, port and a new control password. It does not wait for it.
+    /// Starts the client, hidden, with its own folder, port, a new control password and the wallet's proxy. It does
+    /// not wait for it.
     pub fn start(&self) -> Result<Proc, String> {
         self.verify()?;
         let password = Arc::new(new_password()?);
-        self.prepare(&password)?;
+        let proxy = goose_node::net::client::proxy();
+        self.prepare(&password, proxy.as_ref())?;
         // Linux: `setpriv --pdeathsig KILL -- boinc ...` (setpriv sets the signal, then becomes the client, same pid)
         let mut cmd = match &self.guard {
             Some(setpriv) => {
@@ -390,6 +425,10 @@ impl Bundle {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        if proxy.is_some() {
+            // libcurl, in BOINC, would go around the proxy it was given for the hosts these name
+            cmd.env_remove("NO_PROXY").env_remove("no_proxy");
+        }
         #[cfg(target_os = "linux")]
         {
             // its own process group (also a stand-in client's), so that ending it reaches the science apps it
@@ -410,7 +449,7 @@ impl Bundle {
         let tied_by_launch = self.guard.is_some();
         let child = job::spawn(cmd, tied_by_launch).map_err(|e| format!("BOINC would not start: {e}"))?;
         let tied = tied_by_launch || job::tie(&child);
-        Ok(Proc { child, started: Instant::now(), tied, quit_asked: None, password, reaped: false })
+        Ok(Proc { child, started: Instant::now(), tied, quit_asked: None, password, proxy, reaped: false })
     }
 }
 
@@ -433,12 +472,12 @@ fn data_dir(net: &str) -> Option<PathBuf> {
 
 /// The client's data folder: `$XDG_DATA_HOME/GOOSECOIN-3/science`, else `~/.local/share/GOOSECOIN-3/science`.
 /// Never BOINC's own `/var/lib/boinc*` or `~/BOINC`.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn data_dir(net: &str) -> Option<PathBuf> {
     data_dir_in(net, std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn data_dir_in(net: &str, xdg: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>) -> Option<PathBuf> {
     let base = xdg
         .map(PathBuf::from)
@@ -458,6 +497,8 @@ pub struct Proc {
     pub quit_asked: Option<Instant>,
     /// The control password this start of the client was given (held in memory only, wiped when dropped).
     password: Arc<Zeroizing<String>>,
+    /// The wallet's proxy when this client was started: the one it uses until it ends.
+    proxy: Option<Proxy>,
     /// The client has been collected (`try_wait` saw it end): its process number may belong to another process now,
     /// so its group is never signalled again.
     reaped: bool,
@@ -467,6 +508,11 @@ impl Proc {
     /// The control password this client was started with.
     pub fn password(&self) -> Arc<Zeroizing<String>> {
         self.password.clone()
+    }
+
+    /// The wallet's proxy is another one now than the one this client was started with.
+    pub fn proxy_changed(&self) -> bool {
+        self.proxy != goose_node::net::client::proxy()
     }
 
     /// The client's process id (the same process that was started, also after `setpriv` has become the client).
@@ -493,10 +539,9 @@ impl Proc {
         self.running().then(|| self.child.id())
     }
 
-    /// Ends the client at once. Linux: its whole process group goes with it (its science apps too), through the
-    /// system's `kill` when that is a trusted program; if it is not, the client alone ends and its apps follow
-    /// when they find it gone (BOINC's apps stop within about 30 seconds of losing their client, as they do after
-    /// a `kill -9` of the wallet, which no code of the wallet's can catch).
+    /// Ends the client at once. Linux: its whole process group goes with it (its science apps too). Only a `kill -9`
+    /// of the wallet, which no code of the wallet's can catch, leaves the apps to find their client gone by
+    /// themselves (BOINC's apps stop within about 30 seconds of losing it).
     pub fn kill(&mut self) {
         self.kill_group();
         let _ = self.child.kill();
@@ -505,18 +550,17 @@ impl Proc {
 
     /// Linux: SIGKILL to the client's process group (its own, made at the start: the group's number is the client's
     /// process number, which no other process can have while the client is not collected or the group has members).
+    /// Asked of the system directly: through the `kill` program it did nothing where that program is missing or not
+    /// root's (a container or sandbox with its own user numbers), and what the client started went on after the quit.
     #[cfg(target_os = "linux")]
     fn kill_group(&self) {
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        const SIGKILL: i32 = 9;
         if self.child.id() > 1 && !self.reaped {
-            if let Some(k) = first_trusted(&["/usr/bin/kill", "/bin/kill"]).filter(|k| trusted(k).is_ok()) {
-                let _ = Command::new(k)
-                    .args(["-KILL", "--"])
-                    .arg(format!("-{}", self.child.id()))
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
-            }
+            // SAFETY: `kill` with a valid signal; the group is the client's own (above), and never 0 or 1
+            unsafe { kill(-(self.child.id() as i32), SIGKILL) };
         }
     }
 
@@ -740,6 +784,35 @@ mod job {
 mod tests {
     use super::*;
 
+    /// What BOINC reads in `cc_config.xml` (its `PROXY_INFO::parse_config`) for each kind of proxy the wallet takes.
+    #[test]
+    fn the_clients_options_hold_the_wallets_proxy() {
+        let of = |t: &str| cc_config(crate::proxy::parse(t).unwrap().as_ref());
+        let plain = of("").unwrap();
+        assert!(plain.contains("<dont_contact_ref_site>1<") && !plain.contains("proxy_info"), "{plain}");
+        let options = |s: &str| {
+            let (o, p) = (s.find("<options>").unwrap(), s.find("<proxy_info>").unwrap());
+            assert!(o < p && s.find("</proxy_info>").unwrap() < s.find("</options>").unwrap(), "{s}");
+        };
+        let tor = of("socks5://127.0.0.1:9050").unwrap();
+        options(&tor);
+        for t in ["<socks_server_name>127.0.0.1<", "<socks_server_port>9050<", "<socks5_remote_dns>1<", "<no_autodetect>1<"] {
+            assert!(tor.contains(t), "{t} in {tor}");
+        }
+        assert!(!tor.contains("<http_"), "{tor}");
+        let http = of("http://proxy.example:3128").unwrap();
+        options(&http);
+        for t in ["<http_server_name>proxy.example<", "<http_server_port>3128<", "<no_autodetect>1<"] {
+            assert!(http.contains(t), "{t} in {http}");
+        }
+        assert!(!http.contains("<socks"), "{http}");
+        assert!(of("socks5://[::1]:9050").unwrap().contains("<socks_server_name>[::1]<"));
+        // read another way by BOINC, it could leave the client with no proxy at all: refused instead
+        for odd in ["socks5://a<b:1", "socks5://a&b:1", "http://a\tb:1", "socks5://pr\u{f6}xy:1"] {
+            assert!(of(odd).is_err(), "{odd}");
+        }
+    }
+
     /// The hashes in the code are the pinned ones in the tools' file.
     #[test]
     fn the_pinned_hashes_are_the_tools_pins() {
@@ -836,7 +909,7 @@ mod tests {
         assert_eq!(with_wsl_libs(Some("/x:/usr/lib/wsl/lib".into()), true), None, "already there");
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_clients_folder_is_the_wallets_own() {
         use std::ffi::OsString;
@@ -979,7 +1052,7 @@ mod tests {
         let pw = new_password().unwrap();
         assert!(pw.len() == 32 && pw.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(*pw, *new_password().unwrap());
-        b.prepare(&pw).unwrap();
+        b.prepare(&pw, None).unwrap();
         // test side only: the stand-in for the client is what loads this file
         assert_eq!(std::fs::read_to_string(dir.join("data").join(AUTH_FILE)).unwrap(), *pw, "the old password is replaced");
         #[cfg(unix)]

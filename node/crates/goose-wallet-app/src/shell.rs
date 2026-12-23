@@ -471,6 +471,11 @@ fn run(backend: Arc<Backend>, smoke: bool) -> i32 {
             if p.send_event(Ui::Js(js_call("event", &json!(name), &data))).is_err() {
                 return;
             }
+            // a move of the science pay that a locked wallet cannot cancel (said once for each): only the person can
+            // act, so the unlock screen comes up, also from the tray
+            if !smoke && name == "science_move" && data["locked"] == true {
+                let _ = p.send_event(Ui::Show);
+            }
         }
         // a new version is in place and no send is on its way: restart into it (never in --smoke)
         if !smoke && b.restart_due() {

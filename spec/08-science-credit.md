@@ -959,23 +959,26 @@ sig MUST satisfy Verify(pk, CHAIN_ID || core, CTX_KEEP, sig)
   the science pay, and that the owner should change that password. The next attempt can
   start 7 days after this one started, not before. It starts by itself if the other
   request is still good then and its code is still in the Kessler name, so the wallet goes
-  on watching.
+  on watching. Signing needs the keys: a wallet that runs but is locked, or has not been opened
+  since its start, sends no keep record. It still reads its account by its address, and tells the
+  owner that a move is waiting and that the wallet has to be opened to cancel it.
 - The wallet cannot tell a thief from its own owner who is moving the account with another
   wallet and without the agreement. It cancels both, and a keep record that has been sent
   cannot be taken back. An owner who means to do this gives the old wallet the new address
   first; the old wallet then sends no keep records for a move to that address. A wallet that
   makes a request for an account that pays another wallet says, before it sends: if the
-  other wallet is still running it will cancel this move unless it has been told this
-  address, and after a cancel the next try has to wait 7 days.
+  other wallet is open (running and unlocked) in the next 7 days it will cancel this move unless
+  it has been told this address, and after a cancel the next try has to wait 7 days.
 - An owner who has lost the old wallet keeps the new code in the Kessler name for the 7 days
   of the wait. The oracles complete a move only while the name still shows the code.
 
 What follows from this, said plainly (ISSUES O8):
 
-- Someone who has only the Kessler password cannot move an account while its wallet comes
-  online at least once in any 7 days, and can try once in 7 days.
+- Someone who has only the Kessler password cannot move an account while its wallet is open
+  (unlocked) and online at least once in any 7 days, long enough for an oracle to take its keep
+  record, and can try once in 7 days. A wallet that only runs, locked, does not stop the move.
 - An owner who starts a move from a second wallet, without the agreement, while the first
-  wallet is running, has that move cancelled by the first wallet, and waits 7 days before the
+  wallet is open, has that move cancelled by the first wallet, and waits 7 days before the
   next try and 7 more for it to complete.
 - Someone who has the key of the wallet an account pays can keep the account there for good,
   whatever the Kessler name says. That person already receives the pay. The owner's way out is

@@ -11,6 +11,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use goose_node::net::client::fetch_bytes;
 use goose_node::net::limits::NetLimits;
@@ -22,7 +23,7 @@ use serde_json::{json, Value};
 /// release is installed within the hour (the log append and GitHub's 5-minute cache, about 10 minutes, one
 /// look to see it, the wait, one more look to install it); on mainnet every hour, inside a day's wait.
 pub const FIRST_CHECK_SECONDS: u64 = 120;
-/// A new program counts as healthy after running this long (see [`goose_update::Launch`]).
+/// A new program counts as healthy after running this long with the wallet open (see [`goose_update::Launch`]).
 pub const HEALTHY_AFTER_SECONDS: u64 = 60;
 /// "Check now" at most this often.
 pub const MANUAL_GAP_SECONDS: u64 = 60;
@@ -114,6 +115,9 @@ pub struct Updater {
     /// What this start found (a put back, a refused version): shown in front of every later note of this run, so
     /// that the first look's "Version X is out" does not hide it (spaceship test of PR 132).
     start_note: String,
+    /// `launch.json` still holds the put back this start tells: cleared once the wallet is open, so that a start
+    /// that fails before anyone can read it does not use it up.
+    tells_put_back: AtomicBool,
     /// This run was marked healthy already.
     healthy: AtomicBool,
 }
@@ -232,6 +236,7 @@ impl Updater {
         // GOOSE_UPDATES=on (a plain `cargo build`)
         let on = on && src.package.is_some() && exe.is_some() && current != Version(0, 0, 0);
         let mut rolled_back = false;
+        let mut tells_put_back = false;
         let mut note = String::new();
         if on {
             if let Some(e) = &exe {
@@ -249,10 +254,9 @@ impl Updater {
                     }
                 }
                 // the new version would not start at the last restart and this older one was put back: said once
+                // (`tick` clears it)
                 if let Some(v) = l.put_back.filter(|&v| v > current) {
-                    if count_start {
-                        l.put_back = None;
-                    }
+                    tells_put_back = count_start;
                     if note.is_empty() {
                         note = if l.refused.contains(&v) {
                             format!("Version {v} did not start on this computer, so the wallet put version {current} back. It will not install {v} again.")
@@ -306,6 +310,7 @@ impl Updater {
             started_ms: now_ms(),
             rolled_back: AtomicBool::new(rolled_back),
             start_note,
+            tells_put_back: AtomicBool::new(tells_put_back),
             healthy: AtomicBool::new(false),
         })
     }
@@ -388,9 +393,15 @@ impl Updater {
         }
     }
 
-    /// From the backend's tick: a look at the log every [`Sources::check_seconds`], in the background.
-    pub fn tick(self: &Arc<Self>) {
-        if now_ms() >= self.started_ms + HEALTHY_AFTER_SECONDS * 1000 {
+    /// From the backend's tick: a look at the log every [`Sources::check_seconds`], in the background. `open_for`:
+    /// how long the wallet has been open (a slow start, before that, is no part of the healthy minute).
+    pub fn tick(self: &Arc<Self>, open_for: Duration) {
+        if self.tells_put_back.swap(false, Ordering::AcqRel) {
+            let mut l = read_launch(&self.dir);
+            l.put_back = None;
+            let _ = goose_update::save(&self.dir.join(LAUNCH_FILE), &l.to_bytes());
+        }
+        if open_for >= Duration::from_secs(HEALTHY_AFTER_SECONDS) {
             self.mark_healthy();
         }
         if self.on && now() >= self.last.load(Ordering::Acquire) + self.src.check_seconds {
@@ -630,6 +641,9 @@ impl Updater {
         // a program folder the wallet cannot write (a system install) is found before any download
         let exe = self.exe.as_ref().ok_or_else(|| fail("no program path".into()))?;
         goose_update::can_install(exe).map_err(|e| fail(format!("{e}. Download it from the release page instead.")))?;
+        // and so is a start record that cannot be saved: without it a bad version would never be put back
+        let save_launch = |l: &Launch| goose_update::save(&self.dir.join(LAUNCH_FILE), &l.to_bytes());
+        save_launch(&read_launch(&self.dir)).map_err(&fail)?;
         let base = format!("{}{}/", self.src.releases_url, release.tag);
         let m = &self.src.manifest;
         let man = get(&format!("{base}{m}"), goose_update::MAX_MANIFEST_BYTES, local).map_err(&fail)?;
@@ -638,11 +652,26 @@ impl Updater {
         let p = goose_update::check_manifest(&man, &sig, &release, pkg, &self.src.releases_url).map_err(refused)?;
         let bytes = get(&p.url, p.size as usize, local).map_err(&fail)?;
         goose_update::check_package(&bytes, &p).map_err(refused)?;
-        goose_update::install(exe, &bytes).map_err(&fail)?;
+        // an update this run already put in place never ran: the program it replaced stays the way back
+        let again = lock(&self.installed).is_some();
+        // noted directly before the swap, so the new program is never in place with its starts not counted. A cut
+        // between the two leaves the program from before with a record that does not count it: that matters only
+        // when it is an earlier update, and only for the moment between a save and a rename
+        let mut before = None;
+        let put = goose_update::install_with(exe, &bytes, again, || {
+            let mut l = read_launch(&self.dir);
+            before = Some(l.clone());
+            l.installed(release.version);
+            save_launch(&l)
+        });
+        if let Err(e) = put {
+            // the program in place is still the one from before, maybe an earlier update that must stay counted
+            if let Some(l) = before {
+                let _ = save_launch(&l);
+            }
+            return Err(fail(e));
+        }
         *lock(&self.installed) = Some(release.version);
-        let mut l = read_launch(&self.dir);
-        l.installed(release.version);
-        let _ = goose_update::save(&self.dir.join(LAUNCH_FILE), &l.to_bytes());
         // checked at the next start's first look; a failed write only loses that check
         seen.installed = Some(Installed {
             version: release.version,
@@ -694,6 +723,26 @@ mod tests {
         }
     }
 
+    /// The healthy minute is one with the wallet open: a start that took longer than that to open has not had it.
+    #[test]
+    fn a_slow_start_is_no_healthy_minute() {
+        let dir = std::env::temp_dir().join(format!("goose-update-slow-start-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut l = Launch::default();
+        l.installed(Version(1, 0, 1));
+        goose_update::save(&dir.join(LAUNCH_FILE), &l.to_bytes()).unwrap();
+        let mut src = Sources::official();
+        src.package = Some("goosecoin-wallet-test.zip".into());
+        let mut u = Updater::with_launch(dir.clone(), src, Some(dir.join("goosecoin-wallet")), "1.0.1", true, true);
+        Arc::get_mut(&mut u).unwrap().started_ms -= 10 * 60 * 1000; // it took ten minutes to open
+        u.tick(Duration::from_secs(1));
+        assert!(!read_launch(&dir).healthy);
+        u.tick(Duration::from_secs(HEALTHY_AFTER_SECONDS));
+        assert!(read_launch(&dir).healthy);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_new_program_that_will_not_start_puts_the_old_one_back_without_refusing_it() {
         let dir = std::env::temp_dir().join(format!("goose-update-failed-start-{}", std::process::id()));
@@ -735,8 +784,14 @@ mod tests {
             s.note = "Version 1.0.2 is installed and checked.".into();
         });
         assert_eq!(old.status()["note"], "Version 1.0.2 is installed and checked.");
+        // a start that never got the wallet open (no tick) has told nobody: the next one says it again
+        assert_eq!(read_launch(&dir).put_back, Some(Version(1, 0, 1)));
+        let old = Updater::with_launch(dir.clone(), src.clone(), Some(exe.clone()), "1.0.0", true, true);
+        assert!(lock(&old.st).note.contains("Version 1.0.1 did not start"), "{}", lock(&old.st).note);
+        old.tick(Duration::ZERO);
         // said once: the start after that says nothing, and a copy of 1.0.1 that starts never says it
         assert!(read_launch(&dir).put_back.is_none());
+        assert!(old.status()["note"].as_str().unwrap().contains("did not start"), "this run still shows it");
         let again = Updater::with_launch(dir.clone(), src.clone(), Some(exe.clone()), "1.0.0", true, true);
         assert!(!lock(&again.st).note.contains("did not start"));
         assert!(!again.status()["note"].as_str().unwrap().contains("did not start"));

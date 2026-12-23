@@ -423,6 +423,75 @@ fn install_swaps_the_program_whole() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An antivirus can remove the fresh program before it ever starts: the way back must not need it. Before the fix
+/// this failed on Windows with "cannot move the new program aside", and no program was left to open.
+#[test]
+fn the_old_program_comes_back_when_the_new_one_is_gone() {
+    let dir = scratch("gone");
+    let exe = dir.join("goosecoin-wallet");
+    std::fs::write(&exe, b"old program").unwrap();
+    install(&exe, b"new program").unwrap();
+    std::fs::remove_file(&exe).unwrap();
+    put_back(&exe).unwrap();
+    assert_eq!(std::fs::read(&exe).unwrap(), b"old program");
+    assert!(beside(&exe).is_empty(), "{:?}", beside(&exe));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A second update before the restart: the program that ran stays the way back, not the first update, which never
+/// did. With no `.prev` there it is a plain install.
+#[test]
+fn a_second_update_keeps_the_program_that_ran() {
+    let dir = scratch("again");
+    let exe = dir.join("goosecoin-wallet");
+    let prev = dir.join("goosecoin-wallet.prev");
+    std::fs::write(&exe, b"1.0.0").unwrap();
+    install_with(&exe, b"1.0.1", true, || Ok(())).unwrap();
+    assert_eq!(std::fs::read(&prev).unwrap(), b"1.0.0");
+    install_with(&exe, b"1.0.2", true, || Ok(())).unwrap();
+    assert_eq!(std::fs::read(&exe).unwrap(), b"1.0.2");
+    assert_eq!(std::fs::read(&prev).unwrap(), b"1.0.0");
+    assert_eq!(beside(&exe), ["goosecoin-wallet.prev"]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert!(std::fs::metadata(&exe).unwrap().permissions().mode() & 0o100 != 0);
+    }
+    put_back(&exe).unwrap();
+    assert_eq!(std::fs::read(&exe).unwrap(), b"1.0.0");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `before_swap` runs when the new program is whole on disk and nothing has moved yet, so what the wallet saves there
+/// is wrong only for the moment of a rename. Its error stops the update and leaves nothing behind.
+#[test]
+fn before_swap_runs_between_the_write_and_the_swap() {
+    let dir = scratch("before-swap");
+    let exe = dir.join("goosecoin-wallet");
+    let prev = dir.join("goosecoin-wallet.prev");
+    for again in [false, true] {
+        std::fs::write(&exe, b"1.0.1").unwrap();
+        std::fs::write(&prev, b"1.0.0").unwrap();
+        let in_place = || {
+            assert_eq!(std::fs::read(&exe).unwrap(), b"1.0.1");
+            assert_eq!(std::fs::read(&prev).unwrap(), b"1.0.0");
+        };
+        let mut ran = false;
+        let e = install_with(&exe, b"1.0.2", again, || {
+            ran = true;
+            in_place();
+            let new = beside(&exe).into_iter().find(|n| n.contains(".new-")).unwrap();
+            assert_eq!(std::fs::read(dir.join(new)).unwrap(), b"1.0.2");
+            Err("not saved".into())
+        });
+        assert!(ran);
+        assert_eq!(e.unwrap_err(), "not saved");
+        in_place();
+        assert_eq!(beside(&exe), ["goosecoin-wallet.prev"]);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #215 on real Windows: the first update put the running program aside as `.prev`, the wallet did not restart
 /// (an open password wallet waits), and the next update came. Windows will not remove a running program; here a
 /// handle without delete sharing holds `.prev` the same way. Before the fix this failed with "cannot move the

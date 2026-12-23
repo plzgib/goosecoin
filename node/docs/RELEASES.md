@@ -192,11 +192,17 @@ for people's funds. The wait is a wallet setting, not a chain rule, so it ships 
 
 ## Limits (said plainly)
 
-- An update keeps the program it replaced beside it (`<name>.prev`). If the new program starts and stops
+- An update keeps the program it replaced beside it (`<name>.prev`); a second update before the restart keeps
+  the one that is running, not the update that never ran. A wallet that cannot save its count of starts
+  (`launch.json`) installs no update and says so. Three failed starts are the limit: before the new program can fail
   four times in a row without a healthy minute (or a quit of its own), the next start puts the old one back,
-  restarts into it and never installs that version again. A release withdrawn in the log after it was put
+  restarts into it and never installs that version again. A start that fails while the wallet opens counts too.
+  If the start that puts the old one back cannot open the wallet either, it ends there, and the old program
+  runs when the wallet is started again. A release withdrawn in the log after it was put
   in place but before the restart is put back the same way. A build that dies before the wallet's own
-  start-up code runs cannot do this, and one that does not run at all needs a download by hand.
+  start-up code runs cannot do this and needs a download by hand. One that the system will not even start when
+  the wallet restarts into it is put back after a few tries, and installed again at a later look; after the third such
+  time it is never installed again.
 - A thief with the release key could still publish a bad release, in the open, and wallets would install
   it after the wait (20 minutes on the test network, a day on mainnet) unless someone notices and g
   withdraws it in that time (g still has the key too, so g can). The log makes that loud; it cannot make it impossible. Watching the log is part of the chain-watch work (anyone
@@ -216,9 +222,9 @@ for people's funds. The wait is a wallet setting, not a chain rule, so it ships 
 - The wallet's download refuses a body shorter than its `Content-Length`. A body sent with no length at
   all and cut short would be taken as whole; GitHub always sends a length today (measured 12-03), and the
   manifest's SHA-256 would refuse such a program anyway.
-- On Windows the program swap is two renames; a cut between them leaves the program as
-  `goosecoin-wallet.old` (rename it back). There is no automatic rollback if a new version will not start:
-  the previous version is on the release page.
+- On Windows the program swap is two renames (a second update before the restart needs only one); a cut
+  between them leaves the old program as `<name>.prev` (rename it back). If `<name>.prev` is gone, a new
+  version that fails cannot be put back: the previous version is on the release page.
 - The `release-log` branch must be protected by g (no force-push, no deletion, only the workflow pushes):
   nothing in the repository can enforce that by itself.
 - goosecoin-2's Python wallets do not read this log, and their releases live in another repository.

@@ -61,7 +61,8 @@ and refuses a folder that does not match. The wallet itself checks both programs
   first time while science is on or a sign-in needs it (BOINC 8.2.11 looks into every WSL distro before it
   answers; 65 seconds were measured with 7 distros, #85), and the screen says "Science is starting". While
   science is paused or held (and no sign-in needs the client), the wait stays one minute, and a client the wallet
-  had to end is not started again until science may run.
+  had to end is not started again until science may run. A client that answers but keeps refusing a stop for a
+  minute is ended the same way; meanwhile the wallet sets its CPU mode to "never", which holds the GPU's tasks too.
 
 ## Linux: the distribution's client
 
@@ -106,6 +107,23 @@ its own folder and on its own port).
 
 ## Traffic and the proxy setting
 
-The wallet's own requests (the Kessler sign-in, the goose pool, nodes) follow the proxy setting. The BOINC
-client's traffic to kesslerathome.org (scheduler requests, downloads of the science app, uploads) is its own
-and does not go through the wallet's proxy unless the client is given the same proxy (PR 3).
+The wallet's own requests (the Kessler sign-in, the goose pool, nodes) follow the proxy setting, and so does the
+BOINC client the wallet runs: its traffic to kesslerathome.org (scheduler requests, downloads of the science app,
+uploads) goes through the same proxy.
+
+- **How.** The wallet writes the proxy into `proxy_info` in the client's `cc_config.xml` before every start. BOINC
+  (read in the 8.2.11 source, and the same in 7.16 and 7.18 for the Linux packages) loads that file before its first
+  contact and gives every request of its own to the proxy named there. `socks5_remote_dns` makes a SOCKS5 proxy look
+  the names up (`CURLPROXY_SOCKS5_HOSTNAME`), so this PC does not ask for them; an HTTP proxy always does.
+  `no_autodetect` turns Windows' own proxy search off. The variables `NO_PROXY` and `no_proxy` are not passed on to
+  the client then: libcurl would leave the proxy out for the hosts they name.
+- **A change.** BOINC takes a new proxy while it runs but not the end of one, so for any change the wallet asks the
+  running client to leave at once and starts it again with the new setting; science goes on from BOINC's last save.
+- **An address BOINC may read another way** (anything but letters, digits and `.-_:`) is not written: the client is
+  not started, and the Science screen says why. It never runs without the proxy the person set.
+- **The BOINC the person installed** (the fallback above) keeps its own proxy setting: the wallet does not change it,
+  and says so in Settings and on the Science screen.
+- **Not covered.** A science app is a program of the project's own; BOINC does its downloads and uploads, and has no
+  way to put an app's own connections, if it made any, through a proxy. With no proxy set in the wallet the client
+  reads the PC's `HTTP_PROXY` and `SOCKS5_SERVER` variables, as any BOINC does.
+- **Tested** with a stand-in for the client (`tests/science_proxy.rs`), not with BOINC's real traffic.

@@ -22,8 +22,10 @@ use crate::kessler::{self, Web};
 use crate::science::{Boinc, Watch};
 
 /// The most the bundled client gets to start and answer: a little more than the watch itself gives a client that
-/// has not answered yet (`science::FIRST_WAIT`; BOINC can take minutes to start on a PC with many WSL distros, #85).
-const CLIENT_WAIT: Duration = Duration::from_secs(crate::science::FIRST_WAIT.as_secs() + 10);
+/// has not answered yet (`science::FIRST_WAIT`; BOINC can take minutes to start on a PC with many WSL distros, #85),
+/// after an old one that was asked to leave is gone (`science::LEAVE_WAIT`).
+const CLIENT_WAIT: Duration =
+    Duration::from_secs(crate::science::LEAVE_WAIT.as_secs() + crate::science::FIRST_WAIT.as_secs() + 10);
 
 /// BOINC took the account (the wallet is signed in), but the project's first answer is still missing.
 const SLOW: &str = "BOINC took the account but Kessler@Home has not answered yet: wait a minute and look again";
@@ -78,9 +80,33 @@ pub fn auto_link(web: &dyn Web, key: &str, code: &str, want: u32, replaced: &Ato
     auto_link_while(web, key, code, want, replaced, &|| true)
 }
 
+/// A [`Web`] that notes whether a post was sent, and the account's name if it was read after that.
+struct Sent<'a> {
+    web: &'a dyn Web,
+    posted: AtomicBool,
+    name_after: Mutex<Option<String>>,
+}
+
+impl Web for Sent<'_> {
+    fn get(&self, target: &str, cookie: Option<&str>) -> Result<kessler::Page, String> {
+        let r = self.web.get(target, cookie);
+        if self.posted.load(Ordering::SeqCst) {
+            // an error page, or one without the account data, says nothing about the name
+            let page = r.as_ref().ok().filter(|p| p.status == 200);
+            *lock(&self.name_after) = page.and_then(|p| kessler::parse_info(&p.body).ok()).map(|i| i.name);
+        }
+        r
+    }
+    fn post(&self, target: &str, cookie: &str, form: &str) -> Result<kessler::Page, String> {
+        self.posted.store(true, Ordering::SeqCst);
+        self.web.post(target, cookie, form)
+    }
+}
+
 /// [`auto_link`], but the name is changed only while `go()` holds (no sign-out came since the linking began, #106).
 fn auto_link_while(web: &dyn Web, key: &str, code: &str, want: u32, replaced: &AtomicBool, go: &dyn Fn() -> bool) -> Result<u32, String> {
-    let set_name = |new: &str| if go() { kessler::set_name(web, key, new) } else { Err("the wallet signed out of Kessler@Home".into()) };
+    let sent = Sent { web, posted: AtomicBool::new(false), name_after: Mutex::new(None) };
+    let set_name = |new: &str| if go() { kessler::set_name(&sent, key, new) } else { Err("the wallet signed out of Kessler@Home".into()) };
     let info = kessler::account_info(web, key)?;
     if want != 0 && info.id != want {
         return Err(format!(
@@ -107,7 +133,14 @@ fn auto_link_while(web: &dyn Web, key: &str, code: &str, want: u32, replaced: &A
                      want paid, then put {code} in place of the other code"
                 ));
             }
-            set_name(&new)?
+            // a change that surely did not happen (nothing was posted, or the name read back after the post is
+            // unchanged) leaves the one replacement for the next try; when the post may have gone through, it stays used
+            set_name(&new).inspect_err(|_| {
+                let unchanged = lock(&sent.name_after).as_ref() == Some(&info.name);
+                if !sent.posted.load(Ordering::SeqCst) || unchanged {
+                    replaced.store(false, Ordering::SeqCst);
+                }
+            })?
         }
     }
     Ok(info.id)
@@ -146,7 +179,8 @@ pub struct Account {
     replaced: AtomicBool,
     /// A sign-out job runs: a user ID found meanwhile is never handed to the backend (#106).
     signing_out: AtomicBool,
-    /// Counts sign-outs: a linking that began before one keeps nothing it finds after it (#106).
+    /// Counts account changes (a sign-out, or a sign-in that replaces the account): a linking that began before
+    /// one keeps nothing it finds after it (#106).
     outs: AtomicU64,
 }
 
@@ -215,23 +249,28 @@ impl Account {
         };
         let me = self.clone();
         std::thread::spawn(move || {
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
+            // an account change since this began (it may have outwaited the sign-out's wait): the name of the
+            // account left is not changed, and nothing found or said about it is kept
+            let same = || me.outs.load(Ordering::SeqCst) == outs && !me.signing_out.load(Ordering::SeqCst);
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<u32, String> {
                 let key = me.key_of_this_client(&watch)?;
                 let web = lock(&me.web).clone();
-                // a sign-out since this began (it may have outwaited the sign-out's wait): the name of the account
-                // left is not changed, and what was found is not kept
-                let same = || me.outs.load(Ordering::SeqCst) == outs && !me.signing_out.load(Ordering::SeqCst);
-                let id = auto_link_while(&*web, &key, &code, want, &me.replaced, &same)?;
-                if same() {
-                    me.found_user(id);
-                }
-                Ok(())
+                auto_link_while(&*web, &key, &code, want, &me.replaced, &same)
             }));
-            lock(&me.state).link_note = match r {
-                Ok(Ok(())) => String::new(),
-                Ok(Err(e)) => e,
-                Err(_) => "the wallet hit a bug while linking; it tries again later".into(),
-            };
+            {
+                // checked under the lock that `begin` raises `outs` with, so the result is kept or dropped as a whole
+                let mut s = lock(&me.state);
+                if same() {
+                    s.link_note = match r {
+                        Ok(Ok(id)) => {
+                            me.found_user(id);
+                            String::new()
+                        }
+                        Ok(Err(e)) => e,
+                        Err(_) => "the wallet hit a bug while linking; it tries again later".into(),
+                    };
+                }
+            }
             me.linking.store(false, Ordering::SeqCst);
         });
         true
@@ -261,10 +300,15 @@ impl Account {
             }
             s.phase = "working";
             s.note = "Starting the science client...".into();
-            // under the lock a linking reads `outs` with (begin_link): a sign-out never starts unseen by it
+            // under the lock a linking reads `outs` with (begin_link): an account change never starts unseen by it
             self.signing_out.store(out, Ordering::SeqCst);
-            if out {
+            if !matches!(job, Job::JoinTeam) {
+                // a sign-in replaces the account like a sign-out leaves it: a linking of the old one ends unkept,
+                // and a user ID or a note it left about that account is not kept
                 self.outs.fetch_add(1, Ordering::SeqCst);
+                *lock(&self.found) = None;
+                *lock(&self.linked_as) = None;
+                s.link_note.clear();
             }
         }
         // from now on the client is not asked to leave (not even by a science switch turned off at the same moment)
@@ -483,6 +527,7 @@ impl Account {
 #[cfg(test)]
 mod link_tests {
     use super::*;
+    use crate::bundle::Bundle;
     use crate::kessler::{Page, Web};
 
     const KEY: &str = "0123456789abcdef0123456789abcdef";
@@ -577,5 +622,170 @@ mod link_tests {
         let k = site(&format!("goosey {CODE} [goose:zzzzzzzzzzzzzzzz]"), true);
         assert!(auto_link(&k, KEY, CODE, 0, &AtomicBool::new(false)).is_err());
         assert_eq!(*lock(&k.posts), 0);
+    }
+
+    #[test]
+    fn a_refused_name_change_does_not_use_up_the_one_replacement() {
+        let once = AtomicBool::new(false);
+        // the site refuses the change (a network slip): nothing was replaced, so the next try may replace
+        let k = site("goosey [goose:zzzzzzzzzzzzzzzz]", false);
+        assert!(auto_link(&k, KEY, CODE, 570, &once).is_err());
+        assert!(!once.load(Ordering::SeqCst), "a change that did not happen must not use up the replacement");
+        assert_eq!(*lock(&k.posts), 1);
+        let k = site("goosey [goose:zzzzzzzzzzzzzzzz]", true);
+        assert_eq!(auto_link(&k, KEY, CODE, 570, &once).unwrap(), 570);
+        assert_eq!(*lock(&k.name), format!("goosey {CODE}"));
+        assert!(once.load(Ordering::SeqCst));
+    }
+
+    /// Kessler@Home that holds every look at the account until the test lets go.
+    struct Held {
+        site: Kessler,
+        inside: AtomicBool,
+        open: AtomicBool,
+    }
+
+    impl Web for Held {
+        fn get(&self, target: &str, cookie: Option<&str>) -> Result<Page, String> {
+            self.inside.store(true, Ordering::SeqCst);
+            while !self.open.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            self.site.get(target, cookie)
+        }
+        fn post(&self, target: &str, cookie: &str, form: &str) -> Result<Page, String> {
+            self.site.post(target, cookie, form)
+        }
+    }
+
+    fn wait(what: &str, f: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(15);
+        while !f() {
+            assert!(Instant::now() < end, "timed out: {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_link_still_running_when_another_account_signs_in_leaves_nothing_behind() {
+        let dir = std::env::temp_dir().join(format!("goose-account-switch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(format!("account_{}.xml", kessler::HOST)),
+            format!("<account><authenticator>{KEY}</authenticator></account>"),
+        )
+        .unwrap();
+        let none = dir.join("none");
+        let watch = Arc::new(Mutex::new(Watch::with_bundle(Some(Bundle::at(none.clone(), none, dir.clone())))));
+        let held = Arc::new(Held { site: site("goosey", true), inside: AtomicBool::new(false), open: AtomicBool::new(false) });
+        let a = Account::new();
+        a.set_web(held.clone());
+
+        assert!(a.begin_link(watch.clone(), CODE.into(), 0));
+        wait("the link to look at the account", || held.inside.load(Ordering::SeqCst));
+        // another account signs in (the file given does not exist: the job ends at once, which is enough)
+        let job = Job::UseInstalled { file: dir.join("no-such-account.xml"), link: None };
+        a.begin(watch.clone(), job).unwrap();
+        held.open.store(true, Ordering::SeqCst);
+        wait("the link to end", || !a.linking.load(Ordering::SeqCst));
+        wait("the sign-in to end", || a.snapshot().phase != "working");
+
+        assert_eq!(a.take_found(), None, "a user ID found for the old account");
+        assert_eq!(a.signed_in_as(), None);
+        assert_eq!(*lock(&held.site.name), "goosey", "the name of an account that was left was changed");
+        assert_eq!(a.snapshot().link_note, "", "a note about the old account");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Kessler@Home whose first look at the account after a post gives `back` (the change itself went through).
+    struct OddReadBack {
+        site: Kessler,
+        posted: AtomicBool,
+        back: Mutex<Option<Result<Page, String>>>,
+    }
+
+    impl Web for OddReadBack {
+        fn get(&self, target: &str, cookie: Option<&str>) -> Result<Page, String> {
+            if self.posted.load(Ordering::SeqCst) {
+                if let Some(back) = lock(&self.back).take() {
+                    return back;
+                }
+            }
+            self.site.get(target, cookie)
+        }
+        fn post(&self, target: &str, cookie: &str, form: &str) -> Result<Page, String> {
+            self.posted.store(true, Ordering::SeqCst);
+            self.site.post(target, cookie, form)
+        }
+    }
+
+    #[test]
+    fn a_change_that_may_have_gone_through_keeps_the_one_replacement_used() {
+        const OTHER: &str = "goosey [goose:yyyyyyyyyyyyyyyy]";
+        let page = |status, body: &str| Ok(Page { status, body: body.into(), location: None });
+        let other = format!("<am_get_info_reply><success/><id>570</id><name>{}</name></am_get_info_reply>", kessler::urlencode(OTHER));
+        // the change is posted, then the read back does not show the old name: it may have happened
+        for (what, back) in [
+            ("the connection dropped", Err("the connection dropped".into())),
+            ("an error page", page(503, "busy")),
+            ("a page without the account", page(200, "<html>back soon</html>")),
+            ("another wallet's code", page(200, &other)),
+        ] {
+            let once = AtomicBool::new(false);
+            let k = OddReadBack {
+                site: site("goosey [goose:zzzzzzzzzzzzzzzz]", true),
+                posted: AtomicBool::new(false),
+                back: Mutex::new(Some(back)),
+            };
+            assert!(auto_link(&k, KEY, CODE, 570, &once).is_err(), "{what}");
+            assert!(lock(&k.back).is_none(), "{what}: not read back");
+            assert!(once.load(Ordering::SeqCst), "{what}: a change that may have happened must keep the replacement used");
+            // another wallet put its code back: not replaced a second time
+            *lock(&k.site.name) = OTHER.into();
+            assert!(auto_link(&k, KEY, CODE, 570, &once).unwrap_err().contains("keeps putting"), "{what}");
+            assert_eq!(*lock(&k.site.posts), 1, "{what}");
+        }
+    }
+
+    /// A temp folder holding a made-up account file, and a watch on it.
+    fn rig(tag: &str) -> (std::path::PathBuf, Arc<Mutex<Watch>>) {
+        let dir = std::env::temp_dir().join(format!("goose-account-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(format!("account_{}.xml", kessler::HOST)),
+            format!("<account><authenticator>{KEY}</authenticator></account>"),
+        )
+        .unwrap();
+        let none = dir.join("none");
+        let watch = Arc::new(Mutex::new(Watch::with_bundle(Some(Bundle::at(none.clone(), none, dir.clone())))));
+        (dir, watch)
+    }
+
+    #[test]
+    fn a_sign_in_drops_a_finished_links_user_id_and_note() {
+        let (dir, watch) = rig("finished");
+        let a = Account::new();
+        // a link that ended: the user ID is found, and not yet taken
+        a.set_web(Arc::new(site("goosey", true)));
+        assert!(a.begin_link(watch.clone(), CODE.into(), 0));
+        wait("the link to end", || !a.linking.load(Ordering::SeqCst));
+        assert_eq!(a.signed_in_as(), Some(570));
+        // a later link ended with a note about that account
+        a.set_web(Arc::new(site("goosey [goose:zzzzzzzzzzzzzzzz]", true)));
+        assert!(a.begin_link(watch.clone(), CODE.into(), 0));
+        wait("the second link to end", || !a.linking.load(Ordering::SeqCst));
+        assert!(a.snapshot().link_note.contains("enter your Kessler user ID 570"));
+
+        // another account signs in (the file given does not exist: the job ends at once, which is enough)
+        let job = Job::UseInstalled { file: dir.join("no-such-account.xml"), link: None };
+        a.begin(watch.clone(), job).unwrap();
+        wait("the sign-in to end", || a.snapshot().phase != "working");
+
+        assert_eq!(a.signed_in_as(), None, "the old account is still shown as linked");
+        assert_eq!(a.take_found(), None, "a user ID of the old account waits to be taken");
+        assert_eq!(a.snapshot().link_note, "", "a note about the old account");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -946,16 +946,39 @@ pub fn save(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// running file must be renamed aside first (Windows allows that, not a write): a cut between the two renames
 /// leaves the program as `<name>.prev` (rename it back by hand). Either way the program it replaced stays
 /// beside it as `<name>.prev`, so [`put_back`] can undo the update (a second update before the restart keeps the
-/// program that is running as `<name>.prev` instead, see [`swap_in_aside`]). The running program keeps running; the
-/// new one starts next time.
+/// program that is running as `<name>.prev` instead, see [`install_with`] and [`swap_in_aside`]). The running
+/// program keeps running; the new one starts next time.
 pub fn install(exe: &Path, bytes: &[u8]) -> Result<(), String> {
+    install_with(exe, bytes, false, || Ok(()))
+}
+
+/// [`install`], with `before_swap` run once the new program is written and checked, directly before it takes the
+/// place of `exe` (the wallet saves its start record there); an error from it stops the update. `again` is a
+/// second update before the restart: `exe` is an update that never ran, so the new one goes straight over it and
+/// `<name>.prev`, the program running now, stays the way back (with no `<name>.prev` it is a plain install).
+pub fn install_with(
+    exe: &Path,
+    bytes: &[u8],
+    again: bool,
+    before_swap: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
     let err = |what: &str, e: std::io::Error| format!("cannot {what}: {e}");
     let (new, mut f) = create_beside(exe, "new").map_err(|e| err("write the update", e))?;
     let r = write_checked(&mut f, bytes)
         .map_err(|e| err("write the update", e))
         .and_then(|_| mark_runnable(exe, &f).map_err(|e| err("mark the update runnable", e)));
     drop(f); // closed before any rename (Windows)
-    let r = r.and_then(|_| swap_in(exe, &new).map_err(|(what, e)| err(what, e)));
+    let swap = || {
+        if !again || !beside_as(exe, "prev").is_file() {
+            return swap_in(exe, &new);
+        }
+        std::fs::rename(&new, exe).map_err(|e| ("put the update in place", e))?;
+        sync_folder(exe);
+        Ok(())
+    };
+    let r = r
+        .and_then(|_| before_swap())
+        .and_then(|_| swap().map_err(|(what, e)| err(what, e)));
     if r.is_err() {
         let _ = std::fs::remove_file(&new);
     }
@@ -1026,7 +1049,8 @@ fn swap_in_aside(exe: &Path, new: &Path, prev: &Path) -> Result<(), (&'static st
 
 /// Puts the program an update replaced (`<name>.prev`) back in place of `exe`: what a wallet does when the new
 /// program will not start or its release was withdrawn. The file that was `exe` is removed (Windows: it is
-/// renamed aside first, as the running program may be it, and [`clean_old`] removes it at the next start).
+/// renamed aside first, as the running program may be it, and [`clean_old`] removes it at the next start). It
+/// may be gone already (an antivirus took it): the old program goes back all the same.
 pub fn put_back(exe: &Path) -> Result<(), String> {
     let prev = beside_as(exe, "prev");
     if !prev.is_file() {
@@ -1036,9 +1060,15 @@ pub fn put_back(exe: &Path) -> Result<(), String> {
     if cfg!(windows) {
         let old = beside_as(exe, "old");
         let _ = std::fs::remove_file(&old);
-        std::fs::rename(exe, &old).map_err(|e| err("move the new program aside", e))?;
+        let moved = match std::fs::rename(exe, &old) {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false, // gone already: nothing to move
+            Err(e) => return Err(err("move the new program aside", e)),
+        };
         if let Err(e) = std::fs::rename(&prev, exe) {
-            let _ = std::fs::rename(&old, exe);
+            if moved {
+                let _ = std::fs::rename(&old, exe);
+            }
             return Err(err("put the old program back", e));
         }
     } else {

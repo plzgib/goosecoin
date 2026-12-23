@@ -279,6 +279,10 @@ struct Link {
     /// The science user that pays this wallet, as the chain shows it (`science` of /api/account).
     seen: Option<Value>,
     warned: bool,
+    /// The same for the look of a locked wallet (`locked_look`): it says once that it cannot cancel the move.
+    warned_locked: bool,
+    /// When a locked wallet may look at the chain's entry again (0: at the next tick).
+    locked_next: u64,
     /// When linking by itself (crate::account) was last started.
     auto_at: u64,
     /// The chain's view of this wallet has been read at least once this run (`seen` means something).
@@ -936,8 +940,30 @@ impl Backend {
     }
 
     fn open_with(cfg: Config, save: bool) -> Result<Arc<Backend>, String> {
-        let p = Arc::new(goose_wallet::params_for(&cfg.net, &cfg.test_params, cfg.genesis_time)?);
+        Self::open_from(cfg, save, |data, count_start| {
+            crate::update::Updater::with_launch(
+                data.to_path_buf(),
+                crate::update::Sources::official(),
+                std::env::current_exe().ok(),
+                VERSION,
+                crate::update::enabled(),
+                count_start,
+            )
+        })
+    }
+
+    /// `updater` makes the updater on the data folder, and is told whether this start counts (a test brings its
+    /// own: a test build has updates off).
+    fn open_from(
+        cfg: Config,
+        save: bool,
+        updater: impl FnOnce(&std::path::Path, bool) -> Arc<crate::update::Updater>,
+    ) -> Result<Arc<Backend>, String> {
         make_data_dir(&cfg.data)?;
+        // first of all, so that a start is counted before anything below can fail: an update that cannot open the
+        // wallet is then put back after its tries. A look (--check) is no start of the program: it counts nothing
+        let update = updater(&cfg.data, save);
+        let p = Arc::new(goose_wallet::params_for(&cfg.net, &cfg.test_params, cfg.genesis_time)?);
         let mut settings = Settings::load(&cfg.data);
         // The last run on this folder ended without a quit (a crash, a kill, a power cut): this start turns nothing
         // on by itself (#158). Science that was on reads "off" until the person turns it on, as after a quit (a
@@ -984,14 +1010,6 @@ impl Backend {
         }
         crate::proxy::set(&settings.proxy)?;
         let engine = start_engine(&cfg, &p, edition, &settings.pool_url)?;
-        let update = crate::update::Updater::with_launch(
-            cfg.data.clone(),
-            crate::update::Sources::official(),
-            std::env::current_exe().ok(),
-            VERSION,
-            crate::update::enabled(),
-            save, // a look (--check) is no start of the program: it counts nothing
-        );
         let watch = crate::science::Watch::with_bundle(crate::bundle::Bundle::find(&cfg.net));
         // a restart into an update: mining and science carry on as they were. Science resumes only if the
         // person's own switch still says on (never a pause, never science that was off).
@@ -1344,6 +1362,7 @@ impl Backend {
 
     // ------------------------------------------------------------------ the app
     fn info(&self) -> R {
+        let moving = self.move_seen().map(|u| u.to_string());
         let i = lock(&self.inner);
         let head = std::fs::read_to_string(&self.file)
             .ok()
@@ -1358,6 +1377,7 @@ impl Backend {
                   "protected": head.as_ref().is_some_and(|h| h.protected),
                   "passphrase": head.as_ref().is_some_and(|h| h.passphrase),
                   "address": head.map(|h| h.addr),
+                  "science_move": moving.filter(|_| wallet == "locked"),
                   "links": {"kessler_team": LINKS[0], "source": LINKS[1], "explorer": LINKS[2], "kessler_signup": LINKS[3]},
                   "kessler_invite": crate::kessler::INVITE}),
         )
@@ -2706,8 +2726,10 @@ impl Backend {
         if let Some(o) = own_node {
             self.switch(o)?;
         }
+        let mut proxy_new = false;
         if let Some(p) = proxy {
             crate::proxy::set(&p)?;
+            proxy_new = lock(&self.inner).settings.proxy != p;
             lock(&self.inner).settings.proxy = p;
         }
         if let Some(s) = start_mining {
@@ -2745,6 +2767,9 @@ impl Backend {
             }
         }
         lock(&self.inner).settings.save(&self.cfg.data)?;
+        if proxy_new {
+            self.science_step(true); // the science client must not go on with the old one (`Watch::rpc`)
+        }
         if let Some(u) = pool {
             self.set_pool(&u)?;
         }
@@ -2888,10 +2913,10 @@ impl Backend {
     fn science_status(&self) -> R {
         use crate::science::Want;
         let w = self.science_step(false);
-        let (paused_until, pause_on_battery, temp_limit_c, gpu_pct, held) = {
+        let (paused_until, pause_on_battery, temp_limit_c, gpu_pct, held, proxied) = {
             let i = lock(&self.inner);
             let s = &i.settings;
-            (s.paused_until, s.pause_on_battery, s.temp_limit_c, s.gpu_pct, s.science_held)
+            (s.paused_until, s.pause_on_battery, s.temp_limit_c, s.gpu_pct, s.science_held, !s.proxy.is_empty())
         };
         let t = now();
         let sc = lock(&self.science);
@@ -2919,7 +2944,11 @@ impl Backend {
             ),
             // no task runs on the GPU but some are here: say why (BOINC holds them, or one starts in a moment)
             // and what the CPU guard has to say comes first
-            Want::Run => sc.cpu_note().or_else(|| sc.waiting_note()).unwrap_or_default(),
+            Want::Run => {
+                let own_way = "Science runs in the BOINC you installed, and that does not use the proxy in Settings.";
+                let own_way = (proxied && sc.client == "installed").then(|| own_way.to_string());
+                sc.cpu_note().or_else(|| sc.waiting_note()).or(own_way).unwrap_or_default()
+            }
             // off or paused, but the BOINC on this PC did not take the wallet's stop: the screen must not say science
             // is stopped as if it were. A battery or heat hold keeps its own words in front.
             w if stop_unsure => format!(
@@ -3250,6 +3279,9 @@ impl Backend {
                     format!("Kessler@Home user {u} is moving to your other wallet, as you allowed. \
                              This wallet does not cancel it."));
             }
+            if moving && code.is_none() {
+                return ("move waiting", json!(u.to_string()), code_v, MOVE_WHILE_LOCKED.into());
+            }
             if moving {
                 return ("move waiting", json!(u.to_string()), code_v,
                     "Someone who knows your Kessler@Home password asked to move your science pay to another wallet. \
@@ -3294,9 +3326,9 @@ impl Backend {
              its first task first.",
         );
         n.push_str(
-            " If this Kessler account pays another wallet now and that wallet is still running, it cancels \
-             this move unless you first give it this wallet's address (Science, Allow a move), and after a \
-             cancel the next try waits 7 days.",
+            " If this Kessler account pays another wallet now, that wallet cancels this move whenever it is open \
+             (running and unlocked) in the next 7 days, unless you first give it this wallet's address (Science, \
+             Allow a move), and after a cancel the next try waits 7 days.",
         );
         if fetchers == 0 {
             n.push_str(" The fetchers that confirm links are not running on this network yet, so the link waits.");
@@ -3466,6 +3498,8 @@ impl Backend {
         {
             let mut l = lock(&self.link);
             l.seen = seen;
+            // locked again: a waiting move is looked for at once, and said again (it is then no longer cancelled)
+            (l.warned_locked, l.locked_next) = (false, 0);
             // a move of the account this wallet is paid by, that it did not ask for: a new keep
             // record every 5 minutes, signed at the tip (08 §10.4)
             match (paid_by, moving) {
@@ -3502,6 +3536,55 @@ impl Backend {
         for (target, record) in out {
             self.to_fetchers(fetchers.clone(), target, record);
         }
+    }
+
+    /// The tick of a locked wallet. It has no keys, so it cannot sign the keep record that cancels a move of its
+    /// science pay (08 §10.4), but its address is in the head of the key file: it asks its node (or the goose pool, in
+    /// light mode) for the account as an open wallet does, only as often as a keep record would go out, and says once
+    /// that a move is waiting and that it has to be opened. A failed look is tried again after a minute.
+    fn locked_look(&self) {
+        let t = now();
+        {
+            let mut l = lock(&self.link);
+            if t < l.locked_next && l.locked_next <= t + goose_wallet::link::SEND_SECONDS {
+                return;
+            }
+            l.locked_next = t + 60;
+        }
+        let head = std::fs::read_to_string(&self.file).ok().and_then(|x| keyfile::read_head(&x).ok());
+        let Some(me) = head.and_then(|h| addr::decode(&h.addr)) else { return };
+        let Ok(c) = self.client() else { return };
+        // a node that is still catching up shows moves that ended long ago
+        let Ok(st) = c.status() else { return };
+        if tip_time(&st).is_none_or(|x| x + 86_400 < t) {
+            return;
+        }
+        let Ok(acc) = c.account(&me) else { return };
+        let seen = acc.raw.get("science").cloned();
+        let allowed = lock(&self.inner).settings.allow_move_to.clone();
+        let (paid_by, moving) = link_view(seen.as_ref(), &allowed);
+        if self.keys().is_ok() {
+            return; // opened meanwhile: its own look comes next, and it can cancel
+        }
+        let warn = {
+            let mut l = lock(&self.link);
+            l.locked_next = t + goose_wallet::link::SEND_SECONDS;
+            l.seen = seen;
+            let user = paid_by.filter(|_| moving);
+            let warn = user.filter(|_| !l.warned_locked);
+            l.warned_locked = user.is_some();
+            warn
+        };
+        if let Some(u) = warn {
+            self.event("science_move", json!({"user": u.to_string(), "locked": true}));
+        }
+    }
+
+    /// The Kessler user whose science pay someone asked to move away from this wallet, as last seen on the chain.
+    fn move_seen(&self) -> Option<u32> {
+        let allowed = lock(&self.inner).settings.allow_move_to.clone();
+        let (user, moving) = link_view(lock(&self.link).seen.as_ref(), &allowed);
+        user.filter(|_| moving)
     }
 
     /// Hands one record to every fetcher at once, on a thread of its own: a slow fetcher never holds
@@ -3631,11 +3714,11 @@ impl Backend {
             self.science_tick();
         }
         // updates work while the wallet is locked: they never touch the keys
-        self.update.tick();
+        self.update.tick(self.started.elapsed());
         if self.update.take_changed() {
             self.event("update", self.update.status());
         }
-        let Ok(keys) = self.keys() else { return };
+        let Ok(keys) = self.keys() else { return self.locked_look() };
         // the idle lock: as the Lock button does (mining stops; science is not touched), then the screens hear
         if self.idle_lock_due() {
             let _ = self.lock();
@@ -4233,6 +4316,11 @@ fn link_leaves(science: Option<&Value>, paid_by: Option<u32>, moving: bool) -> b
     paid_by.is_some() && !moving && science.is_some_and(|s| !s["move_to"].is_null())
 }
 
+/// A move of the science pay is waiting and the wallet is locked: what is true then, and what to do.
+pub const MOVE_WHILE_LOCKED: &str = "Someone who knows your Kessler@Home password asked to move your science pay to \
+another wallet. This wallet cannot cancel it while it is locked. Open it now and keep it open until this warning is \
+gone, then change your Kessler password. A move that is not cancelled is made about 7 days after it was asked for.";
+
 pub const PASSPHRASE_WARNING: &str = "With a passphrase, the 24 words restore this wallet only together with the same \
 passphrase. Nobody can recover a forgotten passphrase: forgetting it means losing access for good.";
 
@@ -4261,6 +4349,88 @@ fn team_from_client(team_name: &str) -> &'static str {
         "joined"
     } else {
         "not joined"
+    }
+}
+
+#[cfg(test)]
+mod early_start_tests {
+    use super::{Backend, Config, Edition};
+    use crate::update::{Sources, Updater};
+    use goose_update::{Launch, Version, MAX_START_TRIES};
+    use std::path::{Path, PathBuf};
+
+    /// A data folder with version 1.0.1 just put in place by an update, and 1.0.0 beside it as the way back.
+    fn updated(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("goose-early-start-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("goosecoin-wallet"), b"program 1.0.1").unwrap();
+        std::fs::write(dir.join("goosecoin-wallet.prev"), b"program 1.0.0").unwrap();
+        let mut l = Launch::default();
+        l.installed(Version(1, 0, 1));
+        std::fs::write(dir.join("launch.json"), l.to_bytes()).unwrap();
+        dir
+    }
+
+    fn launch(dir: &Path) -> Launch {
+        Launch::from_bytes(&std::fs::read(dir.join("launch.json")).unwrap())
+    }
+
+    fn program(dir: &Path) -> Vec<u8> {
+        std::fs::read(dir.join("goosecoin-wallet")).unwrap()
+    }
+
+    /// Opens the wallet as version 1.0.1 with updates on, in a way that fails; the words of the failure.
+    fn failed_open(dir: &Path, net: &str, edition: Edition, save: bool) -> String {
+        let cfg = Config {
+            edition: Some(edition),
+            data: dir.to_path_buf(),
+            net: net.into(),
+            test_params: vec![],
+            genesis_time: None,
+            peers: vec!["http://127.0.0.1:1".into()],
+            pool_url: None,
+            allow_private_peers: false,
+        };
+        let r = Backend::open_from(cfg, save, |data, count_start| {
+            let src = Sources { package: Some("goosecoin-wallet-test".into()), ..Sources::official() };
+            Updater::with_launch(data.to_path_buf(), src, Some(dir.join("goosecoin-wallet")), "1.0.1", true, count_start)
+        });
+        r.err().expect("this open fails")
+    }
+
+    /// An update that fails while the wallet opens, before there is a window: each such start counts, so after
+    /// its tries the old program is back (and not a wallet that never opens again).
+    #[test]
+    fn an_update_that_fails_as_the_wallet_opens_is_put_back() {
+        let dir = updated("back");
+        std::fs::write(dir.join("node"), b"a file where the node's folder goes").unwrap();
+        // the wallet's own values, its settings and its node: each fails at another place
+        let e = failed_open(&dir, "no-such-network", Edition::Mini, true);
+        assert_eq!(launch(&dir).starts, 1, "{e}");
+        let e = failed_open(&dir, "goosecoin-3-test", Edition::Mini, true);
+        assert!(e.contains("needs a goose pool"), "{e}");
+        assert_eq!(launch(&dir).starts, 2);
+        let e = failed_open(&dir, "goosecoin-3-test", Edition::Full, true);
+        assert!(e.contains("the node's folder"), "{e}");
+        assert_eq!(launch(&dir).starts, MAX_START_TRIES);
+        assert_eq!(program(&dir), b"program 1.0.1", "it still had a try left");
+        failed_open(&dir, "goosecoin-3-test", Edition::Mini, true);
+        assert_eq!(program(&dir), b"program 1.0.0");
+        assert_eq!(launch(&dir).refused, [Version(1, 0, 1)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `--check` is no start, also when it fails: nothing is counted and nothing is put back.
+    #[test]
+    fn a_look_that_fails_counts_nothing() {
+        let dir = updated("look");
+        for _ in 0..MAX_START_TRIES + 2 {
+            failed_open(&dir, "goosecoin-3-test", Edition::Mini, false);
+        }
+        assert_eq!(launch(&dir).starts, 0);
+        assert_eq!(program(&dir), b"program 1.0.1");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

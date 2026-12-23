@@ -221,7 +221,38 @@ fn running(pid: u32) -> bool {
 /// it started are all gone, whether the client leaves when asked or never does (issue #132).
 #[test]
 fn quitting_ends_the_client_and_everything_it_started() {
-    for (tag, kind, port) in [("fam-good", Kind::Good, 31991), ("fam-stuck", Kind::Stuck, 31992)] {
+    quit_leaves_nothing(31991, 31992);
+}
+
+/// The same where no program of the system looks like root's to the wallet (a container or sandbox with its own user
+/// numbers): the wallet ends what the client started without the help of one. This test runs itself again in such a
+/// place, made with `unshare`; where that is not allowed, or root itself runs the tests, there is nothing to look at.
+#[cfg(target_os = "linux")]
+#[test]
+fn quitting_ends_everything_also_where_no_program_looks_like_roots() {
+    use std::process::Command;
+    const INSIDE: &str = "GOOSE_TEST_OWN_USER_NUMBERS";
+    if std::env::var_os(INSIDE).is_some() {
+        return quit_leaves_nothing(31981, 31982);
+    }
+    let owner = Command::new("unshare").args(["-Ur", "stat", "-c", "%u", "/usr/bin"]).output();
+    if !owner.is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() != "0") {
+        eprintln!("skipped: no user numbers of its own to be had here");
+        return;
+    }
+    let o = Command::new("unshare")
+        .arg("-Ur")
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", "quitting_ends_everything_also_where_no_program_looks_like_roots", "--nocapture"])
+        .env(INSIDE, "1")
+        .output()
+        .unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert!(o.status.success() && said.contains("1 passed"), "{said}");
+}
+
+fn quit_leaves_nothing(good: u16, stuck: u16) {
+    for (tag, kind, port) in [("fam-good", Kind::Good, good), ("fam-stuck", Kind::Stuck, stuck)] {
         let dir = std::env::temp_dir().join(format!("goose-bundle-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let f = Fake::new(tag, kind, port);
@@ -581,4 +612,199 @@ fn own_client_a_hold_leaves_a_longer_snooze_alone() {
     assert!(f.read("cmd.log").lines().filter(|l| l.starts_with("set_gpu_mode never 90")).count() == 2, "{}", f.read("cmd.log"));
     w.stop(&mut held);
     until("the client has left", || !f.up());
+}
+
+/// One forced look with science on and paused for an hour.
+fn paused_look(w: &mut Watch, held: &mut bool) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    assert_eq!(w.step(held, true, false, true, now + 3600, now, false, None, 80), Want::Paused);
+}
+
+/// Science is paused and the client, left at "auto" by a crash, answers but refuses the GPU's stop: the CPU mode
+/// stays "never" (which holds the GPU's tasks too), and the client is ended after the short wait.
+#[test]
+fn own_client_that_refuses_the_stop_never_gets_the_cpu_and_is_ended() {
+    let f = Fake::new("refuse", Kind::Good, 31972);
+    f.tasks(&[("cpu_0", "cpu", 2), ("gpu_0", "gpu", 2)]);
+    f.refuses(&["set_gpu_mode"]);
+    let mut w = Watch::with_bundle(Some(f.bundle.clone()));
+    w.port = Some(31972);
+    w.start_wait = Some(Duration::from_secs(1));
+    let mut held = false;
+    paused_look(&mut w, &mut held);
+    until("the client is up", || f.up());
+    until("the client that refuses the stop is ended", || {
+        paused_look(&mut w, &mut held);
+        assert!(f.calls("set_run_mode ").iter().all(|m| m == "never"), "{}", f.read("cmd.log"));
+        !f.up()
+    });
+    assert!(w.boinc.contains("so the wallet stopped it"), "{}", w.boinc);
+    assert!(!f.read("cmd.log").contains("_ran "), "something ran: {}", f.read("cmd.log"));
+    assert_eq!(f.calls("abort_result "), ["cpu_0"]);
+    // and it is not started again by itself
+    paused_look(&mut w, &mut held);
+    assert_eq!(f.read("client.log").lines().count(), 1);
+}
+
+/// Both stops refused (the CPU mode is still the "auto" a crash left): the tasks for the CPU are ended all the same.
+#[test]
+fn own_client_that_refuses_every_stop_still_has_its_cpu_tasks_ended() {
+    let f = Fake::new("refuseall", Kind::Good, 31977);
+    f.tasks(&[("cpu_0", "cpu", 2)]);
+    f.refuses(&["set_gpu_mode", "set_run_mode"]);
+    let mut w = Watch::with_bundle(Some(f.bundle.clone()));
+    w.port = Some(31977);
+    let mut held = false;
+    until("the CPU task is ended", || {
+        paused_look(&mut w, &mut held);
+        f.calls("abort_result ") == ["cpu_0"]
+    });
+    assert!(f.up(), "ended before the wait was over");
+    // the client obeys again: both stops first, and only then the CPU mode "auto"
+    f.refuses(&[]);
+    paused_look(&mut w, &mut held);
+    let log = f.read("cmd.log");
+    let lines: Vec<&str> = log.lines().filter(|l| l.starts_with("set_")).collect();
+    assert_eq!(lines, ["set_run_mode never", "set_gpu_mode never 0", "set_run_mode auto"], "{log}");
+    assert_eq!((w.boinc.as_str(), held), ("connected", true));
+    w.stop(&mut held);
+}
+
+/// Only the CPU "never" is refused, with science on and paused: the GPU's stop is taken, the tasks for the CPU are
+/// ended, and the client is ended after the short wait.
+#[test]
+fn own_client_that_refuses_only_the_cpu_stop_is_ended() {
+    for (paused, port) in [(false, 31970), (true, 31971)] {
+        let f = Fake::new(&format!("refusecpu{port}"), Kind::Good, port);
+        f.tasks(&[("cpu_0", "cpu", 2), ("gpu_0", "gpu", 2)]);
+        f.refuses(&["set_run_mode"]);
+        let mut w = Watch::with_bundle(Some(f.bundle.clone()));
+        w.port = Some(port);
+        w.start_wait = Some(Duration::from_secs(1));
+        let mut held = false;
+        let mut look = |w: &mut Watch| {
+            if paused {
+                paused_look(w, &mut held)
+            } else {
+                assert_eq!(own_look(w, &mut held, true, false), Want::Run)
+            }
+        };
+        until("the CPU task is ended", || {
+            look(&mut w);
+            f.calls("abort_result ") == ["cpu_0"]
+        });
+        assert!(f.up(), "ended before the wait was over");
+        assert_eq!(w.boinc, "the science client refused the request");
+        until("the client is ended", || {
+            look(&mut w);
+            !f.up()
+        });
+        assert!(w.boinc.contains("so the wallet stopped it"), "{}", w.boinc);
+        assert_eq!(f.read("state/gpu"), if paused { "never" } else { "according to prefs" });
+    }
+}
+
+/// A client that ran science and then refuses the pause computes no more (its CPU mode goes back to "never") and is
+/// ended after the short wait; one refused stop that works at the next look ends nothing, and the wait starts anew.
+#[test]
+fn own_client_at_work_that_keeps_refusing_a_pause_is_ended() {
+    let f = Fake::new("refusepause", Kind::Good, 31976);
+    f.tasks(&[("gpu_0", "gpu", 2)]);
+    let mut w = own_watch(&f, 31976);
+    w.start_wait = Some(Duration::from_secs(1));
+    let mut held = false;
+    until("the GPU task runs", || {
+        own_look(&mut w, &mut held, true, false);
+        w.running
+    });
+    let ran = || f.read("cmd.log").lines().filter(|l| l.contains("_ran ")).count();
+    let before = ran();
+    f.refuses(&["set_gpu_mode"]);
+    paused_look(&mut w, &mut held);
+    assert!(!held && f.up() && !w.running);
+    assert_eq!(f.read("state/cpu"), "never");
+    f.refuses(&[]);
+    std::thread::sleep(Duration::from_millis(1200));
+    paused_look(&mut w, &mut held);
+    assert!(held && f.up() && w.boinc == "connected", "{}", w.boinc);
+    assert_eq!(f.read("state/cpu"), "according to prefs", "the stop is taken: the CPU mode is given back");
+    // the lasting stop is gone again (BOINC Manager) and the client refuses to take it back
+    std::fs::write(f.root.join("state/gpu"), "according to prefs").unwrap();
+    f.refuses(&["set_gpu_mode"]);
+    paused_look(&mut w, &mut held);
+    assert!(f.up(), "the earlier refusal still counted");
+    until("the client is ended", || {
+        paused_look(&mut w, &mut held);
+        !f.up()
+    });
+    assert!(w.boinc.contains("so the wallet stopped it"), "{}", w.boinc);
+    assert_eq!(ran(), before, "something ran after the first refused pause: {}", f.read("cmd.log"));
+}
+
+/// A sign-in with science off, and a client that refuses the GPU's stop: it is not handed out and its CPU mode stays
+/// "never" until the stop is taken; one that keeps refusing is ended, and the sign-in is told.
+#[test]
+fn own_client_that_refuses_the_stop_is_not_used_for_a_sign_in() {
+    let f = Fake::new("refusesignin", Kind::Good, 31975);
+    f.tasks(&[("cpu_0", "cpu", 2), ("gpu_0", "gpu", 2)]);
+    f.refuses(&["set_gpu_mode"]);
+    let mut w = Watch::with_bundle(Some(f.bundle.clone()));
+    w.port = Some(31975);
+    w.hold_client();
+    until("the client has been asked", || {
+        assert!(w.ensure_client().unwrap().is_none(), "{}", f.read("cmd.log"));
+        !f.calls("set_run_mode ").is_empty()
+    });
+    assert!(w.ensure_client().unwrap().is_none());
+    assert!(f.calls("set_run_mode ").iter().all(|m| m == "never"), "{}", f.read("cmd.log"));
+    f.refuses(&[]);
+    assert!(w.ensure_client().unwrap().is_some());
+    assert_eq!((f.read("state/gpu").as_str(), f.read("state/cpu").as_str()), ("never", "according to prefs"));
+    assert!(!f.read("cmd.log").contains("_ran "), "{}", f.read("cmd.log"));
+    let mut held = false;
+    w.stop(&mut held);
+    until("the client has left", || !f.up());
+
+    // the next client keeps refusing
+    std::fs::write(f.root.join("state/gpu"), "according to prefs").unwrap();
+    f.refuses(&["set_gpu_mode"]);
+    let mut w = Watch::with_bundle(Some(f.bundle.clone()));
+    w.port = Some(31975);
+    w.start_wait = Some(Duration::from_secs(1));
+    w.hold_client();
+    until("the sign-in is told", || w.ensure_client().is_err());
+    until("the client is ended", || !f.up());
+}
+
+/// "Turn on" refused once: the wallet's stop still counts as its own, and the next look gives the GPU back. Turned
+/// off before that look, the GPU is never given back.
+#[test]
+fn own_client_a_refused_turn_on_is_tried_again_unless_science_is_turned_off() {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    for (off, port) in [(false, 31974), (true, 31973)] {
+        let f = Fake::new(&format!("refuseon{port}"), Kind::Good, port);
+        let mut w = own_watch(&f, port);
+        let mut held = false;
+        paused_look(&mut w, &mut held);
+        assert!(held);
+        f.refuses(&["set_gpu_mode"]);
+        assert_eq!(w.step(&mut held, true, true, true, 0, now, false, None, 80), Want::Run);
+        assert!(held && w.resume_pending(), "the turn-on is forgotten");
+        assert_eq!(w.boinc, "the science client refused the request");
+        f.refuses(&[]);
+        if off {
+            own_look(&mut w, &mut held, false, false);
+            assert!(!w.resume_pending());
+            own_look(&mut w, &mut held, true, false);
+            assert!(f.calls("set_gpu_mode ").iter().all(|m| m == "never"), "{}", f.read("cmd.log"));
+            assert_eq!(f.read("state/gpu"), "never");
+        } else {
+            own_look(&mut w, &mut held, true, false);
+            assert!(!held && !w.resume_pending());
+            assert_eq!(f.read("state/gpu"), "according to prefs", "{}", f.read("cmd.log"));
+            assert_eq!(w.boinc, "connected");
+        }
+        w.stop(&mut held);
+        until("the client has left", || !f.up());
+    }
 }

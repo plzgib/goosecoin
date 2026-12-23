@@ -6,8 +6,8 @@
 //!   only while science is on or paused (or the person signs in or out),
 //!   and stops it when science is turned off and when the wallet quits; if the wallet dies it ends too. The
 //!   wallet talks to it directly on its own control port (BOINC's GUI RPC, 127.0.0.1:31428, mainnet 31429, +10 inside WSL) with the password it
-//!   gave this start of the client (held in memory, never read from a file). A client the wallet cannot talk to
-//!   is ended: science the wallet cannot pause must not run;
+//!   gave this start of the client (held in memory, never read from a file). A client the wallet cannot talk to,
+//!   or that keeps refusing a stop, is ended: science the wallet cannot pause must not run;
 //! - else (Linux without a distribution client, or without `setpriv` to tie it to the wallet; a build without
 //!   the bundle) the BOINC already on this PC (127.0.0.1:31416), which it never installs, starts, attaches or
 //!   stops, through BOINC's own command-line tool `boinccmd` (which finds that BOINC's password by itself).
@@ -83,6 +83,8 @@ pub const START_WAIT: Duration = Duration::from_secs(60);
 /// it), as long as its process runs (#85). BOINC 8.2.11 looks into every WSL distro before it answers: 65 seconds
 /// were measured with 7 distros, and a 60-second limit ended such a client again and again.
 pub const FIRST_WAIT: Duration = Duration::from_secs(300);
+/// How long the wallet's own client may take to leave once it is asked to, before it is ended.
+pub(crate) const LEAVE_WAIT: Duration = Duration::from_secs(30);
 /// After the wallet had to end its client (it never answered, or closed at once), it is not started again by
 /// itself for this long; the person turning science on (or a sign-in) tries again at once.
 const RETRY_AFTER: Duration = Duration::from_secs(300);
@@ -956,7 +958,7 @@ fn refused(err: &str) -> bool {
     err.contains("refused the wallet's password")
 }
 
-/// The screen's words when the wallet ends its own client for not answering.
+/// The screen's words when the wallet ends its own client for not answering (or not taking a stop).
 fn silent_words(err: &str) -> String {
     if refused(err) {
         "the science client refused the wallet's password, so the wallet stopped it".into()
@@ -1011,8 +1013,11 @@ pub struct Watch {
     pub rest: bool,
     /// The bundled client this wallet started, while it runs.
     proc: Option<Proc>,
-    /// The client was started a moment ago and has not been given its first settings yet.
+    /// The client was started a moment ago and has not taken its first settings yet.
     fresh: bool,
+    /// Since when the running bundled client answers but does not take a stop it must take (cleared once it does).
+    /// Meanwhile its CPU mode is not set to "auto".
+    refusing_since: Option<Instant>,
     /// This start of the wallet's own client has had its CPU mode set to "auto", after the CPU guard's first
     /// pass (until then it keeps the "never" it was left at when it last quit).
     cpu_given: bool,
@@ -1116,12 +1121,23 @@ impl Watch {
     /// How long the wallet's own client may stay silent before it is ended (`silent_limit`).
     fn silent_limit(&self, w: Want, err: &str) -> Duration {
         silent_limit(
-            self.fresh,
+            self.fresh && self.refusing_since.is_none(), // one that refused a stop has answered
             w == Want::Run || self.setup_hold,
             err,
             self.start_wait.unwrap_or(START_WAIT),
             self.first_wait.unwrap_or(FIRST_WAIT),
         )
+    }
+
+    /// The wallet's own client answered but did not take a stop: that counts as silence, and it is ended (true)
+    /// when it lasts as long as a client that answered before may stay silent.
+    fn refused_too_long(&mut self, err: &str) -> bool {
+        let since = *self.refusing_since.get_or_insert_with(Instant::now);
+        let end = since.elapsed() >= self.start_wait.unwrap_or(START_WAIT);
+        if end {
+            self.give_up(silent_words(err));
+        }
+        end
     }
 
     /// The bundled client this wallet started, on its port with its password (None when it is not running).
@@ -1212,9 +1228,11 @@ impl Watch {
     }
 
     /// The wallet's own client computes on the GPU only (see the top of this file): every task that would compute
-    /// on the CPU is ended, and only once that has been done for this start is the CPU mode set to "auto" (until
-    /// then it is "never", see `first_answer`). A CPU task that arrives later is ended at the next look; it may
-    /// have started by then, on the one core BOINC may use. Never asked of a BOINC the person installed.
+    /// on the CPU is ended, and only once that has been done for this start, and the client took every stop asked of
+    /// it, is the CPU mode set to "auto" (until then it is "never", see `first_answer`: that holds the GPU's tasks
+    /// too, so it stays while a stop of the GPU is refused, and `step` sets it again when a client at work refuses
+    /// one). A CPU task that arrives later is ended at the next look; it may have started by then, on the one core
+    /// BOINC may use. Never asked of a BOINC the person installed.
     fn cpu_guard(&mut self, rpc: &Boinc, tasks: Option<&Tasks>) {
         if self.proc.is_none() {
             return;
@@ -1229,7 +1247,7 @@ impl Watch {
             }
         }
         self.cpu_stuck = !all;
-        if all && !self.cpu_given && rpc.set_cpu_mode("auto", 0).is_ok() {
+        if all && self.refusing_since.is_none() && !self.cpu_given && rpc.set_cpu_mode("auto", 0).is_ok() {
             self.cpu_given = true;
         }
     }
@@ -1239,23 +1257,28 @@ impl Watch {
     /// looked), and the GPU stopped unless science may run (a crash may have left "auto" saved there too): until
     /// changed for off and a pause (the lasting mode counts: a stop in force now may be a hold that ends by
     /// itself), as the timed hold for battery and heat unless a longer stop of the person's is in force. `cc` is
-    /// brought up to date with what was set.
-    fn first_answer(&mut self, rpc: &Boinc, cc: &mut Cc, w: Want) {
-        self.fresh = false;
-        let _ = rpc.set_cpu_mode("never", 0);
+    /// brought up to date with what was set. Err when a stop was not taken: the client stays `fresh`, so all of it is
+    /// asked again at the next look.
+    fn first_answer(&mut self, rpc: &Boinc, cc: &mut Cc, w: Want) -> Result<(), String> {
+        let cpu = rpc.set_cpu_mode("never", 0); // the GPU's stop is asked for even when this one is refused
         match w {
             Want::Run => {}
             Want::Off | Want::Paused => {
-                if !cc.stopped_for_good() && rpc.set_gpu_mode("never", 0).is_ok() {
+                if !cc.stopped_for_good() {
+                    rpc.set_gpu_mode("never", 0)?;
                     (cc.gpu_mode, cc.gpu_perm, cc.gpu_left) = (3, 3, 0);
                 }
             }
             Want::Battery | Want::Hot | Want::Rest => {
-                if !cc.stopped_longer_than(HOLD_SECONDS) && rpc.set_gpu_mode("never", HOLD_SECONDS).is_ok() {
+                if !cc.stopped_longer_than(HOLD_SECONDS) {
+                    rpc.set_gpu_mode("never", HOLD_SECONDS)?;
                     (cc.gpu_mode, cc.gpu_left) = (3, HOLD_SECONDS);
                 }
             }
         }
+        cpu?;
+        self.fresh = false;
+        Ok(())
     }
 
     /// Science that would run is held while the schedule says Rest; every other answer stands.
@@ -1368,22 +1391,22 @@ impl Watch {
         // A client this wallet has just started: CPU (and GPU unless science is on) "never" first; then the GPU
         // follows the rule and the CPU the guard, below.
         let mut cc = cc;
-        if self.fresh {
-            self.first_answer(&rpc, &mut cc, w);
-        }
+        let first = if self.fresh { self.first_answer(&rpc, &mut cc, w) } else { Ok(()) };
+        let first_refused = first.is_err();
         let r = match w {
+            _ if first_refused => first,
             // Only the person's own "turn on" or "resume" gives the GPU back. Nothing else
             // sends "auto": a stop made in BOINC Manager is left alone, and the wallet's own
             // holds for battery and heat were timed and have ended by themselves.
             Want::Run => {
                 if resume {
-                    *held = false;
-                    self.resume_pending = false;
-                    if cc.gpu_mode == 3 || cc.gpu_perm == 3 {
-                        rpc.set_gpu_mode("auto", 0)
-                    } else {
-                        Ok(())
+                    let given = if cc.gpu_mode == 3 || cc.gpu_perm == 3 { rpc.set_gpu_mode("auto", 0) } else { Ok(()) };
+                    if given.is_ok() {
+                        // not before: a turn-on that BOINC did not take is tried again at the next look
+                        *held = false;
+                        self.resume_pending = false;
                     }
+                    given
                 } else {
                     Ok(())
                 }
@@ -1412,7 +1435,21 @@ impl Watch {
         // the installed BOINC took the lasting stop at this look (it had it, or the set worked; `held` alone can be
         // left over from an earlier start): no more looks while science stays off
         self.off_quiet = w == Want::Off && installed && r.is_ok();
+        // the wallet's own client did not take a stop (with science on only the first "never" of the CPU is one)
+        let stop_refused = self.proc.is_some() && r.is_err() && (w != Want::Run || first_refused);
+        if !stop_refused {
+            self.refusing_since = None;
+        }
         if let Err(e) = r {
+            if stop_refused && self.refused_too_long(&e) {
+                return w;
+            }
+            if stop_refused && !first_refused {
+                // a client at work: the CPU mode "never" holds the GPU's tasks too, until the stop is taken and the
+                // guard gives "auto" back (`first_answer` has already asked a client just started)
+                self.cpu_given = false;
+                let _ = rpc.set_cpu_mode("never", 0);
+            }
             self.boinc = e;
         }
         let tasks = rpc.tasks().ok();
@@ -1448,8 +1485,31 @@ impl Watch {
             return Boinc::new(port.unwrap_or(PORT), self.boinccmd.as_deref()).map(|b| Some(b.watched(&self.abort)));
         };
         self.client = "bundled";
+        // The proxy in Settings changed: the client that uses the old one (or none) leaves, and the next one is started
+        // with the new one (`Bundle::start`). BOINC can be told of a proxy while it runs, but not that there is none
+        // any more (its `select_proxy_info` keeps the last one), so it is started again for every change.
+        if self.proc.as_mut().is_some_and(|p| p.quit_asked.is_none() && p.proxy_changed() && p.running()) {
+            if let Some(rpc) = self.own_rpc() {
+                self.end_client(&rpc);
+            }
+        }
         if self.proc.as_mut().is_some_and(|p| p.running()) {
-            return Ok(self.own_rpc());
+            // One that was asked to leave can be gone at any moment. Wanted again (a sign-in or sign-out, science on), it
+            // is not talked to any more: a new one is started once it is gone, or once it has had its time.
+            let leaving = self.proc.as_ref().and_then(|p| p.quit_asked).filter(|_| w != Want::Off || self.setup_hold);
+            match leaving {
+                None => return Ok(self.own_rpc()),
+                Some(t) if t.elapsed() <= LEAVE_WAIT => {
+                    self.boinc = "starting".into();
+                    self.running = false;
+                    return Ok(None);
+                }
+                Some(_) => {
+                    if let Some(p) = self.proc.as_mut() {
+                        p.kill();
+                    }
+                }
+            }
         }
         if let Some(p) = self.proc.take() {
             // it ended without being asked to: right after its start (its port taken, a crash) is given up on
@@ -1485,6 +1545,7 @@ impl Watch {
             Ok(p) => {
                 self.proc = Some(p);
                 self.fresh = true;
+                self.refusing_since = None;
                 self.cpu_given = false;
                 self.silent_since = Some(Instant::now());
                 self.gave_up = None;
@@ -1501,8 +1562,8 @@ impl Watch {
 
     /// For a sign-in or sign-out: the bundled client is wanted up whatever the science switch says. Ok(Some) once it
     /// answers, with its first settings given (CPU and GPU "never" first, the GPU staying so unless science is on and
-    /// running; then the CPU guard, after which the CPU mode is "auto"); Ok(None) while it starts; Err when it
-    /// cannot start.
+    /// running; then the CPU guard, after which the CPU mode is "auto"); Ok(None) while it starts or has not taken
+    /// them; Err when it cannot start or had to be ended.
     pub fn ensure_client(&mut self) -> Result<Option<Boinc>, String> {
         if self.bundle.is_none() {
             return Err("this wallet has no BOINC of its own on this PC".into());
@@ -1545,9 +1606,17 @@ impl Watch {
         if self.fresh {
             // the GPU stays stopped while the switch is not on (the next look keeps it so), and is stopped BEFORE
             // the CPU guard lets the CPU mode go to "auto"
-            self.first_answer(&rpc, &mut cc, self.last_want.unwrap_or(Want::Off));
+            let first = self.first_answer(&rpc, &mut cc, self.last_want.unwrap_or(Want::Off));
+            match &first {
+                Ok(()) => self.refusing_since = None,
+                Err(e) if self.refused_too_long(e) => return Err(self.boinc.clone()),
+                Err(_) => {}
+            }
             let tasks = rpc.tasks().ok();
             self.cpu_guard(&rpc, tasks.as_ref());
+            if first.is_err() {
+                return Ok(None);
+            }
         }
         Ok(Some(rpc))
     }
@@ -1571,8 +1640,8 @@ impl Watch {
         self.last = None; // the next look is at once
     }
 
-    /// Science was turned off: the client has been told "never" and is asked to exit. A client that cannot be
-    /// asked is ended at once; one that does not end by itself within 30 seconds is ended.
+    /// Science was turned off (or the proxy changed): the client has been told "never" and is asked to exit. A
+    /// client that cannot be asked is ended at once; one that does not end by itself within `LEAVE_WAIT` is ended.
     fn end_client(&mut self, rpc: &Boinc) {
         let Some(p) = self.proc.as_mut() else {
             return;
@@ -1590,7 +1659,7 @@ impl Watch {
                     self.silent_since = None;
                 }
             }
-            Some(t) if t.elapsed() > Duration::from_secs(30) => {
+            Some(t) if t.elapsed() > LEAVE_WAIT => {
                 p.kill();
                 self.proc = None;
             }
@@ -2112,7 +2181,12 @@ mod tests {
                 cc = super::CC_STATUS.replace('"', "\\\""),
                 tasks = tasks,
             );
-            std::fs::write(&exe, script).unwrap();
+            // `cp` makes the program's file, not this process: a program that another test starts while this process has
+            // the file open to write it would get a copy of that open file, and until it is gone Linux refuses to
+            // start the stand-in ("Text file busy")
+            let text = dir.join("boinccmd.txt");
+            std::fs::write(&text, script).unwrap();
+            assert!(std::process::Command::new("cp").arg(&text).arg(&exe).status().unwrap().success());
             std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
             Fake { dir, exe, data, log, _one }
         }
