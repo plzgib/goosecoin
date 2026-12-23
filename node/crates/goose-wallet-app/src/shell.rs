@@ -365,9 +365,10 @@ fn run(backend: Arc<Backend>, smoke: bool) -> i32 {
     stop_science_on_signal(&backend);
     let event_loop = EventLoopBuilder::<Ui>::with_user_event().build();
     let proxy = event_loop.create_proxy();
-    let title = "GOOSECOIN WALLET";
+    // the version is in the title bar, so a person sees it without opening Settings
+    let title = format!("GOOSE {}", crate::backend::VERSION);
     let window = match WindowBuilder::new()
-        .with_title(title)
+        .with_title(&title)
         .with_inner_size(tao::dpi::LogicalSize::new(1100.0, 720.0))
         .with_min_inner_size(tao::dpi::LogicalSize::new(380.0, 560.0))
         .with_window_icon(tao::window::Icon::from_rgba(ICON_64.to_vec(), 64, 64).ok())
@@ -589,6 +590,9 @@ fn run(backend: Arc<Backend>, smoke: bool) -> i32 {
             }
             // app.quit (the wallet is closed already; closing twice is harmless), the tray's Quit or the smoke test
             Event::UserEvent(Ui::Quit(code)) => {
+                if smoke {
+                    println!("the title bar reads: {}", window.title());
+                }
                 if code == 0 {
                     backend.quit_ok(); // chosen by the person; the error exits (3 to 6) are not
                 }
