@@ -6,9 +6,25 @@ A plain update: no chain rule changes. Wallets install it by themselves about a 
 away with "Update now".
 
 Wallet
+- New to GPU science? You can now make a Kessler@Home account inside the wallet: on the sign-in sheet, press "New here?
+  Create an account". The wallet signs you in, joins the team and asks for the link to your wallet. Science stays off
+  until you turn it on, and your password is never saved. If Kessler@Home says no, the form links to its own sign-up
+  page and shows the invite code. (#104, #238)
+- Signing in to or out of Kessler@Home no longer freezes the science screens, or quitting, while the science client
+  starts. (#238)
+- After a crash or a power cut, mining and science stay off until you turn them on again. (#158, #230)
 - Windows: "Save a key file copy" now saves to the Documents folder Windows really uses, also when it is in OneDrive or
   on another drive. "Saved" appears only after the file read back the same, and a new "Show in folder" button opens it.
   (#224, #226)
+- Saved contacts are no longer wiped when their file could not be read for a moment. A damaged file is copied aside
+  before anything is written. (#228, #234)
+- An open wallet with a password now says to quit and open it again to finish an update. Before, it promised a restart
+  that never came. (#220, #229)
+- Linux: the Mine tab shows its picture and links with mining off too. (#160, #231)
+- The window's title bar shows the version: "GOOSE 1.0.4". (#235, #236)
+
+Is your wallet open with a password? Your current version may say that it restarts by itself. It does not while the wallet is
+unlocked: once 1.0.4 is installed, quit the wallet and open it again.
 
 Saved a key file copy with 1.0.0 to 1.0.3 and can't find it? Search This PC for "goose3-key-copy".
 
