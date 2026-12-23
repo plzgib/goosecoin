@@ -3,7 +3,8 @@
 //!
 //! - A change acts once, when its time comes (or when the schedule is switched on or edited): it sets the CPU
 //!   threads and the GPU work dial as the preset button does, and starts mining. Anything the person changes by
-//!   hand afterwards lasts until the next change.
+//!   hand afterwards lasts until the next change. After a crash it sets the dials and starts no mining, until the
+//!   person's next own turn-on (#158, `Settings::mining_waits`).
 //! - Rest stops mining and holds GPU science for as long as it is the change in force (a timed hold, as for the
 //!   battery). It never turns science on: science that is off or paused stays so, and the GPU work dial only
 //!   ever slows science that runs anyway.

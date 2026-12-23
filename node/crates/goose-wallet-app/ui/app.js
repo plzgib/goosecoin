@@ -527,13 +527,13 @@
   const bkName = a => { const c = BK.list.find(x => x.address === a); return c ? c.name : ''; };
   async function bkLoad() { try { BK.list = (await call('contacts.list')).contacts || []; } catch (e) {} }
   const bkBack = () => { if (BK.pick) { openSheet('Send', ''); sendForm(); } else closeSheet(); };
-  function bkShow() {
+  function bkShow(err = '') {
     const rows = BK.list.slice().sort((a, b) => a.name.localeCompare(b.name)).map(c => BK.ask === c.address
       ? `<div class="row"><div class="l"><b>Delete ${esc(c.name)}?</b><span>Only the saved name goes. The address and your GOOSE are not touched.</span></div><div class="r"><button class="btn sm" data-act="bk-keep">Keep</button> <button class="btn sm go" data-act="bk-del" data-a="${esc(c.address)}">Delete</button></div></div>`
       : BK.pick ? `<button class="row bk-pick" data-act="bk-pick" data-a="${esc(c.address)}"><span class="l"><b translate="no">${esc(c.name)}</b><span class="mono">${esc(shortA(c.address))}</span></span></button>`
       : `<div class="row"><div class="l"><b translate="no">${esc(c.name)}</b><span class="mono" title="${esc(c.address)}">${esc(shortA(c.address))}</span></div><div class="r"><button class="btn sm" data-act="bk-edit" data-a="${esc(c.address)}">Edit</button> <button class="btn sm" data-act="bk-ask" data-a="${esc(c.address)}">Delete</button></div></div>`).join('');
     sheetBody(`<p>${BK.pick ? 'Pick who to send to.' : 'Names for the addresses you use. They stay on this PC, in the wallet’s own folder.'}</p>
-      ${rows ? `<div class="rows bk-rows">${rows}</div>` : '<p class="none">No saved addresses yet.</p>'}
+      ${rows ? `<div class="rows bk-rows">${rows}</div>` : '<p class="none">No saved addresses yet.</p>'}${err ? `<p class="hint bad" role="alert">${esc(err)}</p>` : ''}
       <div class="btns"><button class="btn go" data-act="bk-add" data-focus>Add an address</button>${BK.pick ? '<button class="btn" data-act="bk-back">Back</button>' : ''}</div>`);
   }
   function bkOpen(pick) { BK.pick = pick; BK.edit = null; BK.ask = null; openSheet('Address book', ''); bkLoad().then(bkShow); bkShow(); }
@@ -560,7 +560,7 @@
     try { const r = await call('contacts.save', e.was ? { name, address, was: e.was } : { name, address }); BK.list = r.contacts || []; BK.edit = null; bkShow(); }
     catch (x) { err.textContent = x.message || 'The wallet could not save it.'; if (b) b.disabled = false; }
   };
-  ACT['bk-del'] = async t => { try { BK.list = (await call('contacts.delete', { address: t.dataset.a })).contacts || []; } catch (e) { await bkLoad(); } BK.ask = null; bkShow(); };
+  ACT['bk-del'] = async t => { let err = ''; try { BK.list = (await call('contacts.delete', { address: t.dataset.a })).contacts || []; } catch (e) { err = e.message || 'The wallet could not save it.'; await bkLoad(); } BK.ask = null; bkShow(err); };
 
   /* Hold to send: the button has to be held for a moment (mouse, finger, or the Enter or space key), so a slip never
      sends. Letting go, leaving the button or losing the keyboard stops it. A screen reader's own "activate" comes as a
@@ -795,7 +795,7 @@
     put('mv-st', !m ? '…' : live ? 'On, mining now' : m.on ? 'On, waiting' : 'Off');
     put('mv-sts', !m ? 'Asking the miner…' : m.on ? `${m.threads} of ${m.max_threads} CPU threads. The bar below has the same switch.` : 'The bar below has the same switch.');
     const s = S.settings, sw = $('#mv-start'); sw.disabled = !s; if (s) sw.checked = !!s.start_mining;
-    put('mv-starts', !s ? '' : s.start_mining ? 'Mining starts by itself when the wallet opens.' : 'When the wallet opens, mining waits for you.');
+    put('mv-starts', !s ? '' : s.start_mining && !s.mining_waits ? 'Mining starts by itself when the wallet opens.' : 'When the wallet opens, mining waits for you.');
     const url = s ? s.pool_url || '' : '', solo = alone || (!!s && !url), own = !!S.info && !mini(), u = $('[data-b="mv-url"]');
     put('mv-where', !s && !m ? '…' : solo ? 'Solo, on its own' : 'Goose pool'); u.hidden = solo || !url; put('mv-url', url.replace(/^https?:\/\//, '').replace(/\/$/, ''));
     put('mv-wheres', !S.info ? '' : own ? 'Change it, or mine solo, in the' : 'Light mode always mines for a goose pool. See the');
@@ -817,7 +817,7 @@
   ACT['mine-toggle'] = async t => { const m = S.mining; if (!m || t.dataset.busy || S.mBusy) return; const on = t.getAttribute('role') === 'switch' ? t.getAttribute('aria-checked') === 'true' : m.on;
     sendThreads.cancel(); S.thLock = 0; S.mBusy = true; hold(t);
     try { if (S.tab === 'mine') mineUpd(); setMining(await call('mining.set', { on: !on, threads: m.threads })); } catch (e) { oops(e); }
-    finally { S.mBusy = false; unhold(t); if (S.tab === 'mine') mineUpd(); } };
+    finally { S.mBusy = false; unhold(t); if (S.tab === 'mine') mineUpd(); if (S.settings && S.settings.mining_waits) pullSettings(); } }; // after a crash mining waits for the person (settings.get mining_waits): their start ends that
   WIRE.mine = () => {
     // one canvas and one scene for as long as the app runs: the campus keeps its bites and its eggs between visits
     if (!MINE.scene) {
@@ -1034,6 +1034,7 @@
     hold(t); sciSeq++;
     let ok = false; try { const r = await call(name, args); setSci(r); ok = true; if (r && r.mining_note) { toast(r.mining_started ? 'Mining turned on' : 'Mining did not start', String(r.mining_note)); pullMining(); } } catch (e) { oops(e); }
     sciSeq++; unhold(t); if (S.tab === 'science') sciUpd(); else if (S.tab === 'mine') mineUpd(); else if (S.tab === 'settings') setUpd(); rbPaint();
+    if (ok && S.settings && S.settings.mining_waits) pullSettings(); // science turned on ends the wait after a crash too
     return ok;
   }
   const sciSet = (args, t) => sciCmd('science.set', args, t);
@@ -1146,7 +1147,9 @@
   const SX_NAME = 'Signing in also adds this wallet\'s code to your Kessler@Home user name, so that this account pays this wallet for its science. Sign in with the account you want paid here.';
   const sxName = () => { const st = lkState(S.sci), u = lkUser(S.sci);
     return st === 'none' ? `<p>${SX_NAME}</p>` : st === 'waiting for the code' && u ? `<p>If you sign in as Kessler@Home user ${esc(u)}, the one this wallet asks for, the wallet also adds its code to that user name, so that it pays this wallet for its science.</p>` : ''; };
-  const SX_HINT = 'Signing in does not turn science on. The wallet never makes a Kessler account.';
+  const SX_HINT = 'Signing in does not turn science on.';
+  // issue #104: a new account is offered to a wallet with no account linked or asked for (a second one would not pay it)
+  const sxNew = () => S.sci && lkState(S.sci) === 'none' ? '<button class="btn" type="button" data-act="sx-create">New here? Create an account</button>' : '';
   ACT['sx-signin'] = () => { if (SX.signing) return toast('Signing in to Kessler@Home', 'One moment. The wallet is still at it.', 4000, 'calm'); openSheet('Sign in to Kessler@Home', `<form data-form="sx-signin" novalidate>
     <p>Use the email and the password of your own Kessler@Home account. The wallet uses the password once to sign in, then drops it: it is never saved and never logged.</p>
     ${sxName()}
@@ -1154,9 +1157,47 @@
     <label class="lab" for="k-pw">Password</label><input class="field" id="k-pw" type="password" autocomplete="off">
     <p class="err" id="k-err" role="alert"></p>
     <button class="btn go big" id="k-go">Sign in</button>
+    ${sxNew()}
     <p class="hint" style="margin:0"><button class="btn sm" type="button" data-act="sx-signinkey">I have an account key instead</button></p>
     <p class="hint" style="margin:0">${SX_HINT}</p></form>`,
     () => { $$('#k-email,#k-pw').forEach(i => { i.value = ''; }); }); };
+  /* A new Kessler@Home account (issue #104). What is typed goes to science.create_account once and nowhere else, as with a
+     sign-in: never kept in the screens' state, storage, the URL or the console; the fields are wiped when the sheet closes.
+     The sheet stays open until the wallet says how it ended, so that a no from Kessler@Home can be put right there. Below
+     the form is the other way: Kessler's own sign-up page in the person's browser, with the invite code to copy. */
+  const sxInvite = () => (S.info && S.info.kessler_invite) || '';
+  ACT['sx-create'] = () => { if (SX.signing) return toast('Signing in to Kessler@Home', 'One moment. The wallet is still at it.', 4000, 'calm'); openSheet('Create a Kessler@Home account', `<form data-form="sx-create" novalidate>
+    <p>Kessler@Home runs the GPU science. The wallet uses the password once to make your account there, then drops it: it is never saved and never logged.</p>
+    <label class="lab" for="k-nname">User name (anyone can see it)</label><input class="field" id="k-nname" maxlength="60" autocomplete="off" spellcheck="false">
+    <label class="lab" for="k-nemail">Email</label><input class="field" id="k-nemail" type="email" autocomplete="off" autocapitalize="none" spellcheck="false">
+    <label class="lab" for="k-npw">Password</label><input class="field" id="k-npw" type="password" autocomplete="off">
+    <label class="lab" for="k-npw2">Password, again</label><input class="field" id="k-npw2" type="password" autocomplete="off">
+    <label class="lab" for="k-ninv">Invite code</label><input class="field" id="k-ninv" value="${esc(sxInvite())}" autocomplete="off" autocapitalize="none" spellcheck="false">
+    <p class="hint" style="margin:0">Check the email twice: you need it if you forget the password. The wallet also adds its code to your user name, so that this account pays this wallet for its science. Science stays off until you turn it on.</p>
+    <p class="err" id="k-nerr" role="alert"></p>
+    <button class="btn go big" id="k-ngo">Create account</button><p class="hint" id="k-nsay" role="status" style="margin:0"></p></form>
+    <div class="sx-web"><p>You can also sign up on Kessler's web site, then sign in here. It asks for this invite code:</p>
+    <div class="lk-code"><span class="mono-wrap">${esc(sxInvite())}</span><button type="button" class="btn sm" data-act="sx-invcopy">Copy</button></div>
+    <div class="btns">${linkBtn('kessler_signup', 'Open the sign-up page')}<button class="btn sm" type="button" data-act="sx-signin">I have an account</button></div></div>`,
+    () => { $$('#k-nname,#k-nemail,#k-npw,#k-npw2').forEach(i => { i.value = ''; }); }); };
+  ACT['sx-invcopy'] = t => copyText(sxInvite(), t);
+  IN['k-nname'] = IN['k-nemail'] = IN['k-npw'] = IN['k-npw2'] = IN['k-ninv'] = () => { const e = $('#k-nerr'); if (e) e.textContent = ''; };
+  const sxNewBusy = on => { const b = $('#k-ngo'); if (b) { b.disabled = on; b.textContent = on ? 'Creating your account…' : 'Create account'; } sxNewSay(on); };
+  // what the wallet is doing for the new account, under the button of the open form (BOINC's first start can take minutes)
+  const sxNewSay = on => { const e = $('#k-nsay'), w = on && S.sci && S.sci.account === 'working' ? S.sci.setup_note : ''; if (!e) return;
+    const t = /^Starting the science client/.test(w) ? 'Science is starting. This can take a few minutes; the wallet waits for it.' : w; if (e.dataset.w !== t) { e.dataset.w = t; e.textContent = t; } };
+  // why it did not work: in the open form (true), or nowhere when that was closed (false: the caller says it in a toast)
+  const sxNewFailed = why => { const er = $('#k-nerr'); if (!er) return false; er.replaceChildren(dot(cap(why || 'try again in a moment')), ' Type the password again.'); sxNewBusy(false); $('#k-npw').focus(); return true; };
+  FORMS['sx-create'] = async f => {
+    const pw = $('#k-npw'), pw2 = $('#k-npw2'), err = $('#k-nerr'); if ($('#k-ngo').disabled || SX.signing) return;
+    const name = $('#k-nname').value.trim(), email = $('#k-nemail').value.trim(), invite = $('#k-ninv').value.trim(), password = pw.value;
+    if (!name || !email || !password || !invite) { err.textContent = 'Fill in all of the fields.'; return; }
+    if (password !== pw2.value) { err.textContent = 'The two passwords are not the same. Type them again.'; return; }
+    SX.signing = true; pw.value = pw2.value = ''; sxNewBusy(true); err.textContent = '';   // the password leaves the fields before the call
+    try { setSci(await call('science.create_account', { name, email, password, invite })); if (S.tab === 'science') sciUpd(); else if (S.tab === 'settings') setUpd(); sxNewSay(true); sxWatch(false, true); }
+    catch (e) { if (f.isConnected) { if (coded(e)) sxNewBusy(false); else sxNewFailed(e && e.message); } }
+    SX.signing = false;
+  };
   /* Signing in with the account key (like 570_ and 32 hex digits) that the person copied from their Kessler@Home account page.
      It goes to science.sign_in_key once and nowhere else: never kept in the screens' state, storage, the URL or the console;
      the field is a password field and is wiped when the sheet closes. */
@@ -1201,17 +1242,21 @@
   };
   // the sign-in runs in the wallet for a few seconds to a few minutes (a client slow to start gets about 5, #85): ask
   // every 2 seconds until it is over, then say how it ended
-  let sxTimer = 0, sxOut = false;   // sxOut: watching a sign-out
-  function sxWatch(out) {
-    sxOut = !!out;
+  let sxTimer = 0, sxOut = false, sxMade = false;   // sxOut: watching a sign-out; sxMade: watching a new account being made
+  function sxWatch(out, made) {
+    sxOut = !!out; if (out || made) sxMade = !!made;
     if (sxTimer) return;
     let n = 0;
     sxTimer = setInterval(async () => {
       if (S.mode === 'app') await pullScience();
+      if (sxMade) sxNewSay(true);
       const s = S.sci; if (S.mode === 'app' && s && s.account === 'working' && ++n < 170) return;   // about six minutes at most
-      const was = sxOut; sxOut = false;
+      const was = sxOut, made = sxMade; sxOut = sxMade = false;
       clearInterval(sxTimer); sxTimer = 0; if (S.mode !== 'app' || !s) return;
       if (was) { if (s.account === 'working') toast('Still signing out', 'Look here again in a minute.', 9000, 'calm'); else if (s.account === 'none') toast('Signed out of Kessler@Home', 'GPU science is off.', 6000, 'calm'); else sxOutFailed(s.setup_note); }
+      else if (made && s.account === 'signed in') { if ($('#k-nerr')) closeSheet(); toast('Your Kessler@Home account is ready', (s.account_name ? s.account_name + '. ' : '') + 'Science stays off until you turn it on.', 9000); }
+      else if (made) { const why = s.account === 'failed' ? s.setup_note : 'Look here again in a minute.';
+        if (!sxNewFailed(why)) toast('That did not work', why || 'Try again in a moment.', 12000, 'calm'); }
       else if (s.account === 'signed in') toast('Signed in to Kessler@Home', (s.account_name ? s.account_name + '. ' : '') + 'Science stays off until you turn it on.', 7000);
       else if (s.account === 'failed') toast('The sign-in did not work', s.setup_note || 'Try again in a moment.', 9000, 'calm');
     }, 2000);
@@ -1766,7 +1811,7 @@
     else if (k && (k.state === 'refused' || k.state === 'failed')) B1.push(['bad', `Wallet version ${ver}. ${esc(upView().title)}.`]);
     else if (k && k.state === 'up to date') B1.push(['ok', `Wallet version ${ver}, up to date`]);
     else if (k && k.state === 'waiting' && k.latest) B1.push(['wait', `Wallet version ${ver}. Version ${monoS(k.latest)} is out.`]);
-    else if (k && k.state === 'installed' && k.latest) B1.push(['wait', `Version ${monoS(k.latest)} is installed: the wallet restarts into it when no send is on its way`]);
+    else if (k && k.state === 'installed' && k.latest) B1.push(['wait', `Version ${monoS(k.latest)} ${UP_ROW[+upByHand()]}`]);
     else B1.push(['info', `Wallet version ${ver}`]);
     return [A1, B1];
   }
@@ -1996,6 +2041,13 @@
   const upLooking = () => !!S.up && S.up.state === 'checking';
   const upShown = () => upLooking() && S.upKnown ? S.upKnown : S.up;
   const upInstalling = k => UP.now || (!!k && k.state === 'installing');
+  // a wallet that is open with a password never restarts into an installed version by itself: the restart would lock
+  // it and stop mining (the wallet's restart_ok). Its screens ask the person to quit and open it again (issue 220).
+  const upByHand = () => !!S.info && S.info.wallet === 'open' && !!S.info.protected;
+  // what an installed version says, [a wallet that restarts by itself, one that is open with a password]: the row in
+  // Settings' checks (after "Version 1.0.5") and the line on the Updates card
+  const UP_ROW = ['is installed: the wallet restarts into it when no send is on its way', 'is installed: quit the wallet and open it again to finish the update'];
+  const UP_CARD = ['The wallet restarts into it when no send is on its way. Mining and science carry on as they were.', 'Quit the wallet and open it again to finish the update. A wallet with a password does not restart by itself while it is open: the restart would lock it and stop mining.'];
   function setUpdate(u) {
     if (!u || typeof u !== 'object') return;
     u = tidyUpdate(u); const was = UP.now;
@@ -2014,7 +2066,7 @@
     checking: () => ({ tone: 'y', title: 'Looking for a newer version…' }),
     'up to date': (k, note) => ({ tone: 'm', title: 'Up to date', lines: note }),
     waiting: (k, note, ver) => ({ tone: 'y', now: k.update_now, title: ver + ' is out', lines: [[`It installs by itself ${when(k.ready_at)}.`, 'plain']].concat(note) }),
-    installed: (k, note, ver) => ({ tone: 'm', title: ver + ' is installed', lines: [['The wallet restarts into it when no send is on its way. Mining and science carry on as they were.', 'plain']].concat(/restarts into it/.test(k.note) ? [] : note) }),
+    installed: (k, note, ver) => ({ tone: 'm', title: ver + ' is installed', lines: [[UP_CARD[+upByHand()], 'plain']].concat(k.note === `Version ${k.latest} is installed and checked.` ? [] : note) }),
     offline: (k, note) => ({ title: 'Could not check', lines: note }),
     failed: (k, note) => ({ tone: 'c', title: k.latest ? 'The update was not installed' : 'The check did not finish', lines: note }),
     refused: k => ({ tone: 'c', check: false, title: 'A safety check failed', lines: [[k.note || 'Updates are stopped.', 'plain']] }),

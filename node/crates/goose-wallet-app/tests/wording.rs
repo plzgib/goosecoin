@@ -55,6 +55,10 @@ fn the_science_sign_and_the_kessler_sheets_say_what_happens() {
     assert!(APP.contains("adds this wallet\\'s code to your Kessler@Home user name"));
     assert_eq!(APP.matches("${sxName()}").count(), 3, "email, account key and the installed BOINC's account");
     assert!(!APP.contains("never makes or changes a Kessler account"));
+    // #104: the sign-in sheet offers a new account, the form's fields are wiped, and the web site stays the other way
+    assert!(APP.contains("${sxNew()}") && !APP.contains("never makes a Kessler account"));
+    assert!(APP.contains("$$('#k-nname,#k-nemail,#k-npw,#k-npw2').forEach(i => { i.value = ''; })"));
+    assert!(APP.contains("linkBtn('kessler_signup', 'Open the sign-up page')") && APP.contains("data-act=\"sx-invcopy\""));
     // #106: the sign-out sheet says a waiting link stops
     assert!(APP.contains("This wallet also stops asking to be linked to"));
 }
@@ -69,4 +73,26 @@ fn the_leaderboard_escapes_team_names_and_only_guesses_at_todays_pace() {
     for word in ["takeover", "founder", "hijack", "security", "toLocaleDateString"] {
         assert!(!BOARD.to_lowercase().contains(&word.to_lowercase()), "{word}");
     }
+}
+
+#[test]
+fn an_installed_update_promises_a_restart_only_to_a_wallet_that_restarts_by_itself() {
+    // issue 220: a wallet that is open with a password never restarts into an update by itself (backend.rs
+    // restart_ok), so its screens ask the person to quit and open it again
+    const UPDATE: &str = include_str!("../src/update.rs");
+    const MOCK: &str = include_str!("../ui/dev/mock.js");
+    assert!(APP.contains("const upByHand = () => !!S.info && S.info.wallet === 'open' && !!S.info.protected;"));
+    assert!(APP.contains("`Version ${monoS(k.latest)} ${UP_ROW[+upByHand()]}`"), "the row in Settings' checks");
+    assert!(APP.contains("lines: [[UP_CARD[+upByHand()], 'plain']]"), "the Updates card");
+    assert_eq!(APP.matches("restarts into it when no send is on its way").count(), 2, "said in those two only");
+    // in each pair the wallet that restarts by itself comes first (index 0), the open password wallet second
+    assert!(APP.contains("const UP_ROW = ['is installed: the wallet restarts into it when no send is on its way', 'is installed: quit the wallet and open it again to finish the update'];"));
+    assert!(APP.contains("const UP_CARD = ['The wallet restarts into it when no send is on its way. Mining and science carry on as they were.', 'Quit the wallet and open it again to finish the update. A wallet with a password does not restart by itself while it is open: the restart would lock it and stop mining.'];"));
+    // the wallet under the screens does not know which wallet reads its words: they promise no restart
+    for (name, text) in [("update.rs", UPDATE), ("mock.js", MOCK)] {
+        assert!(!text.contains("no send is on its way (mining"), "{name}");
+        assert!(text.contains("that version is already installed: it starts the next time the wallet starts"), "{name}");
+    }
+    assert!(UPDATE.contains(r#"format!("Version {v} is installed and checked.")"#));
+    assert!(MOCK.contains("note: `Version ${NEWER} is installed and checked.` }"));
 }

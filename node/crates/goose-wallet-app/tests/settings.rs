@@ -727,8 +727,8 @@ fn science_starts_off_and_says_which_boinc_it_has_and_the_kessler_account_comman
         (s["account"].as_str(), s["account_name"].is_null(), s["team_state"].as_str(), s["setup_note"].as_str()),
         (Some("none"), true, Some("unknown"), Some(""))
     );
-    for c in ["science.sign_in", "science.sign_in_key", "science.sign_out", "science.join_team"] {
-        let r = b.call(c, &json!({"email": "a@b.c", "password": "x", "key": "00112233445566778899aabbccddeeff"}));
+    for c in ["science.sign_in", "science.create_account", "science.sign_in_key", "science.sign_out", "science.join_team"] {
+        let r = b.call(c, &json!({"email": "a@b.c", "password": "x", "name": "Goose", "invite": "i", "key": "00112233445566778899aabbccddeeff"}));
         assert_eq!(r["ok"], false, "{c}");
         assert!(!r.to_string().contains("\"x\""), "{r}");
     }
@@ -888,6 +888,383 @@ fn a_restart_into_an_update_never_undoes_a_stop_made_in_boinc_manager() {
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&boinc.dir);
     }
+}
+
+/// A crash, a kill or a power cut, as far as the data folder can tell: what runs below the wallet stops and
+/// nothing else happens. No quit, so the settings and BOINC's GPU stay as they were.
+fn crash(b: std::sync::Arc<Backend>) {
+    b.stop_engines();
+    drop(b);
+}
+
+/// A quit, and the folder let go of (a wallet with its own node holds it for as long as it lives).
+fn quit(b: std::sync::Arc<Backend>) {
+    b.close();
+    drop(b);
+}
+
+fn mining_on(b: &Backend) -> Value {
+    b.call("mining.status", &json!({}))["on"].clone()
+}
+
+fn saved_settings(dir: &std::path::Path) -> Value {
+    serde_json::from_slice(&std::fs::read(dir.join("settings.json")).unwrap()).unwrap()
+}
+
+/// Issue 158: after a crash (no quit), the next start turns nothing on by itself. Science that was on reads
+/// "off", the BOINC that kept running is stopped and never given "auto", and mining stays off although
+/// "start mining when the wallet opens" is on and science was on. Both come back only by the person's own
+/// turn-on, also after a quit and a new start in between; from then on the setting counts again as it always did.
+#[cfg(unix)]
+#[test]
+fn after_a_crash_science_and_mining_stay_off_until_the_person_turns_them_on() {
+    let dir = std::env::temp_dir().join(format!("goose-app-158-crash-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let boinc = fake_boinc("158-crash");
+    let open = || {
+        let b = full(&dir);
+        b.set_science_boinccmd(boinc.exe.clone());
+        b
+    };
+    let unlock = |b: &Backend| assert_eq!(b.call("wallet.unlock", &json!({"password": null}))["ok"], Value::Bool(true));
+    let b = open();
+    assert_eq!(b.call("wallet.create", &json!({"password": null, "passphrase": null}))["ok"], Value::Bool(true));
+    assert_eq!(b.call("settings.set", &json!({"start_mining": true}))["start_mining"], true);
+    assert_eq!(b.call("science.set", &json!({"gpu": "on"}))["gpu"], "on");
+    assert_eq!(mining_on(&b), Value::Bool(true), "science on brings mining with it");
+    assert_eq!(saved_settings(&dir)["running"], true, "a wallet runs on the folder");
+    crash(b);
+    assert_eq!(boinc.perm(), "according to prefs", "nothing stopped BOINC: the wallet was killed");
+    let before = boinc.sets().len();
+
+    let b = open();
+    b.science_tick();
+    let s = b.call("science.status", &json!({}));
+    assert_eq!(s["gpu"], "off", "{s}");
+    assert_eq!(saved_settings(&dir)["gpu_on"], false);
+    assert_eq!(boinc.perm(), "never", "the BOINC that ran on after the crash is stopped");
+    assert!(boinc.sets()[before..].iter().all(|m| m != "auto"), "{:?}", boinc.sets());
+    unlock(&b);
+    assert_eq!(mining_on(&b), Value::Bool(false), "mining came back by itself after the crash");
+    assert_eq!(b.call("settings.get", &json!({}))["mining_waits"], true, "the screens can say that mining waits");
+    // locked and opened again in the same run: still nothing by itself
+    assert_eq!(b.call("wallet.lock", &json!({}))["ok"], Value::Bool(true));
+    unlock(&b);
+    assert_eq!(mining_on(&b), Value::Bool(false));
+    assert_eq!(b.call("science.status", &json!({}))["gpu"], "off");
+    // a quit and a new start, and the person has turned nothing on yet: still nothing by itself
+    quit(b);
+    let v = saved_settings(&dir);
+    assert_eq!((v["running"].clone(), v["mining_waits"].clone()), (json!(false), json!(true)), "{v}");
+    let b = open();
+    b.science_tick();
+    unlock(&b);
+    assert_eq!(mining_on(&b), Value::Bool(false), "mining came back by itself at the second start after the crash");
+    assert_eq!(b.call("science.status", &json!({}))["gpu"], "off");
+    // the person's own start: from here the setting counts again
+    assert_eq!(b.call("mining.set", &json!({"on": true}))["on"], true);
+    assert_eq!(b.call("settings.get", &json!({}))["mining_waits"], false);
+    assert_eq!(b.call("wallet.lock", &json!({}))["ok"], Value::Bool(true));
+    assert_eq!(mining_on(&b), Value::Bool(false), "the lock stops mining");
+    unlock(&b);
+    assert_eq!(mining_on(&b), Value::Bool(true), "the setting starts mining again once the person started it");
+    // and their own turn-on gives BOINC's GPU back
+    assert_eq!(b.call("science.set", &json!({"gpu": "on"}))["gpu"], "on");
+    assert_eq!(boinc.perm(), "according to prefs");
+    quit(b);
+    assert_eq!(saved_settings(&dir)["running"], false, "a quit takes the mark away");
+
+    // after a quit the next start is an ordinary one, as before: science reads "off", the setting starts mining
+    let b = open();
+    b.science_tick();
+    assert_eq!(b.call("science.status", &json!({}))["gpu"], "off");
+    unlock(&b);
+    assert_eq!(mining_on(&b), Value::Bool(true), "an ordinary start follows the setting");
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&boinc.dir);
+}
+
+/// Issue 158: turning science on after a crash is the person's own turn-on too: mining comes with it, and the
+/// setting counts again from there.
+#[cfg(unix)]
+#[test]
+fn after_a_crash_turning_science_on_brings_mining_back() {
+    let dir = std::env::temp_dir().join(format!("goose-app-158-science-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let boinc = fake_boinc("158-science");
+    let open = || {
+        let b = full(&dir);
+        b.set_science_boinccmd(boinc.exe.clone());
+        b
+    };
+    let b = open();
+    assert_eq!(b.call("wallet.create", &json!({"password": null, "passphrase": null}))["ok"], Value::Bool(true));
+    assert_eq!(b.call("settings.set", &json!({"start_mining": true}))["start_mining"], true);
+    assert_eq!(b.call("mining.set", &json!({"on": true}))["on"], true);
+    crash(b);
+    let b = open();
+    assert_eq!(b.call("wallet.unlock", &json!({"password": null}))["ok"], Value::Bool(true));
+    assert_eq!(mining_on(&b), Value::Bool(false));
+    let s = b.call("science.set", &json!({"gpu": "on"}));
+    assert_eq!((s["gpu"].clone(), s["mining_started"].clone()), (json!("on"), json!(true)), "{s}");
+    // science off again, then a lock: the setting starts mining at the next open, as in any run
+    assert_eq!(b.call("science.set", &json!({"gpu": "off"}))["gpu"], "off");
+    assert_eq!(b.call("wallet.lock", &json!({}))["ok"], Value::Bool(true));
+    assert_eq!(b.call("wallet.unlock", &json!({"password": null}))["ok"], Value::Bool(true));
+    assert_eq!(mining_on(&b), Value::Bool(true));
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&boinc.dir);
+}
+
+/// Issue 158: a pause in force when the wallet crashed is left to run out, as after a quit: it reads "paused",
+/// nothing is given back, and when its time is up (here: while the wallet is down) the switch reads "off".
+#[cfg(unix)]
+#[test]
+fn a_pause_in_force_at_a_crash_is_left_to_run_out() {
+    let dir = std::env::temp_dir().join(format!("goose-app-158-pause-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let boinc = fake_boinc("158-pause");
+    let b = mini_on(&dir, &boinc);
+    assert_eq!(b.call("science.set", &json!({"gpu": "on"}))["gpu"], "on");
+    assert_eq!(b.call("science.set", &json!({"pause_hours": 1}))["gpu"], "paused");
+    crash(b);
+    let before = boinc.sets().len();
+    let b = mini_on(&dir, &boinc);
+    b.science_tick();
+    let s = b.call("science.status", &json!({}));
+    assert_eq!(s["gpu"], "paused", "{s}");
+    assert!(s["paused_until"].as_u64().is_some_and(|t| t > secs()), "{s}");
+    assert!(boinc.sets()[before..].iter().all(|m| m != "auto"), "{:?}", boinc.sets());
+    assert_eq!(boinc.perm(), "never");
+    // a second crash, and this time the pause runs out while the wallet is down: the start reads "off"
+    crash(b);
+    let mut v = saved_settings(&dir);
+    v["paused_until"] = json!(secs() - 10);
+    std::fs::write(dir.join("settings.json"), v.to_string()).unwrap();
+    let b = mini_on(&dir, &boinc);
+    b.science_tick();
+    let s = b.call("science.status", &json!({}));
+    assert_eq!(s["gpu"], "off", "{s}");
+    assert!(boinc.sets()[before..].iter().all(|m| m != "auto"), "{:?}", boinc.sets());
+    assert_eq!(boinc.perm(), "never");
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&boinc.dir);
+}
+
+/// Issue 158: a restart into an update in the run after a crash is no quit by the person: the new program still
+/// starts nothing by the setting. Once the person has started mining, a restart carries it on as before.
+#[test]
+fn a_restart_into_an_update_in_the_run_after_a_crash_still_waits_for_the_person() {
+    use goose_wallet_app::backend::RESTART_FILE;
+    let dir = std::env::temp_dir().join(format!("goose-app-158-restart-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let unlock = |b: &Backend| assert_eq!(b.call("wallet.unlock", &json!({"password": null}))["ok"], Value::Bool(true));
+    let note = || -> Value { serde_json::from_slice(&std::fs::read(dir.join(RESTART_FILE)).unwrap()).unwrap() };
+    let b = full(&dir);
+    assert_eq!(b.call("wallet.create", &json!({"password": null, "passphrase": null}))["ok"], Value::Bool(true));
+    assert_eq!(b.call("settings.set", &json!({"start_mining": true}))["start_mining"], true);
+    assert_eq!(b.call("mining.set", &json!({"on": true}))["on"], true);
+    crash(b);
+    let b = full(&dir);
+    unlock(&b);
+    assert_eq!(mining_on(&b), Value::Bool(false));
+    b.close_for_restart();
+    drop(b);
+    assert_eq!((note()["mining"].clone(), saved_settings(&dir)["mining_waits"].clone()), (json!(false), json!(true)));
+    let b = full(&dir);
+    unlock(&b);
+    assert_eq!(mining_on(&b), Value::Bool(false), "the restart started mining by the setting");
+    assert_eq!(b.call("mining.set", &json!({"on": true}))["on"], true);
+    b.close_for_restart();
+    drop(b);
+    assert_eq!((note()["mining"].clone(), saved_settings(&dir)["mining_waits"].clone()), (json!(true), json!(false)));
+    let b = full(&dir);
+    unlock(&b);
+    assert_eq!(mining_on(&b), Value::Bool(true), "mining carries on over the restart");
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Issue 158: a crash of the window's own thread stops science as a quit does, but it is no quit: the next start
+/// turns nothing on by itself.
+#[cfg(unix)]
+#[test]
+fn a_crash_of_the_window_stops_science_and_the_next_start_turns_nothing_on() {
+    let dir = std::env::temp_dir().join(format!("goose-app-158-window-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let boinc = fake_boinc("158-window");
+    let open = || {
+        let b = full(&dir);
+        b.set_science_boinccmd(boinc.exe.clone());
+        b
+    };
+    let b = open();
+    assert_eq!(b.call("wallet.create", &json!({"password": null, "passphrase": null}))["ok"], Value::Bool(true));
+    assert_eq!(b.call("settings.set", &json!({"start_mining": true}))["start_mining"], true);
+    assert_eq!(b.call("science.set", &json!({"gpu": "on"}))["gpu"], "on");
+    b.close_after_crash();
+    drop(b);
+    assert_eq!(boinc.perm(), "never", "science is stopped on the way out");
+    assert_eq!(saved_settings(&dir)["running"], true, "no quit: the mark stays");
+    let before = boinc.sets().len();
+    let b = open();
+    b.science_tick();
+    assert_eq!(b.call("science.status", &json!({}))["gpu"], "off");
+    assert!(boinc.sets()[before..].iter().all(|m| m != "auto"), "{:?}", boinc.sets());
+    assert_eq!(b.call("wallet.unlock", &json!({"password": null}))["ok"], Value::Bool(true));
+    assert_eq!(mining_on(&b), Value::Bool(false));
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&boinc.dir);
+}
+
+/// Issue 158: the weekly schedule starts no mining after a crash either. A change that came due while the wallet
+/// was down moves the dials and nothing else, at every tick, and so does a change the person edits in. Switching
+/// the schedule on is their own turn-on: the change in force acts as it always does.
+#[test]
+fn after_a_crash_the_weekly_schedule_moves_the_dials_and_starts_no_mining() {
+    let dir = std::env::temp_dir().join(format!("goose-app-158-schedule-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let b = full(&dir);
+    assert_eq!(b.call("wallet.create", &json!({"password": null, "passphrase": null}))["ok"], Value::Bool(true));
+    let max = b.call("settings.get", &json!({}))["max_threads"].clone();
+    // Flat every day from midnight: in force now, and it starts mining as its preset button does
+    let g = b.call("settings.set", &json!({"schedule_on": true, "schedule": [{"days": 127, "at": 0, "level": "flat"}]}));
+    assert_eq!((g["schedule_now"].clone(), mining_on(&b)), (json!("flat"), json!(true)), "{g}");
+    assert_eq!(b.call("settings.set", &json!({"threads": 1}))["threads"], 1);
+    crash(b);
+    // as if the change had come due while the PC was off: it has not acted yet
+    let mut v = saved_settings(&dir);
+    v["schedule_done"] = json!(0);
+    std::fs::write(dir.join("settings.json"), v.to_string()).unwrap();
+    let b = full(&dir);
+    assert_eq!(b.call("wallet.unlock", &json!({"password": null}))["ok"], Value::Bool(true));
+    for _ in 0..2 {
+        b.tick();
+        assert_eq!(mining_on(&b), Value::Bool(false), "the schedule started mining after the crash");
+    }
+    let s = b.call("settings.get", &json!({}));
+    assert_eq!((s["threads"].clone(), s["mining_waits"].clone()), (max, json!(true)), "the change still moves the dials: {s}");
+    // an edit of its rows is no turn-on: the new change in force moves the dials too, and starts nothing
+    let g = b.call("settings.set", &json!({"schedule": [{"days": 127, "at": 0, "level": "quiet"}]}));
+    assert_eq!((g["mining_waits"].clone(), g["threads"].clone(), mining_on(&b)), (json!(true), json!(1), json!(false)), "{g}");
+    // switched off and on again by the person: the change in force acts
+    assert_eq!(b.call("settings.set", &json!({"schedule_on": false}))["mining_waits"], true);
+    assert_eq!(mining_on(&b), Value::Bool(false));
+    assert_eq!(b.call("settings.set", &json!({"schedule_on": true}))["mining_waits"], false);
+    assert_eq!(mining_on(&b), Value::Bool(true));
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Issue 158: the wait is saved, so a start that ends before the person could do anything (its window would not
+/// open, and the wallet closes as at a quit) does not use it up. Switching "start mining when the wallet opens"
+/// on again is the person's own instruction: the setting counts again from the next open.
+#[test]
+fn the_wait_after_a_crash_outlasts_a_failed_start_and_ends_when_the_setting_is_switched_on_again() {
+    let dir = std::env::temp_dir().join(format!("goose-app-158-failed-start-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let unlock = |b: &Backend| assert_eq!(b.call("wallet.unlock", &json!({"password": null}))["ok"], Value::Bool(true));
+    let b = full(&dir);
+    assert_eq!(b.call("wallet.create", &json!({"password": null, "passphrase": null}))["ok"], Value::Bool(true));
+    assert_eq!(b.call("settings.set", &json!({"start_mining": true}))["start_mining"], true);
+    assert_eq!(b.call("mining.set", &json!({"on": true}))["on"], true);
+    crash(b);
+    quit(full(&dir)); // the start after the crash cannot open its window: the shell closes the wallet and gives up
+    let v = saved_settings(&dir);
+    assert_eq!((v["running"].clone(), v["mining_waits"].clone()), (json!(false), json!(true)), "{v}");
+    let b = full(&dir);
+    unlock(&b);
+    assert_eq!(mining_on(&b), Value::Bool(false), "a failed start in between used the wait up");
+    // off changes nothing; on again is the person's word
+    assert_eq!(b.call("settings.set", &json!({"start_mining": false}))["mining_waits"], true);
+    assert_eq!(b.call("settings.set", &json!({"start_mining": true}))["mining_waits"], false);
+    assert_eq!(mining_on(&b), Value::Bool(false), "the setting acts when the wallet opens, not when it is switched");
+    assert_eq!(b.call("wallet.lock", &json!({}))["ok"], Value::Bool(true));
+    unlock(&b);
+    assert_eq!(mining_on(&b), Value::Bool(true));
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Issue 158: turning science on ends the wait during the schedule's Rest too. Mining rests with science as it
+/// always does there, and is given back when Rest ends, as after a start by the setting.
+#[cfg(unix)]
+#[test]
+fn after_a_crash_science_turned_on_during_rest_ends_the_wait() {
+    let dir = std::env::temp_dir().join(format!("goose-app-158-rest-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let boinc = fake_boinc("158-rest");
+    let open = || {
+        let b = full(&dir);
+        b.set_science_boinccmd(boinc.exe.clone());
+        b
+    };
+    let b = open();
+    assert_eq!(b.call("wallet.create", &json!({"password": null, "passphrase": null}))["ok"], Value::Bool(true));
+    assert_eq!(b.call("settings.set", &json!({"start_mining": true}))["start_mining"], true);
+    let g = b.call("settings.set", &json!({"schedule_on": true, "schedule": [{"days": 127, "at": 0, "level": "rest"}]}));
+    assert_eq!(g["schedule_now"], "rest", "{g}");
+    crash(b);
+    let b = open();
+    assert_eq!(b.call("wallet.unlock", &json!({"password": null}))["ok"], Value::Bool(true));
+    b.tick();
+    assert_eq!(b.call("settings.get", &json!({}))["mining_waits"], true);
+    let s = b.call("science.set", &json!({"gpu": "on"}));
+    assert!(s["mining_started"].is_null() && s["note"].as_str().is_some_and(|n| n.starts_with("Resting")), "{s}");
+    assert_eq!(b.call("settings.get", &json!({}))["mining_waits"], false, "science on is the person's own turn-on");
+    assert_eq!(mining_on(&b), Value::Bool(false), "mining rests while Rest holds science");
+    // Rest ends: mining comes back, as it does when the setting met a Rest at the start
+    assert_eq!(b.call("settings.set", &json!({"schedule_on": false}))["schedule_now"], Value::Null);
+    assert_eq!(b.call("science.status", &json!({}))["gpu"], "on");
+    assert_eq!(mining_on(&b), Value::Bool(true), "science is on and Rest is over, but mining stayed off");
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&boinc.dir);
+}
+
+/// Issue 158: a look (--check) is no start. After a crash it writes nothing, so the start that follows still
+/// finds the mark; and a start that fails before it is complete leaves no mark of a running wallet.
+#[test]
+fn a_look_or_a_failed_start_never_counts_as_a_run() {
+    let dir = std::env::temp_dir().join(format!("goose-app-158-look-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cfg = || Config {
+        edition: Some(Edition::Mini),
+        data: dir.clone(),
+        net: "goosecoin-3-test".into(),
+        test_params: vec![],
+        genesis_time: None,
+        peers: vec![],
+        pool_url: Some("http://127.0.0.1:9".into()),
+        allow_private_peers: false,
+    };
+    let b = mini(&dir);
+    assert_eq!(b.call("science.set", &json!({"gpu": "on"}))["ok"], Value::Bool(true));
+    crash(b);
+    let saved = std::fs::read(dir.join("settings.json")).unwrap();
+    let v = saved_settings(&dir);
+    assert_eq!((v["running"].clone(), v["gpu_on"].clone()), (json!(true), json!(true)), "{v}");
+    let look = Backend::open_to_look(cfg()).unwrap();
+    assert_eq!(look.call("app.info", &json!({}))["ok"], Value::Bool(true));
+    look.stop_engines();
+    drop(look);
+    assert_eq!(std::fs::read(dir.join("settings.json")).unwrap(), saved, "--check wrote the settings");
+    let b = mini(&dir);
+    assert_eq!(b.call("science.status", &json!({}))["gpu"], "off", "the start after the look still sees the crash");
+    b.close();
+
+    // a start that fails (here: a proxy setting that does not read) is no run of the wallet
+    let mut v = saved_settings(&dir);
+    assert_eq!(v["running"], false);
+    v["proxy"] = json!("not a proxy");
+    std::fs::write(dir.join("settings.json"), v.to_string()).unwrap();
+    assert!(Backend::open(cfg()).is_err());
+    assert_eq!(saved_settings(&dir)["running"], false, "a failed start left the mark of a running wallet");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1518,19 +1895,29 @@ fn a_look_with_check_writes_no_setting() {
 }
 
 fn full(dir: &std::path::Path) -> std::sync::Arc<Backend> {
-    quiet(
-        Backend::open(Config {
-            edition: Some(Edition::Full),
-            data: dir.to_path_buf(),
-            net: "goosecoin-3-test".into(),
-            test_params: vec![],
-            genesis_time: None,
-            peers: vec![],
-            pool_url: None, // mining alone: no pool, no network
-            allow_private_peers: false,
-        })
-        .unwrap(),
-    )
+    let cfg = || Config {
+        edition: Some(Edition::Full),
+        data: dir.to_path_buf(),
+        net: "goosecoin-3-test".into(),
+        test_params: vec![],
+        genesis_time: None,
+        peers: vec![],
+        pool_url: None, // mining alone: no pool, no network
+        allow_private_peers: false,
+    };
+    // A test that opens its folder again right after letting it go can find it still held: a program that
+    // another test starts at that instant carries a copy of the folder's lock until it runs. So that one
+    // answer is tried again for a few seconds; anything else fails the test at once.
+    let began = std::time::Instant::now();
+    loop {
+        match Backend::open(cfg()) {
+            Ok(b) => return quiet(b),
+            Err(e) if e.contains("is using this folder") && began.elapsed().as_secs() < 10 => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
 }
 
 /// The idle lock is the person's choice: off by default (nothing locks, however long), and with it on, 15
@@ -2003,5 +2390,166 @@ fn the_language_is_english_by_default_takes_a_code_and_is_saved() {
     assert_eq!(b.language(), "en");
     assert_eq!(goose_wallet_app::store::tray_words("xx"), ("Open", "Quit"));
     b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- the address book is never written over a file it could not read whole ----
+
+const MUM: &str = r#"{"name":"Mum","address":"goose1aaa"}"#;
+
+fn book_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("goose-app-book-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn aside(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("contacts.json.damaged-"))
+        .collect()
+}
+
+fn save_contact(b: &Backend, name: &str, seed: u8) -> Value {
+    let address = goose_wallet::addr::encode(&[seed; 32]);
+    b.call("contacts.save", &json!({"name": name, "address": address}))
+}
+
+#[test]
+fn a_missing_address_book_starts_empty() {
+    let dir = book_dir("missing");
+    let b = mini(&dir);
+    assert_eq!(b.call("contacts.list", &json!({}))["contacts"], json!([]));
+    let r = save_contact(&b, "Pool", 7);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["contacts"].as_array().unwrap().len(), 1);
+    assert!(aside(&dir).is_empty(), "a whole file is never copied aside");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_that_is_not_json_is_kept_as_a_copy_before_the_next_save() {
+    let dir = book_dir("notjson");
+    std::fs::write(dir.join("contacts.json"), b"not json").unwrap();
+    let b = mini(&dir);
+    let r = save_contact(&b, "Pool", 7);
+    assert_eq!(r["ok"], true, "{r}");
+    let c = aside(&dir);
+    assert_eq!(c.len(), 1, "{c:?}");
+    assert_eq!(std::fs::read(&c[0]).unwrap(), b"not json");
+    assert_eq!(b.call("contacts.list", &json!({}))["contacts"].as_array().unwrap().len(), 1);
+    // the file is whole now: a second save makes no second copy
+    assert_eq!(save_contact(&b, "Other", 8)["ok"], true);
+    assert_eq!(aside(&dir).len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn one_bad_line_among_good_ones_is_kept_as_a_copy_and_the_good_ones_stay() {
+    let dir = book_dir("badline");
+    let old = format!(r#"{{"contacts":[{MUM},{{"name":"","address":"goose1bbb"}},{{"nonsense":1}}]}}"#);
+    std::fs::write(dir.join("contacts.json"), &old).unwrap();
+    let b = mini(&dir);
+    let r = b.call("contacts.delete", &json!({"address": "goose1zzz"}));
+    assert_eq!(r["ok"], false, "an entry that is not there changes nothing: {r}");
+    let r = save_contact(&b, "Pool", 7);
+    assert_eq!(r["ok"], true, "{r}");
+    let names: Vec<&str> = r["contacts"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Mum", "Pool"]);
+    let c = aside(&dir);
+    assert_eq!(c.len(), 1, "{c:?}");
+    assert_eq!(std::fs::read_to_string(&c[0]).unwrap(), old);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_unreadable_file_changes_nothing_and_works_again_without_a_restart() {
+    let dir = book_dir("unreadable");
+    let file = dir.join("contacts.json");
+    // a folder in the file's place cannot be read on any system
+    std::fs::create_dir(&file).unwrap();
+    let b = mini(&dir);
+    assert_eq!(b.call("contacts.list", &json!({}))["contacts"], json!([]));
+    let r = save_contact(&b, "Pool", 7);
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().starts_with("cannot read contacts.json: "), "{r}");
+    let r = b.call("contacts.delete", &json!({"address": "goose1aaa"}));
+    assert!(r["error"].as_str().unwrap().starts_with("cannot read contacts.json: "), "a delete says why too: {r}");
+    assert!(file.is_dir(), "nothing was written over it");
+    assert!(aside(&dir).is_empty());
+    // the file is held only for a moment: it is a good file again
+    std::fs::remove_dir(&file).unwrap();
+    let good = format!(r#"{{"contacts":[{MUM}]}}"#);
+    std::fs::write(&file, &good).unwrap();
+    // the screen lists it without a save or a restart
+    let l = b.call("contacts.list", &json!({}));
+    assert_eq!(l["contacts"][0]["name"], "Mum", "{l}");
+    // and a save keeps the old entries
+    let r = save_contact(&b, "Pool", 7);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["contacts"].as_array().unwrap().len(), 2);
+    assert!(aside(&dir).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_save_after_a_failed_start_read_keeps_the_entries_that_came_back() {
+    // no list in between: the save itself reads the file again
+    let dir = book_dir("saveonly");
+    let file = dir.join("contacts.json");
+    std::fs::create_dir(&file).unwrap();
+    let b = mini(&dir);
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::write(&file, format!(r#"{{"contacts":[{MUM}]}}"#)).unwrap();
+    let r = save_contact(&b, "Pool", 7);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["contacts"].as_array().unwrap().len(), 2, "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_spoiled_after_a_good_start_does_not_cost_the_entries_in_memory() {
+    let dad = r#"{"name":"Dad","address":"goose1bbb"}"#;
+    let good = format!(r#"{{"contacts":[{MUM},{dad}]}}"#);
+    // cut in the middle, empty, and removed
+    for (tag, spoil) in [("cut", Some(&good[..good.len() - 20])), ("empty", Some("")), ("gone", None)] {
+        let dir = book_dir(&format!("spoiled-{tag}"));
+        let file = dir.join("contacts.json");
+        std::fs::write(&file, &good).unwrap();
+        let b = mini(&dir);
+        match spoil {
+            Some(t) => std::fs::write(&file, t).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
+        }
+        // the list keeps showing both
+        assert_eq!(b.call("contacts.list", &json!({}))["contacts"].as_array().unwrap().len(), 2, "{tag}");
+        let r = save_contact(&b, "Pool", 7);
+        assert_eq!(r["ok"], true, "{tag}: {r}");
+        let names: Vec<&str> = r["contacts"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["Mum", "Dad", "Pool"], "{tag}");
+        let on_disk: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(on_disk["contacts"].as_array().unwrap().len(), 3, "{tag}");
+        // a damaged file is copied aside; a missing one has nothing to copy
+        assert_eq!(aside(&dir).len(), if tag == "gone" { 0 } else { 1 }, "{tag}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_delete_after_the_file_was_cut_keeps_the_rest_and_a_readable_entry_comes_back() {
+    let dir = book_dir("cutdelete");
+    let file = dir.join("contacts.json");
+    let dad = r#"{"name":"Dad","address":"goose1bbb"}"#;
+    std::fs::write(&file, format!(r#"{{"contacts":[{MUM},{dad}]}}"#)).unwrap();
+    let b = mini(&dir);
+    // a line is damaged, and one more entry is readable that the wallet did not hold
+    std::fs::write(&file, r#"{"contacts":[{"name":"Gran","address":"goose1ccc"},{"bad":1}]}"#).unwrap();
+    let r = b.call("contacts.delete", &json!({"address": "goose1bbb"}));
+    assert_eq!(r["ok"], true, "{r}");
+    let names: Vec<&str> = r["contacts"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Mum", "Gran"]);
+    assert_eq!(aside(&dir).len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
