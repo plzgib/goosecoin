@@ -42,7 +42,8 @@ One entry per line, each line `<signature> <entry>`:
 - `<signature>`: 4,840 lower-case hex digits, the ML-DSA-44 signature (FIPS 204, 2,420 bytes) by the release
   key, with the context string `goosecoin|release`, of the bytes `goose3 release log v1\n` followed by
   `<entry>` exactly as it is in the line. (The same key and context also sign the release manifest and
-  `SHA256SUMS.txt`; the prefix makes sure a signature on one can never pass as another. The context keeps
+  `SHA256SUMS.txt`, which carry no prefix: the tool signs those two only with the line that names them, after
+  it has checked all three against each other. The context keeps
   these signatures apart from every signature on the chain, which uses the same scheme.)
 - `<entry>`: a JSON object, written with sorted keys and no spaces:
 
@@ -143,7 +144,8 @@ versions make two different programs. It runs on every PR that touches it; a tag
 
 3. Sign on the signing device ([RELEASE-KEY.md](RELEASE-KEY.md)): `sign --key-file <seed file>` on the
    offline PC (the file can live on a USB stick), or `targets` then `attach` for each signature made elsewhere. Every signature is checked
-   against the key in force before it is written. Both show each program's SHA-256 first: compare them with
+   against the key in force before it is written. Both first check that the line, the manifest and
+   `SHA256SUMS.txt` belong together, and show the SHA-256 of every file of the release: compare them with
    the list in the draft release's notes, **read on another device** (a phone), since that list comes from
    CI and not from the PC the files passed through. `sign` signs only after you type `yes`.
 4. Upload `goosecoin-wallet-manifest.json` and its `.sig`, `SHA256SUMS.txt` and its `.sig`, and

@@ -291,12 +291,13 @@ def check_sig(dist, name, key):
 SIGNING_FILES = (MANIFEST, MANIFEST + ".sig", "SHA256SUMS.txt", "SHA256SUMS.txt.sig", LINE_FILE, ENTRY_JSON, TO_SIGN)
 
 
-def check_release(dist, e, key, complete=True):
+def check_release(dist, e, key, complete=True, signed=True):
     """Every file of a release against its checked log entry `e`, signed by `key`: the manifest and
     SHA256SUMS.txt hash to the entry and carry the key's signatures; the manifest names both programs, each
     on the project's release page and within the wallet's bounds; and every file is exactly the one both
     lists name. With complete=False (a person checking the files they downloaded) a listed file that is not
-    in the folder is skipped instead of refused. Returns the names of the files checked."""
+    in the folder is skipped instead of refused. With signed=False the two signatures are still to be made.
+    Returns the names of the files checked."""
     man_p, sums_p = os.path.join(dist, MANIFEST), os.path.join(dist, "SHA256SUMS.txt")
     for p in (man_p, sums_p):
         if not os.path.exists(p):
@@ -308,8 +309,9 @@ def check_release(dist, e, key, complete=True):
         raise Bad(f"the release's {MANIFEST} is not the one in the entry")
     if sha256(open(sums_p, "rb").read()) != e["sums_sha256"]:
         raise Bad("the release's SHA256SUMS.txt is not the one in the entry")
-    check_sig(dist, MANIFEST, key)
-    check_sig(dist, "SHA256SUMS.txt", key)
+    if signed:
+        check_sig(dist, MANIFEST, key)
+        check_sig(dist, "SHA256SUMS.txt", key)
     try:
         m = json.loads(mb, parse_constant=_no_constant)
     except (ValueError, RecursionError):
@@ -363,28 +365,25 @@ def check_release(dist, e, key, complete=True):
     return checked
 
 
-def show_programs(dist):
-    """What the manifest in DIST will make every wallet install, for g to compare before signing."""
-    man = os.path.join(dist, MANIFEST)
-    if not os.path.exists(man):
-        return
-    try:
-        m = json.load(open(man))
-    except ValueError:
-        raise Bad(f"{MANIFEST} is not JSON")
-    pkgs = m.get("packages") if isinstance(m, dict) else None
-    if not isinstance(pkgs, dict) or not all(isinstance(p, dict) for p in pkgs.values()):
-        raise Bad(f"{MANIFEST} has no list of packages")
-    print("The programs every wallet will install. Compare each SHA-256 with the draft release's notes,")
-    print("read on ANOTHER device (your phone), before you sign:")
-    for k, p in sorted(pkgs.items()):
-        fp = os.path.join(dist, str(p.get("file", "")))
-        here = ""
-        if os.path.isfile(fp):
-            if sha256(open(fp, "rb").read()) != p.get("sha256"):
-                raise Bad(f"{k} in this folder is not the program the manifest names")
-            here = "  (the file in this folder matches)"
-        print(f"  {p.get('sha256')}  {k}{here}")
+def show(a):
+    """Checks and shows all there is to sign in DIR before anything is signed: the log line and, for a release,
+    every file it stands for. Returns (what: the exact bytes to sign, the line's entry, the key in force)."""
+    _, lines, key = read_log(a.log, a.root)
+    todo = {what: open(os.path.join(a.dist, target), "rb").read() for what, (target, _) in _targets(a.dist).items()}
+    body = open(os.path.join(a.dist, ENTRY_JSON)).read()
+    if todo["entry"] != DOMAIN + body.encode():
+        raise Bad(f"{TO_SIGN} does not match {ENTRY_JSON}: run prepare again")
+    e, _ = check_entry(body, len(lines), sha256(lines[-1].encode()) if lines else ZERO, key)
+    print(f"The release log line to sign:\n\n  {body}\n")
+    if e["kind"] == "release":
+        here = check_release(a.dist, e, key, complete=False, signed=False)
+        if sha256(todo[MANIFEST]) != e["manifest_sha256"] or sha256(todo["SHA256SUMS.txt"]) != e["sums_sha256"]:
+            raise Bad("the files changed while they were read: nothing was signed")
+        print("Every file of the release. Compare each SHA-256 with the draft release's notes, read on ANOTHER")
+        print("device (your phone), before you sign. A file that is not in those notes: do not sign.")
+        for line in todo["SHA256SUMS.txt"].decode().splitlines():
+            print(f"  {line}{'  (the file in this folder matches)' if line[66:] in here else ''}")
+    return todo, body, key
 
 
 def cmd_manifest(a):
@@ -442,11 +441,12 @@ def cmd_prepare(a):
     print("`targets` command lists and give each signature to `attach` (node/docs/RELEASE-KEY.md).")
 
 
-# what gets signed, by name: the file whose exact bytes are signed, and where its signature goes
+# what gets signed, by name: the file whose exact bytes are signed, and where its signature goes. The manifest
+# and SHA256SUMS.txt only with the release line that names them.
 def _targets(dist):
     t = {"entry": (TO_SIGN, None)}
-    for name in (MANIFEST, "SHA256SUMS.txt"):
-        if os.path.exists(os.path.join(dist, name)):
+    if loads_entry(open(os.path.join(dist, ENTRY_JSON)).read()).get("kind") == "release":
+        for name in (MANIFEST, "SHA256SUMS.txt"):
             t[name] = (name, name + ".sig")
     return t
 
@@ -476,8 +476,7 @@ def _store(a, what, sig_hex, key):
 
 
 def cmd_targets(a):
-    _, _, key = read_log(a.log, a.root)
-    show_programs(a.dist)
+    _, _, key = show(a)
     print(f"The key in force: {fp(key)}. Sign each file's exact bytes (pure ML-DSA-44, context "
           f"{CONTEXT.decode()!r}, no hashing first):")
     for what, (target, _) in _targets(a.dist).items():
@@ -497,21 +496,15 @@ def confirm(a):
 
 
 def cmd_sign(a):
-    """Signs everything in DIR that this key file is the signer of: only on the offline PC."""
-    _, _, key = read_log(a.log, a.root)
+    """Signs what `show` has checked and shown, and nothing else in DIR: only on the offline PC."""
     seed = read_seed(a.key_file)
-    mine = mldsa44.public_key(seed).hex()
-    body = open(os.path.join(a.dist, ENTRY_JSON)).read()
-    todo = [(what, target) for what, (target, _) in _targets(a.dist).items()
-            if (signer_of(body, key) if what == "entry" else key) == mine]
-    if not todo:
+    todo, body, key = show(a)
+    if signer_of(body, key) != mldsa44.public_key(seed).hex():
         raise Bad(f"that key file is not the key that signs these (the release key in force is {fp(key)})")
-    print(f"The release log line to sign:\n\n  {body}\n")
-    show_programs(a.dist)
     confirm(a)
-    for what, target in todo:
+    for what, msg in todo.items():
         rnd = bytes(32) if a.deterministic else None
-        _store(a, what, mldsa44.sign(seed, open(os.path.join(a.dist, target), "rb").read(), CONTEXT, rnd).hex(), key)
+        _store(a, what, mldsa44.sign(seed, msg, CONTEXT, rnd).hex(), key)
 
 
 def cmd_attach(a):

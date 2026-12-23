@@ -27,8 +27,8 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 /// Every log line's signature covers these bytes first, then the entry's JSON. The same key also signs
-/// `manifest.json` and `SHA256SUMS.txt` (JSON and text that never start like this), so a signature on
-/// one can never pass as the other.
+/// `manifest.json` and `SHA256SUMS.txt`, which never start like this: release_log.py signs those two only
+/// with the line that names them, after checking all three against each other.
 pub const DOMAIN: &[u8] = b"goose3 release log v1\n";
 /// Release signatures are ML-DSA-44 (FIPS 204) under this context string, which no other signature of the
 /// project uses (sends, pool sign-ins and signed messages have their own), so none can pass as another.

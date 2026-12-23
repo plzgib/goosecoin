@@ -86,6 +86,18 @@ def add(log, d, kind, *extra, seed=SEED1, t=1764633600):
     return os.path.join(d, rl.LINE_FILE)
 
 
+def add_bad(log, d, why):
+    """A release `sign` refuses, signed with the test key by other means: the gate must refuse it too."""
+    run("prepare", "release", "--version", "1.0.0", "--dist", d, "--log", log)
+    kf = key_file(d, SEED1)
+    assert why in run("sign", "--dist", d, "--log", log, "--key-file", kf, "--yes", ok=False)
+    os.remove(kf)
+    for what, target in (("entry", rl.TO_SIGN), (rl.MANIFEST,) * 2, ("SHA256SUMS.txt",) * 2):
+        sig = ed.sign(SEED1, open(os.path.join(d, target), "rb").read()).hex()
+        run("attach", what, "--dist", d, "--log", log, "--sig", sig)
+    return os.path.join(d, rl.LINE_FILE)
+
+
 def build_log(root):
     """A log with every kind: 1.0.0, 1.0.1, withdraw 1.0.1, a key move, 1.0.2 signed by the new key."""
     log = os.path.join(root, "goosecoin-wallet.log")
@@ -241,7 +253,7 @@ def test_package_must_be_on_the_release_page():
         man = json.load(open(os.path.join(d, rl.MANIFEST)))
         man["packages"]["goosecoin-wallet-linux-x86_64"]["url"] = "https://example.com/evil"
         open(os.path.join(d, rl.MANIFEST), "w").write(json.dumps(man, indent=1, sort_keys=True))
-        line = add(log, d, "release", "--version", "1.0.0")
+        line = add_bad(log, d, "release page")
         out = run("append", log, line, "--dist", d, ok=False)
         assert "release page" in out, out
 
@@ -314,7 +326,7 @@ def test_gate_checks_every_file_of_the_release():
         man = json.load(open(os.path.join(d, rl.MANIFEST)))
         del man["packages"][win]
         open(os.path.join(d, rl.MANIFEST), "w").write(json.dumps(man, indent=1, sort_keys=True))
-        line = add(log, d, "release", "--version", "1.0.0")
+        line = add_bad(log, d, f"the release has no {win}")
         assert f"the release has no {win}" in run("append", log, line, "--dist", d, ok=False)
 
     # and a good folder goes in; the tag must be the release's
@@ -359,12 +371,13 @@ def test_sign_shows_the_programs_and_waits_for_yes():
         assert not os.path.exists(os.path.join(d, rl.LINE_FILE))
         sha = json.load(open(os.path.join(d, rl.MANIFEST)))["packages"][rl.PACKAGES[0]]["sha256"]
         assert sha in p.stdout and "the file in this folder matches" in p.stdout, p.stdout
+        assert not any(n.endswith(".sig") for n in os.listdir(d))
         p = subprocess.run(cmd, input="yes\n", capture_output=True, text=True)
         assert p.returncode == 0 and os.path.exists(os.path.join(d, rl.LINE_FILE)), p.stdout + p.stderr
         # a program in the folder that is not the manifest's is refused before the question
         open(os.path.join(d, rl.PACKAGES[0]), "ab").write(b"!")
         p = subprocess.run(cmd, input="yes\n", capture_output=True, text=True)
-        assert p.returncode != 0 and "not the program the manifest names" in p.stderr, p.stdout + p.stderr
+        assert p.returncode != 0 and "is not the size the manifest names" in p.stderr, p.stdout + p.stderr
         # a manifest that is not the expected shape is refused cleanly, never a crash
         open(os.path.join(d, rl.MANIFEST), "w").write("[1]")
         p = subprocess.run(cmd, input="yes\n", capture_output=True, text=True)
@@ -378,6 +391,67 @@ def test_sign_shows_the_programs_and_waits_for_yes():
             raise AssertionError("-h")
         except rl.Bad:
             pass
+
+
+def test_only_what_was_shown_is_signed():
+    """Nothing in the folder gets a signature unless the line names it and the person saw it."""
+    with tempfile.TemporaryDirectory() as root:
+        log = os.path.join(root, "goosecoin-wallet.log")
+        kf = key_file(root, SEED1)
+
+        def folder(name, *entry, files=True):
+            d = os.path.join(root, name)
+            if files:
+                release_files(d, "1.0.0")
+            run("prepare", *entry, "--dist", d, "--log", log)
+            return d
+
+        def refused(d, why):
+            for cmd in (["sign", "--key-file", kf, "--yes"], ["targets"]):
+                out = run(cmd[0], "--dist", d, "--log", log, *cmd[1:], ok=False)
+                assert why in out and "Traceback" not in out, out
+            assert not any(n.endswith(".sig") or n == rl.LINE_FILE for n in os.listdir(d)), os.listdir(d)
+
+        release = ("release", "--version", "1.0.0")
+        # another manifest where SHA256SUMS.txt should be, also when the line names it
+        d = os.path.join(root, "swap")
+        other = release_files(d, "1.0.0").replace(b"published", b"Published")
+        open(os.path.join(d, "SHA256SUMS.txt"), "wb").write(other)
+        run("prepare", *release, "--dist", d, "--log", log)
+        refused(d, "SHA256SUMS.txt")
+        # bytes that would pass as a log line where the manifest should be
+        d = os.path.join(root, "line")
+        release_files(d, "1.0.0")
+        run("prepare", *release, "--dist", d, "--log", log)
+        os.replace(os.path.join(d, rl.TO_SIGN), os.path.join(d, rl.MANIFEST))
+        entry = open(os.path.join(d, rl.ENTRY_JSON), "rb").read()
+        open(os.path.join(d, rl.TO_SIGN), "wb").write(rl.DOMAIN + entry)
+        refused(d, "is not the one in the entry")
+        # a file changed after the line was made
+        for name in (rl.MANIFEST, "SHA256SUMS.txt"):
+            d = folder("late" + name, *release)
+            open(os.path.join(d, name), "ab").write(b"\n")
+            refused(d, "is not the one in the entry")
+        # bytes to sign that are not the line shown
+        d = folder("bytes", *release)
+        open(os.path.join(d, rl.TO_SIGN), "ab").write(b" ")
+        refused(d, "run prepare again")
+        # a file for people is shown too, not only the two programs
+        d = os.path.join(root, "zip")
+        release_files(d, "1.0.0")
+        sha = hashlib.sha256(b"zip for people").hexdigest()
+        open(os.path.join(d, "goosecoin-wallet-1.0.0.zip"), "wb").write(b"zip for people")
+        open(os.path.join(d, "SHA256SUMS.txt"), "a", newline="\n").write(f"{sha}  goosecoin-wallet-1.0.0.zip\n")
+        run("prepare", *release, "--dist", d, "--log", log)
+        for cmd in (["targets"], ["sign", "--key-file", kf, "--yes"]):
+            assert f"{sha}  goosecoin-wallet-1.0.0.zip" in run(cmd[0], "--dist", d, "--log", log, *cmd[1:])
+        # a withdraw or key line signs the line only, whatever else lies in the folder
+        for entry in (("withdraw", "--version", "1.0.0", "--why", "test"), ("key", "--new-key", PUB2, "--why", "test")):
+            d = folder(*entry[:1], *entry)
+            assert "SHA256SUMS.txt" not in run("targets", "--dist", d, "--log", log)
+            run("sign", "--dist", d, "--log", log, "--key-file", kf, "--yes")
+            assert os.path.exists(os.path.join(d, rl.LINE_FILE))
+            assert not any(n.endswith(".sig") for n in os.listdir(d)), os.listdir(d)
 
 
 def test_keygen_makes_a_seed_file_and_pubkey_reads_it():
