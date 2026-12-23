@@ -36,7 +36,8 @@
      waiting    version 0.1.1 is out, installs by itself in 21 hours, "Update now" is offered
      keymove    version 0.1.1 is out but the release key moved: a week's wait and no "Update now" (update_now false)
      installing version 0.1.1 is being installed (for 20 s, then installed)
-     installed  version 0.1.1 is installed; the wallet restarts into it when no send is on its way
+     installed  version 0.1.1 is installed; the wallet restarts into it when no send is on its way, or, open with a
+                password (&protected=1, the default), asks to be quit and opened again
      offline    the release log could not be reached
      failed     version 0.1.1 could not be installed
      refused    a check failed: updates are stopped and there is nothing to click
@@ -183,7 +184,7 @@
   const upOff = () => Object.assign(upd, { state: 'off', latest: null, ready_at: null, note: OFF_NOTE, checked_at: null, withdrawn: false, hand_ok: false });
   const upStatus = () => ({ version: RUNNING, state: upd.state, latest: upd.latest, ready_at: upd.ready_at, note: upd.note, checked_at: upd.checked_at, withdrawn: upd.withdrawn, update_now: upd.state === 'waiting' && upd.hand_ok });
   const upSet = o => { Object.assign(upd, o); emit('update', upStatus()); };
-  const INSTALLED = { state: 'installed', latest: NEWER, ready_at: null, note: `Version ${NEWER} is installed and checked. The wallet restarts into it when no send is on its way (mining and science carry on as they were).` };
+  const INSTALLED = { state: 'installed', latest: NEWER, ready_at: null, note: `Version ${NEWER} is installed and checked.` };
   // where one look at the log ends
   function upLand() {
     const wd = O.withdrawn || O.update === 'withdrawn', none = { latest: null, ready_at: null, hand_ok: false, withdrawn: wd };
@@ -396,7 +397,7 @@
     'update.now': () => { if (O.update === 'off') throw err(upd.note);
       if (upd.busy) throw err('the wallet is looking for updates right now: try again in a moment');
       if (upd.state === 'waiting' && !upd.hand_ok) throw err('the release key moved less than a week ago: this version installs by itself when the week is over');
-      if (upd.done) throw err('that version is already installed: the wallet restarts into it when no send is on its way');
+      if (upd.done) throw err('that version is already installed: it starts the next time the wallet starts');
       if (!upd.latest) throw err('there is no newer version to install');
       upd.busy = true; upd.last = Date.now(); upSet({ state: 'installing' }); upd.timer = setTimeout(upInstalled, 4000); return upStatus(); },
   };

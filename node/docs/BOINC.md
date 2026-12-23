@@ -31,7 +31,9 @@ and refuses a folder that does not match. The wallet itself checks both programs
   `/var/lib/boinc*`), nor a BOINC the person runs.
 - **Only while science is on.** The wallet starts it when GPU science is turned on (and for a Kessler sign-in
   or sign-out), keeps it while science is paused, and stops it when science is turned off and when the wallet
-  quits. A killed or crashed wallet ends it too (Windows: a job object; Linux: see below). Science starts off.
+  quits. A killed or crashed wallet ends it too (Windows: a job object; Linux: see below), and the next start
+  reads "off" until the person turns science on (a pause in force reads "paused" and is left to run out).
+  Science starts off.
 - **GPU only.** BOINC may use one CPU core (`max_ncpus_pct` 1, which feeds the GPU), and the wallet ends any
   task that would compute on the CPU: at each start of the client the CPU mode (and the GPU mode unless science
   may run) is set to "never" first, since a crash or kill can leave "auto" saved; the CPU tasks are ended; only

@@ -89,3 +89,43 @@ fn the_tray_and_the_screens_know_the_same_languages() {
         assert!(ENGINE.contains(skip), "{skip}");
     }
 }
+
+/// Issue 220: what the screens say once an update is installed has its words in every pack, for a wallet that
+/// restarts by itself and for one that is open with a password, and no pack still holds the old promise.
+#[test]
+fn every_pack_has_the_installed_update_sentences() {
+    const APP: &str = include_str!("../ui/app.js");
+    let said = [
+        "The wallet restarts into it when no send is on its way. Mining and science carry on as they were.",
+        "Quit the wallet and open it again to finish the update. A wallet with a password does not restart by itself while it is open: the restart would lock it and stop mining.",
+        "is installed: the wallet restarts into it when no send is on its way",
+        "is installed: quit the wallet and open it again to finish the update",
+    ];
+    for s in said {
+        assert!(APP.contains(s), "the screens no longer say: {s}");
+    }
+    for (code, text) in packs() {
+        for k in said
+            .iter()
+            .copied()
+            .chain(["Version # is installed", "Version {*} is installed and checked."])
+        {
+            assert!(text.contains(&format!("    \"{k}\": \"")), "{code}: no words for {k:?}");
+        }
+        assert!(
+            text.contains("    \"that version is already installed: it starts the next time the wallet starts\": \""),
+            "{code}: the refusal"
+        );
+        for old in [
+            "installed: the wallet restarts into it when no send is on its way\": \"",
+            "(mining and science carry on as they were).",
+        ] {
+            let n = text.matches(old).count();
+            assert_eq!(
+                n,
+                usize::from(old.starts_with("installed: the wallet")),
+                "{code}: {old:?}"
+            );
+        }
+    }
+}

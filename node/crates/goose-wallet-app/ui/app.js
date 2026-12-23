@@ -527,13 +527,13 @@
   const bkName = a => { const c = BK.list.find(x => x.address === a); return c ? c.name : ''; };
   async function bkLoad() { try { BK.list = (await call('contacts.list')).contacts || []; } catch (e) {} }
   const bkBack = () => { if (BK.pick) { openSheet('Send', ''); sendForm(); } else closeSheet(); };
-  function bkShow() {
+  function bkShow(err = '') {
     const rows = BK.list.slice().sort((a, b) => a.name.localeCompare(b.name)).map(c => BK.ask === c.address
       ? `<div class="row"><div class="l"><b>Delete ${esc(c.name)}?</b><span>Only the saved name goes. The address and your GOOSE are not touched.</span></div><div class="r"><button class="btn sm" data-act="bk-keep">Keep</button> <button class="btn sm go" data-act="bk-del" data-a="${esc(c.address)}">Delete</button></div></div>`
       : BK.pick ? `<button class="row bk-pick" data-act="bk-pick" data-a="${esc(c.address)}"><span class="l"><b translate="no">${esc(c.name)}</b><span class="mono">${esc(shortA(c.address))}</span></span></button>`
       : `<div class="row"><div class="l"><b translate="no">${esc(c.name)}</b><span class="mono" title="${esc(c.address)}">${esc(shortA(c.address))}</span></div><div class="r"><button class="btn sm" data-act="bk-edit" data-a="${esc(c.address)}">Edit</button> <button class="btn sm" data-act="bk-ask" data-a="${esc(c.address)}">Delete</button></div></div>`).join('');
     sheetBody(`<p>${BK.pick ? 'Pick who to send to.' : 'Names for the addresses you use. They stay on this PC, in the wallet’s own folder.'}</p>
-      ${rows ? `<div class="rows bk-rows">${rows}</div>` : '<p class="none">No saved addresses yet.</p>'}
+      ${rows ? `<div class="rows bk-rows">${rows}</div>` : '<p class="none">No saved addresses yet.</p>'}${err ? `<p class="hint bad" role="alert">${esc(err)}</p>` : ''}
       <div class="btns"><button class="btn go" data-act="bk-add" data-focus>Add an address</button>${BK.pick ? '<button class="btn" data-act="bk-back">Back</button>' : ''}</div>`);
   }
   function bkOpen(pick) { BK.pick = pick; BK.edit = null; BK.ask = null; openSheet('Address book', ''); bkLoad().then(bkShow); bkShow(); }
@@ -560,7 +560,7 @@
     try { const r = await call('contacts.save', e.was ? { name, address, was: e.was } : { name, address }); BK.list = r.contacts || []; BK.edit = null; bkShow(); }
     catch (x) { err.textContent = x.message || 'The wallet could not save it.'; if (b) b.disabled = false; }
   };
-  ACT['bk-del'] = async t => { try { BK.list = (await call('contacts.delete', { address: t.dataset.a })).contacts || []; } catch (e) { await bkLoad(); } BK.ask = null; bkShow(); };
+  ACT['bk-del'] = async t => { let err = ''; try { BK.list = (await call('contacts.delete', { address: t.dataset.a })).contacts || []; } catch (e) { err = e.message || 'The wallet could not save it.'; await bkLoad(); } BK.ask = null; bkShow(err); };
 
   /* Hold to send: the button has to be held for a moment (mouse, finger, or the Enter or space key), so a slip never
      sends. Letting go, leaving the button or losing the keyboard stops it. A screen reader's own "activate" comes as a
@@ -795,7 +795,7 @@
     put('mv-st', !m ? '…' : live ? 'On, mining now' : m.on ? 'On, waiting' : 'Off');
     put('mv-sts', !m ? 'Asking the miner…' : m.on ? `${m.threads} of ${m.max_threads} CPU threads. The bar below has the same switch.` : 'The bar below has the same switch.');
     const s = S.settings, sw = $('#mv-start'); sw.disabled = !s; if (s) sw.checked = !!s.start_mining;
-    put('mv-starts', !s ? '' : s.start_mining ? 'Mining starts by itself when the wallet opens.' : 'When the wallet opens, mining waits for you.');
+    put('mv-starts', !s ? '' : s.start_mining && !s.mining_waits ? 'Mining starts by itself when the wallet opens.' : 'When the wallet opens, mining waits for you.');
     const url = s ? s.pool_url || '' : '', solo = alone || (!!s && !url), own = !!S.info && !mini(), u = $('[data-b="mv-url"]');
     put('mv-where', !s && !m ? '…' : solo ? 'Solo, on its own' : 'Goose pool'); u.hidden = solo || !url; put('mv-url', url.replace(/^https?:\/\//, '').replace(/\/$/, ''));
     put('mv-wheres', !S.info ? '' : own ? 'Change it, or mine solo, in the' : 'Light mode always mines for a goose pool. See the');
@@ -817,7 +817,7 @@
   ACT['mine-toggle'] = async t => { const m = S.mining; if (!m || t.dataset.busy || S.mBusy) return; const on = t.getAttribute('role') === 'switch' ? t.getAttribute('aria-checked') === 'true' : m.on;
     sendThreads.cancel(); S.thLock = 0; S.mBusy = true; hold(t);
     try { if (S.tab === 'mine') mineUpd(); setMining(await call('mining.set', { on: !on, threads: m.threads })); } catch (e) { oops(e); }
-    finally { S.mBusy = false; unhold(t); if (S.tab === 'mine') mineUpd(); } };
+    finally { S.mBusy = false; unhold(t); if (S.tab === 'mine') mineUpd(); if (S.settings && S.settings.mining_waits) pullSettings(); } }; // after a crash mining waits for the person (settings.get mining_waits): their start ends that
   WIRE.mine = () => {
     // one canvas and one scene for as long as the app runs: the campus keeps its bites and its eggs between visits
     if (!MINE.scene) {
@@ -1034,6 +1034,7 @@
     hold(t); sciSeq++;
     let ok = false; try { const r = await call(name, args); setSci(r); ok = true; if (r && r.mining_note) { toast(r.mining_started ? 'Mining turned on' : 'Mining did not start', String(r.mining_note)); pullMining(); } } catch (e) { oops(e); }
     sciSeq++; unhold(t); if (S.tab === 'science') sciUpd(); else if (S.tab === 'mine') mineUpd(); else if (S.tab === 'settings') setUpd(); rbPaint();
+    if (ok && S.settings && S.settings.mining_waits) pullSettings(); // science turned on ends the wait after a crash too
     return ok;
   }
   const sciSet = (args, t) => sciCmd('science.set', args, t);
@@ -1766,7 +1767,7 @@
     else if (k && (k.state === 'refused' || k.state === 'failed')) B1.push(['bad', `Wallet version ${ver}. ${esc(upView().title)}.`]);
     else if (k && k.state === 'up to date') B1.push(['ok', `Wallet version ${ver}, up to date`]);
     else if (k && k.state === 'waiting' && k.latest) B1.push(['wait', `Wallet version ${ver}. Version ${monoS(k.latest)} is out.`]);
-    else if (k && k.state === 'installed' && k.latest) B1.push(['wait', `Version ${monoS(k.latest)} is installed: the wallet restarts into it when no send is on its way`]);
+    else if (k && k.state === 'installed' && k.latest) B1.push(['wait', `Version ${monoS(k.latest)} ${UP_ROW[+upByHand()]}`]);
     else B1.push(['info', `Wallet version ${ver}`]);
     return [A1, B1];
   }
@@ -1996,6 +1997,13 @@
   const upLooking = () => !!S.up && S.up.state === 'checking';
   const upShown = () => upLooking() && S.upKnown ? S.upKnown : S.up;
   const upInstalling = k => UP.now || (!!k && k.state === 'installing');
+  // a wallet that is open with a password never restarts into an installed version by itself: the restart would lock
+  // it and stop mining (the wallet's restart_ok). Its screens ask the person to quit and open it again (issue 220).
+  const upByHand = () => !!S.info && S.info.wallet === 'open' && !!S.info.protected;
+  // what an installed version says, [a wallet that restarts by itself, one that is open with a password]: the row in
+  // Settings' checks (after "Version 1.0.5") and the line on the Updates card
+  const UP_ROW = ['is installed: the wallet restarts into it when no send is on its way', 'is installed: quit the wallet and open it again to finish the update'];
+  const UP_CARD = ['The wallet restarts into it when no send is on its way. Mining and science carry on as they were.', 'Quit the wallet and open it again to finish the update. A wallet with a password does not restart by itself while it is open: the restart would lock it and stop mining.'];
   function setUpdate(u) {
     if (!u || typeof u !== 'object') return;
     u = tidyUpdate(u); const was = UP.now;
@@ -2014,7 +2022,7 @@
     checking: () => ({ tone: 'y', title: 'Looking for a newer version…' }),
     'up to date': (k, note) => ({ tone: 'm', title: 'Up to date', lines: note }),
     waiting: (k, note, ver) => ({ tone: 'y', now: k.update_now, title: ver + ' is out', lines: [[`It installs by itself ${when(k.ready_at)}.`, 'plain']].concat(note) }),
-    installed: (k, note, ver) => ({ tone: 'm', title: ver + ' is installed', lines: [['The wallet restarts into it when no send is on its way. Mining and science carry on as they were.', 'plain']].concat(/restarts into it/.test(k.note) ? [] : note) }),
+    installed: (k, note, ver) => ({ tone: 'm', title: ver + ' is installed', lines: [[UP_CARD[+upByHand()], 'plain']].concat(k.note === `Version ${k.latest} is installed and checked.` ? [] : note) }),
     offline: (k, note) => ({ title: 'Could not check', lines: note }),
     failed: (k, note) => ({ tone: 'c', title: k.latest ? 'The update was not installed' : 'The check did not finish', lines: note }),
     refused: k => ({ tone: 'c', check: false, title: 'A safety check failed', lines: [[k.note || 'Updates are stopped.', 'plain']] }),
