@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.0.5 (2026-12-23)
+
+A plain update: no chain rule changes. Wallets install it by themselves about a day after they first see it in the release log, or right
+away with "Update now".
+
+Sending
+- When a node refused a send and that send may have landed all the same, the wallet says so and asks before it makes the
+  next one. The web wallet does the same.
+- The amount you can send counts the sends that are still on their way.
+- A node that lags behind can no longer make the wallet refuse a send, send with a used number or list income twice.
+- A send is followed again when its block was replaced while the wallet was closed, and a waiting payment is tried again
+  when handing it on failed.
+
+Wallet
+- If the key file goes missing or is damaged while the wallet is open, the wallet says so and offers to write it again.
+- Settings that cannot be read are no longer taken for empty ones: the wallet waits for you before it goes online.
+- The wallet opens also when its own node cannot start, and starts that node again after a disk error.
+- Locking the wallet always drops the keys, also when stopping mining fails.
+- Pool mining stays signed in after a bug report, and in light mode Stop holds whatever the pool does.
+- A locked wallet says when someone asks to move its science account. The science client uses the proxy you set.
+- If an update goes wrong twice in a row, the wallet still has the old program to go back to.
+- Arabic and Urdu: amounts read left to right and the sliders point the right way. A browser never translates the 24
+  recovery words or a signed message.
+
+Node and pool
+- Sync looks at every peer's chain and tries the next address when one does not answer.
+- The goose pool gives no new work while its own node is behind, and a crash in its first set-up no longer blocks it.
+- Waiting sends keep their 24-hour limit after a reorganisation.
+
+Fetchers and releases
+- The three fetchers share out their places fairly, stay up when a neighbour sends bad data, and follow a change of the
+  signing keys by themselves. Whoever runs one updates it together with the others.
+- Before a release is signed, the signing tool checks that its files belong together and shows every one of them.
+
+Thanks to SidGrip for the community fixes that make up a large part of this release.
+
 ## 1.0.4 (2026-12-23)
 
 A plain update: no chain rule changes. Wallets install it by themselves about a day after they first see it in the release log, or right
