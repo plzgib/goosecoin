@@ -374,7 +374,7 @@
       if (String(a.password).length < 6) throw err('Kessler@Home wants a password of 6 characters or more, with no accents or other special letters.');
       if (s.acct === 'working') throw err('A sign-in is running. Wait for it to end.');
       s.acct = 'working'; s.setup = 'Making your Kessler@Home account...';
-      setTimeout(() => { const no = { taken: 'Kessler@Home has an account with that email already: sign in instead.', refused: 'Kessler@Home did not make the account: sign up on its web site, then sign in here.' }[name];
+      setTimeout(() => { const no = { taken: 'Kessler@Home knows that email already: sign in instead, or use another email.', refused: 'Kessler@Home did not make the account: sign up on its web site, then sign in here.' }[name];
         if (no) { s.acct = 'failed'; s.setup = no; return; }
         s.acct = 'signed in'; s.acctName = name; s.team = 'joined'; s.setup = ''; }, 2500);
       return science(); },

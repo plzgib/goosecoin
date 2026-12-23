@@ -118,7 +118,7 @@ fn every_pack_has_the_new_account_sentences() {
             has(s);
         }
         for s in [
-            "Kessler@Home has an account with that email already: sign in instead.",
+            "Kessler@Home knows that email already: sign in instead, or use another email.",
             "Kessler@Home does not take that user name: no quotes, < > or &, and not only digits.",
             "Kessler@Home does not take that invite code: look for the new one on its front page.",
             "Kessler@Home did not make the account: sign up on its web site, then sign in here.",
@@ -127,6 +127,9 @@ fn every_pack_has_the_new_account_sentences() {
             has(s);
         }
         has("Kessler@Home wants a password of # characters or more, with no accents or other special letters.");
+        // the wallet's own words as the form shows them: a capital first and a full stop last
+        has("The wallet could not reach Kessler@Home ({*}).");
+        has("A sign-in or sign-out is running: wait for it to end.");
         has("Your Kessler@Home account is made, but this wallet is not signed in to it yet: {*}.");
         assert!(!text.contains("never makes a Kessler account"), "{code}");
     }

@@ -233,7 +233,9 @@ pub fn new_account_ok(name: &str, email: &str, password: &str, invite: &str) -> 
         return Err("a user name, an email, a password and the invite code are all needed".into());
     }
     // the wallet's code goes behind the name after the sign-in: a space and the code must still fit
-    if !name_ok(name) || name.chars().count() + 1 + OLD_CODE_LEN > NAME_MAX {
+    // (BOINC takes no name that PHP reads as a number: 1.5, -12 and 1e5 too)
+    let number = name.bytes().any(|c| c.is_ascii_digit()) && name.parse::<f64>().is_ok();
+    if number || !name_ok(name) || name.chars().count() + 1 + OLD_CODE_LEN > NAME_MAX {
         return Err(BAD_NAME.into());
     }
     let at = email.find('@').unwrap_or(0);
@@ -254,7 +256,7 @@ pub fn parse_create(xml: &str) -> Result<String, String> {
     let code: i32 = tag(xml, "error_num").and_then(|c| c.parse().ok()).unwrap_or(0);
     let said = tag(xml, "error_msg").unwrap_or("");
     Err(match code {
-        -137 => "Kessler@Home has an account with that email already: sign in instead.".into(),
+        -137 => "Kessler@Home knows that email already: sign in instead, or use another email.".into(),
         -188 => BAD_NAME.into(),
         -205 => "Kessler@Home does not take that email address.".into(),
         -1 if said.to_ascii_lowercase().contains("invit") => {
@@ -764,6 +766,8 @@ mod tests {
             ("Goose", "a@example.com", "", INVITE),
             ("Goose", "a@example.com", "sixsix", ""),
             ("12345", "a@example.com", "sixsix", INVITE),
+            ("-1.5", "a@example.com", "sixsix", INVITE),
+            ("1e5", "a@example.com", "sixsix", INVITE),
             ("a<b", "a@example.com", "sixsix", INVITE),
             (&"g".repeat(NAME_MAX - OLD_CODE_LEN), "a@example.com", "sixsix", INVITE),
             ("Goose", "example.com", "sixsix", INVITE),

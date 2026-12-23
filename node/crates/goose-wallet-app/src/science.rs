@@ -1509,6 +1509,19 @@ impl Watch {
             return Err("the wallet is closing".into());
         }
         self.setup_hold = true;
+        // a client that was asked to leave (the last job is just over) may still answer for a moment: an account handed
+        // to it now would be lost with it, so it goes first (ended after 30 seconds, as in `end_client`)
+        if let Some(p) = self.proc.as_mut() {
+            if let Some(t) = p.quit_asked.filter(|_| p.running()) {
+                if t.elapsed() <= Duration::from_secs(30) {
+                    return Ok(None);
+                }
+                p.kill();
+                self.proc = None;
+                self.fresh = false;
+                self.silent_since = None;
+            }
+        }
         let Some(rpc) = self.rpc(Want::Run)? else {
             return match self.start_err.clone() {
                 Some(e) => Err(e),

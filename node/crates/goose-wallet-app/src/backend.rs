@@ -3041,11 +3041,16 @@ impl Backend {
         if self.signed_in() {
             return Err("this wallet is signed in to Kessler@Home already: sign out first to use another account".into());
         }
-        let unlinked = lock(&self.inner).settings.sci_user == 0 && {
+        // a wallet is paid by one Kessler user at most (08 §2): a second account could never pay this one
+        let (wanted, viewed, paid) = {
+            let wanted = lock(&self.inner).settings.sci_user != 0;
             let l = lock(&self.link);
-            l.viewed && l.seen.as_ref().is_none_or(|s| s["user_id"].is_null())
+            (wanted, l.viewed, l.seen.as_ref().is_some_and(|s| !s["user_id"].is_null()))
         };
-        let link = self.keys().ok().filter(|_| unlinked).map(|k| goose_wallet::link::code(&k));
+        if wanted || paid {
+            return Err("this wallet has a Kessler@Home account linked or waiting to be linked: sign in to that one".into());
+        }
+        let link = self.keys().ok().filter(|_| viewed).map(|k| goose_wallet::link::code(&k));
         self.start_account_job(crate::account::Job::Create {
             name: name.to_string(),
             email: email.to_string(),

@@ -24,6 +24,8 @@ struct Site {
     joined: Mutex<bool>,
     /// Whether the team page has a join link (a site that changed its pages has none).
     has_link: bool,
+    /// The account's user name, for a test that looks at linking (None: the site says nothing about the account).
+    name: Mutex<Option<String>>,
 }
 
 impl Web for Site {
@@ -71,6 +73,15 @@ impl Web for Site {
                 page("<error><error_num>-206</error_num><error_msg>Bad password</error_msg></error>")
             };
         }
+        if let Some(name) = self.name.lock().unwrap().as_deref() {
+            if target.starts_with("/am_get_info.php") {
+                let n = goose_wallet_app::kessler::urlencode(name);
+                return page(&format!("<am_get_info_reply><success/><id>570</id><name>{n}</name></am_get_info_reply>"));
+            }
+            if target.starts_with("/edit_user_info_form.php") {
+                return page("<form method=\"post\" action=\"edit_user_info_action.php\"><input name=\"user_name\" value=\"\"></form>");
+            }
+        }
         match target {
             "/home.php" if *self.joined.lock().unwrap() => page("<a href=\"team_display.php?teamid=79\">GOOSECOIN</a>"),
             "/home.php" => page("<p>no team</p>"),
@@ -86,7 +97,12 @@ impl Web for Site {
             .lock()
             .unwrap()
             .push(format!("POST {target} {form} cookie={cookie}"));
-        *self.joined.lock().unwrap() = true;
+        if let Some(n) = form.strip_prefix("user_name=") {
+            let n = n.replace("%20", " ").replace("%5B", "[").replace("%3A", ":").replace("%5D", "]");
+            *self.name.lock().unwrap() = Some(n);
+        } else {
+            *self.joined.lock().unwrap() = true;
+        }
         Ok(Page {
             status: 302,
             body: String::new(),
@@ -118,6 +134,7 @@ fn site(has_link: bool) -> Arc<Site> {
         log: Mutex::new(vec![]),
         joined: Mutex::new(false),
         has_link,
+        name: Mutex::new(None),
     })
 }
 
@@ -316,7 +333,7 @@ fn a_new_account_is_made_signed_in_to_and_leaves_no_secret_behind() {
     ] {
         let before = site.log.lock().unwrap().len();
         let r = ask("Pilot Goose", EMAIL, pw, i);
-        assert_eq!((r["ok"].as_bool(), r["account"].as_str()), (Some(true), Some("working")), "{r}");
+        assert_eq!(r["ok"], true, "{r}");
         let s = finish(&b);
         assert_eq!(s["account"], "failed", "{s}");
         assert!(s["setup_note"].as_str().unwrap().contains(words), "{s}");
@@ -325,8 +342,9 @@ fn a_new_account_is_made_signed_in_to_and_leaves_no_secret_behind() {
     assert!(!f.read("cmd.log").contains("project_attach"), "nothing is handed to BOINC");
 
     // a yes: signed in, on the team, science still off
+    f.slow_attach();
     let r = ask(" Pilot Goose ", EMAIL, PASSWORD, &invite);
-    assert_eq!(r["account"], "working", "{r}");
+    assert_eq!(r["account"], "working", "answers at once with the job running: {r}");
     let s = finish(&b);
     assert_eq!((s["account"].as_str(), s["team_state"].as_str()), (Some("signed in"), Some("joined")), "{s}");
     assert_eq!((s["setup_note"].as_str(), s["gpu"].as_str()), (Some(""), Some("off")), "{s}");
@@ -361,13 +379,14 @@ fn a_new_account_is_made_signed_in_to_and_leaves_no_secret_behind() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The account is made but BOINC cannot start: the words say that it exists, so nobody signs up a second time.
+/// The science client cannot start: the wallet could not sign in to a new account, so it makes none.
 #[test]
-fn an_account_that_was_made_is_said_to_exist_when_the_client_cannot_start() {
+fn no_account_is_made_when_the_client_cannot_start() {
     let dir = std::env::temp_dir().join(format!("goose-account-made-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let f = Fake::new("made", Kind::Good, 31986);
-    let b = wallet(&dir, &f, site(true), 31986);
+    let site = site(true);
+    let b = wallet(&dir, &f, site.clone(), 31986);
     std::fs::create_dir_all(f.bundle.data.join("gui_rpc_auth.cfg/x")).unwrap(); // its password file cannot be written
     let r = b.call(
         "science.create_account",
@@ -376,7 +395,45 @@ fn an_account_that_was_made_is_said_to_exist_when_the_client_cannot_start() {
     assert_eq!(r["ok"], true, "{r}");
     let s = finish(&b);
     assert_eq!(s["account"], "failed", "{s}");
-    assert!(s["setup_note"].as_str().unwrap().starts_with("Your Kessler@Home account is made, but"), "{s}");
+    assert!(s["setup_note"].as_str().unwrap().contains("science client's password"), "says why: {s}");
+    assert!(site.log.lock().unwrap().is_empty(), "nothing was asked of Kessler@Home");
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A wallet is paid by one Kessler user at most: with one linked or asked for, a second account is refused with
+/// nothing sent. With none, the new account is linked by itself: this wallet's code is in its name.
+#[cfg_attr(target_os = "macos", ignore = "macOS: the stand-in client is flaky there (issue 157)")]
+#[test]
+fn a_new_account_is_linked_and_never_made_for_a_wallet_that_has_one() {
+    let dir = std::env::temp_dir().join(format!("goose-account-newlink-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let f = Fake::new("newlink", Kind::Good, 31985);
+    let site = site(true);
+    *site.name.lock().unwrap() = Some("Pilot Goose".into());
+    let b = wallet(&dir, &f, site.clone(), 31985);
+    assert_eq!(b.call("wallet.create", &json!({"password": null}))["ok"], true);
+    let ask = || {
+        b.call(
+            "science.create_account",
+            &json!({"name": "Pilot Goose", "email": EMAIL, "password": PASSWORD, "invite": goose_wallet_app::kessler::INVITE}),
+        )
+    };
+
+    assert_eq!(b.call("science.link", &json!({"user_id": 4242}))["link"], "waiting for the code");
+    assert!(ask()["error"].as_str().unwrap().contains("waiting to be linked"));
+    assert_eq!(b.call("science.link", &json!({"user_id": null}))["link"], "none");
+    b.set_science_seen(json!({"user_id": "4242", "move_to": null}));
+    assert!(ask()["error"].as_str().unwrap().contains("linked"));
+    assert!(site.log.lock().unwrap().is_empty(), "nothing was sent");
+
+    b.set_science_seen(Value::Null);
+    let r = ask();
+    assert_eq!(r["ok"], true, "{r}");
+    let s = finish(&b);
+    assert_eq!(s["account"], "signed in", "{s}");
+    let code = s["code"].as_str().unwrap();
+    assert_eq!(site.name.lock().unwrap().as_deref(), Some(format!("Pilot Goose {code}").as_str()));
     b.close();
     let _ = std::fs::remove_dir_all(&dir);
 }

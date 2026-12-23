@@ -25,6 +25,9 @@ use crate::science::{Boinc, Watch};
 /// has not answered yet (`science::FIRST_WAIT`; BOINC can take minutes to start on a PC with many WSL distros, #85).
 const CLIENT_WAIT: Duration = Duration::from_secs(crate::science::FIRST_WAIT.as_secs() + 10);
 
+/// BOINC took the account (the wallet is signed in), but the project's first answer is still missing.
+const SLOW: &str = "BOINC took the account but Kessler@Home has not answered yet: wait a minute and look again";
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -305,14 +308,19 @@ impl Account {
                 // as for a sign-in: BOINC's hash takes the password's place before anything is asked of the network
                 let hash = Zeroizing::new(kessler::passwd_hash(&password, &email));
                 drop(password);
+                // the science client first: an account is made only when the wallet can also sign in to it
+                self.say("Starting the science client...");
+                self.own_client(watch)?;
                 self.say("Making your Kessler@Home account...");
                 let web = lock(&self.web).clone();
                 let key = Zeroizing::new(kessler::create_account(&*web, &name, &email, &hash, &invite)?);
                 drop(hash);
                 drop(email);
                 // from here on the account exists: a failure says so, and that signing in is what is left
-                self.finish_sign_in(watch, &*web, &key, link)
-                    .map_err(|e| format!("Your Kessler@Home account is made, but this wallet is not signed in to it yet: {e}"))
+                self.finish_sign_in(watch, &*web, &key, link).map_err(|e| match e.as_str() {
+                    SLOW => e, // BOINC has the account: only Kessler@Home's first answer is missing
+                    _ => format!("Your Kessler@Home account is made, but this wallet is not signed in to it yet: {e}"),
+                })
             }
             Job::UseInstalled { file, link } => {
                 self.say("Reading the account from your BOINC...");
@@ -354,10 +362,7 @@ impl Account {
     /// joined, and this wallet is linked to it (if `link`). The key is kept nowhere.
     fn finish_sign_in(&self, watch: &Arc<Mutex<Watch>>, web: &dyn Web, key: &str, link: Option<String>) -> Result<(), String> {
         self.say("Starting the science client...");
-        let rpc = self.client(watch)?;
-        if !lock(watch).owns_client() {
-            return Err("the science client's port is used by another program: close it and try again".into());
-        }
+        let rpc = self.own_client(watch)?;
         self.say("Handing the account to BOINC...");
         self.detach_all(&rpc)?;
         rpc.attach(kessler::URL, key)
@@ -372,7 +377,7 @@ impl Account {
             60,
         )
         .then_some(())
-        .ok_or("BOINC took the account but Kessler@Home has not answered yet: wait a minute and look again")?;
+        .ok_or(SLOW)?;
         self.say("Joining team 79...");
         self.join(web, key, &rpc);
         if let Some(code) = link {
@@ -432,6 +437,15 @@ impl Account {
                 None => std::thread::sleep(Duration::from_millis(500)),
             }
         }
+    }
+
+    /// As `client`, and it is the wallet's own: an account key is never handed to another program on its port.
+    fn own_client(&self, watch: &Arc<Mutex<Watch>>) -> Result<Boinc, String> {
+        let rpc = self.client(watch)?;
+        if !lock(watch).owns_client() {
+            return Err("the science client's port is used by another program: close it and try again".into());
+        }
+        Ok(rpc)
     }
 
     /// Detaches every Kessler@Home account on this client and waits until it has let go.

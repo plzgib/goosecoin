@@ -1149,7 +1149,7 @@
     return st === 'none' ? `<p>${SX_NAME}</p>` : st === 'waiting for the code' && u ? `<p>If you sign in as Kessler@Home user ${esc(u)}, the one this wallet asks for, the wallet also adds its code to that user name, so that it pays this wallet for its science.</p>` : ''; };
   const SX_HINT = 'Signing in does not turn science on.';
   // issue #104: a new account is offered to a wallet with no account linked or asked for (a second one would not pay it)
-  const sxNew = () => lkState(S.sci) === 'none' ? '<button class="btn" type="button" data-act="sx-create">New here? Create an account</button>' : '';
+  const sxNew = () => S.sci && lkState(S.sci) === 'none' ? '<button class="btn" type="button" data-act="sx-create">New here? Create an account</button>' : '';
   ACT['sx-signin'] = () => { if (SX.signing) return toast('Signing in to Kessler@Home', 'One moment. The wallet is still at it.', 4000, 'calm'); openSheet('Sign in to Kessler@Home', `<form data-form="sx-signin" novalidate>
     <p>Use the email and the password of your own Kessler@Home account. The wallet uses the password once to sign in, then drops it: it is never saved and never logged.</p>
     ${sxName()}
@@ -1251,7 +1251,7 @@
       clearInterval(sxTimer); sxTimer = 0; if (S.mode !== 'app' || !s) return;
       if (was) { if (s.account === 'working') toast('Still signing out', 'Look here again in a minute.', 9000, 'calm'); else if (s.account === 'none') toast('Signed out of Kessler@Home', 'GPU science is off.', 6000, 'calm'); else sxOutFailed(s.setup_note); }
       else if (made && s.account === 'signed in') { if ($('#k-nerr')) closeSheet(); toast('Your Kessler@Home account is ready', (s.account_name ? s.account_name + '. ' : '') + 'Science stays off until you turn it on.', 9000); }
-      else if (made) { const why = s.account === 'failed' ? s.setup_note : 'the wallet is still busy with the science client: look again in a minute';
+      else if (made) { const why = s.account === 'failed' ? s.setup_note : 'Look here again in a minute.';
         if (!sxNewFailed(why)) toast('That did not work', why || 'Try again in a moment.', 12000, 'calm'); }
       else if (s.account === 'signed in') toast('Signed in to Kessler@Home', (s.account_name ? s.account_name + '. ' : '') + 'Science stays off until you turn it on.', 7000);
       else if (s.account === 'failed') toast('The sign-in did not work', s.setup_note || 'Try again in a moment.', 9000, 'calm');
