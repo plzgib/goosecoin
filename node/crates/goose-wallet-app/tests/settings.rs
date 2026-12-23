@@ -2088,6 +2088,8 @@ fn an_unreadable_file_changes_nothing_and_works_again_without_a_restart() {
     let r = save_contact(&b, "Pool", 7);
     assert_eq!(r["ok"], false, "{r}");
     assert!(r["error"].as_str().unwrap().starts_with("cannot read contacts.json: "), "{r}");
+    let r = b.call("contacts.delete", &json!({"address": "goose1aaa"}));
+    assert!(r["error"].as_str().unwrap().starts_with("cannot read contacts.json: "), "a delete says why too: {r}");
     assert!(file.is_dir(), "nothing was written over it");
     assert!(aside(&dir).is_empty());
     // the file is held only for a moment: it is a good file again
@@ -2156,7 +2158,7 @@ fn a_delete_after_the_file_was_cut_keeps_the_rest_and_a_readable_entry_comes_bac
     std::fs::write(&file, format!(r#"{{"contacts":[{MUM},{dad}]}}"#)).unwrap();
     let b = mini(&dir);
     // a line is damaged, and one more entry is readable that the wallet did not hold
-    std::fs::write(&file, format!(r#"{{"contacts":[{{"name":"Gran","address":"goose1ccc"}},{{"bad":1}}]}}"#)).unwrap();
+    std::fs::write(&file, r#"{"contacts":[{"name":"Gran","address":"goose1ccc"},{"bad":1}]}"#).unwrap();
     let r = b.call("contacts.delete", &json!({"address": "goose1bbb"}));
     assert_eq!(r["ok"], true, "{r}");
     let names: Vec<&str> = r["contacts"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();

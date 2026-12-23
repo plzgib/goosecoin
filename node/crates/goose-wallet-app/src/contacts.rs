@@ -299,7 +299,7 @@ mod tests {
         std::fs::write(d.join("contacts.json"), b"two").unwrap();
         let b = Book::keep_copy(&d).unwrap();
         assert_ne!(a, b);
-        assert_eq!(std::fs::read(d.join(&a)).unwrap(), b"one", "an older copy is never written over");
+        assert_eq!(std::fs::read(d.join(a)).unwrap(), b"one", "an older copy is never written over");
         std::fs::remove_file(d.join("contacts.json")).unwrap();
         assert!(Book::keep_copy(&d).unwrap_err().starts_with("cannot read contacts.json: "));
         let _ = std::fs::remove_dir_all(&d);

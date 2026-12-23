@@ -527,13 +527,13 @@
   const bkName = a => { const c = BK.list.find(x => x.address === a); return c ? c.name : ''; };
   async function bkLoad() { try { BK.list = (await call('contacts.list')).contacts || []; } catch (e) {} }
   const bkBack = () => { if (BK.pick) { openSheet('Send', ''); sendForm(); } else closeSheet(); };
-  function bkShow() {
+  function bkShow(err = '') {
     const rows = BK.list.slice().sort((a, b) => a.name.localeCompare(b.name)).map(c => BK.ask === c.address
       ? `<div class="row"><div class="l"><b>Delete ${esc(c.name)}?</b><span>Only the saved name goes. The address and your GOOSE are not touched.</span></div><div class="r"><button class="btn sm" data-act="bk-keep">Keep</button> <button class="btn sm go" data-act="bk-del" data-a="${esc(c.address)}">Delete</button></div></div>`
       : BK.pick ? `<button class="row bk-pick" data-act="bk-pick" data-a="${esc(c.address)}"><span class="l"><b translate="no">${esc(c.name)}</b><span class="mono">${esc(shortA(c.address))}</span></span></button>`
       : `<div class="row"><div class="l"><b translate="no">${esc(c.name)}</b><span class="mono" title="${esc(c.address)}">${esc(shortA(c.address))}</span></div><div class="r"><button class="btn sm" data-act="bk-edit" data-a="${esc(c.address)}">Edit</button> <button class="btn sm" data-act="bk-ask" data-a="${esc(c.address)}">Delete</button></div></div>`).join('');
     sheetBody(`<p>${BK.pick ? 'Pick who to send to.' : 'Names for the addresses you use. They stay on this PC, in the wallet’s own folder.'}</p>
-      ${rows ? `<div class="rows bk-rows">${rows}</div>` : '<p class="none">No saved addresses yet.</p>'}
+      ${rows ? `<div class="rows bk-rows">${rows}</div>` : '<p class="none">No saved addresses yet.</p>'}${err ? `<p class="hint bad" role="alert">${esc(err)}</p>` : ''}
       <div class="btns"><button class="btn go" data-act="bk-add" data-focus>Add an address</button>${BK.pick ? '<button class="btn" data-act="bk-back">Back</button>' : ''}</div>`);
   }
   function bkOpen(pick) { BK.pick = pick; BK.edit = null; BK.ask = null; openSheet('Address book', ''); bkLoad().then(bkShow); bkShow(); }
@@ -560,7 +560,7 @@
     try { const r = await call('contacts.save', e.was ? { name, address, was: e.was } : { name, address }); BK.list = r.contacts || []; BK.edit = null; bkShow(); }
     catch (x) { err.textContent = x.message || 'The wallet could not save it.'; if (b) b.disabled = false; }
   };
-  ACT['bk-del'] = async t => { try { BK.list = (await call('contacts.delete', { address: t.dataset.a })).contacts || []; } catch (e) { await bkLoad(); } BK.ask = null; bkShow(); };
+  ACT['bk-del'] = async t => { let err = ''; try { BK.list = (await call('contacts.delete', { address: t.dataset.a })).contacts || []; } catch (e) { err = e.message || 'The wallet could not save it.'; await bkLoad(); } BK.ask = null; bkShow(err); };
 
   /* Hold to send: the button has to be held for a moment (mouse, finger, or the Enter or space key), so a slip never
      sends. Letting go, leaving the button or losing the keyboard stops it. A screen reader's own "activate" comes as a
