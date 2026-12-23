@@ -52,18 +52,19 @@ fn the_contract_describes_the_shared_layout() {
 }
 
 /// #160: on Linux (WebKitGTK) the Mine picture and its two links stayed away until mining was turned on. Its scene
-/// took `height:100%` of a frame whose own height came from the row beside it, and WebKitGTK read that as 0 until the
-/// page was laid out again. The scene must take the frame's height by flexing, which every engine lays out alike.
+/// took `height:100%` of its frame, and WebKitGTK read that as 0 while the card's own `min-height` set the card's
+/// height, until the page was laid out again. The scene must take the frame's height by flexing, which every engine
+/// lays out alike.
 #[test]
 fn the_scene_fills_its_frame_by_flexing_not_by_a_percentage() {
-    let rule = |sel: &str| {
-        let at = CSS.find(sel).unwrap_or_else(|| panic!("app.css has no rule {sel}"));
-        let rest = &CSS[at + sel.len()..];
-        &rest[..rest.find('}').expect("the rule ends")]
+    let rules = |sel: &str| -> Vec<&str> {
+        CSS.match_indices(sel).map(|(at, _)| { let rest = &CSS[at + sel.len()..]; &rest[..rest.find('}').expect("the rule ends")] }).collect()
     };
-    let frame = rule("\n.sx-hero .raid:not(.full){");
-    assert!(frame.contains("display:flex") && frame.contains("flex-direction:column"), "the frame is a column: {frame}");
-    let scene = rule("\n.sx-hero .raid:not(.full) .raid-scene{");
-    assert!(scene.contains("flex:1 1 auto"), "the scene flexes to the frame's height: {scene}");
-    assert!(!scene.contains('%'), "no percentage height for the scene in the two heroes: {scene}");
+    let frame = rules("\n.sx-hero .raid:not(.full){");
+    assert_eq!(frame.len(), 1, "one rule for the frame at every width");
+    assert!(frame[0].contains("display:flex") && frame[0].contains("flex-direction:column"), "the frame is a column: {}", frame[0]);
+    // every rule for the scene in the two heroes, at any width
+    let scene = rules(".sx-hero .raid:not(.full) .raid-scene{");
+    assert!(scene.iter().any(|r| r.contains("flex:1 1 auto")), "the scene flexes to the frame's height: {scene:?}");
+    assert!(scene.iter().all(|r| !r.contains('%')), "no percentage height for the scene in the two heroes: {scene:?}");
 }
