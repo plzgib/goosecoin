@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.4 (2026-12-23)
+
+A plain update: no chain rule changes. Wallets install it by themselves about a day after they first see it in the release log, or right
+away with "Update now".
+
+Wallet
+- Windows: "Save a key file copy" now saves to the Documents folder Windows really uses, also when it is in OneDrive or
+  on another drive. "Saved" appears only after the file read back the same, and a new "Show in folder" button opens it.
+  (#224, #226)
+
+Saved a key file copy with 1.0.0 to 1.0.3 and can't find it? Search This PC for "goose3-key-copy".
+
 ## 1.0.3 (2026-12-20)
 
 A plain update: no chain rule changes. Wallets install it by themselves about a day after they first see it in the release log, or right
