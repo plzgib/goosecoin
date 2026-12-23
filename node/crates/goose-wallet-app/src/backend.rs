@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use goose_node::net::mining::read_hello;
 use goose_rules::params::Params;
@@ -1906,7 +1906,11 @@ impl Backend {
         let pw = new_password_arg(a, "password", "password")?;
         let pp = secret_arg(a, "passphrase", "passphrase")?;
         if let Some(pp) = &pp {
-            words::passphrase_ok(pp)?;
+            if from_words.is_none() {
+                words::new_passphrase_ok(pp)?;
+            } else {
+                words::passphrase_ok(pp)?;
+            }
         }
         let pps = pp.as_ref().map(|p| p.as_str());
         let keys = match from_words {
@@ -1971,7 +1975,7 @@ impl Backend {
         }
         let new = self.seal_checked(&keys, &head.net, pw.as_ref().map(|p| p.as_bytes()))?;
         self.write_sealed(&new)?;
-        self.remove_old_leftover(&head.addr);
+        self.remove_old_leftover(&new, &head.addr, &head.net);
         let mut warnings = vec![];
         if pw.is_none() {
             warnings.push("No password: anyone who can read the wallet's file on this PC can spend from it.");
@@ -1999,26 +2003,83 @@ impl Backend {
         }
         let sealed = self.seal_checked(&keys, &head.net, Some(new.as_bytes()))?;
         self.write_sealed(&sealed)?;
+        self.remove_old_leftover(&sealed, &head.addr, &head.net);
         lock(&self.inner).key_kept = Some(sealed);
         self.password_ends_open_alone();
-        self.remove_old_leftover(&head.addr);
         Ok(json!({"protected": true}))
     }
 
-    /// Versions up to 1.0.3 wrote the key file as `wallet.new` first, and a crash could leave that behind: for a
-    /// wallet without a password, the key in plain text. Once the key file is sealed again it goes, if it is a
-    /// key file for this same address (`addr`); anything else there is somebody's own file and stays.
-    fn remove_old_leftover(&self, addr: &str) {
+    /// Reads a regular, non-symlink file up to 64 KiB, verifying identity across metadata and open.
+    fn read_regular_file(path: &std::path::Path) -> Option<Zeroizing<Vec<u8>>> {
         use std::io::Read;
+        let sm = std::fs::symlink_metadata(path).ok()?;
+        if !sm.is_file() {
+            return None;
+        }
+        let f = std::fs::File::open(path).ok()?;
+        let fm = f.metadata().ok()?;
+        if !fm.is_file() {
+            return None;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if sm.dev() != fm.dev() || sm.ino() != fm.ino() {
+                return None;
+            }
+        }
+        let cap = usize::try_from(fm.len()).unwrap_or(64 * 1024 + 1).min(64 * 1024 + 1);
+        let mut buf = Zeroizing::new(Vec::with_capacity(cap));
+        f.take(64 * 1024 + 1).read_to_end(&mut buf).ok()?;
+        if buf.len() > 64 * 1024 {
+            return None;
+        }
+        Some(buf)
+    }
+
+    /// Versions up to 1.0.4 wrote the key file as `wallet.new` first, and a crash could leave that behind: for a
+    /// wallet without a password, the key in plain text. Once the key file is open or sealed again it goes, only if
+    /// `wallet.key` and `wallet.new` have distinct path names, both are regular non-symlink files, `wallet.key` on
+    /// disk matches the known-good `live_text`, and `wallet.new` is a key file for the same `(addr, net)`. Anything
+    /// else stays.
+    fn remove_old_leftover(&self, live_text: &str, addr: &str, net: &str) {
         let old = self.file.with_extension("new");
-        if !old.is_file() {
+        if old == self.file {
             return;
         }
-        let mut text = Zeroizing::new(String::new());
-        let read = std::fs::File::open(&old).and_then(|f| f.take(64 * 1024).read_to_string(&mut text));
-        if read.is_ok() && keyfile::read_head(&text).is_ok_and(|h| h.addr == addr) {
+        let Some(disk_live) = Self::read_regular_file(&self.file) else {
+            return;
+        };
+        if !same_json(&disk_live, live_text.as_bytes()) {
+            return;
+        }
+        let Some(old_bytes) = Self::read_regular_file(&old) else {
+            return;
+        };
+        let Ok(old_text) = std::str::from_utf8(&old_bytes) else {
+            return;
+        };
+        if Self::leftover_head_matches(old_text, addr, net) {
             let _ = std::fs::remove_file(&old);
         }
+    }
+
+    /// Checks whether a legacy `wallet.new` JSON file has a valid key-file header for `(addr, net)`
+    /// and wipes all parsed JSON strings (including plaintext `secret` and `words`) before drop.
+    fn leftover_head_matches(text: &str, addr: &str, net: &str) -> bool {
+        let Ok(mut v) = serde_json::from_str::<Value>(text) else {
+            return false;
+        };
+        let ok = v.as_object().is_some_and(|obj| {
+            obj.get("file").and_then(Value::as_str) == Some(keyfile::FILE_KIND)
+                && obj.get("version").and_then(Value::as_u64) == Some(keyfile::VERSION)
+                && obj.get("addr").and_then(Value::as_str) == Some(addr)
+                && obj.get("net").and_then(Value::as_str) == Some(net)
+                && obj.get("protected").and_then(Value::as_bool).is_some()
+                && matches!(obj.get("passphrase"), None | Some(Value::Bool(_)))
+        });
+        zeroize_json(&mut v);
+        ok
     }
 
     /// A key file's text for `keys`, opened once with `password` before it may take the old file's place:
@@ -2035,7 +2096,8 @@ impl Backend {
         let _one = lock(&self.file_lock); // no other wallet is made while this one opens
         let text = self.key_text()?;
         let pw = secret_arg(a, "password", "password")?;
-        let (_, keys) = keyfile::open(&text, pw.as_ref().map(|p| p.as_bytes()))?;
+        let (head, keys) = keyfile::open(&text, pw.as_ref().map(|p| p.as_bytes()))?;
+        self.remove_old_leftover(&text, &head.addr, &head.net);
         let address = keys.address();
         self.opened(Arc::new(keys), text);
         Ok(json!({"address": address}))
@@ -2047,7 +2109,8 @@ impl Backend {
     fn open_by_itself(&self, mines: bool) {
         let _one = lock(&self.file_lock);
         let Ok(text) = self.key_text() else { return };
-        let Ok((_, keys)) = keyfile::open(&text, None) else { return };
+        let Ok((head, keys)) = keyfile::open(&text, None) else { return };
+        self.remove_old_leftover(&text, &head.addr, &head.net);
         if !self.take_keys(Arc::new(keys), text, mines) {
             return;
         }
@@ -5496,10 +5559,32 @@ impl KeyFile {
     }
 }
 
+/// Wipes every string value inside a parsed JSON tree in place before drop.
+fn zeroize_json(v: &mut Value) {
+    match v {
+        Value::String(s) => s.zeroize(),
+        Value::Array(arr) => arr.iter_mut().for_each(zeroize_json),
+        Value::Object(map) => map.values_mut().for_each(zeroize_json),
+        _ => {}
+    }
+}
+
 /// The same bytes, or the same JSON with other blanks or line ends: it opens the same way.
 fn same_json(a: &[u8], b: &[u8]) -> bool {
-    let read = |t: &[u8]| serde_json::from_slice::<Value>(t).ok();
-    a == b || read(a).is_some_and(|v| Some(v) == read(b))
+    if a == b {
+        return true;
+    }
+    let Ok(mut va) = serde_json::from_slice::<Value>(a) else {
+        return false;
+    };
+    let Ok(mut vb) = serde_json::from_slice::<Value>(b) else {
+        zeroize_json(&mut va);
+        return false;
+    };
+    let eq = va == vb;
+    zeroize_json(&mut va);
+    zeroize_json(&mut vb);
+    eq
 }
 
 pub const PASSPHRASE_WARNING: &str = "With a passphrase, the 24 words restore this wallet only together with the same \

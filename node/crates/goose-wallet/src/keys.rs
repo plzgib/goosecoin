@@ -59,6 +59,9 @@ impl Keys {
 
     /// A new key from the system's random numbers, with a BIP-39 passphrase when one is given.
     pub fn generate(passphrase: Option<&str>) -> Result<Keys, String> {
+        if let Some(p) = passphrase {
+            crate::words::new_passphrase_ok(p)?;
+        }
         let w = Zeroizing::new(random32()?);
         Keys::from_words(&w, passphrase)
     }

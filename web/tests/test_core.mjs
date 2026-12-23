@@ -95,7 +95,55 @@ for (const v of rust) {
 throws(() => W.fromWords('abandon '.repeat(23)), '23 words');
 throws(() => W.fromWords('abandon '.repeat(23) + 'notaword'), 'unknown word');
 throws(() => W.fromWords('abandon '.repeat(24)), 'bad checksum');
+{
+  const w0 = W.toWords(new Uint8Array(32));
+  check(W.hex(W.fromWords(w0.replace(/ /g, '\u0085'))) === '00'.repeat(32), 'words split on U+0085 like Rust');
+  throws(() => W.fromWords('\ufeff' + w0), 'U+FEFF is not Rust whitespace');
+}
 throws(() => W.passphraseOk(''), 'empty passphrase');
+throws(() => W.newPassphraseOk(''), 'new empty passphrase');
+for (const short of ['x', ' ', 'pp', 'TREZOR', '123456789', 'äöüäöüäöü']) {
+  throws(() => W.newPassphraseOk(short), `new short passphrase ${JSON.stringify(short)}`);
+  W.passphraseOk(short);
+  check(W.keysFromWords(new Uint8Array(32), short).passphrase === true, `legacy short passphrase ${JSON.stringify(short)}`);
+}
+W.newPassphraseOk('ÄÖÜäöüßéèê');
+W.newPassphraseOk('a'.repeat(256));
+throws(() => W.newPassphraseOk('a'.repeat(257)), 'new passphrase over 256 bytes');
+// pinned 5e404a7 golden vectors (lengths 1..=9, spaces, NFC/NFD, NFKD) and short-pw + short-pp keyfile
+{
+  const w7 = new Uint8Array(32).fill(7);
+  for (const [pp, wantSec, wantAddr] of [
+    ['x', 'b68516a1ffd5c181bd7719dac560a84c5e75cf1fe0280a50ea5fde87793ce702', 'goose1nl3adz5gqklxa0fs4gxp9paysq5u3uvylflcfval6zg3709vwllqw9v9fl'],
+    [' ', '962bbf87cda1c5b44a277206393bc99078365cc12cf97fc271f454a4c1768d73', 'goose1fxzldmhefyddpqu3wkhz2j0fqsj2csxkwwmqg0ur2utndrf86qesf5jzh4'],
+    ['pp', '0068ff0b531c611ab82306d1676674a47b2cb46468a2d57e61a3365686398c1f', 'goose19j9srqd98l4lu5rwgrczsz3vx5v5u3c3cppdxes3mx53vhm543jqn6qw0k'],
+    ['123', 'c599dbd451cff8538506a9f524d0240ba1569db950ad045a57feed81790190bf', 'goose1p7f6ar6a6z6zw2xdt960mfcqqtsyqg0p3dfhevgnefetc3ang2hq3h498h'],
+    ['1234', 'd4b111aa421329934fa2484ed7a4f5beb77bfff96afa8b6b1e07b2e0e95cdec0', 'goose1tdk8pnq2lt45q6s2aj8ltek672y5vvtvaqajnhp5xjqctq3eql5slqeqw0'],
+    ['12345', '6a68d28051b6bcb29001fa61c9d1300ca863d792df0bce57da3cd179ab3d0352', 'goose1g4rhd0sfl5tqzpn0gzvae4882823ypcd0nw0fwclkjkyzg6xe65sm74c20'],
+    ['TREZOR', 'a83f881e47bd274d61ab054b4c7c40308409c254d4cf5103529bedd7c347f307', 'goose1j0e0ygsq764z3ct2m5zgepyr70ngl026c2vt2kr2ktgt6jpn5sqstxhlt8'],
+    ['g\u00fcnther', 'f3120e0dd0bcf2deee4062ba75765bacf2b80df8fc54742cb999f9917f6d40eb', 'goose1wfssuyccz94l9rmn5gn4slmtg795gptnjardpahjfp0ah00csj2sarfz6c'],
+    ['gu\u0308nther', 'f3120e0dd0bcf2deee4062ba75765bacf2b80df8fc54742cb999f9917f6d40eb', 'goose1wfssuyccz94l9rmn5gn4slmtg795gptnjardpahjfp0ah00csj2sarfz6c'],
+    ['12345678', '2ebaa393bccda827d91c45a4beea33bbc1e2d58f7c14a8282b46d4624d1ef5c6', 'goose1fhz6uwpy0eh5gmeeve2z3uzyarkmrjjwelc2yp86t70gm2vnqfjqyj2fmd'],
+    ['123456789', 'caa4db77811175bd88e9bc13729fccdd9ca517374882509a6858503336ae03c0', 'goose1f2wjsmy45pa9mwe2zmmgjhrtux9p0rttu7dz0jls4shwnktv75csqeshrk'],
+    ['\ufb01sh', '6b69e1dc704b319c1fd9ad37c55fad0d5bbb4744a526cf2e7a6669b63c9a12a6', 'goose18cel0ts5p0czyptajwwrmq3s6qg0zx8hmpk8f04e836ncr9kufms4ypav0'],
+    ['fish', '6b69e1dc704b319c1fd9ad37c55fad0d5bbb4744a526cf2e7a6669b63c9a12a6', 'goose18cel0ts5p0czyptajwwrmq3s6qg0zx8hmpk8f04e836ncr9kufms4ypav0'],
+    [' a ', 'a7c756866b6d5c901250378aec2088fe2efd9be98379a8fb6d0427ee233a8687', 'goose1yf6468t9smdptsqlc2n3d7u348vmgx4hy65gvyhh8ps9x3ulctxswyx7s7'],
+  ]) {
+    const lk = W.keysFromWords(w7, pp);
+    check(W.hex(lk.secret) === wantSec && lk.address === wantAddr, `pinned 5e404a7 passphrase ${JSON.stringify(pp)}`);
+    W.wipeKeys(lk);
+  }
+  const legacyKf = '{\n  "file": "goosecoin-3 key",\n  "version": 1,\n  "net": "goosecoin-3-test",\n  "addr": "goose1nl3adz5gqklxa0fs4gxp9paysq5u3uvylflcfval6zg3709vwllqw9v9fl",\n  "protected": true,\n  "kdf": {\n    "name": "argon2id",\n    "m_kib": 65536,\n    "t": 3,\n    "p": 1,\n    "salt": "59bc9d4aee2f772819021d1adc7f6a73"\n  },\n  "cipher": "xchacha20poly1305",\n  "nonce": "08cb6f75262e831e20d005ed4a5c7ffeaf3ec33c99f5b57a",\n  "sealed": "b44a543ee8b8f57db972eb2e610a83cad250e323cf3d438391192d48533eaee037cbf44934a08ea618ca0c24e109895f0bf259b38fd8e2303ccf43e90101cfa9bd656bee7ffb7b13216d172cf7868a9f",\n  "passphrase": true\n}\n';
+  const opened = W.openKeyfile(legacyKf, 'short');
+  check(opened.head.passphrase && opened.keys.address === 'goose1nl3adz5gqklxa0fs4gxp9paysq5u3uvylflcfval6zg3709vwllqw9v9fl', 'pinned 5e404a7 short-pw + 1char-pp keyfile');
+  const chainId = new Uint8Array(32).fill(0x22), toAddr = new Uint8Array(32).fill(2);
+  const tx = W.buildSend({ netId: 'goosecoin-3-test', chainId }, opened.keys, toAddr, 1000000n, 1000n, 0n);
+  check(tx.tx.length === 2 * (89 + 1312 + 2420), 'pinned legacy keyfile builds signed send');
+  const sigBytes = W.unhex(tx.tx.slice(-2 * 2420), 2420);
+  const coreBytes = W.sendCore(opened.keys.addr, toAddr, 1000000n, 1000n, 0n);
+  check(W.verify(opened.keys.pk, W.concat(chainId, coreBytes), sigBytes, new TextEncoder().encode('goosecoin-3-test/tx')), 'pinned legacy keyfile send signature verifies');
+  W.wipeKeys(opened.keys);
+}
 const a = W.encodeAddress(new Uint8Array(32).fill(3));
 check(W.hex(W.decodeAddress(a)) === '03'.repeat(32), 'address round trip');
 check(W.hex(W.decodeAddress(a.toUpperCase())) === '03'.repeat(32), 'uppercase address');

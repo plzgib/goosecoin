@@ -10,7 +10,7 @@ import { argon2id } from '@noble/hashes/argon2.js';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { entropyToMnemonic, mnemonicToEntropy, mnemonicToSeedSync } from '@scure/bip39/index.js';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
-import { hex, unhex, concat, u64, taggedHash, addressOf, encodeAddress } from './core.js';
+import { hex, unhex, concat, u64, taggedHash, addressOf, encodeAddress, isRustSpace } from './core.js';
 import { MSG_CONTEXT, messageTextOk, messageBytes, armorMessage, verifyMessage } from './message.js';
 export * from './core.js';
 export * from './message.js';
@@ -71,8 +71,23 @@ export function sign(keys, msg, ctx, rnd) {
 
 // ------------------------------------------------------------------ recovery words (goose-wallet/src/words.rs)
 
+export const PASSPHRASE_MIN = 10;
 export const PASSPHRASE_MAX = 256;
 const SEED_TAG = enc.encode('goosecoin|bip39-seed|');
+
+function rustSplitWords(s) {
+  const out = [];
+  let cur = '';
+  for (const ch of s) {
+    if (isRustSpace(ch.codePointAt(0))) {
+      if (cur) { out.push(cur); cur = ''; }
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
 
 export function toWords(bytes32) {
   return entropyToMnemonic(bytes32, wordlist);
@@ -80,7 +95,7 @@ export function toWords(bytes32) {
 
 /** 24 words -> their 32 bytes. Spaces and case do not matter. Errors say what is wrong. */
 export function fromWords(text) {
-  const norm = String(text).split(/\s+/).filter(Boolean).map((w) => w.toLowerCase());
+  const norm = rustSplitWords(String(text)).map((w) => w.toLowerCase());
   if (norm.length !== 24) throw new Error(`24 words are needed, not ${norm.length}`);
   const i = norm.findIndex((w) => !wordlist.includes(w));
   if (i >= 0) throw new Error(`word ${i + 1} is not on the list`);
@@ -92,8 +107,17 @@ export function fromWords(text) {
 }
 
 export function passphraseOk(p) {
+  if (typeof p !== 'string') throw new Error('the passphrase is text');
   if (!p) throw new Error('an empty passphrase is no passphrase: type one, or leave the option off');
   if (enc.encode(p).length > PASSPHRASE_MAX) throw new Error(`a passphrase is at most ${PASSPHRASE_MAX} bytes`);
+}
+
+/** A passphrase for a NEW wallet: passphraseOk, and at least PASSPHRASE_MIN characters. */
+export function newPassphraseOk(p) {
+  passphraseOk(p);
+  if ([...p].length < PASSPHRASE_MIN) {
+    throw new Error(`a passphrase needs at least ${PASSPHRASE_MIN} characters: a short one can be guessed quickly if the 24 words are found`);
+  }
 }
 
 /** The secret from the words' bytes and a BIP-39 passphrase: SHA3-256("goosecoin|bip39-seed|" || BIP-39 seed). */

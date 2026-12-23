@@ -75,5 +75,13 @@ W --file "$R/p.json" words | j '["words"]' > "$R/pwords.txt"
 [ "$(W --file "$R/p3.json" restore --no-password < "$R/pwords.txt" | j '["address"]')" != "$PA" ] \
   || fail "the words alone opened a passphrase wallet"
 GOOSE_WALLET_PASSPHRASE= W --file "$R/p4.json" new --passphrase > "$R/x" && fail "an empty passphrase was taken" || true
+GOOSE_WALLET_PASSPHRASE=123456789 W --file "$R/p5.json" new --passphrase > "$R/x" && fail "a 9-character passphrase was taken" || true
+grep -q "at least 10 characters" "$R/x" || fail "short passphrase answer: $(cat "$R/x")"
+[ ! -e "$R/p5.json" ] || fail "a key file was written with a short passphrase"
+# older shorter passphrases still restore via env var and stdin
+PSHORT=$(GOOSE_WALLET_PASSPHRASE=x W --file "$R/p6.json" restore --passphrase --no-password < "$R/pwords.txt" | j '["address"]')
+[ "$PSHORT" != "$PA" ] || fail "short passphrase restored the wrong wallet"
 unset GOOSE_WALLET_PASSPHRASE
+[ "$(printf '%s\nx\n' "$(cat "$R/pwords.txt")" | W --file "$R/p7.json" restore --passphrase --no-password | j '["address"]')" = "$PSHORT" ] \
+  || fail "stdin short passphrase restore disagreed with env var"
 echo "wallet end to end: ok"

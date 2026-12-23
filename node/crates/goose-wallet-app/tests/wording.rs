@@ -50,12 +50,15 @@ fn a_browser_never_translates_the_recovery_words() {
     assert_eq!(APP.matches("class=\"words\"").count(), 1, "the 24 words are drawn in one place");
     for mark in [
         r#"<ol class="words" translate="no">"#,
-        r#"<textarea class="field" id="g-rw" translate="no""#,
-        r#"<input class="field mono" id="g-c1" translate="no" ${FIELD_OFF}"#,
-        r#"<input class="field mono" id="g-c2" translate="no" ${FIELD_OFF}"#,
+        r#"<textarea class="field" id="g-rw" translate="no" rows="4" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">"#,
+        r#"<input class="field mono" id="g-c1" translate="no" ${FIELD_OFF}>"#,
+        r#"<input class="field mono" id="g-c2" translate="no" ${FIELD_OFF}>"#,
+        r#"<input class="field" type="password" id="g-pp" ${FIELD_OFF}>"#,
+        r#"<input class="field" type="password" id="g-pp2" ${FIELD_OFF}>"#,
     ] {
         assert!(APP.contains(mark), "app.js lost {mark}");
     }
+    assert!(APP.contains(r#"const FIELD_OFF = 'autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"';"#));
 }
 
 #[test]

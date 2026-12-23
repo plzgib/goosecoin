@@ -14,8 +14,10 @@
 //! A wallet for a test node takes the node's --test-param and --genesis-time flags (goosecoin-3-test).
 //!
 //! --passphrase (advanced, off by default) adds a BIP-39 passphrase to the words: the words alone
-//! then restore nothing, and a forgotten passphrase means the wallet is lost for good. A screen that
-//! offers it asks for the passphrase twice and says so plainly before the wallet is made.
+//! then restore nothing, and a forgotten passphrase means the wallet is lost for good. A new
+//! wallet requires at least 10 characters (Unicode scalar values, up to 256 UTF-8 bytes); restoring
+//! an older wallet still accepts any non-empty passphrase up to 256 bytes. A screen that offers it
+//! asks for the passphrase twice and says so plainly before the wallet is made.
 //!
 //! On stdin, one per line and in this order: the 24 words (restore), the passphrase (with
 //! --passphrase, unless GOOSE_WALLET_PASSPHRASE is set), the password (unless GOOSE_WALLET_PASSWORD
@@ -144,20 +146,38 @@ impl Input {
 
     fn password(&mut self) -> Result<Zeroizing<String>, String> {
         match std::env::var("GOOSE_WALLET_PASSWORD") {
-            Ok(p) => Ok(Zeroizing::new(p)),
-            Err(_) => self.line("the password"),
+            Ok(p) => {
+                std::env::remove_var("GOOSE_WALLET_PASSWORD");
+                Ok(Zeroizing::new(p))
+            }
+            Err(std::env::VarError::NotUnicode(_)) => {
+                std::env::remove_var("GOOSE_WALLET_PASSWORD");
+                self.line("the password")
+            }
+            Err(std::env::VarError::NotPresent) => self.line("the password"),
         }
     }
 
-    fn passphrase(&mut self, wanted: bool) -> Result<Option<Zeroizing<String>>, String> {
+    fn passphrase(&mut self, wanted: bool, is_new: bool) -> Result<Option<Zeroizing<String>>, String> {
         if !wanted {
             return Ok(None);
         }
         let p = match std::env::var("GOOSE_WALLET_PASSPHRASE") {
-            Ok(p) => Zeroizing::new(p),
-            Err(_) => self.line("the passphrase")?,
+            Ok(p) => {
+                std::env::remove_var("GOOSE_WALLET_PASSPHRASE");
+                Zeroizing::new(p)
+            }
+            Err(std::env::VarError::NotUnicode(_)) => {
+                std::env::remove_var("GOOSE_WALLET_PASSPHRASE");
+                self.line("the passphrase")?
+            }
+            Err(std::env::VarError::NotPresent) => self.line("the passphrase")?,
         };
-        words::passphrase_ok(&p)?;
+        if is_new {
+            words::new_passphrase_ok(&p)?;
+        } else {
+            words::passphrase_ok(&p)?;
+        }
         Ok(Some(p))
     }
 }
@@ -216,7 +236,7 @@ fn run(a: Args) -> Result<Value, String> {
     };
     match cmd {
         "new" => {
-            let pp = inp.passphrase(a.passphrase)?;
+            let pp = inp.passphrase(a.passphrase, true)?;
             let keys = Keys::generate(pp.as_ref().map(|p| p.as_str()))?;
             let w = keys.words();
             let mut v = create(keys, &mut inp)?;
@@ -226,7 +246,7 @@ fn run(a: Args) -> Result<Value, String> {
         "restore" => {
             let w = inp.line("the 24 words")?;
             let s = words::from_words(&w)?;
-            let pp = inp.passphrase(a.passphrase)?;
+            let pp = inp.passphrase(a.passphrase, false)?;
             return create(Keys::from_words(&s, pp.as_ref().map(|p| p.as_str()))?, &mut inp);
         }
         _ => {}
@@ -361,5 +381,6 @@ mod tests {
     fn the_short_password_words_name_the_floor() {
         assert!(too_short().contains("at least 10 characters"));
         assert_eq!(PASSWORD_MIN, 10);
+        assert_eq!(words::PASSPHRASE_MIN, 10);
     }
 }
