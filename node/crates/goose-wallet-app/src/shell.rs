@@ -368,7 +368,7 @@ fn run(backend: Arc<Backend>, smoke: bool) -> i32 {
     // the version is in the title bar, so a person sees it without opening Settings
     let title = format!("GOOSE {}", crate::backend::VERSION);
     let window = match WindowBuilder::new()
-        .with_title(&title)
+        .with_title(title)
         .with_inner_size(tao::dpi::LogicalSize::new(1100.0, 720.0))
         .with_min_inner_size(tao::dpi::LogicalSize::new(380.0, 560.0))
         .with_window_icon(tao::window::Icon::from_rgba(ICON_64.to_vec(), 64, 64).ok())
