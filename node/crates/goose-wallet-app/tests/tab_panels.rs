@@ -4,6 +4,7 @@
 
 const APP: &str = include_str!("../ui/app.js");
 const CONTRACT: &str = include_str!("../UI-CONTRACT.md");
+const CSS: &str = include_str!("../ui/app.css");
 
 #[test]
 fn the_big_mine_button_uses_the_same_action_as_the_bar_switch() {
@@ -48,4 +49,21 @@ fn the_contract_describes_the_shared_layout() {
     assert!(CONTRACT.contains("Science and Mine share one layout of three top panels"));
     assert!(!CONTRACT.contains("It has no mining button (the bar has\n  the switch)"), "the Mine tab now has its button");
     assert!(CONTRACT.contains("GPU effort slider (`gpu_pct`"));
+}
+
+/// #160: on Linux (WebKitGTK) the Mine picture and its two links stayed away until mining was turned on. Its scene
+/// took `height:100%` of a frame whose own height came from the row beside it, and WebKitGTK read that as 0 until the
+/// page was laid out again. The scene must take the frame's height by flexing, which every engine lays out alike.
+#[test]
+fn the_scene_fills_its_frame_by_flexing_not_by_a_percentage() {
+    let rule = |sel: &str| {
+        let at = CSS.find(sel).unwrap_or_else(|| panic!("app.css has no rule {sel}"));
+        let rest = &CSS[at + sel.len()..];
+        &rest[..rest.find('}').expect("the rule ends")]
+    };
+    let frame = rule("\n.sx-hero .raid:not(.full){");
+    assert!(frame.contains("display:flex") && frame.contains("flex-direction:column"), "the frame is a column: {frame}");
+    let scene = rule("\n.sx-hero .raid:not(.full) .raid-scene{");
+    assert!(scene.contains("flex:1 1 auto"), "the scene flexes to the frame's height: {scene}");
+    assert!(!scene.contains('%'), "no percentage height for the scene in the two heroes: {scene}");
 }

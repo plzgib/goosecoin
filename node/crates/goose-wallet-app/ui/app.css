@@ -734,8 +734,10 @@ body[data-tab=science] .top{position:sticky;top:0;z-index:5;box-shadow:8px 0 0 v
 /* the hero: the scene and what the GPU does now, in mint; the tiles beside it */
 .sx-hero{display:flex;flex-direction:column;height:360px;padding:0;overflow:hidden}
 /* the sky watch (sky.js) fills the hero above the words; Full view uses the Mine tab's .raid.full */
-.sx-hero .raid:not(.full){flex:1 1 auto;min-height:0;border-radius:0;background:none}
-.sx-hero .raid:not(.full) .raid-scene{height:100%}
+/* The scene takes the frame's height by flexing, never by a percentage: on Linux (WebKitGTK) 100% of a frame that got its
+   height from the row beside it read as 0, so the Mine picture and its links stayed away until the page was laid out again (#160). */
+.sx-hero .raid:not(.full){flex:1 1 auto;min-height:0;display:flex;flex-direction:column;border-radius:0;background:none}
+.sx-hero .raid:not(.full) .raid-scene{flex:1 1 auto;min-height:0;height:auto}
 .sx-now{display:flex;flex-direction:column;gap:4px;min-width:0;padding:8px 16px 14px}
 .sx-eye{display:flex;align-items:center;gap:9px;color:var(--ink)}
 .sx-live{flex:none;width:9px;height:9px;border-radius:50%;background:var(--ink)}
