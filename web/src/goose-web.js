@@ -206,7 +206,16 @@ function saveSends(list) {
   let extra = list.length - KEEP_ITEMS;
   store.set('sends', JSON.stringify(list.filter((x) => !(extra > 0 && x.status !== 'on its way' && extra--))));
 }
-const pending = (list) => list.filter((x) => x.status === 'on its way');
+// Wallet k's sends that a node may not have in its balance and number yet: on their way, or landed less than 2,880 blocks
+// down (a node that fell back behind such a block still gives the number the send used, and the balance from before it).
+// Another wallet's do not count: this browser may have had one before. Lines from before `from` was kept do not say whose
+// they are: of those, only the ones on their way count.
+const openSends = (k, list) => list.filter((x) => (x.from ? x.from === k.address && !x.status.startsWith('refused') : x.status === 'on its way')
+  && (x.height == null || tipSeen - x.height < 2880));
+// What open sends still take from a balance. `nonce` is the account's, read with that balance: a send with a lower number is
+// paid for in it already. A line without `from` counts only when its signed bytes (a type byte, then the sender) are k's.
+const unpaid = (k, open, nonce) => open.reduce((sum, x) => (BigInt(x.nonce) >= nonce
+  && (x.from || String(x.raw).slice(2, 66) === W.hex(k.addr)) ? sum + BigInt(x.amount) + BigInt(x.fee) : sum), 0n);
 let queue = Promise.resolve();
 const exclusive = (fn) => {
   if (navigator.locks) return navigator.locks.request(`goose-web/${NET.net}/sends`, fn);
@@ -252,9 +261,9 @@ async function track(k, st) {
       || (x.status.startsWith('in block') && (deep < 10 || (deep < 2880 && now - (x.checked || 0) > 1800000)))
       || (x.status.startsWith('refused') && x.refusedAt != null && st.height - x.refusedAt < 120);
     if (!due) continue;
-    x.checked = now;
     let o;
     try { o = await get('/api/tx?id=' + x.id); } catch { continue; }
+    x.checked = now;
     if (o.status === 'mined') {
       let h;
       try { h = Number(dec(o.height, 'height')); } catch { continue; }
@@ -270,6 +279,7 @@ async function track(k, st) {
     }
     if (x.status.startsWith('refused')) continue;   // still in no block: it stays refused
     if (x.status !== 'on its way') { x.status = 'on its way'; x.height = null; }   // its block left the best chain
+    if (x.from && x.from !== k.address) continue;   // another wallet's: this account's number says nothing of it
     if (!acc) { try { acc = await account(k.addr); } catch { continue; } }
     if (acc.nonce > BigInt(x.nonce)) {
       // its number is used: ask once more (it may have landed between the two answers) before calling it refused
@@ -289,9 +299,11 @@ async function track(k, st) {
 setInterval(tick, 15000);
 
 async function balanceOf(k, st) {
+  const open = openSends(k, sends());   // before the node is asked: one that lands meanwhile is in the one or the other
   const a = await account(k.addr);
+  const owed = unpaid(k, open, a.nonce);
   return {
-    balance_base: a.balance.toString(), balance_goose: show(a.balance),
+    balance_base: a.balance.toString(), balance_goose: show(a.balance), spendable_goose: show(a.balance > owed ? a.balance - owed : 0n),
     held_goose: show(vaultHeld(a.raw, st.height, st.drip)), dripping_goose: show(vesting(a.raw)),
     nonce: a.nonce.toString(), height: st.height, source: 'reported by the pool',
   };
@@ -367,19 +379,27 @@ async function quote(a) {
   const amt = amount(str(a, 'amount'));
   const fee = a.fee === undefined || a.fee === null || a.fee === '' ? MIN_FEE
     : typeof a.fee === 'string' ? amount(a.fee) : (() => { throw fail('fee is text, like "0.01"'); })();
-  await status();   // the node is on this wallet's chain
-  const q = await get(`/api/quote?from=${W.hex(k.addr)}&amount=${amt}&fee=${fee}`);
-  const enough = q.enough === true;
-  const code = String(q.code || '?').replace(/[^A-Za-z0-9_]/g, '').slice(0, 32);
   const total = amt + fee;
   if (total > 2n ** 64n - 1n) throw fail('too large');
+  const open = openSends(k, sends());
+  await status();   // the node is on this wallet's chain
+  // the node quotes from the balance alone. With sends open the account is read in place of its quote, and what they still
+  // take is counted here: the node would refuse such a send, and this page cannot read that
+  let q;
+  if (open.length) {
+    const acc = await account(k.addr);
+    const code = amt < 1n ? 'E_TX_AMOUNT' : fee < MIN_FEE ? 'E_TX_FEE' : unpaid(k, open, acc.nonce) + total > acc.balance ? 'E_TX_FUNDS' : null;
+    q = { enough: !code, code };
+  } else q = await get(`/api/quote?from=${W.hex(k.addr)}&amount=${amt}&fee=${fee}`);
+  const enough = q.enough === true;
+  const code = String(q.code || '?').replace(/[^A-Za-z0-9_]/g, '').slice(0, 32);
   return {
     view: {
       to: c.address, amount_goose: show(amt), fee_goose: show(fee), total_goose: show(total), enough,
       why: enough ? null : WHY[code] || (code === '?' ? 'the node did not say why' : `the node refused it (${code})`),
       fee_high: fee > MIN_FEE * FEE_HIGH_TIMES, reserved: c.reserved, reserved_warning: c.reserved_warning,
     },
-    to: c.bytes, amt, fee,
+    to: c.bytes, amt, fee, total,
   };
 }
 
@@ -388,7 +408,7 @@ async function send(a) {
   busy = Date.now();
   try {
     const k = need();
-    const { view, to, amt, fee } = await quote(a);
+    const { view, to, amt, fee, total } = await quote(a);
     if (!view.enough) throw fail(view.why || 'this send would be refused');
     if (view.fee_high && a.fee_high_ok !== true) throw fail('the fee is over 100 times the smallest fee: confirm it to send');
     if (view.reserved && a.reserved_ok !== true) throw fail(`${view.reserved_warning} Confirm it to send.`);
@@ -396,9 +416,13 @@ async function send(a) {
       const acc = await account(still(k).addr);
       if (acc.nonce > BigInt(NONCE_BELIEVABLE)) throw fail("the node's answer for this wallet is not believable: send nothing through it");
       const list = sends();
-      const mine = pending(list).filter((x) => BigInt(x.nonce) >= acc.nonce);
+      const mine = openSends(k, list).filter((x) => BigInt(x.nonce) >= acc.nonce);
+      // again, now that no other tab can send: one may have since the quote
+      const owed = unpaid(k, mine, acc.nonce);
+      if (owed && owed + total > acc.balance) throw fail(WHY.E_TX_FUNDS);
       // the node's yes or no to a send cannot be read here (no CORS on POST /api/tx): a send goes out only behind
       // sends the node has shown, never behind one it may have refused
+      for (const x of mine) if (x.status.startsWith('in block')) x.checked = 0;   // its block may have left the chain: the next look asks
       if (mine.some((x) => !x.seen)) {
         throw fail('an earlier send has not shown up at the node yet: wait until it does (at most 10 minutes), then send this one');
       }
@@ -406,10 +430,10 @@ async function send(a) {
       const nonce = mine.reduce((m, x) => (BigInt(x.nonce) + 1n > m ? BigInt(x.nonce) + 1n : m), acc.nonce);
       const { txid, tx } = W.buildSend(net, still(k), to, amt, fee, nonce);
       // written down BEFORE it goes out, so a lost answer never leads to the same GOOSE sent twice
-      const item = { id: txid, raw: tx, nonce: nonce.toString(), amount: amt.toString(), fee: fee.toString(), other: view.to,
+      const item = { id: txid, from: k.address, raw: tx, nonce: nonce.toString(), amount: amt.toString(), fee: fee.toString(), other: view.to,
         time: Math.floor(Date.now() / 1000), status: 'on its way', height: null, offered: Date.now(), seen: false };
-      list.push(item);
-      saveSends(list);
+      // a refused send made again with the same number has the same id: it takes the old line's place
+      saveSends([...list.filter((x) => x.id !== txid), item]);
       try { await postTx(tx); } catch { /* asked below */ }
       for (const ms of [800, 1600, 3200]) {
         await new Promise((r) => setTimeout(r, ms));

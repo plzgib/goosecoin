@@ -1351,13 +1351,14 @@ header.top .lang-btn{margin-top:10px}
 
 /* ---- right-to-left languages (Arabic, Urdu: a pack with dir 'rtl', issue #148). The grids, flex rows, margins,
    paddings and text alignment above are logical, so they turn round by themselves. What stays left to right:
-   addresses, recovery words, numbers in mono, and the pictures (scenes, charts, sliders), which read left to right
+   addresses, recovery words, numbers in mono or drawn in parts, and the pictures (scenes, charts, sliders), which read left to right
    in time. A box to type in follows what is typed. ---- */
-[dir="rtl"] :is(.addr,.st-addr,.words,.mono,.mono-wrap,.lk-code,.qr,.qrbox,.amt,.amt-s,.numchip,.amount,.amtwrap,.lb-cr){direction:ltr;unicode-bidi:isolate}
+[dir="rtl"] :is(.addr,.st-addr,.words,.mono,.mono-wrap,.lk-code,.qr,.qrbox,.amt,.amt-s,.numchip,.amount,.amtwrap,.sending,.lb-cr,.lb-num,.poolview .lr:not(.gw) .ad,.st-dial.gpu .st-num){direction:ltr;unicode-bidi:isolate}
 [dir="rtl"] :is(input,textarea){unicode-bidi:plaintext;text-align:start}
-[dir="rtl"] .amt{justify-content:flex-end}
+[dir="rtl"] :is(.amt,.lb-num,.poolview .lr:not(.gw) .ad){justify-content:flex-end}
 [dir="rtl"] .lb-cr{text-align:start}
 [dir="rtl"] :is(.scene,.psc,.lb-sky,.lb-chart,.spark,.rng,.st-rng,.st-ticks,.meter,.sw,.rb-tr,canvas){direction:ltr}
+[dir="rtl"] :is(.stepper,input[type=range]){direction:ltr}   /* a slider fills from the left, so its low end and its minus stay there */
 [dir="rtl"] ul.warn li::before{left:auto;right:0}
 [dir="rtl"] .st-note{padding:14px 40px 14px 18px}
 [dir="rtl"] .st-note::before{left:auto;right:18px}

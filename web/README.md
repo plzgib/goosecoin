@@ -28,6 +28,8 @@ web/
   tests/vectors/web-keyfiles.json   key files this code wrote, opened by node/crates/goose-wallet/tests/web_keyfile.rs
   tests/test_reads.mjs     blocks against spec/vectors/cases, signed messages, the pool's numbers (backend.rs's own cases)
   tests/vectors/web-messages.json   messages this code signed and its text rules, checked by goose-wallet/tests/web_message.rs
+  tests/test_sends.mjs     the page's sends against a made-up node: one line per send, and the next number behind a node that fell back
+  tests/test_rtl.mjs       amounts and addresses in Arabic and Urdu read left to right (the UI both wallets share)
   tests/run.sh             runs the checks with Node 20 or newer
   tests/browser.mjs        the page in Chromium against a local rehearsal node (make, mine, send, lock, unlock)
 ```
@@ -58,6 +60,8 @@ asks `GET /api/tx` where the send is instead, and so:
 
 - a new send goes out only behind sends the node has already shown (never behind one it may have refused);
 - a send the node has not shown after ten minutes of offers is marked refused (`not_taken`) and its bytes dropped;
+- "You can spend" and the quote take off this wallet's own sends that the balance has not paid for yet: the node's quote
+  looks at the balance alone, so with such a send the page reads the account in place of that quote;
 - a send whose number the account has passed is refused (`nonce_used_elsewhere`) only after a second look.
 
 Sends and their list are changed under one Web Lock shared by every tab of the wallet, so two tabs never sign the same
@@ -146,7 +150,10 @@ verify, since signatures are hedged), and desktop key files opening (wrong passw
 Amounts, fees and nonces outside 0 to 2^64-1 are refused, never wrapped. Then (`test_reads.mjs`): every block vector of
 `spec/vectors/cases` (the ids; the blocks the rules accept read whole and match their body root; changed or cut
 blocks are refused), the desktop's fixed signed message (`goose-wallet/tests/vectors/signed-message-1.txt`) made
-again byte for byte, and the pool cases of `backend.rs`'s own tests.
+again byte for byte, and the pool cases of `backend.rs`'s own tests. Last (`test_sends.mjs`): the page's own sends against
+a made-up node: a refused send made again keeps one line, and a new send behind a node
+that fell back takes the next number (after sends this version wrote, less than 2,880 blocks down).
+It also checks that the quote and "You can spend" count the sends on their way.
 
 The other way round, `cargo test -p goose-wallet --test web_keyfile --test web_message` (in `node/`, so CI runs it)
 opens key files the web wallet wrote (`tests/vectors/web-keyfiles.json`) and checks messages it signed

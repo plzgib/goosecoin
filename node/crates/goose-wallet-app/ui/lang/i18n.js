@@ -66,7 +66,8 @@
   // so each such stretch with no right-to-left letters in it is set apart, left to right (Unicode isolate marks)
   const ltrBits = s => s.replace(/[^\u0590-\u0669\u066D-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u2066-\u2069]+/g, m => {
     if (!/\d/.test(m) || !(/[A-Za-z°%\u066A]/.test(m) || /^[+\-\u2212]\s*\d|\d\s+\S+\s+\d/.test(m.trim()))) return m;   // "+3.18" and "12 / 23" too
-    if (/goose1|[0-9a-f]{8}/i.test(m)) return m;   // an address or an id: never touched (it may be copied)
+    // an address or an id: never touched (it may be copied). The 8 decimals of an amount are not an id
+    if (/goose1|[0-9a-f]{8}/i.test(m.replace(/\d+\.\d+|\d+(?= GOOSE)/g, ''))) return m;
     // only from its first to its last letter, digit, sign, ° or %: a "·" or full stop beside it stays where it was
     const i = m.search(/[A-Za-z0-9°%+\-\u2212\u066A-\u066C]/), j = m.length - [...m].reverse().join('').search(/[A-Za-z0-9°%+\-\u2212\u066A-\u066C]/);
     return m.slice(0, i) + '\u2066' + m.slice(i, j) + '\u2069' + m.slice(j);

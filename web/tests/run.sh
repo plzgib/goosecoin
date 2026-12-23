@@ -7,3 +7,5 @@ cd "$(dirname "$0")/.."
 node tools/vendor.mjs --check
 node tests/test_core.mjs
 node tests/test_reads.mjs
+node tests/test_sends.mjs
+node tests/test_rtl.mjs
