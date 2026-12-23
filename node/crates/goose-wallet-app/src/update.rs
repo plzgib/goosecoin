@@ -86,6 +86,13 @@ struct Status {
     hand_ok: bool,
 }
 
+/// What `update.check` says once a version is in place. It promises no restart: whether the wallet restarts
+/// into the version by itself depends on the wallet as it is now (never one that is open with a password,
+/// [`crate::backend::restart_ok`]), so the screens say that part (issue 220).
+fn installed_note(v: &str) -> String {
+    format!("Version {v} is installed and checked.")
+}
+
 pub struct Updater {
     dir: PathBuf,
     src: Sources,
@@ -418,9 +425,7 @@ impl Updater {
             );
         }
         if latest.is_some() && latest == lock(&self.installed).map(|v| v.to_string()) {
-            return Err(
-                "that version is already installed: the wallet restarts into it when no send is on its way".into(),
-            );
+            return Err("that version is already installed: it starts the next time the wallet starts".into());
         }
         match latest {
             Some(v) => *lock(&self.by_hand) = Some(v),
@@ -539,6 +544,20 @@ impl Updater {
             };
             return Err(("refused", note));
         }
+        // a version this run put in place stays "installed" at every later look of the run, also while the log's
+        // wait for it is not over ("Update now" put it in place early): a wallet that is open with a password
+        // runs on until the person quits it, and must not be offered that version again as waiting (issue 220)
+        if let Some(x) = named.filter(|x| *lock(&self.installed) == Some(*x)) {
+            let v = x.to_string();
+            self.set(|s| {
+                s.state = "installed";
+                s.latest = Some(v.clone());
+                s.ready_at = None;
+                s.note = installed_note(&v);
+                s.withdrawn = withdrawn;
+            });
+            return Ok(());
+        }
         let release = match d {
             Decision::UpToDate => {
                 self.set(|s| {
@@ -587,15 +606,6 @@ impl Updater {
             Decision::Install { release, .. } => release,
         };
         let v = release.version.to_string();
-        if *lock(&self.installed) == Some(release.version) {
-            self.set(|s| {
-                s.state = "installed";
-                s.latest = Some(v.clone());
-                s.ready_at = None;
-                s.note = format!("Version {v} is installed and checked. The wallet restarts into it when no send is on its way (mining and science carry on as they were).");
-            });
-            return Ok(());
-        }
         // "Update now" installs only the version the person saw on the screen
         if by_hand && wanted.as_deref() != Some(v.as_str()) {
             self.set(|s| {
@@ -638,7 +648,7 @@ impl Updater {
         self.set(|s| {
             s.state = "installed";
             s.ready_at = None;
-            s.note = format!("Version {v} is installed and checked. The wallet restarts into it when no send is on its way (mining and science carry on as they were).");
+            s.note = installed_note(&v);
         });
         Ok(())
     }

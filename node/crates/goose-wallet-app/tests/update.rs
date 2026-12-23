@@ -407,6 +407,83 @@ fn a_release_withdrawn_before_the_restart_is_put_back() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Issue 220: a version put in place early with "Update now" stays "installed" at every later look of the same
+/// run, also while the log's wait for it is not over: a wallet that is open with a password runs on until the
+/// person quits it, and is never offered that version again as waiting. Nothing the update code says promises
+/// a restart: whether the wallet restarts by itself is for the screens to say, for the wallet as it is.
+#[test]
+fn a_version_put_in_place_early_stays_installed_and_promises_no_restart() {
+    let signer = Signer::new(b"app installed stays test key");
+    let (base, files) = serve();
+    let dir = fresh_dir("installed-stays");
+    let exe = dir.join("goosecoin-wallet");
+    std::fs::write(&exe, b"program 1.0.0").unwrap();
+    let mut src = test_sources(&base, &signer);
+    src.auto_install_seconds = 86_400; // mainnet's day
+    let prog = b"program 1.0.1".to_vec();
+    let man = manifest(&base, "1.0.1", &prog);
+    let line = release_line(&signer, 0, &[0; 32], "1.0.1", &man);
+    {
+        let mut f = files.lock().unwrap();
+        f.insert("/log".into(), (200, format!("{line}\n").into_bytes(), None));
+        f.insert(
+            "/dl/goosecoin-wallet-1.0.1/goosecoin-wallet-manifest.json".into(),
+            (200, man.clone(), None),
+        );
+        f.insert(
+            "/dl/goosecoin-wallet-1.0.1/goosecoin-wallet-manifest.json.sig".into(),
+            (200, hex(&signer.sign(&man)).into_bytes(), None),
+        );
+        f.insert(
+            "/dl/goosecoin-wallet-1.0.1/goosecoin-wallet-test".into(),
+            (200, prog.clone(), None),
+        );
+    }
+    let u = Updater::new(dir.clone(), src, Some(exe.clone()), "1.0.0", true);
+    u.check_now();
+    let s = wait_done(&u);
+    assert_eq!(s["state"], "waiting", "{s}");
+    let ready = s["ready_at"].as_u64().unwrap();
+    u.install_now().unwrap();
+    let s = wait_done(&u);
+    assert_eq!(s["state"], "installed", "{s}");
+    assert_eq!(s["note"], "Version 1.0.1 is installed and checked.");
+    assert_eq!(std::fs::read(&exe).unwrap(), prog);
+    // later looks of the same run, inside the day and after it: installed, with no "Update now" and no wait
+    for t in [ready - 80_000, ready - 1, ready + 1] {
+        u.run(false, t).unwrap();
+        let s = u.status();
+        assert_eq!(s["state"], "installed", "at {t}: {s}");
+        assert_eq!(
+            (&s["latest"], &s["ready_at"], &s["update_now"]),
+            (&json!("1.0.1"), &Value::Null, &json!(false)),
+            "at {t}: {s}"
+        );
+        assert_eq!(s["note"], "Version 1.0.1 is installed and checked.", "at {t}");
+        assert_eq!(s["withdrawn"], false);
+    }
+    assert!(u.restart_wanted(), "a wallet that may restart by itself still does");
+    assert_eq!(std::fs::read(&exe).unwrap(), prog, "nothing was downloaded or swapped again");
+    // asking for it again is refused in words that hold for every wallet
+    let e = u.install_now().unwrap_err();
+    assert_eq!(e, "that version is already installed: it starts the next time the wallet starts");
+    assert!(!e.contains("restarts") && !u.status()["note"].as_str().unwrap().contains("restart"));
+    // the running version is withdrawn while the new one waits for its start: the screens' bar hears of it
+    let w = json!({"kind": "withdraw", "log": "goosecoin-wallet", "n": 1, "prev": hex(&sha256(line.as_bytes())),
+        "time": 1_800_000_100u64, "version": "1.0.0", "why": "test"});
+    let body = serde_json::to_string(&w).unwrap();
+    let wline = format!("{} {body}", hex(&signer.sign(&signed_bytes(&body))));
+    files
+        .lock()
+        .unwrap()
+        .insert("/log".into(), (200, format!("{line}\n{wline}\n").into_bytes(), None));
+    u.run(false, ready + 60).unwrap();
+    let s = u.status();
+    assert_eq!((&s["state"], &s["withdrawn"]), (&json!("installed"), &json!(true)), "{s}");
+    assert_eq!(std::fs::read(&exe).unwrap(), prog);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A look (`--check`) is no start of the program: any number of them never put the old program back.
 #[test]
 fn a_look_counts_no_starts() {

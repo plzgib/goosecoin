@@ -70,3 +70,22 @@ fn the_leaderboard_escapes_team_names_and_only_guesses_at_todays_pace() {
         assert!(!BOARD.to_lowercase().contains(&word.to_lowercase()), "{word}");
     }
 }
+
+#[test]
+fn an_installed_update_promises_a_restart_only_to_a_wallet_that_restarts_by_itself() {
+    // issue 220: a wallet that is open with a password never restarts into an update by itself (backend.rs
+    // restart_ok), so its screens ask the person to quit and open it again
+    const UPDATE: &str = include_str!("../src/update.rs");
+    const MOCK: &str = include_str!("../ui/dev/mock.js");
+    assert!(APP.contains("const upByHand = () => !!S.info && S.info.wallet === 'open' && !!S.info.protected;"));
+    assert!(APP.contains("`Version ${monoS(k.latest)} ${UP_ROW[+upByHand()]}`"), "the row in Settings' checks");
+    assert!(APP.contains("lines: [[UP_CARD[+upByHand()], 'plain']]"), "the Updates card");
+    assert_eq!(APP.matches("restarts into it when no send is on its way").count(), 2, "said in those two only");
+    // the wallet under the screens does not know which wallet reads its words: they promise no restart
+    for (name, text) in [("update.rs", UPDATE), ("mock.js", MOCK)] {
+        assert!(!text.contains("no send is on its way (mining"), "{name}");
+        assert!(text.contains("that version is already installed: it starts the next time the wallet starts"), "{name}");
+    }
+    assert!(UPDATE.contains(r#"format!("Version {v} is installed and checked.")"#));
+    assert!(MOCK.contains("note: `Version ${NEWER} is installed and checked.` }"));
+}

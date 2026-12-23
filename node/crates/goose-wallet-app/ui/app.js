@@ -1766,7 +1766,7 @@
     else if (k && (k.state === 'refused' || k.state === 'failed')) B1.push(['bad', `Wallet version ${ver}. ${esc(upView().title)}.`]);
     else if (k && k.state === 'up to date') B1.push(['ok', `Wallet version ${ver}, up to date`]);
     else if (k && k.state === 'waiting' && k.latest) B1.push(['wait', `Wallet version ${ver}. Version ${monoS(k.latest)} is out.`]);
-    else if (k && k.state === 'installed' && k.latest) B1.push(['wait', `Version ${monoS(k.latest)} is installed: the wallet restarts into it when no send is on its way`]);
+    else if (k && k.state === 'installed' && k.latest) B1.push(['wait', `Version ${monoS(k.latest)} ${UP_ROW[+upByHand()]}`]);
     else B1.push(['info', `Wallet version ${ver}`]);
     return [A1, B1];
   }
@@ -1996,6 +1996,14 @@
   const upLooking = () => !!S.up && S.up.state === 'checking';
   const upShown = () => upLooking() && S.upKnown ? S.upKnown : S.up;
   const upInstalling = k => UP.now || (!!k && k.state === 'installing');
+  // a wallet that is open with a password never restarts into an installed version by itself: the restart would lock
+  // it and stop mining (the wallet's restart_ok). Its screens ask the person to quit and open it again (issue 220).
+  const upByHand = () => !!S.info && S.info.wallet === 'open' && !!S.info.protected;
+  // what an installed version says, [a wallet that restarts by itself, one that is open with a password]: the row in
+  // Settings' checks (after "Version 1.0.5") and the line on the Updates card
+  const UP_ROW = ['is installed: the wallet restarts into it when no send is on its way', 'is installed: quit the wallet and open it again to finish the update'];
+  const UP_CARD = ['The wallet restarts into it when no send is on its way. Mining and science carry on as they were.',
+    'Quit the wallet and open it again to finish the update. A wallet with a password does not restart by itself while it is open: the restart would lock it and stop mining.'];
   function setUpdate(u) {
     if (!u || typeof u !== 'object') return;
     u = tidyUpdate(u); const was = UP.now;
@@ -2014,7 +2022,7 @@
     checking: () => ({ tone: 'y', title: 'Looking for a newer version…' }),
     'up to date': (k, note) => ({ tone: 'm', title: 'Up to date', lines: note }),
     waiting: (k, note, ver) => ({ tone: 'y', now: k.update_now, title: ver + ' is out', lines: [[`It installs by itself ${when(k.ready_at)}.`, 'plain']].concat(note) }),
-    installed: (k, note, ver) => ({ tone: 'm', title: ver + ' is installed', lines: [['The wallet restarts into it when no send is on its way. Mining and science carry on as they were.', 'plain']].concat(/restarts into it/.test(k.note) ? [] : note) }),
+    installed: (k, note, ver) => ({ tone: 'm', title: ver + ' is installed', lines: [[UP_CARD[+upByHand()], 'plain']].concat(k.note === `Version ${k.latest} is installed and checked.` ? [] : note) }),
     offline: (k, note) => ({ title: 'Could not check', lines: note }),
     failed: (k, note) => ({ tone: 'c', title: k.latest ? 'The update was not installed' : 'The check did not finish', lines: note }),
     refused: k => ({ tone: 'c', check: false, title: 'A safety check failed', lines: [[k.note || 'Updates are stopped.', 'plain']] }),
