@@ -1498,7 +1498,7 @@ impl Backend {
         let quiet = if ours { self.pool_quiet() } else { 0 };
         let mut step = lock(&self.inner).pool_switch.look(now(), ours, quiet);
         if step == Step::Ask {
-            // the main pool's own page, once every few minutes and only while mining runs on the backup
+            // the main pool's own page, a minute or more apart and only while mining runs on the backup
             let back = pool_answers(MAIN_POOL, &self.p);
             step = lock(&self.inner).pool_switch.asked(now(), back);
         }
@@ -4303,6 +4303,11 @@ impl Backend {
             asks.extend(rechecks.iter().cloned());
             (asks, inb, consumed)
         };
+        let eyes = tracker::Eyes {
+            client: &c,
+            local: full.as_ref().map(|f| &f.node),
+            p: &self.p,
+        };
         let mut moves = tracker::Moves::default();
         // a look that left something undecided: nothing it found is used, and the balance it is measured
         // from stays
@@ -4318,11 +4323,6 @@ impl Backend {
                         nonce: acc.nonce,
                     };
                     if lock(&self.looks).due(&key) {
-                        let eyes = tracker::Eyes {
-                            client: &c,
-                            local: full.as_ref().map(|f| &f.node),
-                            p: &self.p,
-                        };
                         let looked = {
                             let sched = lock(&self.looks);
                             eyes.look(&asks, h, &|id| consumed.contains(id) && sched.scan_ok(id))
@@ -4354,9 +4354,8 @@ impl Backend {
             let looked = i.drips.as_ref().map(|d| d.height);
             i.last.filter(|l| l.0 != acc.balance || l.1 != acc.nonce).and(looked)
         };
-        let most = if full.is_some() { tracker::DEEP } else { income::RECEIPT_BLOCKS };
         let (receipts, mined) = match (undecided, since, height) {
-            (false, Some(a), Some(b)) => income::receipts(&c, &self.p, &keys.addr, a, b, most),
+            (false, Some(a), Some(b)) => income::receipts(&eyes, &keys.addr, a, b),
             _ => None,
         }
         .unwrap_or_default();
@@ -5493,6 +5492,50 @@ mod own_node_tests {
         b.tick();
         assert!(b.full().is_some());
         done(&b, &dir);
+    }
+
+    /// The wallet did not look while its own node took 150 blocks that it mined alone: more than the node answers at
+    /// once over the wire (60, then 30 a second), and still each of them is read.
+    #[test]
+    fn the_rewards_of_a_long_gap_on_the_own_node_are_mined() {
+        let dir = std::env::temp_dir().join(format!("goose-app-long-gap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        // every hash meets this target: no nonce is looked for
+        let any = U512::pow2(256).sub(&U512::from_u64(1)).to_decimal();
+        let b = Backend::open(Config {
+            edition: Some(Edition::Full),
+            data: dir.clone(),
+            net: "goosecoin-3-test".into(),
+            test_params: vec![format!("START_TARGET={any}"), format!("POW_LIMIT={any}")],
+            genesis_time: Some(now as i128 - 7200),
+            peers: vec!["http://127.0.0.1:9".into()],
+            pool_url: Some("http://127.0.0.1:9".into()),
+            allow_private_peers: true,
+        })
+        .unwrap();
+        b.set_science_port(9);
+        let made = b.call("wallet.create", &json!({"password": null, "passphrase": null}));
+        let me = goose_wallet::addr::decode(made["address"].as_str().unwrap()).unwrap();
+        b.tick();
+        let mined = b.full().unwrap().node.job(Class::Control, 120.0, move |c| {
+            for _ in 0..150 {
+                let t = c.template(me, &[], c.tip.time + 30, 0)?;
+                let block = [t.header.unwrap(), vec![0; 8], t.body.unwrap()].concat();
+                c.offer_block(&None, &block, now)?;
+            }
+            Ok(c.tip.height)
+        });
+        let t = Instant::now();
+        while chain(&b)["height"] != 150 && t.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        b.tick();
+        let a = b.call("wallet.activity", &json!({}));
+        done(&b, &dir);
+        assert_eq!(mined.unwrap(), 150);
+        let has = |kind: &str| a["items"].as_array().unwrap().iter().any(|x| x["kind"] == kind);
+        assert!(has("mined") && !has("received"), "{a}");
     }
 
     /// Five blocks for the test chain of `p`, made by another core in `dir`.

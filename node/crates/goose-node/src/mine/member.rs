@@ -261,8 +261,10 @@ impl PoolMember {
         if self.mode != "pool" || self.signin.is_none() {
             return Ok(out);
         }
-        // the computer's clock was set back: the wait does not grow by it
+        // the computer's clock was set back: the wait does not grow by it, and a silence counts on from now
         self.retry_at = self.retry_at.min(now + RETRY_MAX_SECONDS);
+        self.quiet_since = self.quiet_since.map(|t| t.min(now));
+        self.last_unanswered = self.last_unanswered.min(now);
         self.collect();
         if !ready {
             // the node is not in step: no work (P-3)
@@ -851,6 +853,17 @@ mod tests {
         assert_eq!(f.m.status(NOW + 11 + QUIET_GAP).quiet, 0, "no call since: not a silence (asleep, out of step)");
         f.answer(2, None, NOW + 500);
         assert_eq!(f.m.status(NOW + 505).quiet, 5, "a new failure after the gap starts the count again");
+    }
+
+    #[test]
+    fn a_silence_counts_on_after_the_clock_was_set_back() {
+        let mut f = member("quiet-clock-back");
+        f.m.found("j".into(), 1, false);
+        f.answer(1, None, NOW);
+        let back = NOW - 3600;
+        f.m.actions(&f.core, back, true).unwrap();
+        assert_eq!(f.m.status(back + QUIET_GAP).quiet, QUIET_GAP, "not an hour of a pool that looks well");
+        assert_eq!(f.m.status(back + QUIET_GAP + 1).quiet, 0, "no call since: not a silence");
     }
 
     #[test]
