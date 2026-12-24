@@ -562,6 +562,7 @@ GOOSE_I18N.pack('ar', {
     "found alone, this session": "عُثر عليها منفردًا، في هذه الجلسة",
     "Found by": "عثر عليها",
     "fresh task": "مهمة جديدة",
+    "task #%": "المهمة {1}٪",
     "Fri": "الجمعة",
     "Fri #": "الجمعة {1}",
     "Friday": "الجمعة",

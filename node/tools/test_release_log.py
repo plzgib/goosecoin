@@ -362,6 +362,26 @@ def test_gate_checks_every_file_of_the_release():
         shutil.rmtree(d)
 
 
+def test_only_the_entry_that_was_checked_is_appended():
+    """The append job names the line file its check job read: another one, signed and valid too, is refused."""
+    with tempfile.TemporaryDirectory() as root:
+        log, d, line = one_release(root)
+        seen = hashlib.sha256(open(line, "rb").read()).hexdigest()
+
+        def append(entry):
+            return ["append", log, line, "--dist", d, "--tag", "goosecoin-wallet-1.0.0", "--entry-sha256", entry]
+
+        add(log, d, "release", "--version", "1.0.0", t=1764633601)                 # the swap: the same release again
+        for entry in (seen, ""):                                                   # and a check that named none
+            assert "not the one that was checked" in run(*append(entry), ok=False)
+        assert not open(log).read(), "nothing may be appended"
+        add(log, d, "release", "--version", "1.0.0")
+        run(*append(seen))
+        assert "OK: 1 line(s)" in run("verify", log)
+    flow = open(os.path.join(rl.REPO, ".github", "workflows", "release-log.yml"), encoding="utf-8").read()
+    assert "ENTRY: ${{ needs.check.outputs.entry }}" in flow and '--entry-sha256 "$ENTRY"' in flow
+
+
 def test_a_new_line_is_not_dated_ahead():
     """A release or key line dated more than 10 minutes ahead is refused before it is signed, and again before it
     is appended. An old date is taken, and a withdraw's date is not looked at."""
