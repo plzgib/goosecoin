@@ -2266,6 +2266,7 @@ GOOSE_I18N.pack('id', {
     "the node's totals don't add up": "total dari node tidak cocok",
     "Today’s totals are short: the node could not read every block of the day.": "Total hari ini kurang lengkap: node tidak dapat membaca semua blok hari ini.",
     "Faucet": "Faucet",
+    "Opens another site that is not part of this wallet.": "Membuka situs lain yang bukan bagian dari dompet ini.",
     "+# GOOSE received": "+{1} GOOSE diterima",
     "+# GOOSE received · block #": "+{1} GOOSE diterima · blok {2}",
     "the rocket order expired before the node took this send": "pesanan roket kedaluwarsa sebelum node menerima pengiriman ini",

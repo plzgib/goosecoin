@@ -2266,6 +2266,7 @@ GOOSE_I18N.pack('bn', {
     "the node's totals don't add up": "নোডের মোট হিসাব মেলে না",
     "Today’s totals are short: the node could not read every block of the day.": "আজকের মোট হিসাব অসম্পূর্ণ: নোড দিনের সব ব্লক পড়তে পারেনি।",
     "Faucet": "ফসেট",
+    "Opens another site that is not part of this wallet.": "অন্য একটি সাইট খোলে, যা এই ওয়ালেটের অংশ নয়।",
     "+# GOOSE received": "+{1} GOOSE গৃহীত",
     "+# GOOSE received · block #": "+{1} GOOSE গৃহীত · ব্লক {2}",
     "the rocket order expired before the node took this send": "নোড এই সেন্ডটি নেওয়ার আগেই রকেট অর্ডারের মেয়াদ শেষ হয়ে গেছে",

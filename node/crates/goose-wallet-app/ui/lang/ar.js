@@ -2266,6 +2266,7 @@ GOOSE_I18N.pack('ar', {
     "the node's totals don't add up": "مجاميع العقدة لا تتطابق",
     "Today’s totals are short: the node could not read every block of the day.": "مجاميع اليوم ناقصة: لم تتمكن العقدة من قراءة كل كتل اليوم.",
     "Faucet": "الصنبور",
+    "Opens another site that is not part of this wallet.": "يفتح موقعًا آخر ليس جزءًا من هذه المحفظة.",
     "+# GOOSE received": "تم استلام +{1} GOOSE",
     "+# GOOSE received · block #": "تم استلام +{1} GOOSE · الكتلة {2}",
     "the rocket order expired before the node took this send": "انتهت صلاحية طلب الصاروخ قبل أن تقبل العقدة هذا الإرسال",

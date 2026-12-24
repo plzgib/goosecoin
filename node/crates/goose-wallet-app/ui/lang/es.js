@@ -2266,6 +2266,7 @@ GOOSE_I18N.pack('es', {
     "the node's totals don't add up": "los totales del nodo no cuadran",
     "Today’s totals are short: the node could not read every block of the day.": "Los totales de hoy están incompletos: el nodo no pudo leer todos los bloques del día.",
     "Faucet": "Faucet",
+    "Opens another site that is not part of this wallet.": "Abre otro sitio que no forma parte de esta billetera.",
     "+# GOOSE received": "+{1} GOOSE recibidos",
     "+# GOOSE received · block #": "+{1} GOOSE recibidos · bloque {2}",
     "the rocket order expired before the node took this send": "el pedido del cohete venció antes de que el nodo tomara este envío",

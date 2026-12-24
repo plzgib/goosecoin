@@ -2523,7 +2523,7 @@ impl Backend {
         let id = goose_rules::codec::to_hex(&txid);
         // written down BEFORE it goes out: if the answer is lost, the send is still known (and offered
         // again), so the person is never led to send the same GOOSE twice
-        {
+        let was = {
             let mut i = lock(&self.inner);
             let was = i.activity.items.clone();
             // the person was asked about the refused sends to the same address with a lower number: not again. One with
@@ -2556,11 +2556,12 @@ impl Backend {
                 i.activity.take_back(was, &id);
                 return Err(e);
             }
-        }
+            was
+        };
         let mut warnings = vec![];
         if faucet_invoice_expires_at.is_some_and(|exp| now() >= exp) {
             let mut i = lock(&self.inner);
-            i.activity.items.retain(|x| x.id.as_deref() != Some(id.as_str()));
+            i.activity.take_back(was, &id);
             let save_failed = i.activity.save(&self.cfg.data).is_err();
             drop(i);
             if save_failed {
@@ -4970,11 +4971,17 @@ impl Backend {
             // Tracker continues watching any transaction already submitted, and if the node has no record
             // of the expired send we release the nonce via a soft refusal (`refused_over_number`) so
             // later ordinary sends never stall behind a dead nonce while still correcting if it lands.
-            if inv_exp.is_some_and(|exp| now() >= exp) {
+            // A pool that cannot look ids up never says "unknown": there half an hour after the deadline is enough.
+            if let Some(exp) = inv_exp.filter(|&exp| now() >= exp) {
+                let nowhere = |r: Result<tracker::Answer, tracker::Fail>| match r {
+                    Ok(a) => a == tracker::Answer::Unknown,
+                    Err(tracker::Fail::NoCall) => now() >= exp.saturating_add(1800),
+                    Err(_) => false,
+                };
                 if !behind {
                     if let Some(n) = n {
                         if let Ok(now_nonce) = c.account(addr).map(|a| a.nonce) {
-                            if tip.is_some_and(|t| eyes.ask(&k, t).is_ok_and(|a| a == tracker::Answer::Unknown)) {
+                            if tip.is_some_and(|t| nowhere(eyes.ask(&k, t))) {
                                 let code = if now_nonce > n {
                                     Some("nonce_used_elsewhere")
                                 } else if now_nonce == n {
@@ -6571,6 +6578,14 @@ mod faucet_rocket_send_tests {
             row5["status"], "on its way",
             "expired rocket tx must not be falsely released when pool lacks /api/tx"
         );
+        // half an hour after the deadline it no longer holds up the sends behind it
+        lock(&w.inner).activity.items.iter_mut().find(|x| x.id.as_deref() == Some(rk5_txid.as_str())).unwrap().faucet_invoice_expires_at =
+            Some(now() - 1801);
+        w.offer_sends_again_now();
+        w.tick();
+        let act5 = w.call("wallet.activity", &json!({}));
+        let row5 = act5["items"].as_array().unwrap().iter().find(|x| x["id"].as_str() == Some(rk5_txid.as_str())).unwrap();
+        assert_eq!(row5["status"], "refused (invoice_expired)", "{act5}");
 
         // Clear rk5 so next rocket send is not behind an earlier send, then confirm new rocket payment is refused on NoCall pool.
         {

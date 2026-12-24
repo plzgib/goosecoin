@@ -2265,6 +2265,7 @@ GOOSE_I18N.pack('zh-CN', {
     "the node's totals don't add up": "节点的总数对不上",
     "Today’s totals are short: the node could not read every block of the day.": "今天的总数不完整：节点无法读取当天的每个区块。",
     "Faucet": "水龙头",
+    "Opens another site that is not part of this wallet.": "打开另一个网站，它不属于这个钱包。",
     "+# GOOSE received": "+{1} GOOSE 已收到",
     "+# GOOSE received · block #": "+{1} GOOSE 已收到 · 区块 {2}",
     "the rocket order expired before the node took this send": "节点接收此笔发送前，火箭订单已过期",

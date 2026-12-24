@@ -55,6 +55,9 @@ const LEGACY_WATCHES_FILE_MAX: usize = 256 * 1024;
 const COOKIE_MAX_LEN: usize = 512;
 const COOKIE_MAX_AGE_SECS: u64 = 30 * 86_400;
 const JSON_DEPTH_MAX: usize = 10;
+/// A rocket order is paid only while this much of its time is left: a payment whose first try got no answer is then
+/// offered again (every minute) before the order ends.
+const PAY_TIME_LEFT: u64 = 90;
 const TRAJ_MAX_POINTS: usize = 1100;
 const RECENT_MAX: usize = 25;
 const EGG_TIERS_MAX: usize = 6;
@@ -1969,7 +1972,7 @@ impl Faucet {
                 if !tr.mode_live || !tr.pay_to_ok {
                     return Err("The faucet address does not match this wallet's trusted address.".into());
                 }
-                if tr.in_grace || tr.expires_at <= now.saturating_add(15) {
+                if tr.in_grace || tr.expires_at <= now.saturating_add(PAY_TIME_LEFT) {
                     return Err("This invoice has expired. Do not pay it.".into());
                 }
                 if st.paid_invoices.iter().any(|p| p.invoice_id == tr.invoice_id)
@@ -1984,7 +1987,7 @@ impl Faucet {
                 if st.cancel_uncertain_invoices.contains_key(&tr.invoice_id) {
                     return Err("Cancellation of this invoice has not been confirmed yet; refresh status before paying.".into());
                 }
-                let draft_exp = tr.expires_at.saturating_sub(15).min(now.saturating_add(DRAFT_TTL_SECS));
+                let draft_exp = tr.expires_at.saturating_sub(PAY_TIME_LEFT).min(now.saturating_add(DRAFT_TTL_SECS));
                 st.drafts.insert(
                     review_id.clone(),
                     PaymentDraft {
@@ -2114,7 +2117,7 @@ impl Faucet {
                 if tr.amount_base != exact {
                     return Err("the payment amount does not match the faucet rocket invoice".into());
                 }
-                if tr.in_grace || tr.expires_at <= now.saturating_add(15) {
+                if tr.in_grace || tr.expires_at <= now.saturating_add(PAY_TIME_LEFT) {
                     return Err("This invoice has expired. Do not pay it.".into());
                 }
                 Ok(Some((inv_id.to_string(), tr.expires_at)))
@@ -2381,7 +2384,7 @@ impl Faucet {
                     || !prev.pay_to_ok;
             }
         }
-        if terms_changed || in_grace || expires_at <= now.saturating_add(15) {
+        if terms_changed || in_grace || expires_at <= now.saturating_add(PAY_TIME_LEFT) {
             st.drafts.retain(|_, d| d.invoice_id.as_deref() != Some(inv_id.as_str()));
         }
         let tracked = TrackedInvoice {
@@ -3244,16 +3247,16 @@ fn server_error_words(obj: &Map<String, Value>, fallback: &str) -> String {
     {
         return "Cooldown is active. Wait before trying again.".into();
     }
-    if lower.contains("time ran out") || lower.contains("ran out of time") {
+    if lower.contains("time ran out") || lower.contains("ran out of time") || lower.contains("attempt expired") {
         return "Time ran out for this round. Start a fresh one.".into();
     }
     if lower.contains("pool just reset") {
         return "The daily pool just reset. Start a fresh round.".into();
     }
-    if lower.contains("launchpad") && lower.contains("broken") {
+    if lower.contains("launchpad") && (lower.contains("broken") || lower.contains("wrecked")) {
         return "The launchpad is broken until the next round.".into();
     }
-    if lower.contains("already looked at") && lower.contains("egg") {
+    if (lower.contains("already looked at") || lower.contains("already peeked")) && lower.contains("egg") {
         return "You already looked at the egg in this round. Try again in the next round.".into();
     }
     if lower.contains("daily cap")
@@ -5724,6 +5727,8 @@ mod tests {
             "rocket.check must not extend deadline ({before_exp} -> {after_exp})"
         );
         assert!(chk["expires_in_secs"].as_u64().unwrap() <= 40, "{chk}");
+        let err = f.prepare(&s, &json!({"kind": "rocket", "invoice": h})).unwrap_err();
+        assert!(err.contains("expired"), "too little time is left for a second try: {err}");
 
         let _ = srv.join();
     }

@@ -1088,7 +1088,7 @@ const GOOSE_FAUCET = (() => {
     if (inv && ie && !inv.in_grace) {
       const left = Math.max(0, Math.ceil((inv.expires_at_ms - Date.now()) / 1000));
       ie.textContent = fmtMmSs(left);
-      if (left <= 15 && st.flipMode === 'rocket') renderBackFace();
+      if (left <= 90 && st.flipMode === 'rocket') renderBackFace();
       if (left <= 0) pollInvoiceOnce(false);
     }
     if (a.rocketPaid.koActive && a.rocketPaid.koUntilPerfMs <= performance.now()) {
@@ -1421,10 +1421,10 @@ const GOOSE_FAUCET = (() => {
             ${txShort ? `<div class="gf-confirm-tx"><span class="gf-rocket-field-lab">Transaction</span><span class="mono" translate="no">${PX.esc(txShort)}</span></div>` : ''}
           </div>`
         : (() => {
-            const isWarn = inv.in_grace || secsLeft <= 15 || isTimerLocked(st.app);
+            const isWarn = inv.in_grace || secsLeft <= 90 || isTimerLocked(st.app);
             const msg = inv.in_grace
               ? 'Window ended — do not pay; waiting for an earlier transaction.'
-              : secsLeft <= 15
+              : secsLeft <= 90
                 ? 'Order almost expired — cancel and start a fresh order.'
                 : isTimerLocked(st.app)
                   ? 'Wait until the nest timer finishes before paying.'

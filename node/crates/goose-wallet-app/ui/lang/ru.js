@@ -2266,6 +2266,7 @@ GOOSE_I18N.pack('ru', {
     "the node's totals don't add up": "итоги узла не сходятся",
     "Today’s totals are short: the node could not read every block of the day.": "Итоги за сегодня неполные: узел не смог прочитать все блоки дня.",
     "Faucet": "Кран",
+    "Opens another site that is not part of this wallet.": "Открывает другой сайт, который не является частью этого кошелька.",
     "+# GOOSE received": "+{1} GOOSE получено",
     "+# GOOSE received · block #": "+{1} GOOSE получено · блок {2}",
     "the rocket order expired before the node took this send": "срок заказа ракеты истёк до того, как узел принял эту отправку",
