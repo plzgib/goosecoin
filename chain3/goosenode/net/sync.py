@@ -532,6 +532,7 @@ class Sync:
         # cannot be asked; a list that came back after a reorganisation was never news)
         theirs = {bytes.fromhex(t) for t in txs}
         pushed = self._pushed.setdefault(p.url, collections.OrderedDict())
+        left = 64  # in one round
         for tid in node.view.ids:
             if len(pushed) > 8192:
                 pushed.popitem(last=False)
@@ -541,7 +542,8 @@ class Sync:
             raw = node.waiting_tx(tid)
             if raw is not None:
                 self._call(p, "POST", "/p2p/tx", {"tx": bytes(raw).hex()}, 8192)
-            if len(pushed) % 64 == 0:
+            left -= 1
+            if not left:
                 break
         for tid in missing[:64]:
             o = self._call(p, "GET", f"/p2p/tx?id={tid.hex()}", None, 2 * self.lim.BODY_ENTRY, ok404=True)

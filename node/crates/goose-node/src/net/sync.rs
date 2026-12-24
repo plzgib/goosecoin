@@ -1151,6 +1151,26 @@ fn offer_block(n: &Arc<Node>, url: &str, b: &[u8], relay: bool) -> S<Res> {
 
 // ------------------------------------------------------------ the waiting list
 
+/// The next of `ids` to push to a peer, at most 64: none it lists (`theirs`) and none of the last 8,192 it was
+/// sent (`pushed`), to which they are added.
+fn next_to_push(pushed: &mut IndexMap<Id, ()>, ids: &[Id], theirs: &std::collections::HashSet<Id>) -> Vec<Id> {
+    let mut out = Vec::new();
+    for tid in ids {
+        if pushed.len() > 8192 {
+            pushed.shift_remove_index(0);
+        }
+        if theirs.contains(tid) || pushed.contains_key(tid) {
+            continue;
+        }
+        pushed.insert(*tid, ());
+        out.push(*tid);
+        if out.len() == 64 {
+            break;
+        }
+    }
+    out
+}
+
 fn waiting(n: &Arc<Node>, url: &str) -> S<()> {
     let s = n.sync.as_ref().unwrap();
     let mut spec = ListSpec::new("txs", n.lim.waiting_max);
@@ -1166,29 +1186,15 @@ fn waiting(n: &Arc<Node>, url: &str) -> S<()> {
     // what we hold and the peer lacks is pushed to it, once for each peer (a node behind a router
     // cannot be asked; a list that came back after a reorganisation was never news)
     let theirs_set: std::collections::HashSet<Id> = theirs.iter().copied().collect();
-    let mut to_push = Vec::new();
-    {
+    let to_push = {
         let mut pushed_all = s.pushed.lock().unwrap();
         if pushed_all.len() >= MAP_MAX && !pushed_all.contains_key(url) {
             if let Some(old) = pushed_all.keys().next().cloned() {
                 pushed_all.remove(&old);
             }
         }
-        let pushed = pushed_all.entry(url.to_string()).or_default();
-        for tid in &view.ids {
-            if pushed.len() > 8192 {
-                pushed.shift_remove_index(0);
-            }
-            if theirs_set.contains(tid) || pushed.contains_key(tid) {
-                continue;
-            }
-            pushed.insert(*tid, ());
-            to_push.push(*tid);
-            if pushed.len().is_multiple_of(64) {
-                break;
-            }
-        }
-    }
+        next_to_push(pushed_all.entry(url.to_string()).or_default(), &view.ids, &theirs_set)
+    };
     let mut push_err = None;
     for (i, tid) in to_push.iter().enumerate() {
         let sent = (|| -> S<()> {
@@ -1273,4 +1279,22 @@ fn push(n: &Arc<Node>, url: &str) -> S<()> {
         push_behind(n, url)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_round_pushes_at_most_64_however_many_went_before() {
+        let id = |k: usize| goose_rules::hash::sha3(&k.to_le_bytes());
+        let ids: Vec<Id> = (0..200).map(id).collect();
+        for before in [0, 10, 8191, 8192, 8193] {
+            let mut pushed: IndexMap<Id, ()> = (1000..1000 + before).map(|k| (id(k), ())).collect();
+            let theirs = ids[..3].iter().copied().collect();
+            assert_eq!(next_to_push(&mut pushed, &ids, &theirs), ids[3..67], "{before} went before");
+            assert_eq!(next_to_push(&mut pushed, &ids, &theirs), ids[67..131], "the next round goes on from there");
+            assert!(pushed.len() <= 8193);
+        }
+    }
 }
