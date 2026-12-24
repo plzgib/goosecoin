@@ -575,6 +575,14 @@ fn api_block(n: &Arc<Node>, req: &Request) -> Ans {
     ))
 }
 
+// ================================================================ /api/explorer/
+
+/// Only a node started with `--explorer` has these calls.
+fn explorer(n: &Arc<Node>, req: &Request) -> Ans {
+    let e = n.explorer.get().ok_or_else(|| Refused::new("not_found", "no such call", 404))?;
+    Ok((200, e.answer(n, &req.path, &req.query)?))
+}
+
 // ================================================================ /local/
 
 /// All four conditions on every call, before the body is read: the same machine, a `Host` of
@@ -759,6 +767,7 @@ pub fn all(l: &NetLimits) -> Vec<Route> {
         r("GET", "/api/waiting", api_waiting, 0),
         r("GET", "/api/block", api_block, 0),
     ];
+    api.extend(super::explorer::CALLS.iter().map(|(path, _, _)| r("GET", path, explorer, 0)));
     for x in api.iter_mut() {
         x.check = Some(api_gate);
     }

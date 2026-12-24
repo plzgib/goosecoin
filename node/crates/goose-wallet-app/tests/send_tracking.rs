@@ -82,6 +82,8 @@ struct Pool {
     drips: Arc<Mutex<serde_json::Map<String, Value>>>,
     /// What `GET /api/block?height=` answers (hex); a height not here is not found.
     blocks: Arc<Mutex<std::collections::HashMap<u64, String>>>,
+    /// The heights that `GET /api/history` lists, newest first; None: a pool without the call.
+    history: Arc<Mutex<Option<Vec<u64>>>>,
     /// Run once, after the next `/api/account` answer is made and before it goes out.
     meanwhile: Arc<Mutex<Option<Meanwhile>>>,
 }
@@ -138,6 +140,7 @@ fn pool(p: &Params) -> Pool {
         asked_ids: Arc::new(Mutex::new(vec![])),
         drips: Arc::new(Mutex::new(Default::default())),
         blocks: Arc::new(Mutex::new(Default::default())),
+        history: Arc::new(Mutex::new(None)),
         meanwhile: Arc::new(Mutex::new(None)),
     };
     let (height, nonce, balance, tx, post, asked) = (
@@ -150,7 +153,7 @@ fn pool(p: &Params) -> Pool {
     );
     let post_for = f.post_for.clone();
     let drips = f.drips.clone();
-    let blocks = f.blocks.clone();
+    let (blocks, history) = (f.blocks.clone(), f.history.clone());
     let meanwhile = f.meanwhile.clone();
     let tip_age = f.tip_age.clone();
     let (tx_for, asked_ids) = (f.tx_for.clone(), f.asked_ids.clone());
@@ -167,7 +170,7 @@ fn pool(p: &Params) -> Pool {
         for s in l.incoming().flatten() {
             let post_for = post_for.clone();
             let drips = drips.clone();
-            let blocks = blocks.clone();
+            let (blocks, history) = (blocks.clone(), history.clone());
             let meanwhile = meanwhile.clone();
             let tip_age = tip_age.clone();
             let params = params.clone();
@@ -253,6 +256,10 @@ fn pool(p: &Params) -> Pool {
                             answer(s, 503, &json!({"ok": false, "error": "busy", "detail": "try again"}));
                         }
                     }
+                } else if let (true, Some(hs)) = (t.starts_with("/api/history"), &*history.lock().unwrap()) {
+                    let before = t.split('&').find_map(|kv| kv.strip_prefix("before=")?.parse().ok()).unwrap_or(u64::MAX);
+                    let hs: Vec<String> = hs.iter().filter(|h| **h < before).take(50).map(u64::to_string).collect();
+                    answer(s, 200, &json!({"ok": true, "height": tip.to_string(), "heights": hs}));
                 } else {
                     // /api/block: nothing there, unless the test put a block (an older pool has none)
                     blocks_asked.fetch_add(1, Ordering::SeqCst);
@@ -1447,6 +1454,105 @@ fn the_explorer_refuses_a_block_whose_sends_are_not_the_ones_its_header_names() 
     let e = r.w.call("chain.block", &json!({"height": 5001}));
     assert_ne!(e["ok"], Value::Bool(true), "{e}");
     assert!(e["error"].as_str().is_some_and(|m| m.contains("not the one asked for")), "{e}");
+}
+
+/// A block at `height` with these sends `(from, to, amount)`, each side the address of that secret.
+fn block_sends(p: &Params, height: u64, sends: &[(u8, u8, u64)]) -> String {
+    use goose_rules::codec::{Body, Send, Tx, SIG_LEN};
+    let at = |who: u8| Keys::from_secret(&[who; 32]).addr;
+    let send = |&(from, to, amount): &(u8, u8, u64)| {
+        Tx::Send(Send { from: at(from), to: at(to), amount, fee: p.min_fee, nonce: 1, pk: None, sig: vec![0; SIG_LEN] })
+    };
+    block_of(p, height, Body::new(vec![], vec![], sends.iter().map(send).collect()))
+}
+
+#[test]
+fn an_address_page_shows_what_it_holds_and_its_own_sends_newest_first() {
+    let r = rig_n("address", false);
+    let me = Keys::from_secret(&[2; 32]).address();
+    let c = r.p.coin;
+    r.pool.nonce.store(7, Ordering::SeqCst);
+    // a pool payout that still drips, and a vault tranche that is not released yet
+    *r.pool.drips.lock().unwrap() = json!({"vesting": [{"orig": (3 * c).to_string(), "left": (2 * c).to_string()}],
+        "held": [{"gross": c.to_string(), "release": "900000"}]}).as_object().unwrap().clone();
+    r.pool.blocks.lock().unwrap().insert(4000, block_sends(&r.p, 4000, &[(3, 2, c), (3, 4, 9 * c), (2, 4, 2 * c)]));
+    r.pool.blocks.lock().unwrap().insert(4500, block_sends(&r.p, 4500, &[(2, 3, 5 * c)]));
+    *r.pool.history.lock().unwrap() = Some(vec![4500, 4000]);
+    let a = ok(r.w.call("chain.address", &json!({"addr": me})));
+    assert_eq!((&a["address"], &a["name"], &a["history"], &a["next_before"]), (&json!(me), &Value::Null, &json!(true), &Value::Null));
+    assert_eq!((&a["balance_goose"], &a["locked_goose"], &a["sends_made"], &a["height"]), (&json!("10"), &json!("3"), &json!(7), &json!(5000)));
+    let got: Vec<_> = a["sends"].as_array().unwrap().iter().map(|t| (t["height"].as_u64().unwrap(), t["amount_goose"].as_str().unwrap())).collect();
+    assert_eq!(got, [(4500, "5"), (4000, "2"), (4000, "1")], "the send between two others is not listed: {a}");
+    assert!(a["sends"][2]["to"] == json!(me) && a["sends"][2]["time"].is_u64());
+    // a pool from before the call: the balance still shows, and the answer says that there is no history
+    *r.pool.history.lock().unwrap() = None;
+    let a = ok(r.w.call("chain.address", &json!({"addr": me})));
+    assert_eq!((&a["balance_goose"], &a["history"], &a["sends"]), (&json!("10"), &json!(false), &json!([])));
+    // an address no one has used; the chain's own
+    *r.pool.history.lock().unwrap() = Some(vec![]);
+    *r.pool.drips.lock().unwrap() = Default::default();
+    r.pool.balance.store(0, Ordering::SeqCst);
+    r.pool.nonce.store(0, Ordering::SeqCst);
+    let a = ok(r.w.call("chain.address", &json!({"addr": me.to_uppercase()})));
+    assert_eq!((&a["balance_goose"], &a["locked_goose"], &a["sends_made"], &a["sends"]), (&json!("0"), &json!("0"), &json!(0), &json!([])));
+    for (last, name) in [(0, "burn"), (1, "pool"), (2, "vault")] {
+        let mut own = [0; 32];
+        own[31] = last;
+        let own = goose_wallet::addr::encode(&own);
+        assert_eq!(ok(r.w.call("chain.address", &json!({"addr": own})))["name"], name);
+    }
+}
+
+#[test]
+fn an_address_page_refuses_blocks_and_lists_that_do_not_check_out() {
+    let r = rig_n("address-lies", false);
+    let (me, c) = (Keys::from_secret(&[2; 32]).address(), r.p.coin);
+    let says = |a: Value, words: &str| {
+        let e = r.w.call("chain.address", &a);
+        assert!(e["ok"] != json!(true) && e["error"].as_str().is_some_and(|m| m.contains(words)), "{a}: {e}");
+    };
+    let honest = block_sends(&r.p, 4000, &[(3, 2, c)]);
+    *r.pool.history.lock().unwrap() = Some(vec![4000]);
+    r.pool.blocks.lock().unwrap().insert(4000, spliced(&r.p, &honest, &block_sends(&r.p, 4000, &[(3, 2, 100 * c)])));
+    says(json!({"addr": me}), "other sends");
+    r.pool.blocks.lock().unwrap().insert(4000, block_sends(&r.p, 4001, &[(3, 2, c)]));
+    says(json!({"addr": me}), "not the one asked for");
+    for bad in [vec![4000, 4000], vec![3000, 4000], vec![4000, 0]] {
+        *r.pool.history.lock().unwrap() = Some(bad);
+        says(json!({"addr": me}), "history does not read");
+    }
+    let typo = format!("{}{}", &me[..63], if me.ends_with('q') { 'p' } else { 'q' });
+    says(json!({"addr": typo}), "typo");
+    says(json!({"addr": goose_rules::codec::to_hex(&[2; 32])}), "starts with goose1");
+    says(json!({"addr": me, "before": 0}), "above 0");
+    says(json!({}), "addr is missing");
+}
+
+#[test]
+fn an_address_page_ends_after_25_blocks_or_with_the_block_that_fills_it() {
+    let r = rig_n("address-pages", false);
+    let me = Keys::from_secret(&[2; 32]).address();
+    let page = |before: Option<u64>| ok(r.w.call("chain.address", &json!({"addr": me, "before": before})));
+    let n = |a: &Value| a["sends"].as_array().unwrap().len();
+    for h in 1..=60 {
+        r.pool.blocks.lock().unwrap().insert(h, block_sends(&r.p, h, &[(3, 2, 1)]));
+    }
+    *r.pool.history.lock().unwrap() = Some((1..=60).rev().collect());
+    let a = page(None);
+    assert_eq!((n(&a), &a["next_before"]), (25, &json!(36)));
+    let b = page(Some(36));
+    assert_eq!((n(&b), &b["sends"][0]["height"], &b["next_before"]), (25, &json!(35), &json!(11)));
+    let c = page(Some(11));
+    assert_eq!((n(&c), &c["next_before"]), (10, &Value::Null));
+    // before the first block there is nothing, and no block is read for it: how a page asks for the balance alone
+    let asked = r.pool.blocks_asked.load(Ordering::SeqCst);
+    assert_eq!((n(&page(Some(1))), r.pool.blocks_asked.load(Ordering::SeqCst)), (0, asked));
+    // 20 sends in each block: the second one fills the page
+    for h in 1..=60 {
+        r.pool.blocks.lock().unwrap().insert(h, block_sends(&r.p, h, &[(3, 2, 1); 20]));
+    }
+    let a = page(None);
+    assert_eq!((n(&a), &a["next_before"], r.pool.blocks_asked.load(Ordering::SeqCst)), (40, &json!(59), asked + 2));
 }
 
 impl Rig {

@@ -1,11 +1,11 @@
 // The screens' joined messages in every language pack: the real engine (ui/lang/i18n.js) with each pack, on messages
 // as the screens put them together from sentences and numbers. Each must come out whole in the pack's words.
 import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import vm from 'node:vm';
+import { SCRIPTS, UI } from './dom.mjs';
 
-const LANG = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'node', 'crates', 'goose-wallet-app', 'ui', 'lang');
+const LANG = join(UI, 'lang');
 let ok = 0, bad = 0;
 const check = (cond, what) => { if (cond) ok++; else { bad++; console.error('FAIL', what); } };
 
@@ -15,7 +15,8 @@ const WHY = ['not enough GOOSE for the amount and the fee', 'the amount must be 
 const SAID = [
   'wrong password, or the key file was changed', 'word 5 is not on the list', 'the words do not check out: one is wrong or out of order',
   'is on its way. It lands in the next block. The goose honks when it does, and Activity shows the block.',
-  'Landed in block 12,345', '3 sends landed', '1.5 GOOSE reached goose1qqqq…zzzz', '3 sends were refused',
+  'Landed in block 12,345', 'In block', '1 peer', '1 peer, catching up', '8 peers, catching up', 'Of circulating', 'Kind of lines', 'The explorer server is 1,200 blocks ahead of the node.',
+  'The explorer server has not reached this block yet, so this is not shown.', '3 sends landed', '1.5 GOOSE reached goose1qqqq…zzzz', '3 sends were refused',
   'They did not land. ' + REFUSED + 'Some could still land until your next send uses their numbers.', 'They did not land. ' + REFUSED + CHECK,
   'It did not land. ' + REFUSED + 'It could still land until your next send uses its number.',
   ...WHY.map(w => '1.5 GOOSE did not land. ' + REFUSED + (w === WHY[0] || w === WHY[4] ? 'It could still land until your next send uses its number.' : 'The chain will never take it.') + ' Reason: ' + w + '.'),
@@ -32,11 +33,11 @@ const SAID = [
   'The wallet could not link by itself: your Kessler@Home name holds another wallet\'s code. If it is an old one (a Goose3 test wallet\'s), enter your Kessler user ID 5 in the link card and this wallet puts goose:ab in its place. If it is your wallet on another PC, leave it: that wallet is paid for this account. Link your Kessler@Home account: put goose:ab in your Kessler user name, in place of any old [goose:...] code, then enter your Kessler user ID here.',
 ];
 // What the screens say whole (the text between two tags, or a sentence in quotes, with nothing put into it) and what the
-// web wallet answers when it refuses: every pack has words for each, so a new sentence cannot stay English unnoticed.
+// shared web code answers when it refuses (the web wallet's own sentences are tested in its repository): every pack has words for each, so a new sentence cannot stay English unnoticed.
 const ROOT = join(LANG, '..', '..', '..', '..', '..'), P = '[A-Z][A-Za-z0-9 ,.:;’“”()@%/…!?-]*';
-const ui = ['app.js', 'pool.js', 'board.js'].map(f => readFileSync(join(LANG, '..', f), 'utf8')).join('\n');
+const ui = SCRIPTS.map(f => readFileSync(join(UI, f), 'utf8')).join('\n');
 const TEXTS = [...ui.matchAll(new RegExp(`>(${P})<|(['"\`])(${P}[.!?…])\\2`, 'g'))].map(m => m[1] || m[3]).filter(s => / [A-Za-z]{2}/.test(s));
-const REFUSALS = [...readFileSync(join(ROOT, 'web', 'src', 'goose-web.js'), 'utf8').matchAll(/fail\((['"])((?:(?!\1)[^`$\\])+)\1[,)]/g)].map(m => m[2]);
+const REFUSALS = [...readFileSync(join(ROOT, 'web', 'src', 'node.js'), 'utf8').matchAll(/fail\((['"])((?:(?!\1)[^`$\\])+)\1[,)]/g)].map(m => m[2]);
 // What the wallet program answers and says of itself: a number and a name where it puts something in, as it is written and as
 // some screens show it (a capital first, a full stop last).
 const RUST = join(LANG, '..', '..', 'src'), KEYS = join(RUST, '..', '..', 'goose-wallet', 'src');
@@ -47,7 +48,7 @@ const KEPT = /^(not (a|the) |no (folder|program path)|Argon2 settings:|sealed se
 const said = files.flatMap(f => [...readFileSync(f, 'utf8').replace(/^#\[cfg\(test\)\][^]*?^}/gm, '').matchAll(/(?:Err|ok_or|ok_or_else|map_err|Some|push|=>|warnings|note = |let \w+ =)[\s(|_e]*(?:format!\(\s*)?"((?:\\[^]|[^"\\])*)"/g)])
   .map(m => m[1].replace(/\\\n\s*/g, '').replace(/\\"/g, '"')
     .replace('{SAFE}', 'Your GOOSE is safe: it is on the chain, not in this file.').replace(/{why}$|^{}(?=The )/, '')).filter(s => /^[A-Za-z{].* [a-z]+ .*[a-z]/.test(s) && !KEPT.test(s));
-check(TEXTS.length > 400 && REFUSALS.length > 30, 'the texts of the screens and of the web wallet');
+check(TEXTS.length > 400 && REFUSALS.length > 0, 'the texts of the screens and of the shared web code');
 const packs = readFileSync(join(LANG, 'index.js'), 'utf8').match(/(?<=GOOSE_I18N\.have\(')[^']+/g);
 check(packs.length >= 10, 'the list of packs');
 for (const code of packs) {

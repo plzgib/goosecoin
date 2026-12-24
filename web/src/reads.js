@@ -6,7 +6,7 @@
 // prove the block is on the real chain (no proof of work, parent or signature is checked, as in the desktop's light
 // mode): the one node the page talks to is trusted for that, as for balances. From the goose pool only numbers,
 // addresses that read and short cleaned names reach a screen.
-import * as W from './wallet-core.js';
+import * as W from './core.js';
 
 // ------------------------------------------------------------------ blocks (01 §5, §6, §7; format-1 headers only)
 export const HEADER_LEN = 194;
@@ -130,11 +130,11 @@ export function readBlock(netId, bytes, limits = MAIN_LIMITS) {
   const f = frame(bytes.subarray(HEADER_LEN));
   checkContent(limits, f);
   if (!sameBytes(bodyRoot(netId, f), h.bodyRoot)) throw new Error('the block\'s sends are not the ones its header names');
-  return { id: blockId(netId, hb), height: h.height, time: h.time, prev: W.hex(h.prev), miner: h.miner, size: bytes.length,
+  return { id: blockId(netId, hb), height: h.height, time: h.time, prev: W.hex(h.prev), miner: h.miner, target: h.target, size: bytes.length, split: f.split,
     txs: f.txs.map((t) => ({ ...t, id: W.hex(W.taggedHash(netId, 'txid', t.core)) })) };
 }
 
-// The answers of chain.blocks, chain.block and chain.tx (UI-CONTRACT.md), as explorer.rs writes them
+// The answers of chain.blocks, chain.block, chain.tx, chain.address and chain.stats (UI-CONTRACT.md), as explorer.rs writes them
 const num = (x) => Number(x);   // heights and times: a chain reaches neither 2^53 blocks nor seconds
 export function txView(t, height, block, show) {
   return t.kind === 'send'
@@ -142,18 +142,38 @@ export function txView(t, height, block, show) {
     : { id: t.id, kind: 'admin', from: null, to: null, amount_goose: '0', fee_goose: '0', height: num(height), block };
 }
 export const summary = (b) => ({ id: b.id, height: num(b.height), time: num(b.time), miner: W.encodeAddress(b.miner), tx_count: b.txs.length });
-export const detail = (b, confirmations, show) => ({ ...summary(b), prev: b.prev, confirmations, size_bytes: b.size, txs: b.txs.map((t) => txView(t, b.height, b.id, show)) });
+export const detail = (b, confirmations, show) => ({ ...summary(b), prev: b.prev, confirmations, size_bytes: b.size,
+  split: b.split.map((m) => ({ address: W.encodeAddress(m.addr), weight: m.weight })), txs: b.txs.map((t) => txView(t, b.height, b.id, show)) });
 // the first block is made by the rules, not mined: it has no bytes to read
 export function genesis(net, full) {
   const g = { id: net.chainId, height: 0, time: net.genesisTime, miner: null, tx_count: 0 };
-  return full ? { ...g, prev: null, confirmations: null, size_bytes: 0, txs: [] } : g;
+  return full ? { ...g, prev: null, confirmations: null, size_bytes: 0, split: [], txs: [] } : g;
 }
 
 // ------------------------------------------------------------------ the Explorer's commands (backend.rs chain_*)
+const MAX_SUPPLY = 1000000000000000n, EMISSION_K = 4549684n, BLOCK_TIME = 30n;   // 06 §1: the same on goosecoin-main and its rehearsal network
+const ADDRESS_PAGE = 25;   // the sends that fill a page of chain.address, and the most blocks it reads for one
+/** The 32 bytes of a goose1... address, or an error in words. That form only: the hex form has no checksum. */
+export function goose1(text) {
+  text = String(text).trim();
+  const a = text.toLowerCase().startsWith('goose1') ? W.decodeAddress(text) : null;
+  if (!a) throw new Error(text.startsWith('goose1') ? 'this address has a typo: check it letter by letter' : 'a GOOSE address starts with goose1');
+  return a;
+}
+// what the chain itself calls an address (a web wallet's networks have no dev share, so no dev wallet either)
+const addressName = (a) => (W.addrClass(a) === 'reserved' && ['burn', 'pool', 'vault'][a[31]]) || null;
+// the heights of a /api/history answer: whole numbers under `before`, each below the one before it, none the first block's
+function heightsUnder(v, before) {
+  let under = before ?? Infinity;
+  const ok = Array.isArray(v) && v.every((x) => { const h = typeof x === 'string' && /^\d{1,15}$/.test(x) ? Number(x) : 0; const fits = h >= 1 && h < under; under = h; return fits; });
+  if (!ok) throw new Error("the node's history does not read");
+  return v.map(Number);
+}
 /**
- * chain.blocks, chain.block and chain.tx for one node. `io`: net (NET_ID), chainId (hex), genesisTime, show (base units
- * to GOOSE text), tip() (the node's height, its CHAIN_ID checked), get(path) (the node's JSON answer, or throws) and
- * getOrNone(path) (the same, null for 404 not_found).
+ * chain.blocks, chain.block, chain.tx, chain.address and chain.stats for one node. `io`: net (NET_ID), chainId (hex), genesisTime,
+ * show (base units to GOOSE text), tip() (the node's height, its CHAIN_ID checked), status() ({ height, raw: its whole answer }, checked too), account(addr) ({ height, balance,
+ * locked, sends }: what 32 bytes of address hold in base units, and the sends it made), get(path) (the node's JSON
+ * answer, or throws) and getOrNone(path) (the same, null for 404 not_found).
  */
 export function explorer(io) {
   // a count of confirmations as Rust's num_text reads it: text that parses as a u64 ("+5" and leading zeros too), or a
@@ -238,13 +258,118 @@ export function explorer(io) {
       const bid = hexId(o.block);
       const r = await nodeBlock('id=' + bid, null, bid);
       if (!r) throw new Error('the block of this send is no longer on the chain');
-      const t = r.b.txs.find((x) => x.id === id);
-      if (!t) throw new Error('the block the node named does not hold this send');
-      return { ...txView(t, r.b.height, r.b.id, io.show), time: Number(r.b.time), confirmations: numText(o.confirmations), status: 'mined' };
+      const at = r.b.txs.findIndex((x) => x.id === id);
+      if (at < 0) throw new Error('the block the node named does not hold this send');
+      return { ...txView(r.b.txs[at], r.b.height, r.b.id, io.show), time: num(r.b.time), confirmations: numText(o.confirmations), place: at + 1, tx_count: r.b.txs.length, status: 'mined' };
     }
     return { id, status: o.status === 'waiting' ? 'waiting' : 'unknown' };
   }
-  return { blocks: chainBlocks, block: chainBlock, tx: chainTx };
+  // what an address holds, and its sends, newest first: those in the blocks under `before` that the node's /api/history
+  // names, each block read and checked as chain.block does. A page ends with the block that fills it, or after 25 blocks.
+  async function chainAddress(a) {
+    if (typeof a.addr !== 'string') throw new Error('addr is missing');
+    const who = goose1(a.addr), before = a.before ?? null;
+    if (before !== null && !(Number.isSafeInteger(before) && before >= 1)) throw new Error('before is a height above 0: the blocks under it are listed');
+    const acc = await io.account(who);
+    const o = await io.getOrNone('/api/history?addr=' + W.hex(who) + (before === null ? '' : '&before=' + before));   // null: a node from before 1.0.6 has no such call
+    const hs = o ? heightsUnder(o.heights, before) : [], sends = [], n = ADDRESS_PAGE;
+    let read = 0;
+    while (read < hs.length && read < n && sends.length < n) {
+      const part = hs.slice(read, Math.min(read + 4, n));   // four at a time, as chain.blocks asks them
+      const got = await Promise.allSettled(part.map((h) => nodeBlock(`height=${h}`, h)));
+      for (const g of got) {
+        if (sends.length >= n) break;
+        if (g.status === 'rejected') throw g.reason;
+        read++;
+        if (!g.value) continue;   // a block that left the chain meanwhile took its sends along
+        const { b, conf } = g.value;
+        for (const t of b.txs.slice().reverse()) if (t.kind === 'send' && (sameBytes(t.from, who) || sameBytes(t.to, who))) sends.push({ ...txView(t, b.height, b.id, io.show), time: num(b.time), confirmations: conf });
+      }
+    }
+    return { address: W.encodeAddress(who), name: addressName(who), balance_goose: io.show(acc.balance), locked_goose: io.show(acc.locked), sends_made: num(acc.sends),
+      height: acc.height, history: !!o, sends, next_before: read < hs.length ? hs[read - 1] : null };
+  }
+  // the chain's totals and today's, as the node counts them: only sums that hold are told. The hash rate is what finds a block
+  // as hard as the newest one every 30 seconds, read from that block's own header
+  async function chainStats() {
+    const { height, raw } = await io.status(), units = (o, k) => (typeof o[k] === 'string' && /^\d{1,19}$/.test(o[k]) ? BigInt(o[k]) : null), mined = units(raw, 'mined'), next = units(raw, 'next_reward');
+    if (mined === null || mined > MAX_SUPPLY || next !== (MAX_SUPPLY - mined) / EMISSION_K) throw new Error("the node's totals don't add up");
+    const tip = height === 0 ? null : await nodeBlock('id=' + hexId(raw.tip), height, hexId(raw.tip));
+    const out = { height, hashrate: tip && num(2n ** 256n / (BigInt('0x' + W.hex(tip.b.target)) + 1n) / BLOCK_TIME), mined_goose: io.show(mined), max_goose: io.show(MAX_SUPPLY), next_reward_goose: io.show(next), burned_goose: null, today: null };
+    const d = await io.get('/api/stats').catch(() => null); if (!d) return out;   // the node is still counting, or it does not count
+    const all = units(d, 'mined'), burned = units(d, 'burned_all'), [sends, sent, fees, gone] = ['txs', 'sent', 'fees', 'burned'].map((k) => units(d, k + '_today'));
+    if ([all, burned, sends, sent, fees, gone].includes(null) || all > MAX_SUPPLY || burned > all || units(d, 'circulating') !== all - burned) return out;
+    return { ...out, burned_goose: io.show(burned), today: { complete: d.complete === true, sends: num(sends), sent_goose: io.show(sent), fees_goose: io.show(fees), burned_goose: io.show(gone) } };
+  }
+  return { blocks: chainBlocks, block: chainBlock, tx: chainTx, address: chainAddress, stats: chainStats };
+}
+
+// ------------------------------------------------------------------ an explorer server (explorer.read; INTERFACE.md §3)
+// Each call: its name | what it is asked with ("?": may be left out) | what its answer holds; after a colon, what each
+// row of a list holds. explorer.rs has the same lines.
+export const EXPLORER_CALLS = [
+  'overview||height id time tip mined burned circulating max_supply next_reward holders addresses sends sent fees fees_burned fees_to_pool',
+  'address|addr|height addr name balance locked_pool locked_vault sends_out sends_in sent received fees mined blocks_mined science_pool science_vault unlocked first last first_from',
+  'history|addr kind? before?|height addr next lines:kind,height,time,amount,id?,from?,to?,fee?,day?,blocks?',
+  'days|addr?|height addr? days:day,sent,fees,mined,blocks?,sends?,burned?,active?,new?,hashes?,science?,balance?,received?,unlocked?',
+  'blocks|before?|height next blocks:height,id,time,miner,pool,paid,sends,size,reward,fees',
+  'block|height|height id reward to_pool to_vault fees fees_burned fees_to_pool granted_pool granted_vault miners:addr,amount',
+  'sends|before?|height next sends:id,height,time,from,to,amount,fee',
+  'top||height top:addr,name,balance,locked,share',
+  'waiting|addr?|height sends:id,from,to,amount,fee',
+].map((l) => l.split('|'));
+const NAMES = ['pool', 'vault', 'burn', 'dev'], KINDS = ['all', 'in', 'out', 'mined', 'science'], LINES = ['in', 'out', 'mined', 'pool', 'vault', 'unlocked', 'reward', 'fees', 'paid', 'send', 'science'];
+const UNREAD = "the explorer server's answer does not read";
+const isAddr = (v) => { const a = typeof v === 'string' && W.decodeAddress(v); return !!a && W.encodeAddress(a) === v; };   // as it is written, letter for letter
+const number = (v) => typeof v === 'string' && /^\d{1,30}$/.test(v);
+
+// the named fields of one object, each checked by what it is; anything else in it is left behind
+function shaped(o, fields, by = ' ') {
+  if (!obj(o)) throw new Error(UNREAD);
+  const out = {};
+  for (const f of fields.split(by)) {
+    const [, name, may, rows] = /^(\w+)(\??):?(.*)$/.exec(f), v = o[name];
+    if (v === undefined && may) continue;
+    if (rows ? !Array.isArray(v) || v.length > 1024 : !fits(name, v)) throw new Error(UNREAD);
+    out[name] = rows ? v.map((r) => shaped(r, rows, ',')) : obj(v) ? shaped(v, name === 'first_from' ? 'kind addr? id?' : 'height time') : v;
+  }
+  return out;
+}
+function fits(name, v) {
+  switch (name) {
+    case 'first': case 'last': case 'first_from': return v === null || obj(v);
+    case 'next': return v === null || number(v);
+    case 'name': return v === null || NAMES.includes(v);
+    case 'kind': return LINES.includes(v);
+    case 'pool': return typeof v === 'boolean';
+    case 'id': return typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
+    case 'addr': case 'from': case 'to': case 'miner': return isAddr(v);
+    case 'share': return typeof v === 'string' && /^\d{1,3}\.\d{4}$/.test(v);
+    default: return number(v);
+  }
+}
+/**
+ * explorer.read: one of the calls above, asked of an explorer server by `ask(path)` ({ status, o }: the JSON object or
+ * null). { off: true } when the server has no such calls; throws in words when it is down, not ready or does not read.
+ */
+export async function explorerRead(a, ask) {
+  const { what, ...given } = a, call = EXPLORER_CALLS.find((c) => c[0] === what);
+  if (!call) throw new Error('what is one of ' + EXPLORER_CALLS.map((c) => c[0]).join(', '));
+  const args = {}, takes = call[1].split(' ').filter(Boolean);
+  for (const [k, v] of Object.entries(given)) {
+    if (v === null || v === undefined) continue;
+    if (!takes.includes(k) && !takes.includes(k + '?')) throw new Error(`${what} takes no ${k}`);
+    if (k === 'addr') args.addr = W.encodeAddress(goose1(v));
+    else if (k === 'kind' ? KINDS.includes(v) : /^\d{1,19}$/.test(String(v))) args[k] = String(v);
+    else throw new Error(k === 'kind' ? 'kind is one of ' + KINDS.join(', ') : `${k} is a whole number`);
+  }
+  for (const k of takes) if (!k.endsWith('?') && !(k in args)) throw new Error(`${k} is missing`);
+  const { status, o } = await ask(`/api/explorer/${what}` + (Object.keys(args).length ? '?' + new URLSearchParams(args) : ''));
+  if (status === 404) { if (what === 'block') throw new Error('the explorer server has no such block'); return { off: true }; }
+  if (status !== 200) throw new Error({ bad_request: 'this page of the list is too old: open its first page', not_ready: 'the explorer server is still reading the chain', explorer_stopped: 'the explorer server stopped: its own check of the numbers failed' }[o && o.error] || 'the explorer server is busy: try again in a moment');
+  const out = shaped(o, call[2]);
+  if ((out.addr && out.addr !== args.addr) || (what === 'block' && out.height !== args.height)) throw new Error(UNREAD);   // about something else than was asked
+  return out;
 }
 
 // ------------------------------------------------------------------ the goose pool's numbers (backend.rs pool_*)
