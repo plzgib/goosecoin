@@ -28,29 +28,10 @@ configured proxy with strict response bounds and zero direct webview network acc
 - **No censorship.** Faucet address pinning only validates tagged drafts initiated from the Faucet tab.
   Ordinary sends without `review_id` remain completely unrestricted.
 
-### Recompiled clients and anti-abuse boundaries
-
-- **Altering compiled wallet metrics yields no advantage.** If someone recompiles the wallet with relaxed
-  sensitivity thresholds (`bite_speed_px`, `max_step_px`, `min_roundtrip_ms`, `escape_mult`), zeroed
-  cooldowns, forced `goose_ko: true`, injected `force_egg` / payout amounts, or a lower `rocket_unit_base`,
-  the faucet server ignores client-side settings and enforces its own thresholds, cooldowns, egg rolls,
-  KO eligibility, and exact on-chain invoice amounts before dispensing coins or crediting rockets.
-- **Open-source client limitation (programmatic slow trajectories).** Because the wallet is open source
-  and talks to the faucet over standard HTTPS JSON, the server cannot cryptographically attest that an
-  unmodified binary or a human mouse/touch pointer produced a request. A recompiled wallet or standalone
-  HTTP script that programmatically generates slow trajectories obeying all official server speed and
-  timing rules can still claim once per cooldown window, the same as an honest player.
-- **Defense against automated farming.** Mass extraction is bounded server-side rather than by client
-  obscurity: 20-minute cooldowns keyed by IP, signed device cookie, and wallet address; hourly `/24`
-  (IPv4) and `/48` (IPv6) subnet caps; a hard daily GOOSE pool cap plus real on-chain hot-wallet
-  balance limits with automatic odds throttling; and optional reverse-proxy / Cloudflare edge rate
-  limiting and bot challenges when deployed in front of the faucet service.
-
 ## Assigning the official faucet address and URL
 
-By default, both network constants (`MAIN_FAUCET` and `TEST_FAUCET`) in
-`node/crates/goose-wallet-app/src/faucet.rs` ship as `None`,
-so the wallet shows no Faucet tab until the maintainer assigns a verified public faucet.
+`MAIN_FAUCET` in `node/crates/goose-wallet-app/src/faucet.rs` holds mainnet's faucet. `TEST_FAUCET` is `None`: a network
+without a faucet shows no Faucet tab. To assign or change one:
 
 1. On the authorized faucet server, read the faucet wallet's public `goose1...` receiving address:
 
@@ -91,7 +72,7 @@ so the wallet shows no Faucet tab until the maintainer assigns a verified public
    - All other networks remain unconfigured (`None`).
 
 6. Update the unconfigured-pin assertions in `node/crates/goose-wallet-app/src/faucet.rs`
-   (`all_compiled_pins_stay_none_until_explicit_assignment`) and
+   (`only_mainnet_has_a_faucet`) and
    `node/crates/goose-wallet-app/tests/faucet.rs`
    (`unconfigured_networks_have_no_pins_make_no_requests_and_expose_desktop_capability`) for the
    network you pinned, then run `python3 -I tools/repo_policy.py` and the Rust test suite before

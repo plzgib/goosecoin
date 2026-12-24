@@ -4973,15 +4973,15 @@ impl Backend {
             // later ordinary sends never stall behind a dead nonce while still correcting if it lands.
             // A pool that cannot look ids up never says "unknown": there half an hour after the deadline is enough.
             if let Some(exp) = inv_exp.filter(|&exp| now() >= exp) {
-                let nowhere = |r: Result<tracker::Answer, tracker::Fail>| match r {
+                let nowhere = |r: Result<tracker::Answer, tracker::Fail>, unused: bool| match r {
                     Ok(a) => a == tracker::Answer::Unknown,
-                    Err(tracker::Fail::NoCall) => now() >= exp.saturating_add(1800),
+                    Err(tracker::Fail::NoCall) => unused && now() >= exp.saturating_add(1800),
                     Err(_) => false,
                 };
                 if !behind {
                     if let Some(n) = n {
                         if let Ok(now_nonce) = c.account(addr).map(|a| a.nonce) {
-                            if tip.is_some_and(|t| nowhere(eyes.ask(&k, t))) {
+                            if tip.is_some_and(|t| nowhere(eyes.ask(&k, t), now_nonce == n)) {
                                 let code = if now_nonce > n {
                                     Some("nonce_used_elsewhere")
                                 } else if now_nonce == n {

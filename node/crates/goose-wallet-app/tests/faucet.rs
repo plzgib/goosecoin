@@ -184,7 +184,6 @@ fn normalized_claim_traj() -> Value {
 
 #[test]
 fn unconfigured_networks_have_no_pins_make_no_requests_and_expose_desktop_capability() {
-    assert!(MAIN_FAUCET.is_none());
     assert!(TEST_FAUCET.is_none());
 
     let (pool, _) = start_fake_pool(TEST_NET_GENESIS);
