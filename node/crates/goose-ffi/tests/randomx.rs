@@ -80,6 +80,17 @@ fn matches_the_library_the_chain_ships() {
     }
 }
 
+// Unoptimised RandomX gives the same hashes, only slowly, so no other test sees it: this one reads what CMake was given.
+#[test]
+#[cfg(target_env = "msvc")]
+fn msvc_builds_it_optimised() {
+    let cache = std::fs::read_to_string(concat!(env!("OUT_DIR"), "/build/CMakeCache.txt")).unwrap();
+    for name in ["CMAKE_C_FLAGS_RELEASE:", "CMAKE_CXX_FLAGS_RELEASE:"] {
+        let line = cache.lines().find(|l| l.starts_with(name)).expect(name);
+        assert!(line.contains("/O2"), "{line}");
+    }
+}
+
 #[test]
 fn interpreter_and_jit_agree_and_report_flags() {
     let f = recommended_flags();

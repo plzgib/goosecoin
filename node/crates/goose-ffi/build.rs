@@ -32,6 +32,13 @@ fn build_randomx(src: &Path) {
         .profile("Release") // RandomX is unusably slow unoptimised, and MSVC needs the release CRT
         .define("ARCH", "default") // portable: hardware AES / JIT are chosen at run time
         .define("CMAKE_POSITION_INDEPENDENT_CODE", "ON");
+    // CMake's own release flags for MSVC (/EHsc is one of its general flags): left alone, the cmake crate puts a set without
+    // any /O in their place.
+    // The C runtime (/MT or /MD) stays with the crate, which puts it in CMAKE_C_FLAGS and CMAKE_CXX_FLAGS.
+    if target_env == "msvc" {
+        cfg.define("CMAKE_C_FLAGS_RELEASE", "/O2 /Ob2 /DNDEBUG")
+            .define("CMAKE_CXX_FLAGS_RELEASE", "/EHsc /O2 /Ob2 /DNDEBUG");
+    }
     let dst = cfg.build();
 
     // Makefile/Ninja put the library in build/, Visual Studio generators in build/Release/.
