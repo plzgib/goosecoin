@@ -383,7 +383,6 @@ impl FakeBoinc {
     }
 }
 
-#[cfg(unix)]
 fn secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
 }
