@@ -261,8 +261,9 @@ impl PoolMember {
         if self.mode != "pool" || self.signin.is_none() {
             return Ok(out);
         }
-        // the computer's clock was set back: the wait does not grow by it, and a silence counts on from now
+        // the computer's clock was set back: the waits do not grow by it, and a silence counts on from now
         self.retry_at = self.retry_at.min(now + RETRY_MAX_SECONDS);
+        self.last_work = self.last_work.map(|t| t.min(now));
         self.quiet_since = self.quiet_since.map(|t| t.min(now));
         self.last_unanswered = self.last_unanswered.min(now);
         self.collect();
@@ -875,6 +876,16 @@ mod tests {
         assert!(f.m.actions(&f.core, back + RETRY_MAX_SECONDS - 1, true).unwrap().is_empty());
         let acts = f.m.actions(&f.core, back + RETRY_MAX_SECONDS, true).unwrap();
         assert!(matches!(acts[..], [Action::Work(_)]), "an hour's step back is not an hour's wait: {acts:?}");
+    }
+
+    #[test]
+    fn new_work_comes_as_often_after_the_clock_was_set_back() {
+        let mut f = member("work-clock-back");
+        (f.m.want_work, f.m.last_work, f.m.tip_seen) = (false, Some(NOW), Some(f.core.tip.id));
+        let back = NOW - 3600;
+        assert!(f.m.actions(&f.core, back, true).unwrap().is_empty());
+        let acts = f.m.actions(&f.core, back + REFRESH_SECONDS, true).unwrap();
+        assert!(matches!(acts[..], [Action::Work(_)]), "not an hour on the old work: {acts:?}");
     }
 
     #[test]
