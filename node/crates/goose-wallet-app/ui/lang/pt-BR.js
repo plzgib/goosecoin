@@ -556,6 +556,7 @@ GOOSE_I18N.pack('pt-BR', {
     "found alone, this session": "encontrados sozinho, nesta sessão",
     "Found by": "Encontrado por",
     "fresh task": "tarefa nova",
+    "task #%": "tarefa {1}%",
     "Fri": "sex",
     "Fri #": "sex {1}",
     "Friday": "sexta-feira",

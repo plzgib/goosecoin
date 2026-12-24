@@ -126,7 +126,7 @@ def check_names_and_key(d, prog):
     assert "StartupWMClass=goosecoin-wallet" in open(os.path.join(HERE, "install", "install.sh"), encoding="utf-8").read()
     # the release page's own words, written by the release workflow
     page = open(os.path.join(HERE, "..", "..", ".github", "workflows", "goosecoin-wallet-release.yml"), encoding="utf-8").read()
-    assert "test network" not in page and "Goose3 wallet $ver" not in page and "Goosecoin wallet $ver" in page
+    assert "test network" not in page and '--title "Goose $ver"' in page
     base = ["--program", prog, "--version", "1.0.1", "--time", "1700000000"]
     for os_name, updates in (("linux", "on"), ("windows", "on"), ("linux", "off")):
         out = os.path.join(d, f"names-{os_name}-{updates}")

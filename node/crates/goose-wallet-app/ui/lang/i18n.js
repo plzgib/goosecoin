@@ -160,8 +160,8 @@
     misses: () => (I.miss ? [...I.miss] : []),   // with window.GOOSE_I18N_DEBUG set first: the English that had no words
     dir: () => I.dir,
     word: s => (I.code === 'en' ? null : word(s)),
-    // the words for a piece of English in the language on show, or the English itself
-    t: s => (I.code === 'en' ? s : word(s) || s),
+    // the words for a piece of English in the language on show, or the English itself: for what is drawn, not on the page
+    t: s => { const v = I.code === 'en' ? null : word(s); return v == null ? s : I.dir === 'rtl' ? ltrBits(v) : v; },
     missing: () => I.code !== 'en' && !!PACKS[I.code] && glyphsMissing(PACKS[I.code].sample),
     fontHelp: () => (PACKS[I.code] && PACKS[I.code].font_help) || '',
     // show the screens in `code`: loads lang/<code>.js once, then swaps all text now and as it is drawn

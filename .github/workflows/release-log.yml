@@ -38,6 +38,7 @@ jobs:
       attestations: read
     outputs:
       skip: ${{ steps.get.outputs.skip }}
+      entry: ${{ steps.get.outputs.entry }}
     steps:
       # the checking tool comes from the default branch, with its whole history (is the tag on it?)
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -73,6 +74,8 @@ jobs:
           fi
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/in"
           ls -l "$RUNNER_TEMP/in"
+          # everything below checks this line and the files it names; the append job takes no other
+          echo "entry=$(sha256sum < "$RUNNER_TEMP/in/release-log-entry.txt" | cut -c1-64)" >> "$GITHUB_OUTPUT"
 
       - name: The tag's commit is on the default branch
         if: steps.get.outputs.skip != '1'
@@ -188,6 +191,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
           LINE: ${{ inputs.line }}
+          ENTRY: ${{ needs.check.outputs.entry }}
         run: |
           set -euo pipefail
           IN="$RUNNER_TEMP/in"
@@ -214,7 +218,7 @@ jobs:
           fi
           ARGS=(append "$LOG/goosecoin-wallet.log" "$IN/release-log-entry.txt")
           if [ -z "$LINE" ]; then
-            ARGS+=(--dist "$IN" --tag "$TAG")
+            ARGS+=(--dist "$IN" --tag "$TAG" --entry-sha256 "$ENTRY")
           fi
           python3 -I node/tools/release_log.py "${ARGS[@]}"
           python3 -I node/tools/release_log.py verify "$LOG/goosecoin-wallet.log"
