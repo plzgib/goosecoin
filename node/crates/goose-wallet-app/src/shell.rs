@@ -133,7 +133,8 @@ const HINT_SECONDS: u64 = 5;
 
 fn usage() -> String {
     "usage: goosecoin-wallet [--pool URL] [--own-node | --light] [--peer URL]... [--data FOLDER] [--net NET] [--dev-test-net] [--check | --smoke]\n  \
-     a test node's chain: [--test-param NAME=N]... [--genesis-time SECONDS]"
+     a test node's chain: [--test-param NAME=N]... [--genesis-time SECONDS]\n  \
+     a test faucet (requires --dev-test-net on goosecoin-3-test): [--faucet-url URL --faucet-address ADDRESS]"
         .to_string()
 }
 
@@ -198,7 +199,7 @@ fn test_net_defaults(cfg: &mut Config) {
     }
 }
 
-fn parse(argv: &[String]) -> Result<(Config, Start), String> {
+fn parse(argv: &[String]) -> Result<(Config, Start, Option<crate::faucet::DevOverride>), String> {
     let mut cfg = Config {
         edition: None,
         data: PathBuf::new(),
@@ -211,6 +212,8 @@ fn parse(argv: &[String]) -> Result<(Config, Start), String> {
     };
     let (mut data, mut start) = (None, Start::Window);
     let mut dev_test_net = false;
+    let mut faucet_url: Option<String> = None;
+    let mut faucet_address: Option<String> = None;
     let mut i = 0;
     while i < argv.len() {
         let f = argv[i].as_str();
@@ -227,6 +230,18 @@ fn parse(argv: &[String]) -> Result<(Config, Start), String> {
             "--genesis-time" => {
                 cfg.genesis_time = Some(val()?.parse().map_err(|_| "--genesis-time wants seconds since 1970")?)
             }
+            "--faucet-url" => {
+                if faucet_url.is_some() {
+                    return Err("--faucet-url may be given only once".into());
+                }
+                faucet_url = Some(val()?);
+            }
+            "--faucet-address" => {
+                if faucet_address.is_some() {
+                    return Err("--faucet-address may be given only once".into());
+                }
+                faucet_address = Some(val()?);
+            }
             "--check" => start = Start::Check,
             "--smoke" => start = Start::Smoke,
             "--own-node" => cfg.edition = Some(Edition::Full),
@@ -239,8 +254,9 @@ fn parse(argv: &[String]) -> Result<(Config, Start), String> {
         i += 1;
     }
     crate::backend::check_net(default_net(), &cfg.net, dev_test_net)?;
+    let faucet_override = crate::faucet::validate_dev_override(&cfg.net, dev_test_net, faucet_url, faucet_address)?;
     cfg.data = data.unwrap_or_else(|| default_data(&cfg.net));
-    Ok((cfg, start))
+    Ok((cfg, start, faucet_override))
 }
 
 fn asset(req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
@@ -295,7 +311,7 @@ pub fn main() -> i32 {
         std::env::set_var("WEBKIT_SKIA_MSAA_SAMPLE_COUNT", "0");
     }
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let (mut cfg, start) = match parse(&argv) {
+    let (mut cfg, start, faucet_override) = match parse(&argv) {
         Ok(x) => x,
         Err(e) => {
             eprintln!("{e}");
@@ -319,11 +335,7 @@ pub fn main() -> i32 {
         }
     }
     // --check writes no setting (Backend::open_to_look)
-    let opened = if start == Start::Check {
-        Backend::open_to_look(cfg)
-    } else {
-        Backend::open(cfg)
-    };
+    let opened = Backend::open_with_faucet(cfg, start != Start::Check, faucet_override);
     let backend = match opened {
         Ok(b) => b,
         Err(e) => return cannot_start(&e, start == Start::Window),
@@ -779,5 +791,43 @@ mod origin_tests {
         assert!(!own_page(&format!("{ORIGIN}:8080/index.html")));
         assert!(!own_page("https://goose.app/index.html"));
         assert!(!own_page("http://goose.app/index.html"));
+    }
+
+    #[test]
+    fn faucet_cli_override_guards_release_networks_and_malformed_flags() {
+        let addr = goose_wallet::addr::encode(&[7u8; 32]);
+        let s = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        // Mainnet refuses override even with --dev-test-net.
+        assert!(parse(&s(&[
+            "--net", "goosecoin-main", "--dev-test-net",
+            "--faucet-url", "http://127.0.0.1:8787", "--faucet-address", &addr
+        ])).is_err());
+        // goosecoin-3 refuses override even with --dev-test-net.
+        assert!(parse(&s(&[
+            "--net", "goosecoin-3", "--dev-test-net",
+            "--faucet-url", "http://127.0.0.1:8787", "--faucet-address", &addr
+        ])).is_err());
+        // Missing pair or missing --dev-test-net is refused.
+        assert!(parse(&s(&[
+            "--net", "goosecoin-3-test", "--dev-test-net",
+            "--faucet-url", "http://127.0.0.1:8787"
+        ])).is_err());
+        assert!(parse(&s(&[
+            "--net", "goosecoin-3-test",
+            "--faucet-url", "http://127.0.0.1:8787", "--faucet-address", &addr
+        ])).is_err());
+        // Duplicate flag is refused.
+        assert!(parse(&s(&[
+            "--net", "goosecoin-3-test", "--dev-test-net",
+            "--faucet-url", "http://127.0.0.1:8787", "--faucet-url", "http://127.0.0.1:8788",
+            "--faucet-address", &addr
+        ])).is_err());
+        // Complete valid test-net override succeeds.
+        let (cfg, _, ov) = parse(&s(&[
+            "--net", "goosecoin-3-test", "--dev-test-net",
+            "--faucet-url", "http://127.0.0.1:8787", "--faucet-address", &addr
+        ])).unwrap();
+        assert_eq!(cfg.net, "goosecoin-3-test");
+        assert_eq!(ov.unwrap().address, addr);
     }
 }

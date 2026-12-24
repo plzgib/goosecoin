@@ -85,7 +85,14 @@ impl Status {
     /// that a send found in a block after all corrects (the node's view then was behind, or the money came in
     /// before the send was seen by a block).
     pub fn refused_over_number(&self) -> bool {
-        matches!(self, Status::Refused(c) if c == "nonce_used_elsewhere" || c == "E_TX_NONCE" || c == "E_TX_FUNDS")
+        matches!(
+            self,
+            Status::Refused(c)
+                if c == "nonce_used_elsewhere"
+                    || c == "E_TX_NONCE"
+                    || c == "E_TX_FUNDS"
+                    || c == "invoice_expired"
+        )
     }
 
     pub fn is_pending(&self) -> bool {
@@ -625,6 +632,8 @@ mod tests {
             status,
             raw: raw.then(|| "00".into()),
             absorbed: false,
+            faucet_invoice: None,
+            faucet_invoice_expires_at: None,
         }
     }
 

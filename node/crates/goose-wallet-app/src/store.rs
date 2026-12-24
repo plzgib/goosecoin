@@ -60,6 +60,8 @@ pub struct Settings {
     pub language: String,
     /// The first close to the tray has said, once, that the wallet is still running (never shown again).
     pub tray_hint_seen: bool,
+    /// The person pressed Play on the Faucet tab's first screen: the tab may talk to the faucet's server.
+    pub faucet_seen: bool,
     /// The wallet runs its own node (Full) instead of using the goose pool's (light mode).
     pub own_node: bool,
     /// Classic mining: mine as wallet 1.0.0 did (no huge pages, no pipelining). Off by default.
@@ -165,7 +167,7 @@ fn parse_settings(t: &[u8]) -> Option<Value> {
         && kind(&["proxy", "pool_url", "language", "allow_move_to"], Value::is_string)
         && kind(&["start_mining", "idle_lock", "keep_in_tray", "own_node", "solo", "gpu_on"], Value::is_boolean)
         && kind(&["pause_on_battery", "science_held", "schedule_on", "mining_toasts"], Value::is_boolean)
-        && kind(&["tray_hint_seen", "classic_mining", "running", "mining_waits"], Value::is_boolean)
+        && kind(&["tray_hint_seen", "faucet_seen", "classic_mining", "running", "mining_waits"], Value::is_boolean)
         && kind(&["threads", "paused_until", "temp_limit_c", "gpu_pct", "sci_user"], Value::is_u64)
         && kind(&["schedule_done"], Value::is_i64)
         && kind(&["fetchers", "schedule"], Value::is_array);
@@ -225,6 +227,7 @@ impl Settings {
                 .unwrap_or("en")
                 .to_string(),
             tray_hint_seen: v.get("tray_hint_seen").and_then(Value::as_bool).unwrap_or(false),
+            faucet_seen: v.get("faucet_seen").and_then(Value::as_bool).unwrap_or(false),
             own_node: v.get("own_node").and_then(Value::as_bool).unwrap_or(false),
             classic_mining: v.get("classic_mining").and_then(Value::as_bool).unwrap_or(false),
             pool_url: v.get("pool_url").and_then(Value::as_str).unwrap_or("").to_string(),
@@ -305,7 +308,7 @@ impl Settings {
         }
         write(
             &dir.join("settings.json"),
-            &json!({"threads": self.threads, "proxy": self.proxy, "start_mining": self.start_mining, "mining_toasts": self.mining_toasts, "idle_lock": self.idle_lock, "keep_in_tray": self.keep_in_tray, "language": self.language, "tray_hint_seen": self.tray_hint_seen, "own_node": self.own_node, "classic_mining": self.classic_mining,
+            &json!({"threads": self.threads, "proxy": self.proxy, "start_mining": self.start_mining, "mining_toasts": self.mining_toasts, "idle_lock": self.idle_lock, "keep_in_tray": self.keep_in_tray, "language": self.language, "tray_hint_seen": self.tray_hint_seen, "faucet_seen": self.faucet_seen, "own_node": self.own_node, "classic_mining": self.classic_mining,
                     "pool_url": self.pool_url, "solo": self.solo, "gpu_on": self.gpu_on, "paused_until": self.paused_until,
                     "pause_on_battery": self.pause_on_battery, "temp_limit_c": self.temp_limit_c, "gpu_pct": self.gpu_pct,
                     "science_held": self.science_held, "sci_user": self.sci_user, "fetchers": self.fetchers,
@@ -334,6 +337,11 @@ pub struct Item {
     /// Not kept in the file: the account's number passed this send in a tick that found nothing, so what it
     /// cost is already in the balance the wallet measures changes from.
     pub absorbed: bool,
+    /// Optional faucet rocket invoice identifier durably bound to a sent payment before broadcast.
+    pub faucet_invoice: Option<String>,
+    /// Optional unix deadline (seconds) after which a pending faucet rocket payment is no longer
+    /// freshly rebroadcast by the ordinary retry loop (still tracked if already submitted).
+    pub faucet_invoice_expires_at: Option<u64>,
 }
 
 impl Item {
@@ -398,6 +406,11 @@ fn item_of(x: &Value) -> Option<Item> {
         status: Status::parse(&s("status").unwrap_or_default()),
         raw: s("raw").filter(|r| r.len() <= 16_384 && r.bytes().all(|b| b.is_ascii_hexdigit())),
         absorbed: false,
+        faucet_invoice: s("faucet_invoice").filter(|v| {
+            (6..=128).contains(&v.len())
+                && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        }),
+        faucet_invoice_expires_at: n("faucet_invoice_expires_at").filter(|&t| t > 0),
     })
 }
 
@@ -737,9 +750,16 @@ impl Activity {
             .items
             .iter()
             .map(|i| {
-                json!({"kind": i.kind, "amount": i.amount.to_string(), "fee": i.fee.to_string(), "other": i.other,
+                let mut m = json!({"kind": i.kind, "amount": i.amount.to_string(), "fee": i.fee.to_string(), "other": i.other,
                        "id": i.id, "nonce": i.nonce.map(|x| x.to_string()), "height": i.height.map(|x| x.to_string()),
-                       "time": i.time.to_string(), "status": i.status.text(), "raw": i.raw})
+                       "time": i.time.to_string(), "status": i.status.text(), "raw": i.raw});
+                if let Some(inv) = &i.faucet_invoice {
+                    m["faucet_invoice"] = Value::String(inv.clone());
+                }
+                if let Some(exp) = i.faucet_invoice_expires_at {
+                    m["faucet_invoice_expires_at"] = Value::String(exp.to_string());
+                }
+                m
             })
             .collect();
         let seen = self.seen.as_ref().map(|s| {
@@ -820,6 +840,8 @@ mod tests {
             status: Status::Refused("E_TX_NONCE".into()),
             raw: raw.map(String::from),
             absorbed: false,
+            faucet_invoice: None,
+            faucet_invoice_expires_at: None,
         };
         // the file cannot be read (a folder stands in its place) while the wallet starts
         std::fs::create_dir_all(dir.join("activity.json")).unwrap();
@@ -939,6 +961,8 @@ mod tests {
             status: Status::InBlock(n),
             raw: None,
             absorbed: false,
+            faucet_invoice: None,
+            faucet_invoice_expires_at: None,
         };
         let mut a = Activity::default();
         a.push(item("sent", Some("a"), 1));
@@ -965,7 +989,7 @@ mod tests {
 
     fn sent(id: &str, status: Status, raw: Option<String>) -> Item {
         Item { kind: "sent".into(), amount: 5, fee: 1, other: None, id: Some(id.into()), nonce: Some(1), height: None,
-               time: 9, status, raw, absorbed: false }
+               time: 9, status, raw, absorbed: false, faucet_invoice: None, faucet_invoice_expires_at: None }
     }
 
     fn damaged(dir: &std::path::Path) -> Vec<String> {

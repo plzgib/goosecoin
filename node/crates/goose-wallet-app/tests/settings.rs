@@ -68,6 +68,9 @@ fn settings_science_and_the_wallet_file_without_a_node() {
     assert_eq!(made["mining_toasts"], true);
     assert!(b.call("settings.set", &json!({"mining_toasts": "yes"}))["ok"] == Value::Bool(false));
     b.call("settings.set", &json!({"mining_toasts": false}));
+    assert_eq!(made["faucet_seen"], false, "a new wallet shows the Faucet tab's first screen");
+    assert!(b.call("settings.set", &json!({"faucet_seen": "yes"}))["ok"] == Value::Bool(false));
+    assert_eq!(b.call("settings.set", &json!({"faucet_seen": true}))["faucet_seen"], true);
     let w = b.call("wallet.create", &json!({"password": null, "passphrase": null}));
     assert!(w["warnings"][0].as_str().unwrap().contains("No password"), "{w}");
     assert!(b.call("wallet.create", &json!({}))["error"]
