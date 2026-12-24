@@ -46,7 +46,7 @@ Check it before you run it
 
 {updates}
 Your wallet's files stay in its data folder. It talks only to the goose pool, the network's
-nodes, {github}and, if you link Kessler@Home, the science fetchers.
+nodes, {github}and, if you link Kessler@Home, kesslerathome.org and the science fetchers.
 """
 
 UPDATES = {

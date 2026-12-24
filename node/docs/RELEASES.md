@@ -1,6 +1,6 @@
 # Releases of the Goose3 wallet: the public log and the wait
 
-g's decision (card, 2026-12-02 08:46 UTC): the release key moves to a hardware key or an offline device,
+The maintainer's decision (card, 2026-12-02 08:46 UTC): the release key moves to a hardware key or an offline device,
 **every release goes in a public log**, and **wallets wait before installing an update by
 themselves** unless the person clicks "Update now". The wait was one day; for the launch the maintainer
 set it to **20 minutes, with a look at the log every 10 minutes**, so testers have a new release within the
@@ -19,14 +19,14 @@ only some of them. The log and the wait change that:
   reordered) stops updating instead of trusting it.
 - **A day to notice.** A wallet installs by itself only a full day after it first saw the release in the
   log, measured on its own clock (the time written in the log is not trusted, so it cannot be backdated).
-  In that day g, anyone watching the log, or the community can raise the alarm, and g can publish a
-  `withdraw` line: no wallet then installs that release, even by clicking.
+  In that day the maintainer, anyone watching the log, or the community can raise the alarm, and the maintainer
+  can publish a `withdraw` line: no wallet then installs that release, even by clicking.
 - **The person stays in charge.** "Update now" skips the wait, never the checks. Once a new version is in
   place, the wallet restarts into it only when it is idle (no send on its way or being made, and not an open
   password wallet, which a restart would lock), and mining and science carry on as they were: science that
   was off or paused stays that way (maintainer, 2026-12-04; it used to wait for the next open).
 - **A key move waits a week, and needs the recovery key.** A `key` line may be signed only by a separate
-  recovery key (kept offline, used for nothing else) once g has made one, so a stolen release key cannot
+  recovery key (kept offline, used for nothing else) once the maintainer has made one, so a stolen release key cannot
   move the log to its thief's key. And a release signed by a newly moved key waits a week from when the
   wallet first saw the move, even with "Update now".
 
@@ -52,10 +52,10 @@ One entry per line, each line `<signature> <entry>`:
 | `log` | `"goosecoin-wallet"`: an entry of another log signed by the same key never fits this one |
 | `n` | the line's number, from 0 |
 | `prev` | SHA-256 (hex) of the whole line before, 64 zeros for line 0: the lines are a chain |
-| `time` | when it was signed (seconds since 1970; shown to people, never trusted for the wait) |
+| `time` | when it was signed (seconds since 1970; shown to people, never trusted to shorten the wait) |
 | `kind` | `release`, `withdraw` or `key` (a kind a wallet does not know is checked and skipped) |
 | `version`, `tag` | `release`: the new version (`1.2.3`, always above every earlier release) and its GitHub release tag |
-| `manifest_sha256`, `sums_sha256` | `release`: SHA-256 of the release's signed `manifest.json` and `SHA256SUMS.txt` |
+| `manifest_sha256`, `sums_sha256` | `release`: SHA-256 of the release's signed `goosecoin-wallet-manifest.json` and `SHA256SUMS.txt` |
 | `version`, `why` | `withdraw`: the version no wallet may install, and why, in plain words |
 | `new_key`, `why` | `key`: the release key moves to `new_key` (2,624 hex digits, an ML-DSA-44 public key), signed by the recovery key (or, while there is none, by the key it replaces); later lines use the new key |
 
@@ -110,21 +110,22 @@ version number (`0.0.0`) makes none. `goosecoin-wallet --check` prints `"updates
 
 The screens see it as `update.check`, `update.now` and the `update` event (UI-CONTRACT.md).
 
-## Making a release (g, with the signing device)
+## Making a release (the maintainer, with the signing device)
 
 The version lives in `node/crates/goose-wallet-app/Cargo.toml` (each release raises it, in a PR). The same
 PR sets the build's checkpoint, `CHECKPOINT` in `node/crates/goose-update/src/lib.rs` (`official`), to the
 log as it stands then: the line count and head that
 `python3 -I node/tools/release_log.py verify goosecoin-wallet.log` prints, as `<lines> <head>` (empty
-before the first release). The `goosecoin-wallet release build` workflow
-(`.github/workflows/goosecoin-wallet-release.yml`) builds the program with `GOOSE_UPDATES` set by the workflow's `UPDATES` switch (**off for now**: g, 17:39 UTC 12-02,
-the Rust wallet is internal testing only, so its builds never check for or install updates; it goes "on"
-only on g's word) for Linux (on Ubuntu 22.04, for an older C library) and Windows (C runtime
+only before the first release; `release_log.py checkpoint goosecoin-wallet.log` checks it, and the build stops
+when the log does not hold it). The `goosecoin-wallet release build` workflow
+(`.github/workflows/goosecoin-wallet-release.yml`) builds the program with `GOOSE_UPDATES` set by the workflow's `UPDATES` switch (**on** since the launch,
+maintainer 2026-12-04; a build made with "off" never checks for or installs updates)
+for Linux (on Ubuntu 22.04, for an older C library) and Windows (C runtime
 built in, no console window), twice each on separate machines, and refuses to go on unless both builds are
 byte-for-byte the same. Every build uses one exact compiler (the workflow's `RUST`), since two compiler
 versions make two different programs. It runs on every PR that touches it; a tag makes the draft.
 
-0. g tags the release commit: `git tag goosecoin-wallet-3.0.0 <commit>` and `git push origin goosecoin-wallet-3.0.0`
+0. The maintainer tags the release commit: `git tag goosecoin-wallet-3.0.0 <commit>` and `git push origin goosecoin-wallet-3.0.0`
    (the tag must match the version in Cargo.toml and be a commit of `main`, or the build stops; a re-run never
    replaces the files of a release that is already published).
 1. CI builds the draft release, **not** marked latest: the two bare programs (what wallets update from),
@@ -135,7 +136,7 @@ versions make two different programs. It runs on every PR that touches it; a tag
    the Windows program carries the goose icon and its name and version), a GitHub build record
    for each, and these steps in its notes. Download its files into a folder `DIST`, and the current log:
    `curl -fsSLO https://raw.githubusercontent.com/plzgib/goosecoin/release-log/goosecoin-wallet.log`
-   (for the very first release there is no log yet: skip this, a missing file is an empty log).
+   (for the very first release there is no log yet: make an empty file of that name).
 2. Write the manifest (`goosecoin-wallet-manifest.json`, never `manifest.json`: goosecoin-2's wallets read
    that name from the latest release) and the log line (no key needed):
 
@@ -152,7 +153,7 @@ versions make two different programs. It runs on every PR that touches it; a tag
    `release-log-entry.txt` to the draft release, and publish it with **"Set as the latest release" OFF**:
    goosecoin-2's wallets and installers read the latest release, which must stay a goosecoin-2 one.
 5. The `release-log` workflow starts by itself. Before anything is appended, a read-only job checks:
-   - the line against the whole log;
+   - the line against the whole log, and a release or key line's time against now (10 minutes ahead at most);
    - every file of the release (`release_log.py check`): the manifest and `SHA256SUMS.txt` hash to the line
      and carry the signatures of the key that signed it, the manifest names both programs, and every file
      is exactly the one both lists name, with no file on the release that `SHA256SUMS.txt` leaves out;
@@ -165,8 +166,8 @@ versions make two different programs. It runs on every PR that touches it; a tag
    Then the append job checks the line and every file once more and appends it. The checking tool comes
    from the default branch, not from the tagged commit. From that moment wallets see it, and install it by
    themselves 20 minutes later on the test network (within the hour, counting the log append, GitHub's cache
-   and the 10-minute looks), and a day later on mainnet. If a check fails, nothing is appended: fix the release (or withdraw it) and run
-   the workflow by hand with the tag.
+   and the 10-minute looks), and a day later on mainnet. If a check fails, nothing is appended: fix the release and run
+   the workflow by hand with the tag, or take the release down (it is not in the log: there is nothing to withdraw).
 
 **Pulling a release back** during its day: `prepare withdraw --version 3.0.1 --why "..."`, sign the line,
 then run the `release-log` workflow by hand (Actions, release-log, Run workflow) and paste the line from
@@ -206,8 +207,8 @@ for people's funds. The wait is a wallet setting, not a chain rule, so it ships 
   the wallet restarts into it is put back after a few tries, and installed again at a later look; after the third such
   time it is never installed again.
 - A thief with the release key could still publish a bad release, in the open, and wallets would install
-  it after the wait (20 minutes on the test network, a day on mainnet) unless someone notices and g
-  withdraws it in that time (g still has the key too, so g can). The log makes that loud; it cannot make it impossible. Watching the log is part of the chain-watch work (anyone
+  it after the wait (20 minutes on the test network, a day on mainnet) unless someone notices and the maintainer
+  withdraws it in that time (the maintainer still has the key too). The log makes that loud; it cannot make it impossible. Watching the log is part of the chain-watch work (anyone
   can: `verify` prints every line).
 - The log lives on GitHub. Someone who controls GitHub could show one wallet a log nobody else sees; that
   wallet only notices if it had seen the real log before. A second copy of the log elsewhere, which
@@ -227,6 +228,6 @@ for people's funds. The wait is a wallet setting, not a chain rule, so it ships 
 - On Windows the program swap is two renames (a second update before the restart needs only one); a cut
   between them leaves the old program as `<name>.prev` (rename it back). If `<name>.prev` is gone, a new
   version that fails cannot be put back: the previous version is on the release page.
-- The `release-log` branch must be protected by g (no force-push, no deletion, only the workflow pushes):
+- The `release-log` branch must be protected by the maintainer (no force-push, no deletion, only the workflow pushes):
   nothing in the repository can enforce that by itself.
 - goosecoin-2's Python wallets do not read this log, and their releases live in another repository.

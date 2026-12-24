@@ -11,7 +11,7 @@ bin="$HOME/.local/bin/goosecoin-wallet"
 icon="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps/goosecoin3-wallet.png"
 desk="${XDG_DATA_HOME:-$HOME/.local/share}/applications/goosecoin3-wallet.desktop"
 if [ "${1:-}" = "--uninstall" ]; then
-  rm -f "$bin" "$icon" "$desk"
+  rm -f "$bin" "$bin.prev" "$bin".new* "$icon" "$desk"
   command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$(dirname "$desk")" || true
   echo "Removed the GOOSECOIN WALLET program and menu entry. Your wallet's data folder was not touched."
   exit 0

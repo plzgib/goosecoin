@@ -98,9 +98,16 @@ def add_bad(log, d, why):
     return os.path.join(d, rl.LINE_FILE)
 
 
+def empty_log(root):
+    """The log before its first line."""
+    log = os.path.join(root, "goosecoin-wallet.log")
+    open(log, "w").close()
+    return log
+
+
 def build_log(root):
     """A log with every kind: 1.0.0, 1.0.1, withdraw 1.0.1, a key move, 1.0.2 signed by the new key."""
-    log = os.path.join(root, "goosecoin-wallet.log")
+    log = empty_log(root)
     for i, (kind, extra, seed) in enumerate([
         ("release", ["--version", "1.0.0"], SEED1),
         ("release", ["--version", "1.0.1"], SEED1),
@@ -124,6 +131,22 @@ def test_full_log_round_trip():
         log = build_log(root)
         out = run("verify", log)
         assert "OK: 5 line(s)" in out and f"key now {rl.fp(PUB2)}" in out, out
+
+
+def test_a_log_that_is_not_there_is_not_an_empty_one():
+    """A wrong path to the log stops every step, before a line numbered 0 is written, signed or appended."""
+    with tempfile.TemporaryDirectory() as root:
+        log, d, line = one_release(root)
+        kf, away = key_file(root, SEED1), os.path.join(root, "away", "goosecoin-wallet.log")
+        for n in (rl.ENTRY_JSON, rl.TO_SIGN):
+            os.rename(os.path.join(d, n), os.path.join(root, n))
+        prepare = ("prepare", "release", "--version", "1.0.0", "--dist", d, "--log")
+        assert "REFUSED" in run(*prepare, away, ok=False) and not os.path.exists(os.path.join(d, rl.ENTRY_JSON))
+        run(*prepare, log)
+        os.remove(line)
+        assert away in run("sign", "--dist", d, "--log", away, "--key-file", kf, "--yes", ok=False)
+        assert not os.path.exists(line)
+        assert away in run("verify", away, ok=False)
 
 
 def test_refusals():
@@ -175,7 +198,7 @@ def test_refusals():
 def test_manifest_and_hardware_signatures():
     """The whole release flow with a 'hardware key': manifest, prepare, targets, attach each signature."""
     with tempfile.TemporaryDirectory() as root:
-        log = os.path.join(root, "goosecoin-wallet.log")
+        log = empty_log(root)
         d = os.path.join(root, "dist")
         os.makedirs(d)
         open(os.path.join(d, "goosecoin-wallet-linux-x86_64"), "wb").write(b"linux program")
@@ -205,7 +228,7 @@ def test_recovery_key_and_strict_entries():
     seed_r = hashlib.sha256(b"goosecoin release log TEST recovery key").digest()
     pub_r = ed.public_key(seed_r).hex()
     with tempfile.TemporaryDirectory() as root:
-        log = os.path.join(root, "x.log")
+        log = empty_log(root)
         d = os.path.join(root, "r")
         release_files(d, "1.0.0")
         line = add(log, d, "release", "--version", "1.0.0")
@@ -247,7 +270,7 @@ def run_r(pub_r, *args, ok=True):
 
 def test_package_must_be_on_the_release_page():
     with tempfile.TemporaryDirectory() as root:
-        log = os.path.join(root, "x.log")
+        log = empty_log(root)
         d = os.path.join(root, "r")
         release_files(d, "1.0.0")
         man = json.load(open(os.path.join(d, rl.MANIFEST)))
@@ -260,7 +283,7 @@ def test_package_must_be_on_the_release_page():
 
 def one_release(root, ver="1.0.0"):
     """An empty log, a release folder for `ver` with its signed line: (log, folder, line file)."""
-    log = os.path.join(root, "goosecoin-wallet.log")
+    log = empty_log(root)
     d = os.path.join(root, "r-" + ver)
     release_files(d, ver)
     return log, d, add(log, d, "release", "--version", ver)
@@ -276,7 +299,7 @@ def test_gate_checks_every_file_of_the_release():
             change(d)
             out = run("append", log, line, "--dist", d, ok=False)
             assert why in out, (why, out)
-            assert not os.path.exists(log) or not open(log).read(), "nothing may be appended"
+            assert not open(log).read(), "nothing may be appended"
 
     lin, win = rl.PACKAGES
 
@@ -308,7 +331,7 @@ def test_gate_checks_every_file_of_the_release():
 
     # a file for people (the zip), listed and signed, that is not on the release
     with tempfile.TemporaryDirectory() as root:
-        log = os.path.join(root, "goosecoin-wallet.log")
+        log = empty_log(root)
         d = os.path.join(root, "r")
         release_files(d, "1.0.0")
         z = "goosecoin-wallet-1.0.0-windows-x86_64.zip"
@@ -320,7 +343,7 @@ def test_gate_checks_every_file_of_the_release():
 
     # a manifest without the Windows program, signed and listed properly, is still refused (audit I3)
     with tempfile.TemporaryDirectory() as root:
-        log = os.path.join(root, "goosecoin-wallet.log")
+        log = empty_log(root)
         d = os.path.join(root, "r")
         release_files(d, "1.0.0")
         man = json.load(open(os.path.join(d, rl.MANIFEST)))
@@ -339,6 +362,58 @@ def test_gate_checks_every_file_of_the_release():
         shutil.rmtree(d)
 
 
+def test_a_new_line_is_not_dated_ahead():
+    """A release or key line dated more than 10 minutes ahead is refused before it is signed, and again before it
+    is appended. An old date is taken, and a withdraw's date is not looked at."""
+    with tempfile.TemporaryDirectory() as root:
+        log, d, line = one_release(root)
+        t = json.loads(open(line).read().split(" ", 1)[1])["time"]
+
+        def prepare(*entry, at, ok=True):
+            return run("--now", str(t), "prepare", *entry, "--dist", d, "--log", log, "--time", str(at), ok=ok)
+
+        for entry in (("release", "--version", "1.0.0"), ("key", "--new-key", PUB2, "--why", "test")):
+            out = prepare(*entry, at=t + 601, ok=False)
+            assert "this computer's clock says 2025-12-02 00:00 UTC" in out and "in a few minutes" in out, out
+            assert "Dated 2025-12-02 00:10 UTC: compare with your phone" in prepare(*entry, at=t + 600)
+            prepare(*entry, at=t - 30 * 86400)
+        assert "is dated 2025-12-02 00:00 UTC" in run("--now", str(t - 601), "append", log, line, "--dist", d, ok=False)
+        assert not open(log).read(), "nothing may be appended"
+        run("--now", str(t + 30 * 86400), "append", log, line, "--dist", d)
+        far = add(log, os.path.join(root, "w"), "withdraw", "--version", "1.0.0", "--why", "a bug", t=4102444800)
+        run("append", log, far)                                  # dated 2100, by a clock that is wrong
+
+
+def test_a_build_checkpoint_is_a_line_of_the_log():
+    """A build's CHECKPOINT is `<lines> <head>` of the log at one of its lines, as the wallet checks it
+    (goose_update::Checkpoint) and written one way only. Empty only while the log has no line."""
+    with tempfile.TemporaryDirectory() as root:
+        log = build_log(root)
+        head = [hashlib.sha256(l.encode()).hexdigest() for l in open(log).read().splitlines()]
+        src = os.path.join(root, "lib.rs")
+
+        def fits(text, ok=True):
+            open(src, "w").write(f'    pub const CHECKPOINT: &str = "{text}";\n')
+            return run("checkpoint", log, "--source", src, ok=ok)
+
+        for good in (f"5 {head[4]}", f"3 {head[2]}"):            # the whole log; the log has grown since
+            assert "OK" in fits(good)
+        # none: only while the log has no line
+        assert "is not a line of this log (5 line(s))" in fits("", ok=False)
+        none = empty_log(os.path.join(root, "r0"))
+        assert "OK" in run("checkpoint", none, "--source", src)
+        for bad in (f"6 {head[4]}", f"4 {head[4]}", f"5 {head[4][:-1]}0", f"05 {head[4]}", f"5  {head[4]}", "5",
+                    f"0 {rl.ZERO}", f"5 {head[4].upper()}"):
+            assert "is not a line of this log" in fits(bad, ok=False), bad
+        open(src, "w").write("no checkpoint here\n")
+        assert "does not set CHECKPOINT" in run("checkpoint", log, "--source", src, ok=False)
+        # the wallet's own source sets it once (it is of the real log, so no line of an empty one)
+        try:
+            rl.main(["checkpoint", none])
+        except SystemExit as x:
+            assert "is not a line of this log" in str(x), x
+
+
 def test_check_a_downloaded_release():
     """`check` (docs/VERIFY.md): a person's downloaded release against the log."""
     with tempfile.TemporaryDirectory() as root:
@@ -350,9 +425,23 @@ def test_check_a_downloaded_release():
         os.remove(os.path.join(d, rl.PACKAGES[1]))
         assert "is not in" in run("check", "--dist", d, "--log", log, ok=False)
         assert "1 file(s)" in run("check", "--dist", d, "--log", log, "--partial")
+        # a download under another name is not passed over, and a folder with none of the files is not OK
+        os.rename(os.path.join(d, rl.PACKAGES[0]), os.path.join(d, "goosecoin-wallet (1)"))
+        out = run("check", "--dist", d, "--log", log, "--partial", ok=False)
+        assert "goosecoin-wallet (1) is in the folder but not in SHA256SUMS.txt (keep only the release's" in out, out
+        os.remove(os.path.join(d, "goosecoin-wallet (1)"))
+        assert "nothing was checked" in run("check", "--dist", d, "--log", log, "--partial", ok=False)
         # a release that is not in the log, and one that was withdrawn
         assert "not in the release log" in run("check", "--dist", d, "--log", log, "--tag", "goosecoin-wallet-2.0.0", ok=False)
         w = os.path.join(root, "w")
+        # only a version that is in the log can be withdrawn: refused before signing, and a signed line at the gate
+        out = run("prepare", "withdraw", "--version", "1.0.1", "--why", "a bug", "--dist", w, "--log", log, ok=False)
+        assert "1.0.1 is not a release in this log: nothing to withdraw (download the log again" in out, out
+        assert not os.path.exists(w)
+        body = rl.entry_json({"log": rl.LOG_NAME, "n": 1, "prev": hashlib.sha256(open(log, "rb").read()[:-1]).hexdigest(),
+                              "time": 1764633600, "kind": "withdraw", "version": "1.0.1", "why": "a bug"})
+        open(line, "w").write(ed.sign(SEED1, rl.DOMAIN + body.encode()).hex() + " " + body + "\n")
+        assert "1.0.1 is not a release in this log" in run("append", log, line, ok=False)
         run("append", log, add(log, w, "withdraw", "--version", "1.0.0", "--why", "a bug"))
         assert "WITHDRAWN" in run("check", "--dist", d, "--log", log, "--partial", ok=False)
 
@@ -360,7 +449,7 @@ def test_check_a_downloaded_release():
 def test_sign_shows_the_programs_and_waits_for_yes():
     """g reads each program's SHA-256 and types yes before anything is signed."""
     with tempfile.TemporaryDirectory() as root:
-        log = os.path.join(root, "goosecoin-wallet.log")
+        log = empty_log(root)
         d = os.path.join(root, "r")
         release_files(d, "1.0.0")
         run("prepare", "release", "--version", "1.0.0", "--dist", d, "--log", log)
@@ -396,7 +485,7 @@ def test_sign_shows_the_programs_and_waits_for_yes():
 def test_only_what_was_shown_is_signed():
     """Nothing in the folder gets a signature unless the line names it and the person saw it."""
     with tempfile.TemporaryDirectory() as root:
-        log = os.path.join(root, "goosecoin-wallet.log")
+        log = empty_log(root)
         kf = key_file(root, SEED1)
 
         def folder(name, *entry, files=True):
@@ -446,6 +535,8 @@ def test_only_what_was_shown_is_signed():
         for cmd in (["targets"], ["sign", "--key-file", kf, "--yes"]):
             assert f"{sha}  goosecoin-wallet-1.0.0.zip" in run(cmd[0], "--dist", d, "--log", log, *cmd[1:])
         # a withdraw or key line signs the line only, whatever else lies in the folder
+        _, d, line = one_release(root)                           # the release to withdraw
+        run("append", log, line, "--dist", d)
         for entry in (("withdraw", "--version", "1.0.0", "--why", "test"), ("key", "--new-key", PUB2, "--why", "test")):
             d = folder(*entry[:1], *entry)
             assert "SHA256SUMS.txt" not in run("targets", "--dist", d, "--log", log)

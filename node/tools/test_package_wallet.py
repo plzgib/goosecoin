@@ -9,10 +9,12 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -64,14 +66,46 @@ def test_install_sh():
             assert exec_.startswith('"') and exec_.endswith('"'), exec_
             got = re.sub(r'\\([\\"`$])', r"\1", exec_[1:-1])
             assert got == os.path.join(home, ".local", "bin", "goosecoin-wallet"), (got, lines["Exec"])
+            # what an update kept or left beside the program goes too; the wallet's own folder stays
+            keys = os.path.join(home, ".local", "share", "goosecoin", "goosecoin-main", "wallet.json")
+            os.makedirs(os.path.dirname(keys))
+            for p in (keys, got + ".prev", got + ".new", got + ".new-0123456789abcdef"):
+                open(p, "wb").write(b"x")
             r = subprocess.run(["sh", os.path.join(pkg, "install.sh"), "--uninstall"], capture_output=True, text=True, env=env)
-            assert r.returncode == 0 and not any(files for _, _, files in os.walk(os.path.join(home, ".local"))), r
+            # mimeinfo.cache is the desktop's own index of the folder, written again where update-desktop-database is there
+            left = [os.path.join(p, f) for p, _, files in os.walk(os.path.join(home, ".local")) for f in files if f != "mimeinfo.cache"]
+            assert r.returncode == 0 and left == [keys], (r, left)
         for name in ("tab\there", "fifty%"):
             home = os.path.join(d, name)
             os.makedirs(home)
             r = subprocess.run(["sh", os.path.join(pkg, "install.sh")], capture_output=True, text=True,
                                env={"HOME": home, "PATH": os.environ.get("PATH", "/usr/bin:/bin")})
             assert r.returncode == 1 and not os.path.exists(os.path.join(home, ".local")), (name, r)
+
+
+def test_uninstall_looks_at_every_program_before_any_goes():
+    """install.cmd /uninstall beside an open wallet leaves the program and the way back from an update."""
+    text = open(os.path.join(HERE, "install", "install.cmd"), encoding="utf-8").read().split(":uninstall\n")[1]
+    look = text.index('(>>"%DIR%\\%%F" (call )) || goto inuse')
+    assert look < text.index("del /q")
+    assert 'PROGRAMS=goosecoin-wallet.exe.prev goosecoin-wallet.exe.old goosecoin-wallet.exe"' in text[:look]
+    if os.name != "nt":
+        return
+    with tempfile.TemporaryDirectory() as d:
+        env = dict(os.environ, LOCALAPPDATA=d, APPDATA=d)
+        folder = os.path.join(d, "Programs", "Goose3 wallet")
+        os.makedirs(folder)
+        programs = [os.path.join(folder, "goosecoin-wallet.exe" + x) for x in ("", ".prev", ".old")]
+        for p in programs:
+            shutil.copy(os.path.join(os.environ["SystemRoot"], "System32", "PING.EXE"), p)
+        cmd = ["cmd", "/c", os.path.join(HERE, "install", "install.cmd"), "/uninstall"]
+        with subprocess.Popen([programs[0], "-n", "60", "127.0.0.1"], stdout=subprocess.DEVNULL) as wallet:
+            time.sleep(1)
+            r = subprocess.run(cmd, env=env, capture_output=True, text=True)
+            wallet.kill()
+        assert r.returncode == 1 and "still open" in r.stdout and all(map(os.path.exists, programs)), r
+        r = subprocess.run(cmd, env=env, capture_output=True, text=True)
+        assert r.returncode == 0 and not os.path.exists(folder), r
 
 
 def check_names_and_key(d, prog):
@@ -90,6 +124,9 @@ def check_names_and_key(d, prog):
         left = [l for l in text.splitlines() if "test network" in l.lower() and "OLDLNK" not in l and "taken away" not in l]
         assert not left, (name, left)
     assert "StartupWMClass=goosecoin-wallet" in open(os.path.join(HERE, "install", "install.sh"), encoding="utf-8").read()
+    # the release page's own words, written by the release workflow
+    page = open(os.path.join(HERE, "..", "..", ".github", "workflows", "goosecoin-wallet-release.yml"), encoding="utf-8").read()
+    assert "test network" not in page and "Goose3 wallet $ver" not in page and "Goosecoin wallet $ver" in page
     base = ["--program", prog, "--version", "1.0.1", "--time", "1700000000"]
     for os_name, updates in (("linux", "on"), ("windows", "on"), ("linux", "off")):
         out = os.path.join(d, f"names-{os_name}-{updates}")
@@ -104,6 +141,8 @@ def check_names_and_key(d, prog):
         assert want in readme, readme
         for stale in ("test network", "TEST network", "no value", "20 minutes", "4a49c3fa"):
             assert stale not in readme, (stale, readme)
+        # every place the wallet talks to is named: the Kessler@Home site, where it signs in for the person
+        assert "kesslerathome.org" in readme, readme
         if updates == "on":
             assert "a day" in readme, readme
 
@@ -159,6 +198,7 @@ test_boinc_part = main
 
 if __name__ == "__main__":
     test_names_and_key()
+    test_uninstall_looks_at_every_program_before_any_goes()
     if os.name == "posix":
         test_install_sh()
     main()

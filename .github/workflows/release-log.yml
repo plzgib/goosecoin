@@ -3,7 +3,7 @@ name: release-log
 # Every release of the Goose3 wallet goes in a public, append-only release log, and wallets install nothing
 # that is not in it (node/docs/RELEASES.md). The log tool's own tests run in ci.yml (Python reference job).
 #
-# This workflow is only the courier. Each line is signed on g's signing device (node/tools/release_log.py);
+# This workflow is only the courier. Each line is signed on the maintainer's signing device (node/tools/release_log.py);
 # here it is checked against the whole log and against every file of the release (both programs, both .sig
 # files, GitHub's build record naming the release workflow at that tag, the tag on the default branch, the
 # program's own version), then appended to the `release-log` branch, which wallets read. The branch is locked by
@@ -96,6 +96,7 @@ jobs:
           URL="https://github.com/${GITHUB_REPOSITORY}.git"
           LOG="$RUNNER_TEMP/log"
           mkdir -p "$LOG"
+          : > "$LOG/goosecoin-wallet.log"
           if git ls-remote --exit-code --heads "$URL" release-log > /dev/null; then
             git fetch --quiet --no-tags origin release-log
             git show FETCH_HEAD:goosecoin-wallet.log > "$LOG/goosecoin-wallet.log"
@@ -199,6 +200,7 @@ jobs:
             # the first line ever: the branch starts empty, with a short README
             git init --quiet -b release-log "$LOG"
             git -C "$LOG" remote add origin "$URL"
+            : > "$LOG/goosecoin-wallet.log"
             cat > "$LOG/README.md" << 'EOF'
           # The Goose3 wallet's release log
 

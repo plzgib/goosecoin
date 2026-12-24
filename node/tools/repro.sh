@@ -6,11 +6,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 BINS=(goosenode goosewallet goosecoin-wallet)
 W=$(mktemp -d)
+trap 'rm -rf "$W"' EXIT
 for run in a b; do
   T="$W/$run"
   export CARGO_TARGET_DIR="$T"
   export RUSTFLAGS="--remap-path-prefix=$T=/target --remap-path-prefix=$PWD=/src --remap-path-prefix=$HOME/.cargo=/cargo"
-  cargo build --release --locked -p goose-node -p goose-wallet -p goose-wallet-app >/dev/null 2>&1
+  cargo build --quiet --release --locked -p goose-node -p goose-wallet -p goose-wallet-app
   (cd "$T/release" && sha256sum "${BINS[@]}") > "$W/$run.sha"
 done
 cat "$W/a.sha"

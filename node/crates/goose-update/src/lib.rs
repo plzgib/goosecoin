@@ -1,4 +1,4 @@
-//! goose-update: how the wallet decides to update itself (g's release key hardening, card 08:46 UTC
+//! goose-update: how the wallet decides to update itself (the release key hardening, card 08:46 UTC
 //! 12-02). Three rules:
 //!
 //! 1. **Every release is in a public release log** ([`Log`]): one line per entry, each signed by the

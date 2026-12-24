@@ -19,5 +19,5 @@ you unless you ask otherwise.
 
 ## Status
 
-Goose3 is live as a test network (first block 2026-12-04 09:30 UTC); test coins have no value. Reports are welcome: this
-is the time to find problems.
+Goosecoin mainnet is live (first block 2026-12-10 01:00 UTC). Reports are welcome: the sooner a problem is found, the
+less it can cost anyone.

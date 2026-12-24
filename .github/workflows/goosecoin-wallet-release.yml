@@ -4,9 +4,9 @@
 # UPDATES below says whether these builds update themselves: ON from the launch (maintainer, 12-04).
 #
 #   - A pull request that touches this build: build twice and compare (nothing is published).
-#   - A tag "goosecoin-wallet-<version>" (g makes it): the tag must match the version in
+#   - A tag "goosecoin-wallet-<version>" (the maintainer makes it): the tag must match the version in
 #     node/crates/goose-wallet-app/Cargo.toml; then a DRAFT release with the files, NOT marked latest
-#     (goosecoin-2's wallets read the latest release). g writes the manifest and the log line, signs them
+#     (goosecoin-2's wallets read the latest release). The maintainer writes the manifest and the log line, signs them
 #     on the signing device (node/docs/RELEASE-KEY.md), uploads them and publishes. No key comes near GitHub,
 #     and nothing here can publish a release or write the release log (release-log.yml appends the line).
 #   - Every file of a tag also gets a GitHub build record: `gh attestation verify <file> -R plzgib/goosecoin
@@ -86,6 +86,17 @@ jobs:
           fi
           echo "version=$ver" >> "$GITHUB_OUTPUT"
           echo "time=$(git log -1 --format=%ct)" >> "$GITHUB_OUTPUT"
+
+      # A wallet takes the release log only if it holds the lines its build was made after (CHECKPOINT in
+      # goose-update), so a build whose checkpoint is not in the real log is stopped here, before any release. Once
+      # is enough: every copy is built from the same source.
+      - name: The build's checkpoint is a line of the release log
+        if: matrix.os == 'linux' && matrix.copy == 'first'
+        run: |
+          ../chain3/native/build.sh
+          git fetch --quiet --no-tags origin release-log
+          git show FETCH_HEAD:goosecoin-wallet.log > "$RUNNER_TEMP/goosecoin-wallet.log"
+          python3 -I tools/release_log.py checkpoint "$RUNNER_TEMP/goosecoin-wallet.log"
 
       - name: Webview libraries (Linux)
         if: runner.os == 'Linux'
@@ -204,7 +215,7 @@ jobs:
           [ "$ok" = 1 ] || { echo "::error::the two builds differ"; exit 1; }
 
   draft-release:
-    name: Draft release (g signs and publishes it)
+    name: Draft release (the maintainer signs and publishes it)
     needs: compare
     if: ${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'goosecoin-wallet-') }}
     runs-on: ubuntu-24.04
@@ -270,8 +281,8 @@ jobs:
           ver=${TAG#goosecoin-wallet-}
           recovery=$(sed -n 's/^ *pub const RECOVERY_KEY_HEX: &str = "\(.*\)";/\1/p' node/crates/goose-update/src/lib.rs)
           {
-            echo "The Goose3 wallet $ver for goosecoin-3 (a test network: test coins, no value). One program: light mode"
-            echo "by default, \"Run my own node\" in Settings. The Windows zip carries the official BOINC client for science."
+            echo "GOOSECOIN WALLET $ver. One program: light mode by default, \"Run my own node\" in Settings. The Windows zip"
+            echo "carries the official BOINC client for science."
             echo
             echo "Built twice on two machines from \`$TAG\` with \`$(cat built/goosecoin-wallet-linux-first/rustc-linux.txt)\`; both builds are"
             echo "byte-for-byte the same. Check a file with \`gh attestation verify <file> -R plzgib/goosecoin --signer-workflow"
@@ -285,10 +296,10 @@ jobs:
             echo
             cat virustotal.md
             echo
-            echo "### For g, before publishing (node/docs/RELEASES.md)"
+            echo "### For the maintainer, before publishing (node/docs/RELEASES.md)"
             echo
             echo "0. Once on the signing PC: \`git clone --recurse-submodules https://github.com/plzgib/goosecoin\` at this tag, and \`chain3/native/build.sh\` (the ML-DSA-44 library the tool uses)."
-            echo "1. Download these files into \`DIST\` (and the current \`goosecoin-wallet.log\` from the release-log branch, if there is one; the first release has none)."
+            echo "1. Download these files into \`DIST\` (and the current \`goosecoin-wallet.log\` from the release-log branch; for the first release, make an empty file of that name)."
             echo "2. \`python3 -I node/tools/release_log.py manifest --version $ver --dist DIST\`, then"
             echo "   \`python3 -I node/tools/release_log.py prepare release --version $ver --dist DIST --log goosecoin-wallet.log\`."
             echo "3. Sign on the signing device: \`python3 -I node/tools/release_log.py sign --dist DIST --log goosecoin-wallet.log --key-file <release key file on the USB stick>\`."
@@ -302,7 +313,7 @@ jobs:
               echo "> the release key alone could move the log to a new key (RELEASE-KEY.md step 5)."
             fi
             echo
-            echo "_Remove this \"For g\" section before publishing._"
+            echo "_Remove this \"For the maintainer\" section before publishing._"
           } > notes.md
           cat notes.md >> "$GITHUB_STEP_SUMMARY"
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -311,6 +322,6 @@ jobs:
               || { echo "::error::$TAG is already published: its files are never replaced"; exit 1; }
           else
             gh release create "$TAG" --draft --verify-tag --latest=false \
-              --title "Goose3 wallet $ver" --notes-file notes.md
+              --title "Goosecoin wallet $ver" --notes-file notes.md
           fi
           gh release upload "$TAG" --clobber dist/goosecoin-wallet-*

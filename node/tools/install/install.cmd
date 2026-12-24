@@ -27,13 +27,25 @@ powershell -NoProfile -Command "$s=(New-Object -ComObject WScript.Shell).CreateS
 echo Installed. Open it from the Start menu: GOOSECOIN WALLET
 exit /b 0
 :uninstall
+rem the programs an update kept beside it, then the program
+set "PROGRAMS=goosecoin-wallet.exe.prev goosecoin-wallet.exe.old goosecoin-wallet.exe"
+rem look at all of them before any goes: Windows opens none for writing that the open wallet runs from
+for %%F in (%PROGRAMS%) do if exist "%DIR%\%%F" (2>nul (>>"%DIR%\%%F" (call )) || goto inuse)
+for %%F in (%PROGRAMS%) do (
+  del /q "%DIR%\%%F" 2>nul
+  if exist "%DIR%\%%F" goto inuse
+)
+rem what an update that never finished left beside it
+del /q "%DIR%\goosecoin-wallet.exe.new*" 2>nul
 del /q "%LNK%" 2>nul
 del /q "%OLDLNK%" 2>nul
 del /q "%OLDLNK2%" 2>nul
-del /q "%DIR%\goosecoin-wallet.exe" 2>nul
 if exist "%DIR%\boinc" rmdir /s /q "%DIR%\boinc"
 rem older builds kept the web view's cache beside the program
 if exist "%DIR%\goosecoin-wallet.exe.WebView2" rmdir /s /q "%DIR%\goosecoin-wallet.exe.WebView2"
 rmdir "%DIR%" 2>nul
 echo Removed the GOOSECOIN WALLET program and shortcut. Your wallet's data folder was not touched.
 exit /b 0
+:inuse
+echo Could not remove the program. Is the wallet still open? Quit it from its tray icon, then run this again.
+exit /b 1

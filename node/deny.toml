@@ -17,7 +17,7 @@ unmaintained = "workspace"
 ignore = []
 
 [licenses]
-# The goose-* crates have no licence field (the repository has no LICENSE file; choosing one is g's call), so they
+# The goose-* crates have no licence field (the repository has no LICENSE file; choosing one is the maintainer's call), so they
 # are marked `publish = false` and skipped here.
 private = { ignore = true }
 allow = [

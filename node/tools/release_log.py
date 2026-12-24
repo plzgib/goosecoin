@@ -1,6 +1,6 @@
 """The public release log of the Goose3 wallet: write a line, sign it, check the log, append to it.
 
-g's release key hardening (card 08:46 UTC 12-02): every release goes in a public, append-only log, and
+The maintainer's release key hardening (card 08:46 UTC 12-02): every release goes in a public, append-only log, and
 wallets wait before installing an update by themselves (20 minutes, maintainer 12-04). The format and the wallet's rules are in
 node/docs/RELEASES.md; the wallet's own check is node/crates/goose-update (same rules, in Rust).
 
@@ -222,8 +222,9 @@ def check_entry(body, n, prev, key):
 
 
 def read_log(path, root=ROOT_KEY):
-    """The whole log, checked from line 1. Returns (entries, lines, key in force)."""
-    raw = open(path, "rb").read() if os.path.exists(path) else b""
+    """The whole log, checked from line 1. Returns (entries, lines, key in force). A log that is not at `path` is
+    refused, never read as an empty one."""
+    raw = open(path, "rb").read()
     if len(raw) > MAX_LOG:
         raise Bad("the release log is larger than its bound")
     try:
@@ -247,6 +248,22 @@ def read_log(path, root=ROOT_KEY):
         entries.append(e)
         prev = sha256(line.encode())
     return entries, lines, key
+
+
+def check_new(e, entries, now):
+    """What only a new line must meet (the log's own lines stand as they are). A withdraw names a release of this
+    log; its time is read by no wallet. A wallet counts its wait from a release or key line's time when that is
+    later than its own clock, so one dated ahead of now would hold the update back for every wallet: 10 minutes
+    ahead at most (an honest clock is within that, one set to another time zone is not)."""
+    if e["kind"] == "withdraw":
+        if not any(x["kind"] == "release" and x["version"] == e["version"] for x in entries):
+            raise Bad(f"{e['version']} is not a release in this log: nothing to withdraw (download the log again;"
+                      " it can be 5 minutes old)")
+    elif e["time"] - now > 600:
+        at, clock = (time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(t)) for t in (e["time"], now))
+        raise Bad(f"the entry is dated {at} and this computer's clock says {clock}: a new line may be 10 minutes"
+                  " ahead at most (set the wrong clock right and prepare the line again, or run the workflow again"
+                  " in a few minutes)")
 
 
 PACKAGES = ("goosecoin-wallet-linux-x86_64", "goosecoin-wallet-windows-x86_64")
@@ -286,8 +303,8 @@ def check_sig(dist, name, key):
         raise Bad(f"{name}.sig is not a signature by the release key that signed the line ({fp(key)})")
 
 
-# what may be in a release folder besides the files SHA256SUMS.txt lists: what g uploads after signing
-# (and the two files `prepare` leaves in g's own folder, which never go on a release)
+# what may be in a release folder besides the files SHA256SUMS.txt lists: what the maintainer uploads after
+# signing (and the two files `prepare` leaves in the maintainer's own folder, which never go on a release)
 SIGNING_FILES = (MANIFEST, MANIFEST + ".sig", "SHA256SUMS.txt", "SHA256SUMS.txt.sig", LINE_FILE, ENTRY_JSON, TO_SIGN)
 
 
@@ -295,9 +312,9 @@ def check_release(dist, e, key, complete=True, signed=True):
     """Every file of a release against its checked log entry `e`, signed by `key`: the manifest and
     SHA256SUMS.txt hash to the entry and carry the key's signatures; the manifest names both programs, each
     on the project's release page and within the wallet's bounds; and every file is exactly the one both
-    lists name. With complete=False (a person checking the files they downloaded) a listed file that is not
-    in the folder is skipped instead of refused. With signed=False the two signatures are still to be made.
-    Returns the names of the files checked."""
+    lists name. With complete=False a listed file that is not in the folder is skipped, not refused: for a
+    person checking some of the files (one at least), or with signed=False for the maintainer's own folder,
+    where the two signatures are still to be made and other files may lie. Returns the names of the files checked."""
     man_p, sums_p = os.path.join(dist, MANIFEST), os.path.join(dist, "SHA256SUMS.txt")
     for p in (man_p, sums_p):
         if not os.path.exists(p):
@@ -358,10 +375,13 @@ def check_release(dist, e, key, complete=True, signed=True):
         if sha256(open(fp, "rb").read()) != h:
             raise Bad(f"{f} is not the file SHA256SUMS.txt names")
         checked.append(f)
-    if complete:
+    if complete or signed:
         for n in sorted(os.listdir(dist)):
             if n not in sums and n not in SIGNING_FILES:
-                raise Bad(f"{n} is on the release but not in SHA256SUMS.txt")
+                raise Bad(f"{n} is on the release but not in SHA256SUMS.txt" if complete else
+                          f"{n} is in the folder but not in SHA256SUMS.txt (keep only the release's files there)")
+        if not checked:
+            raise Bad(f"none of the release's files is in {dist}: nothing was checked")
     return checked
 
 
@@ -413,7 +433,7 @@ def cmd_manifest(a):
 def cmd_prepare(a):
     entries, lines, key = read_log(a.log, a.root)
     e = {"log": LOG_NAME, "n": len(lines), "prev": sha256(lines[-1].encode()) if lines else ZERO,
-         "time": int(a.time if a.time is not None else time.time()), "kind": a.kind}
+         "time": int(a.time if a.time is not None else a.now), "kind": a.kind}
     if a.kind == "release":
         version(a.version)
         tag = a.tag or f"goosecoin-wallet-{a.version}"
@@ -431,12 +451,15 @@ def cmd_prepare(a):
         e.update(new_key=(a.new_key or "").lower(), why=a.why or "")
     body = entry_json(e)
     check_entry(body, len(lines), e["prev"], key)            # only the signature is left to make
+    check_new(e, entries, a.now)
     os.makedirs(a.dist, exist_ok=True)
     with open(os.path.join(a.dist, ENTRY_JSON), "w", newline="\n") as f:
         f.write(body)
     with open(os.path.join(a.dist, TO_SIGN), "wb") as f:
         f.write(DOMAIN + body.encode())
     print(f"Line {e['n']} of the release log ({a.kind}), to be signed by the key {fp(signer_of(body, key))}:\n\n  {body}\n")
+    if a.kind != "withdraw":
+        print(time.strftime("Dated %Y-%m-%d %H:%M UTC: compare with your phone.", time.gmtime(e["time"])))
     print("Sign it with `sign` (a key file on the offline PC) or, with a hardware key, sign the files the")
     print("`targets` command lists and give each signature to `attach` (node/docs/RELEASE-KEY.md).")
 
@@ -484,7 +507,7 @@ def cmd_targets(a):
 
 
 def confirm(a):
-    """A typed "yes" after g has read what is about to be signed (--yes only for tests and scripts)."""
+    """A typed "yes" after the maintainer has read what is about to be signed (--yes only for tests and scripts)."""
     if a.yes:
         return
     try:
@@ -573,6 +596,20 @@ def cmd_verify(a):
     print(f"OK: {len(lines)} line(s), every signature and link checked; head {head}; key now {fp(key)}")
 
 
+def cmd_checkpoint(a):
+    """The checkpoint a wallet build carries (CHECKPOINT in goose-update) is `<lines> <head>` of the log as it
+    stood at one of its lines, and empty only while the log has none: a wallet whose checkpoint the log does not
+    hold stops updating for good."""
+    _, lines, _ = read_log(a.log, a.root)
+    found = re.findall(r'pub const CHECKPOINT: &str = "(.*)";', open(a.source, encoding="utf-8").read())
+    if len(found) != 1:
+        raise Bad(f"{a.source} does not set CHECKPOINT once")
+    if found[0] not in ([f"{n} {sha256(l.encode())}" for n, l in enumerate(lines, 1)] or [""]):
+        raise Bad(f"CHECKPOINT {found[0]!r} is not a line of this log ({len(lines)} line(s)): set it to what `verify`"
+                  " prints, as `<lines> <head>`")
+    print(f"OK: the log ({len(lines)} line(s)) holds CHECKPOINT {found[0]!r}")
+
+
 def cmd_check(a):
     """A downloaded release, checked against the log: the line that names it, the key that signed that
     line, both signatures and every file. What the release-log workflow checks before appending."""
@@ -610,6 +647,7 @@ def cmd_append(a):
         raise Bad("the new entry must be exactly one line")
     line = new[:-1]
     e, _ = check_line(line, len(lines), sha256(lines[-1].encode()) if lines else ZERO, key)
+    check_new(e, entries, a.now)
     if e["kind"] == "release":
         v = version(e["version"])
         if any(x["kind"] == "release" and version(x["version"]) >= v for x in entries):
@@ -629,6 +667,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--root", default=ROOT_KEY, help="the key the first line must be signed by")
     ap.add_argument("--recovery", default=None, help="the key that signs key moves (empty: none yet)")
+    ap.add_argument("--now", type=int, default=int(time.time()), help="the time now, not the clock's (tests only)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("prepare", help="write the next entry and the bytes to sign")
     p.add_argument("kind", choices=["release", "withdraw", "key"])
@@ -637,7 +676,7 @@ def main(argv=None):
     p.add_argument("--why")
     p.add_argument("--new-key")
     p.add_argument("--dist", required=True, help="folder with the manifest and SHA256SUMS.txt; the entry is written here")
-    p.add_argument("--log", required=True, help="the current log (an empty or missing file for the first line)")
+    p.add_argument("--log", required=True, help="the current log (an empty file for the first line)")
     p.add_argument("--time", type=int)
     p.set_defaults(fn=cmd_prepare)
     p = sub.add_parser("manifest", help="write the manifest and SHA256SUMS.txt for a release (no key)")
@@ -668,6 +707,10 @@ def main(argv=None):
     p = sub.add_parser("verify")
     p.add_argument("log")
     p.set_defaults(fn=cmd_verify)
+    p = sub.add_parser("checkpoint", help="check the build's CHECKPOINT against the log")
+    p.add_argument("log")
+    p.add_argument("--source", default=os.path.join(REPO, "node", "crates", "goose-update", "src", "lib.rs"))
+    p.set_defaults(fn=cmd_checkpoint)
     p = sub.add_parser("check", help="check a downloaded release (its files in --dist) against the log")
     p.add_argument("--dist", required=True)
     p.add_argument("--log", required=True)
