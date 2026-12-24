@@ -10,8 +10,9 @@ use goose_rules::params::Params;
 use goose_wallet::node::NodeClient;
 use serde_json::{Map, Value};
 
-/// The most blocks read at one look (one request each; a node allows 60 at once, and the look asks other
-/// things too). After a longer gap what came in is one line with no sender.
+/// The most blocks read at one look at a pool (one request each; a node allows 60 at once, and the look asks other
+/// things too). The wallet's own node counts no requests from this computer: it is read [`crate::tracker::DEEP`]
+/// blocks back. After a longer gap what came in is one line with no sender.
 pub const RECEIPT_BLOCKS: u64 = 40;
 
 /// A send to this account, as its block has it.
@@ -23,16 +24,25 @@ pub struct Receipt {
     pub height: u64,
 }
 
-/// The sends to `me` in the blocks above `after` up to `upto`, oldest first. None when they could not all be
-/// read: then nothing is said of senders, so that no part of what came in is shown twice.
-pub fn receipts(client: &NodeClient, p: &Params, me: &[u8; 32], after: u64, upto: u64) -> Option<Vec<Receipt>> {
-    if upto.checked_sub(after)? > RECEIPT_BLOCKS {
+/// The sends to `me` in the blocks above `after` up to `upto`, oldest first, and whether `me` mined one of these
+/// blocks alone (a block with a split pays the split, not the miner its header names). None when they are more than
+/// `most` or could not all be read: then nothing is said of senders, so that no part of what came in is shown twice.
+pub fn receipts(
+    client: &NodeClient,
+    p: &Params,
+    me: &[u8; 32],
+    after: u64,
+    upto: u64,
+    most: u64,
+) -> Option<(Vec<Receipt>, bool)> {
+    if upto.checked_sub(after)? > most {
         return None;
     }
-    let mut out = vec![];
+    let (mut out, mut mined) = (vec![], false);
     for height in after.saturating_add(1)..=upto {
         let bytes = client.block_at(height).ok()??;
-        let (_, body) = crate::explorer::read(p, &bytes, Some(height)).ok()?;
+        let (head, body) = crate::explorer::read(p, &bytes, Some(height)).ok()?;
+        mined |= &head.miner == me && body.split.is_empty();
         for tx in &body.txs {
             match tx {
                 Tx::Send(s) if &s.to == me => out.push(Receipt {
@@ -45,7 +55,7 @@ pub fn receipts(client: &NodeClient, p: &Params, me: &[u8; 32], after: u64, upto
             }
         }
     }
-    Some(out)
+    Some((out, mined))
 }
 
 /// A node at `height` has not reached block `last`, where this wallet last looked: what its balance gains until

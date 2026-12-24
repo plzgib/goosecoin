@@ -1314,11 +1314,11 @@ fn block_with(p: &Params, height: u64, to: [u8; 32], sends: &[(u8, u64)]) -> Str
             })
         })
         .collect();
-    block_of(p, height, Body::new(vec![], vec![], txs))
+    block_of(p, height, [9; 32], Body::new(vec![], vec![], txs))
 }
 
-/// A block at `height` holding this body, its header naming that body.
-fn block_of(p: &Params, height: u64, body: goose_rules::codec::Body) -> String {
+/// A block at `height` holding this body, its header naming `miner` and that body.
+fn block_of(p: &Params, height: u64, miner: [u8; 32], body: goose_rules::codec::Body) -> String {
     use goose_rules::codec::Header;
     let head = Header {
         version: 1,
@@ -1326,7 +1326,7 @@ fn block_of(p: &Params, height: u64, body: goose_rules::codec::Body) -> String {
         prev: [0; 32],
         time: now(),
         target: [255; 32],
-        miner: [9; 32],
+        miner,
         body_root: goose_rules::codec::body_root(p, &body),
         state_root: [0; 32],
         extranonce: 0,
@@ -1392,6 +1392,32 @@ fn a_block_whose_sends_are_not_the_ones_its_header_names_gives_no_sender() {
     assert!(!got[0]["other"].is_string(), "no sender is named for a block that does not check out: {a}");
 }
 
+#[test]
+fn the_reward_of_a_block_mined_alone_is_mined_and_a_send_in_it_or_a_pools_split_is_received() {
+    use goose_rules::codec::Body;
+    let r = rig_n("mined-alone", false);
+    let me = r.w.call("app.info", &json!({}))["address"].as_str().unwrap().to_string();
+    let me = goose_wallet::addr::decode(&me).unwrap();
+    let sent = goose_rules::codec::from_hex(&block_with(&r.p, 5001, me, &[(2, 100)])).unwrap();
+    let txs = goose_rules::block::decode_block(&r.p, &sent).unwrap().1.txs;
+    let look = |height: u64, body: Body, pays: u64| {
+        r.pool.blocks.lock().unwrap().insert(height, block_of(&r.p, height, me, body));
+        r.pool.balance.fetch_add(pays, Ordering::SeqCst);
+        r.block();
+        r.w.tick();
+    };
+    look(5001, Body::new(vec![], vec![], txs), 100 + 50);
+    look(5002, Body::new(vec![(me, 1)], vec![], vec![]), 70); // what a goose pool's block pays
+    let a = r.w.call("wallet.activity", &json!({}));
+    let line = |x: &Value| {
+        let text = |k: &str| x[k].as_str().unwrap().to_string();
+        (text("kind"), text("amount_goose"), x["other"].is_string())
+    };
+    let got: Vec<_> = a["items"].as_array().unwrap().iter().map(line).collect();
+    let want = [("received", "0.0000007", false), ("mined", "0.0000005", false), ("received", "0.000001", true)];
+    assert_eq!(got, want.map(|(k, v, o)| (k.to_string(), v.to_string(), o)), "{a}");
+}
+
 /// The wallet's first send, as the body of a block would hold it.
 fn first_send_body(r: &Rig) -> goose_rules::codec::Body {
     let raw = goose_rules::codec::from_hex(&r.raw_text()).unwrap();
@@ -1410,7 +1436,7 @@ fn an_older_pools_block_with_other_sends_than_its_header_names_does_not_show_a_s
     let tip = r.pool.height.load(Ordering::SeqCst);
     // the tip block holds the wallet's send, but its header names an empty body
     let empty = block_with(&r.p, tip, [7; 32], &[]);
-    let honest = block_of(&r.p, tip, first_send_body(&r));
+    let honest = block_of(&r.p, tip, [9; 32], first_send_body(&r));
     r.pool.blocks.lock().unwrap().insert(tip, spliced(&r.p, &empty, &honest));
     for _ in 0..6 {
         r.w.tick();
