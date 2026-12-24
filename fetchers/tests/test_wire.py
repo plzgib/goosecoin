@@ -4,6 +4,7 @@ downloads have a size cap, and the threaded servers have a cap on threads."""
 import asyncio
 import gzip
 import json
+import os
 import socket
 import threading
 import time
@@ -49,6 +50,15 @@ def test_gunzip_matches_gzip_and_has_a_cap():
         wire.gunzip(gzip.compress(data)[:-10])
     with pytest.raises(ValueError):
         wire.gunzip(b"not gzip at all")
+
+
+def test_the_user_file_cap_leaves_room_to_grow():
+    with open(os.path.join(os.path.dirname(__file__), "..", "testnet", "data", "users-2026-11-30.xml"), "rb") as f:
+        real = f.read()
+    assert wire.gunzip(gzip.compress(real * 40, 1)) == real * 40
+    with pytest.raises(wire.TooLarge):
+        wire.gunzip(gzip.compress(real * 60, 1))
+    assert wire.MAX_USER_GZ <= wire.MAX_USER_FILE
 
 
 def test_gunzip_is_linear_and_caps_members():

@@ -6,6 +6,7 @@
 //! - Only while mining for the pool is on: it never turns mining or science on, and the main pool is asked
 //!   if it is back only while mining runs on the backup (no other connections: minimal footprint).
 //! - Silence, not refusal: a pool that answers "no" is there, and moving would not help.
+//! - The backup silent too: nothing is mined, so the main pool is asked sooner, and one answer is enough.
 //! - The setting stays the main pool, so the next start begins there.
 //!
 //! Both pools take sign-ins for the main pool's name (the backup runs with `POOL_NAME pool.plzgib.info`), so
@@ -18,11 +19,12 @@ use crate::backend::MAIN_POOL;
 pub const MAIN_BACKUP_POOL: &str = "https://pool2.plzgib.info";
 /// The name both built-in pools sign in for.
 pub const MAIN_POOL_NAME: &str = "pool.plzgib.info";
-/// The main pool silent this long (seconds): mining moves to the backup.
+/// The main pool silent this long (seconds): mining moves to the backup. The backup silent this long: the main pool is
+/// asked if it is back twice as often as else.
 pub const SILENT_SECS: u64 = 60;
 /// On the backup, the main pool is asked if it is back this often (seconds) ...
 pub const ASK_SECS: u64 = 120;
-/// ... and mining goes back after this many answers in a row.
+/// ... and mining goes back after this many answers in a row (one while the backup is silent).
 pub const BACK_AFTER: u32 = 2;
 /// Moved away again this soon after coming back (the main pool answers its page but not its mining): the main
 /// pool is asked half as often each time, at most every `ASK_MAX_SECS`.
@@ -59,7 +61,8 @@ pub enum Step {
 #[derive(Default, Debug)]
 pub struct Switch {
     pub on_backup: bool,
-    next_ask: u64,
+    /// when the main pool was last asked, or left
+    asked_at: u64,
     answers: u32,
     ask_secs: u64,
     /// when mining last came back to the main pool
@@ -77,6 +80,9 @@ impl Switch {
             *self = Switch::default();
             return Step::Stay;
         }
+        // the computer's clock was set back: the waits do not grow by it
+        self.asked_at = self.asked_at.min(now);
+        self.hold_until = self.hold_until.min(now + SILENT_SECS);
         if !self.on_backup {
             if quiet >= SILENT_SECS && now >= self.hold_until {
                 let bounced = self.back_at.is_some_and(|t| now.saturating_sub(t) < BOUNCE_SECS);
@@ -86,14 +92,19 @@ impl Switch {
                     ASK_SECS
                 };
                 self.on_backup = true;
-                self.next_ask = now + self.ask_secs;
+                self.asked_at = now;
                 self.answers = 0;
                 return Step::ToBackup;
             }
             return Step::Stay;
         }
-        if now >= self.next_ask {
-            self.next_ask = now + self.ask_secs;
+        let silent = quiet >= SILENT_SECS;
+        let pace = if silent { self.ask_secs / 2 } else { self.ask_secs };
+        if now >= self.asked_at + pace {
+            self.asked_at = now;
+            if silent {
+                self.answers = BACK_AFTER - 1;
+            }
             return Step::Ask;
         }
         Step::Stay
@@ -130,7 +141,7 @@ impl Switch {
                 self.on_backup = true;
                 self.answers = 0;
                 self.back_at = None;
-                self.next_ask = now + self.ask_secs.max(ASK_SECS);
+                self.asked_at = now;
             }
             _ => {}
         }
@@ -167,7 +178,7 @@ mod tests {
         assert_eq!(
             s.look(1009, true, 500),
             Step::Stay,
-            "on the backup its own silence moves nothing"
+            "the main pool was left a moment ago: not asked on every tick"
         );
     }
 
@@ -186,6 +197,62 @@ mod tests {
         assert_eq!(s.asked(0, true), Step::ToMain);
         assert!(!s.on_backup);
         assert_eq!(s.look(4 * ASK_SECS + 3, true, 0), Step::Stay);
+    }
+
+    #[test]
+    fn a_silent_backup_asks_the_main_pool_now_and_one_answer_is_enough() {
+        let mut s = Switch::default();
+        assert_eq!(s.look(0, true, SILENT_SECS), Step::ToBackup);
+        let mut t = SILENT_SECS;
+        assert_eq!(s.look(t, true, SILENT_SECS), Step::Ask);
+        assert_eq!(s.asked(t, false), Step::Stay);
+        assert_eq!(s.look(t + 3, true, SILENT_SECS + 3), Step::Stay, "not asked on every tick");
+        t += SILENT_SECS;
+        assert_eq!(s.look(t, true, 2 * SILENT_SECS), Step::Ask);
+        assert_eq!(s.asked(t, true), Step::ToMain);
+        // the main pool answered its page but not its mining: away again, and a backup that answers keeps the mining
+        // through the longer pace and the two answers
+        t += SILENT_SECS;
+        assert_eq!(s.look(t, true, SILENT_SECS), Step::ToBackup);
+        assert_eq!(s.look(t + ASK_SECS, true, 0), Step::Stay);
+        assert_eq!(s.look(t + 2 * ASK_SECS, true, 0), Step::Ask);
+        assert_eq!(s.asked(t + 2 * ASK_SECS, true), Step::Stay);
+        // the backup falls silent then: two minutes after the last ask, not four
+        t += 2 * ASK_SECS + SILENT_SECS;
+        assert_eq!(s.look(t, true, SILENT_SECS), Step::Stay);
+        t += SILENT_SECS;
+        assert_eq!(s.look(t, true, 2 * SILENT_SECS), Step::Ask);
+        assert_eq!(s.asked(t, true), Step::ToMain);
+    }
+
+    #[test]
+    fn two_pools_that_answer_but_give_no_work_are_swapped_less_and_less_often() {
+        let mut s = Switch::default();
+        let (mut moved, mut moves) = (0, 0);
+        for t in 0..2 * 3600 {
+            let step = match s.look(t, true, t - moved) {
+                Step::Ask => s.asked(t, true),
+                step => step,
+            };
+            if step != Step::Stay {
+                (moved, moves) = (t, moves + 1);
+            }
+        }
+        assert!(moves <= 24, "{moves} moves in two hours");
+    }
+
+    #[test]
+    fn a_clock_set_back_does_not_make_the_waits_longer() {
+        let (then, back) = (10_000, 1_000);
+        let mut s = Switch::default();
+        assert_eq!(s.look(then, true, SILENT_SECS), Step::ToBackup);
+        assert_eq!(s.look(back, true, 0), Step::Stay);
+        assert_eq!(s.look(back + ASK_SECS, true, 0), Step::Ask);
+        let mut s = Switch::default();
+        assert_eq!(s.look(then, true, SILENT_SECS), Step::ToBackup);
+        s.undo(Step::ToBackup, then);
+        assert_eq!(s.look(back, true, SILENT_SECS), Step::Stay);
+        assert_eq!(s.look(back + SILENT_SECS, true, 2 * SILENT_SECS), Step::ToBackup);
     }
 
     #[test]

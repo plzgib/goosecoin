@@ -74,6 +74,34 @@ def test_main_rehearsal_without_a_time_uses_the_built_in_one(tmp_path):
     assert d["genesis_time"] == P.MAIN_REHEARSAL_GENESIS_TIME
 
 
+@pytest.mark.parametrize("name", ["", "d", "A", "../a"])
+def test_a_wrong_fetcher_name_is_refused(tmp_path, name):
+    r = run(NET_ID="goosecoin-main-rehearsal", FETCHER=name, DATA_DIR=str(tmp_path / "data"))
+    assert r.returncode != 0 and "FETCHER must be a, b or c" in r.stderr
+    assert not (tmp_path / "data").exists()
+
+
+def test_the_config_is_a_new_file_for_this_user_only(tmp_path):
+    other, conf = tmp_path / "other", tmp_path / "a" / "conf.json"
+    conf.parent.mkdir()
+    for old in (lambda: conf.write_text("{}"), lambda: conf.symlink_to(other)):
+        other.write_text("")
+        other.chmod(0o644)
+        conf.unlink(missing_ok=True)
+        old()
+        p, _ = start_rehearsal(tmp_path)
+        try:
+            for _ in range(50):
+                if not conf.is_symlink() and conf.exists() and conf.stat().st_size > 2:
+                    break
+                time.sleep(0.2)
+        finally:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+        assert not conf.is_symlink() and conf.stat().st_mode & 0o777 == 0o600
+        assert json.loads(conf.read_text())["position"] == 1 and other.read_text() == ""
+
+
 def test_the_proxys_header_can_be_turned_off(tmp_path):
     from fetchers import wire
     assert read_conf(*start_rehearsal(tmp_path / "1"))["client_ip_header"] == "X-Real-IP"

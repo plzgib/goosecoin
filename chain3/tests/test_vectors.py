@@ -180,8 +180,10 @@ def test_every_refused_net_bad_constraint_has_an_accepted_twin_at_the_edge():
     refused = [i for i, v in ids.items() if not v["out"]["ok"] and not i.endswith("-twin")]
     lone = [i for i in refused if i + "-twin" not in ids]
     # the files that are not a constraint of 06 §1 on one number have no twin of their own: a first state refused for its bytes, and
-    # the first states of the rehearsal network, which have the accepted control
-    assert all(i.startswith(("net_bad/rehearsal-first-state-", "net_bad/first-state-bad-bytes")) for i in lone), lone
+    # the first states of the rehearsal network and what goosecoin-main refuses, which have an accepted control
+    assert all(i.startswith(("net_bad/rehearsal-first-state-", "net_bad/first-state-bad-bytes", "net_bad/goosecoin-main-"))
+               for i in lone), lone
+    assert ids["net_bad/rehearsal-control-ok"]["out"]["ok"] and ids["net_bad/goosecoin-main-control-ok"]["out"]["ok"]
     for i in refused:
         if i + "-twin" in ids:
             assert ids[i + "-twin"]["out"]["ok"], i

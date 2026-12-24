@@ -56,4 +56,4 @@ def test_vectors_through_the_core_every_offer_tx_and_offer_snapshot_case(runner)
             failed.append((vid, got))
     print(f"\noffer cases through the core: {n} {json.dumps(ops)}, failed {len(failed)}, {int(time.time() - t)} s")
     assert not failed, failed[:8]
-    assert n == 154
+    assert n == 162

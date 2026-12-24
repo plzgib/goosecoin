@@ -46,8 +46,8 @@ MAX_PARTS = 50000                        # lists, objects and commas in a peer m
 # carries an agreement) and a keep record (8 kB) for each, about 3 MB beside the largest core. More go in parts.
 PART_USERS = 128
 MAX_TABLES_FILE = 4 * 1024 * 1024
-MAX_USER_GZ = 64 * 1024 * 1024
-MAX_USER_FILE = 256 * 1024 * 1024        # the real unpacked user file is a few hundred kB
+MAX_USER_GZ = 8 * 1024 * 1024
+MAX_USER_FILE = 8 * 1024 * 1024          # the real unpacked user file is a few hundred kB
 MAX_NODE_ANSWER = 64 * 1024 * 1024     # up to 100 blocks from the fetcher's own node
 MAX_THREADS = 192                        # the places below, and 64 connections whose head is still arriving
 VISITOR_PLACES = 96                      # requests at once from everyone who is not another oracle
