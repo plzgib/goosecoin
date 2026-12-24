@@ -6,7 +6,7 @@
 //!     goosewallet --file F address                              the address (no password needed)
 //!     goosewallet --file F words                                the 24 words again
 //!     goosewallet --file F --node URL balance
-//!     goosewallet --file F --node URL send TO AMOUNT [--fee AMOUNT]
+//!     goosewallet --file F --node URL send TO AMOUNT [--fee AMOUNT] [--nonce N]
 //!     goosewallet --file F signin POOL_NAME [--hours N]         a sign-in for --join-pool
 //!     goosewallet --file F sign-message TEXT                    a signed message (proof of holding the address)
 //!     goosewallet verify-message [PROOF_FILE]                   checks a signed message (stdin without a file); no key file
