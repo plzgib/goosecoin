@@ -190,3 +190,21 @@ fn the_team_leaderboard_reaches_the_screen_as_numbers_and_safe_names() {
     assert_eq!((l[4]["rank"].clone(), l[4]["name"].clone()), (json!(6), Value::Null), "a name that is no text reads null");
     assert_eq!(l.iter().filter(|r| r["us"] == json!(true)).map(|r| r["rank"].clone()).collect::<Vec<_>>(), [json!(11)]);
 }
+
+#[test]
+fn an_explorer_server_is_asked_only_when_there_is_one() {
+    let (url, pages) = fake_pool();
+    let w = wallet(&dir("explorer"), &url);
+    let top = json!({"what": "top"});
+    // no server is set: off, though the pool it knows would answer
+    pages.lock().unwrap().insert("/api/explorer/top".into(), (200, json!({"ok": true, "height": "7", "top": []}).to_string()));
+    assert_eq!(ok(w.call("explorer.read", &top))["off"], json!(true));
+    assert_eq!(w.explorer_read(&url, &top), Ok(json!({"height": "7", "top": []})));
+    // a node without --explorer, one that is not ready, and one that is not there
+    pages.lock().unwrap().remove("/api/explorer/top");
+    assert_eq!(w.explorer_read(&url, &top), Ok(json!({"off": true})));
+    pages.lock().unwrap().insert("/api/explorer/top".into(), (503, json!({"ok": false, "error": "not_ready"}).to_string()));
+    assert_eq!(w.explorer_read(&url, &top), Err("the explorer server is still reading the chain".into()));
+    let gone = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    assert!(w.explorer_read(&format!("http://127.0.0.1:{gone}"), &top).unwrap_err().contains("the explorer server did not answer"));
+}

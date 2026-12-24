@@ -10,11 +10,12 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 import * as W from '../src/wallet-core.js';
+import { SCRIPTS, UI } from './dom.mjs';
 import { FakeNode } from './fake-node.mjs';
 
 const WEB = join(dirname(fileURLToPath(import.meta.url)), '..');
 const ROOT = process.argv[2] || join(WEB, '..');
-const SRC = join(ROOT, 'web', 'src'), UI = join(ROOT, 'node', 'crates', 'goose-wallet-app', 'ui');
+const SRC = join(ROOT, 'web', 'src');
 const NET = 'goosecoin-3-test', CHAIN = '11'.repeat(32), PW = 'correct horse battery', COIN = 100000000n, MIN = 60000;
 const KEY = (k) => `goose-web/${NET}/${k}`;
 
@@ -62,7 +63,7 @@ globalThis.fetch = async (url, o = {}) => {
 
 const stage = mkdtempSync(join(tmpdir(), 'goose-web-sends-'));
 writeFileSync(join(stage, 'package.json'), '{"type":"module"}\n');
-for (const f of ['goose-web.js', 'wallet-core.js', 'reads.js']) cpSync(join(SRC, f), join(stage, f));
+for (const f of ['goose-web.js', 'node.js', 'wallet-core.js', 'core.js', 'message.js', 'reads.js']) cpSync(join(SRC, f), join(stage, f));
 writeFileSync(join(stage, 'net.js'), `export default ${JSON.stringify({ net: NET, chainId: CHAIN, node: 'https://node.example', minFee: '1000000', genesisTime: 1700000000, version: 'test' })};\n`);
 symlinkSync(join(WEB, 'vendor'), join(stage, 'node_modules'), 'junction');
 
@@ -663,7 +664,7 @@ try {
         addEventListener: (ev, fn) => { handlers[ev] = fn; } },
     });
     page.window = page;
-    for (const f of ['mascot.js', 'art.js', 'app.js']) vm.runInContext(readFileSync(join(UI, f), 'utf8'), page, { filename: f });
+    for (const f of SCRIPTS) vm.runInContext(readFileSync(join(UI, f), 'utf8'), page, { filename: f });
     await settle();
     const input = async (id, value) => { el(`#${id}`).value = value; handlers.input({ target: el(`#${id}`) }); await settle(); };
     const quotes = () => asked.filter((x) => x.name === 'wallet.quote').map((x) => x.amount);

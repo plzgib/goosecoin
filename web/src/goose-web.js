@@ -9,13 +9,11 @@
 import * as W from './wallet-core.js';
 import * as R from './reads.js';
 import NET from './net.js';
+import { COIN, FETCH_MS, NONCE_BELIEVABLE, fail, ask, get, dec, status, account, show, vaultHeld, vesting, explorer, explorerRead } from './node.js';
 
-const COIN = 100000000;
 const LOCK_MINUTES = 15;
-const ON_ITS_WAY_MAX = 16, RESEND_MS = 60000, GIVE_UP_MS = 10 * 60000, KEEP_ITEMS = 200, HISTORY_BLOCKS = 30, NONCE_BELIEVABLE = 2 ** 48;
-const FETCH_MS = 15000;
-// the longest answers read: a node's (a whole block in hex is at most about 1 MiB) and the pool's pages (the desktop's cap)
-const NODE_MAX = 2 << 20, POOL_MAX = 1 << 20;
+const ON_ITS_WAY_MAX = 16, RESEND_MS = 60000, GIVE_UP_MS = 10 * 60000, KEEP_ITEMS = 200, HISTORY_BLOCKS = 30;
+const POOL_MAX = 1 << 20;   // the longest answer read of the pool's pages (the desktop's cap)
 const FEE_HIGH_TIMES = 100n;
 const MIN_FEE = BigInt(NET.minFee);   // pinned by the build, as the desktop's own rules: never a node's word
 const LINKS = {
@@ -57,7 +55,6 @@ const keep = () => { try { navigator.storage && navigator.storage.persist && nav
 const head = () => { const t = keyfile(); if (!t) return null; try { return W.readHead(t); } catch { return null; } };
 
 // ------------------------------------------------------------------ errors in the contract's shape
-const fail = (msg, code = null) => Object.assign(new Error(msg), { code });
 const LOCKED = () => fail('the wallet is locked', 'locked');
 const NONE = () => fail('there is no wallet yet', 'no_wallet');
 
@@ -106,43 +103,7 @@ function newPassword(a, k = 'password', what = 'password') {
   return pw;
 }
 
-// ------------------------------------------------------------------ the node (one, NET.node: the goose pool's)
-// The answer's bytes as text, read only up to `max` bytes (a longer answer is stopped there and reads as null).
-async function capped(r, max) {
-  if (Number(r.headers.get('content-length')) > max) { r.body?.cancel().catch(() => {}); return null; }
-  if (!r.body) { const t = await r.text(); return t.length <= max ? t : null; }
-  const reader = r.body.getReader(), parts = [];
-  let n = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    n += value.length;
-    if (n > max) { reader.cancel().catch(() => {}); return null; }
-    parts.push(value);
-  }
-  return new TextDecoder().decode(W.concat(...parts));
-}
-async function ask(path, who, max = NODE_MAX) {
-  let r;
-  try { r = await fetch(NET.node + path, { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(FETCH_MS) }); }
-  catch { throw fail(`${who} did not answer`); }
-  let o = null;
-  try { const t = await capped(r, max); if (t !== null) o = JSON.parse(t); } catch { /* not JSON, cut off or too long */ }
-  return { status: r.status, o: o && typeof o === 'object' && !Array.isArray(o) ? o : null };
-}
-const word = (o) => String((o && o.error) || '?').replace(/[^A-Za-z0-9_]/g, '').slice(0, 32) || '?';
-async function get(path) {
-  const { status: st, o } = await ask(path, 'the node');
-  if (st !== 200 || !o) throw fail(`the node refused: ${word(o)}`);
-  return o;
-}
-// the same, but null when the node has no such thing (404 not_found)
-async function getOrNone(path) {
-  const { status: st, o } = await ask(path, 'the node');
-  if (st === 404 && word(o).includes('not_found')) return null;
-  if (st !== 200 || !o) throw fail(`the node refused: ${word(o)}`);
-  return o;
-}
+// ------------------------------------------------------------------ the node (one, NET.node: the goose pool's; node.js reads it)
 // The page does not read the answer to POST /api/tx (a node from before 1.0.6 has no CORS on it): it is sent as a simple
 // request, and where it went is asked afterwards (GET /api/tx). The send's id is known before it goes out.
 async function postTx(txHex) {
@@ -151,42 +112,7 @@ async function postTx(txHex) {
     headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ tx: txHex }),
   });
 }
-const dec = (v, what) => {
-  if (typeof v !== 'string' || !/^\d{1,20}$/.test(v)) throw fail(`the node's answer has no number ${what}`);
-  return W.u64(BigInt(v), what);
-};
-async function status() {
-  const s = await get('/api/status');
-  if (s.chain_id !== NET.chainId) throw fail("this node is on another chain: its CHAIN_ID is not this wallet's");
-  const h = Number(dec(s.height, 'height'));
-  if (!(h < NONCE_BELIEVABLE)) throw fail("the node's height is not believable");
-  const opt = (v, what) => { try { return dec(v, what); } catch { return null; } };
-  const time = opt(s.time, 'time');
-  // the vault's drip length only splits the balance on screen (light mode trusts the pool for balances)
-  return { height: h, time: time === null ? null : Number(time), ready: s.ready !== false, drip: opt(s.rules && s.rules.VAULT_DRIP_BLOCKS, 'drip') ?? 2880n };
-}
-async function account(addr) {
-  const a = await get('/api/account?addr=' + W.hex(addr));
-  return { raw: a, balance: dec(a.balance, 'balance'), nonce: dec(a.nonce, 'nonce') };
-}
-const show = (units) => W.showAmount(units, COIN);
 const amount = (text) => { try { return W.parseAmount(String(text).trim(), COIN); } catch { throw fail(`${JSON.stringify(text)} is not an amount of GOOSE`); } };
-// what the science vault still holds at tip h: each tranche less what its drip has paid (goose-wallet-app income.rs)
-function vaultHeld(raw, h, drip) {
-  let held = 0n;
-  for (const x of (Array.isArray(raw.held) ? raw.held : []).slice(0, 10000)) {
-    let gross, release;
-    try { gross = dec(x.gross, 'gross'); } catch { continue; }
-    try { release = dec(x.release, 'release'); } catch { release = 2n ** 64n - 1n; }
-    const H = BigInt(h);
-    let paid = 0n;
-    if (H >= release) { let b = H - release + 1n; if (b > drip) b = drip; paid = gross * b / (drip > 0n ? drip : 1n); }
-    held += gross - paid;
-  }
-  return held;
-}
-const vesting = (raw) => (Array.isArray(raw.vesting) ? raw.vesting : []).slice(0, 10000)
-  .reduce((s, x) => { try { return s + dec(x.left, 'left'); } catch { return s; } }, 0n);
 
 // ------------------------------------------------------------------ the open wallet, the idle lock, events
 let keys = null, file = null, lastUse = Date.now(), busy = 0;   // file: the key file `keys` came from; busy: when a send started (0: none)
@@ -360,10 +286,6 @@ function contactsSave(a) {
   store.set('contacts', JSON.stringify(list));
   return { contacts: list };
 }
-
-// ------------------------------------------------------------------ the explorer (read only, explorer.rs)
-const explorer = R.explorer({ net: NET.net, chainId: NET.chainId, genesisTime: Number(NET.genesisTime) || 0, get, getOrNone,
-  tip: async () => (await status()).height, show });
 
 // ------------------------------------------------------------------ the goose pool's numbers (read only)
 // The pool's read-only pages, on the same node: numbers, addresses and short cleaned names only reach a screen. (A node from
@@ -656,6 +578,9 @@ const COMMANDS = {
   'chain.blocks': explorer.blocks,
   'chain.block': explorer.block,
   'chain.tx': explorer.tx,
+  'chain.address': explorer.address,
+  'chain.stats': explorer.stats,
+  'explorer.read': explorerRead,
   'pool.stats': async () => {
     const o = await poolPage('/pool/stats');
     if (!o) throw fail('this goose pool does not serve its numbers');

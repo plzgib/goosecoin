@@ -21,13 +21,18 @@ web/
   src/goose-web.js         the browser window.goose: the wallet commands of UI-CONTRACT.md
   src/kdf-worker.js        Argon2id for the key file, off the page's thread
   src/web.css              hides what only the desktop does (mining, science, its own node, updates, reports, quit)
-  src/wallet-core.js       the key code; the same bytes as node/crates/goose-wallet and goose-rules; signed messages
+  src/site.js              the website's explorer page: the Explorer's screens with no wallet around them (below)
+  src/node.js              the one node a page reads, asked and checked (the wallet and the explorer page)
+  src/core.js              bytes, hashes, addresses and amounts: all that reading the chain needs
+  src/message.js           signed messages, read and checked
+  src/wallet-core.js       the key code; the same bytes as node/crates/goose-wallet and goose-rules (exports the two above too)
   src/reads.js             the Explorer's blocks (checked) and the goose pool's numbers (cleaned), as the desktop reads them
   vendor/                  the outside JavaScript it uses, unchanged, with VENDOR.json (versions, SHA-256 of every file)
   tools/vendor.mjs         copies those files from an npm install, or checks them (--check)
   tests/test_core.mjs      the key code against spec/vectors/prim and against the Rust wallet's own output
   tests/vectors/wallet.jsonl   that output: cargo run -q -p goose-wallet --example web_vectors (in node/)
   tests/vectors/web-keyfiles.json   key files this code wrote, opened by node/crates/goose-wallet/tests/web_keyfile.rs
+  tests/vectors/explorer.json   an explorer server's own answers, cut short; goose-wallet-app's explorer.rs checks them too
   tests/test_reads.mjs     blocks against spec/vectors/cases, signed messages, the pool's numbers (backend.rs's own cases)
   tests/vectors/web-messages.json   messages this code signed and its text rules, checked by goose-wallet/tests/web_message.rs
   tests/test_sends.mjs     the page's sends against a made-up node: one line per send, and the next number behind a node that fell back
@@ -35,6 +40,10 @@ web/
   tests/test_safer_sends.mjs   sends, locks, tabs and Activity against that node, with a clock the test moves (plain Node)
   tests/test_rtl.mjs       amounts and addresses in Arabic and Urdu read left to right (the UI both wallets share)
   tests/test_words.mjs     the screens' joined messages (sent, landed, refused, a wrong password) in every language pack
+  tests/test_explorer.mjs  the Explorer's screens drawn in a tiny page (dom.mjs): every state, and hostile text
+  tests/test_proof.mjs     "Ask for proof" (ui/proof.js), with real signatures
+  tests/test_chart.mjs     the chart of daily numbers (ui/chart.js)
+  tests/test_site.mjs      the website's explorer page: built twice, then run over a made-up node
   tests/run.sh             runs the checks with Node 20 or newer
   tests/test_check_live.py that check against a page on this computer: right, and a changed, missing, moved, cut or wrongly typed file,
                            a missing or doubled header; and build.py --node
@@ -75,7 +84,7 @@ closes, and when another tab changes the key file. A password of at least 10 cha
 without one on the web.
 
 It talks to one node (the goose pool's, as the desktop's light mode does) and checks its CHAIN_ID before trusting an
-answer: `/api/status`, `/api/account`, `/api/tx`, `/api/block`, `/api/history`, and the goose pool's own read-only
+answer: `/api/status`, `/api/account`, `/api/tx`, `/api/block`, `/api/history`, `/api/stats`, and the goose pool's own read-only
 pages `/pool/stats`, `/pool/team` and `/pool/science`. The fee is the rules' MIN_FEE, pinned by the build, never a
 node's word, and whether the balance the node reports is enough for a send is worked out in the page. A send is
 written down before it goes out and is offered again every minute until the node shows it. The page does not read the
@@ -128,7 +137,8 @@ short cleaned team and worker names reach the screens, cut down as the desktop w
 
 A public node from 1.0.6 on sends CORS headers on all its answers under `/api/` and `/pool/`, its refusals too. With an
 older node the browser hides a refusal (too busy, or a node with no pool pages), and the web wallet says "did not
-answer" where the desktop names it.
+answer" where the desktop names it. One is told apart: a node that answers for its status, but twice hides its answer for an
+address's `/api/history` in the Explorer, is one from before 1.0.6, and the page says so.
 
 Signed messages (Settings) are made and checked in the page, in the desktop's format (`node/docs/SIGNED-MESSAGES.md`):
 the same proof, byte for byte, from the same key and random bytes. Nothing is sent anywhere.
@@ -157,6 +167,32 @@ node web/tests/browser.mjs http://127.0.0.1:18081/ http://127.0.0.1:18475 goosen
   --genesis-time $T --data /tmp/n --listen 127.0.0.1:18475 --public --alone --mine {MINE} --threads 3 \
   --pool-name 127.0.0.1 --pool-operator {MINE}
 ```
+
+## The website's explorer page
+
+```
+python3 web/build.py --explorer --out FOLDER [--node URL] [--explorer-server URL]
+```
+
+writes the Explorer's screens (`ui/explorer.js` and what it uses, unchanged) into a folder of static files for a page of
+another site, with no wallet: no "you", no address book, nothing kept, no key code. It reads one node, the website's seed
+unless `--node` names another, and an explorer server only when `--explorer-server` names one. The page itself is the
+site's own and holds four lines, in this order:
+
+```
+<link rel="stylesheet" href="FOLDER/screens.css">      after the site's own style sheets; every rule stays inside .goose-ex
+<main class="goose-ex" id="goose-ex"></main>           the screens are drawn here
+<script defer src="FOLDER/screens.js"></script>
+<script type="module" src="FOLDER/site.js"></script>   no inline script and no import map: a strict policy fits
+```
+
+The two servers are the only ones it asks: a Content-Security-Policy of the page names the same ones in `connect-src`.
+`BUILT.txt` in the folder says which commit and command made it, and `SHA256SUMS` lists its files, as the wallet's does.
+`--out` must be named: `web/dist` is the wallet's. Never edit the folder: build it again. The scripts come
+from `ui/index.html`'s list (base, art, chart, proof and every `explorer*.js`), the modules from what `site.js` imports, and
+the style rules are those of `ui/app.css` whose class and id names those scripts use. The first view loads about 75 KB
+(gzip); the QR code comes with the first address page and the signature code when a proof is checked. The page's old links
+(`#/block/`, `#/send/`, `#/address/`, with a hex address too) lead to the new ones.
 
 ## The key code
 
