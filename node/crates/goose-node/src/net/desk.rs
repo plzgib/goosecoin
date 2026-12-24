@@ -536,7 +536,7 @@ pub fn message(text: &str, app: &str, os: &str, m: &More) -> Value {
     } else {
         format!("Bug #{} · app {app} · {os}", m.id)
     };
-    json!({"username": "Goose3 bug reports", "allowed_mentions": {"parse": []},
+    json!({"username": "Goosecoin bug reports", "allowed_mentions": {"parse": []},
            "embeds": [{"title": cut(&title, 250), "description": d, "color": 0xE07A4F, "fields": fields}]})
 }
 

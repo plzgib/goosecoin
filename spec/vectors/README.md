@@ -99,6 +99,17 @@ The network `rehearsal` has NET_ID `goosecoin-3-rehearsal` and exactly the goose
 = MAX // 60,000, the RandomX proof of work, and the empty first state. The RandomX vectors
 (`prim/pow-randomx.jsonl`) use it at the heights around multiples of 4,096.
 
+Two networks have NET_ID `goosecoin-main`, with every value of its column. `goosecoin-main` is the main chain itself:
+its launch keys (public keys only), GENESIS_TIME and LAUNCH_SEED, so its `chain_id` is the real one. `main-own-keys`
+has other keys, whose secrets the generator knows, another time and another seed, so that entries signed for it can be
+accepted. goosecoin-main takes no first state (05 §5): a runner whose rules refuse one, even the empty one, compares
+the bytes of `first_state` with the state file of the empty first state, and gives any other to the rules, which
+refuse it.
+
+`main-values-long` has every number of goosecoin-main on goosecoin-3-test, from 10 blocks below the eighth payout day:
+its chain of 2,894 blocks holds the end of a vault hold, a whole vault drip of 2,880 blocks and two payout days.
+`main-values-rounding` rounds the split of the reward and of a fee without a dev share at every size.
+
 ## Chains (their own kind of file)
 
 A file of `chains/` is not a list of vectors: its lines have no `id`, `op`, `in` or `out`. Line 1
@@ -198,7 +209,7 @@ constraint of 06 §1 has a twin, an accepted vector at the edge: the id of the t
 the refused vector and `-twin`, and its value is the one at the limit (or one before the refused
 value); the constraint is named in the note of both. A network refused for its first state (05 §6)
 has no twin of that kind; its accepted controls are `net_bad/control-ok` and
-`net_bad/rehearsal-control-ok`.
+`net_bad/rehearsal-control-ok`. What goosecoin-main refuses has one control, `net_bad/goosecoin-main-control-ok`.
 
 `state_file`: the runner reads the file under 05 §6 (against `expect_root` when it is given). If
 it is accepted, `leaves` are the leaf hashes of every account in ascending order of address (05
@@ -332,6 +343,6 @@ Each count is of an effect that happened, not of an entry that was present:
 - A state file at its largest size. (The first state of goosecoin-3 is the empty state of 05 §5;
   goosecoin-3 starts with fresh balances, file 09.)
 - The one-time change to the state of 01 §9. No version defines one.
-- A whole block mined under RandomX (see above).
+- A whole block mined under RandomX (see above), and any RandomX work under NET_ID goosecoin-main.
 - File 07 and what the oracles do (08 §9). They are not rules on blocks. Of 08 §10 the two record
   layouts and their signatures are covered, by `request` and `keep`.

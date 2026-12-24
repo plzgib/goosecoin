@@ -1,4 +1,4 @@
-# Releases of the Goose3 wallet: the public log and the wait
+# Releases of the Goosecoin wallet: the public log and the wait
 
 The maintainer's decision (card, 2026-12-02 08:46 UTC): the release key moves to a hardware key or an offline device,
 **every release goes in a public log**, and **wallets wait before installing an update by

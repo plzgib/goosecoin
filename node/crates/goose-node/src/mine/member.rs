@@ -22,6 +22,8 @@ use crate::{Fault, Id};
 pub const REFRESH_SECONDS: u64 = 15; // new work this often, and at once when the node's own tip changes
 pub const EXPIRY_WARNING: u64 = 2 * 3600; // the wallet should sign a new sign-in this long before expiry
 pub const RETRY_SECONDS: u64 = 5;
+/// The longest wait before the pool is asked again: after a sign-in it had no time for.
+pub const RETRY_MAX_SECONDS: u64 = 60;
 /// A silence counts only while calls keep failing: a gap this long without a failed call (the node out of step,
 /// a computer asleep) starts the count again.
 pub const QUIET_GAP: u64 = 60;
@@ -259,6 +261,10 @@ impl PoolMember {
         if self.mode != "pool" || self.signin.is_none() {
             return Ok(out);
         }
+        // the computer's clock was set back: the wait does not grow by it, and a silence counts on from now
+        self.retry_at = self.retry_at.min(now + RETRY_MAX_SECONDS);
+        self.quiet_since = self.quiet_since.map(|t| t.min(now));
+        self.last_unanswered = self.last_unanswered.min(now);
         self.collect();
         if !ready {
             // the node is not in step: no work (P-3)
@@ -464,7 +470,7 @@ impl PoolMember {
             ("hello", Reply::Refused(err)) => {
                 self.retry_at = now
                     + if err == "too_many" || err == "busy" {
-                        60
+                        RETRY_MAX_SECONDS
                     } else {
                         RETRY_SECONDS * 6
                     };
@@ -847,6 +853,28 @@ mod tests {
         assert_eq!(f.m.status(NOW + 11 + QUIET_GAP).quiet, 0, "no call since: not a silence (asleep, out of step)");
         f.answer(2, None, NOW + 500);
         assert_eq!(f.m.status(NOW + 505).quiet, 5, "a new failure after the gap starts the count again");
+    }
+
+    #[test]
+    fn a_silence_counts_on_after_the_clock_was_set_back() {
+        let mut f = member("quiet-clock-back");
+        f.m.found("j".into(), 1, false);
+        f.answer(1, None, NOW);
+        let back = NOW - 3600;
+        f.m.actions(&f.core, back, true).unwrap();
+        assert_eq!(f.m.status(back + QUIET_GAP).quiet, QUIET_GAP, "not an hour of a pool that looks well");
+        assert_eq!(f.m.status(back + QUIET_GAP + 1).quiet, 0, "no call since: not a silence");
+    }
+
+    #[test]
+    fn a_clock_set_back_does_not_make_the_wait_longer() {
+        let mut f = member("clock-back");
+        f.m.answer(&f.core, &Action::Work("s".into()), refused("busy"), NOW).unwrap();
+        let back = NOW - 3600;
+        assert!(f.m.actions(&f.core, back, true).unwrap().is_empty());
+        assert!(f.m.actions(&f.core, back + RETRY_MAX_SECONDS - 1, true).unwrap().is_empty());
+        let acts = f.m.actions(&f.core, back + RETRY_MAX_SECONDS, true).unwrap();
+        assert!(matches!(acts[..], [Action::Work(_)]), "an hour's step back is not an hour's wait: {acts:?}");
     }
 
     #[test]

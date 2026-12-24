@@ -186,8 +186,8 @@ Beyond that, every fetcher also:
 - takes an answer only for a core it proposed in that turn;
 - keeps a proposal only after item 1 (the proposer's signature) has checked, and a finished snapshot
   only when its `k` signatures check;
-- caps bodies (64 kB on `/submit`, 8 MB on `/oracle/*`, see above), downloads (4 MB for `tables.xml`, 64 MB for
-  `user.gz` and 256 MB unpacked), and the threads or connections of its server, with a timeout on
+- caps bodies (64 kB on `/submit`, 8 MB on `/oracle/*`, see above), downloads (4 MB for `tables.xml`, 8 MB for
+  `user.gz` and 8 MB unpacked), and the threads or connections of its server, with a timeout on
   every read.
 
 A finished snapshot is also sent to the node: `POST {node}/snapshot` with `{"hex": ...}`. A fetcher
