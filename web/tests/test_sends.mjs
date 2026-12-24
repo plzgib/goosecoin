@@ -208,7 +208,7 @@ const asks = async (fn) => { const from = asked.length; await fn(); return asked
   meanwhile = () => {
     meanwhile = null;
     kept.set(SENDS_KEPT, JSON.stringify([{ id: theirs.txid, from: me.address, raw: theirs.tx, nonce: String(first), amount: '600000000', fee: '1000',
-      other: to.address, time: Math.floor(Date.now() / 1000), status: 'on its way', height: null, seen: true }]));
+      other: to.address, time: Math.floor(Date.now() / 1000), status: 'on its way', height: null }]));
   };
   said = '';
   await send(5n).catch((e) => { said = e.message; });

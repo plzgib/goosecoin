@@ -216,10 +216,11 @@ addEventListener('storage', (ev) => { if ([KEY('keyfile'), KEY('lock'), null].in
 // without Web Locks leaves the list as it is and sends nothing.
 const sends = () => store.list('sends').filter((x) => x && /^[0-9a-f]{64}$/.test(x.id) && typeof x.status === 'string'
   && /^\d{1,20}$/.test(x.nonce) && /^\d{1,20}$/.test(x.amount) && /^\d{1,20}$/.test(x.fee));
-// the newest KEEP_ITEMS lines, and however old every send still on its way or refused with a question to ask (`ask`)
+// the newest KEEP_ITEMS lines, and every send still on its way, or refused with a question to ask (`ask`), however old
 function saveSends(list) {
   let extra = list.length - KEEP_ITEMS;
-  store.set('sends', JSON.stringify(list.filter((x) => !(extra > 0 && x.status !== 'on its way' && !x.ask && extra--))));
+  store.set('sends', JSON.stringify(list.filter((x) => !(extra > 0 && x.status !== 'on its way'
+    && !(x.ask && x.status.startsWith('refused')) && extra--))));
 }
 // Wallet k's sends that a node may not have in its balance and number yet: on their way, or landed less than 2,880 blocks
 // down (a node that fell back behind such a block still gives the number the send used, and the balance from before it).
@@ -272,6 +273,8 @@ const refuse = (x, code, st) => {
   x.status = `refused (${code})`; x.height = null; x.refusedAt = st.height; x.ask = true; delete x.raw;
   emit('refused', { id: x.id, code });
 };
+// whether the node has a send, waiting or in a block
+const shows = (id) => get('/api/tx?id=' + id).then((o) => ['waiting', 'mined'].includes(o.status), () => false);
 // Where each send is, by its id (GET /api/tx). Asked at every look: a send on its way, one in the newest 10 blocks, and one
 // refused less than 120 blocks ago. Asked every half hour: a send in a block until a look finds it 2,880 blocks down, where no
 // reorganisation takes it back (its bytes go then, so `raw` says that look is still to come), and a refused one always, in
@@ -291,20 +294,18 @@ async function track(k, st) {
       let h;
       try { h = Number(dec(o.height, 'height')); } catch { continue; }
       if (h > st.height) continue;   // no block above the node's own tip is believed
-      x.seen = true;
       if (x.status !== `in block ${h}`) { x.status = `in block ${h}`; x.height = h; if (own(k, x)) emit('landed', { id: x.id, height: h }); }
       if (st.height - h >= 2880) delete x.raw;
       continue;
     }
     if (o.status === 'waiting') {
-      x.seen = true; x.shown = now;
+      x.shown = now;
       if (x.status !== 'on its way') { x.status = 'on its way'; x.height = null; }
       continue;
     }
     if (x.status.startsWith('refused')) continue;   // still in no block
     if (x.status !== 'on its way') { x.status = 'on its way'; x.height = null; x.shown = now; }   // its block left the best chain
     if (!own(k, x)) continue;   // another wallet's: left as it is until that wallet is open
-    x.seen = false;   // the next send waits until the node shows this one again, or it is refused
     if (numberLanded(list, x)) refuse(x, 'nonce_used_elsewhere', st);
     else if (x.raw && now - (x.offered || 0) > RESEND_MS) {
       x.offered = now;
@@ -434,10 +435,10 @@ async function send(a) {
       // again, now that no other tab can send: one may have since the quote
       const owed = unpaid(k, mine, acc.nonce);
       if (owed + total > acc.balance) throw fail(WHY.E_TX_FUNDS);
-      // the node's yes or no to a send is not read here (postTx): a send goes out only behind sends the node showed at the
-      // last look, never behind one it may have refused
+      // the node's yes or no to a send is not read here (postTx): a send goes out only behind sends the node shows now,
+      // never behind one it may have refused or lost
       for (const x of mine) if (x.status.startsWith('in block')) x.checked = 0;   // its block may have left the chain: the next look asks
-      if (mine.some((x) => !x.seen)) {
+      if ((await Promise.all(mine.filter((x) => x.status === 'on its way').map((x) => shows(x.id)))).includes(false)) {
         throw fail('an earlier send has not shown up at the node yet: wait until it does (at most 10 minutes), then send this one');
       }
       if (mine.length >= ON_ITS_WAY_MAX) throw fail(`${ON_ITS_WAY_MAX} sends are on their way: wait for one to land`);
@@ -447,16 +448,17 @@ async function send(a) {
       const { txid, tx } = W.buildSend(net, still(k), to, amt, fee, nonce);
       // written down BEFORE it goes out, so a lost answer never leads to the same GOOSE sent twice
       const item = { id: txid, from: k.address, raw: tx, nonce: nonce.toString(), amount: amt.toString(), fee: fee.toString(), other: view.to,
-        time: Math.floor(Date.now() / 1000), status: 'on its way', height: null, offered: Date.now(), seen: false };
+        time: Math.floor(Date.now() / 1000), status: 'on its way', height: null, offered: Date.now() };
       // a refused send made again with the same number has the same id: it takes the old line's place
       const all = [...list.filter((x) => x.id !== txid), item];
       saveSends(all);
       try { await postTx(tx); } catch { /* asked below */ }
+      let shown;
       for (const ms of [800, 1600, 3200]) {
         await new Promise((r) => setTimeout(r, ms));
-        try { const o = await get('/api/tx?id=' + txid); if (o.status === 'waiting' || o.status === 'mined') { item.seen = true; saveSends(all); break; } } catch { /* again */ }
+        if (shown = await shows(txid)) break;
       }
-      const warnings = item.seen ? [] : ['The node has not shown this send yet. It is saved and offered again every minute for ten '
+      const warnings = shown ? [] : ['The node has not shown this send yet. It is saved and offered again every minute for ten '
         + 'minutes; do not send it again. If the node never shows it, it is marked refused and the GOOSE stays in your wallet.'];
       return { ...view, id: txid, status: 'on its way', warnings };
     });

@@ -82,7 +82,7 @@ written down before it goes out and is offered again every minute until the node
 node's yes or no to a send (a node from before 1.0.6 gives no CORS on its answer to `POST /api/tx`). It asks `GET
 /api/tx` where the send is instead, and so:
 
-- a new send goes out only behind sends the node showed at the last look (never behind one it may have refused);
+- a new send goes out only behind sends the node shows at that moment (never behind one it may have refused or lost);
 - a send that a node which is up to date has not shown for ten minutes (since it was made, or since it was last shown)
   is marked refused (`not_taken`) and its bytes dropped, also when the account has passed its number. It is always
   offered in the minute before: after a closed page the first look offers it, and only a later one can refuse it. It is
