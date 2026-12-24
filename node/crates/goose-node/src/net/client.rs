@@ -269,10 +269,7 @@ fn via_proxy(px: &Proxy, host: &str, port: u16, public_only: bool, wait: Duratio
         _ => {}
     }
     let (ph, pp) = px.addr();
-    let addrs = (ph, pp).to_socket_addrs().map(|a| usable_addrs(&a.collect::<Vec<_>>(), false)).unwrap_or_default();
-    if addrs.is_empty() {
-        return Err(PeerError::new("connect", "the proxy's name does not resolve"));
-    }
+    let addrs = resolve(ph, pp, false).map_err(|_| PeerError::new("connect", "the proxy's name does not resolve"))?;
     let mut s = match connect(&addrs, wait) {
         Ok((_, s)) => s,
         Err(e) if timed_out(&e) => return Err(PeerError::new("timeout", "connect to the proxy")),
