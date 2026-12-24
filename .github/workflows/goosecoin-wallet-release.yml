@@ -322,6 +322,6 @@ jobs:
               || { echo "::error::$TAG is already published: its files are never replaced"; exit 1; }
           else
             gh release create "$TAG" --draft --verify-tag --latest=false \
-              --title "Goosecoin wallet $ver" --notes-file notes.md
+              --title "Goose $ver" --notes-file notes.md
           fi
           gh release upload "$TAG" --clobber dist/goosecoin-wallet-*

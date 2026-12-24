@@ -642,7 +642,10 @@ def cmd_check(a):
 
 def cmd_append(a):
     entries, lines, key = read_log(a.log, a.root)
-    new = open(a.line, "rb").read().decode("utf-8")
+    raw = open(a.line, "rb").read()
+    if a.entry_sha256 is not None and sha256(raw) != a.entry_sha256:
+        raise Bad("the new entry is not the one that was checked: run all jobs again")
+    new = raw.decode("utf-8")
     if new.count("\n") != 1 or not new.endswith("\n"):
         raise Bad("the new entry must be exactly one line")
     line = new[:-1]
@@ -722,6 +725,7 @@ def main(argv=None):
     p.add_argument("line")
     p.add_argument("--dist", help="a release line: the folder with every file of the release")
     p.add_argument("--tag")
+    p.add_argument("--entry-sha256", help="the SHA-256 of the line file that was checked: any other is refused")
     p.set_defaults(fn=cmd_append)
     a = ap.parse_args(argv)
     if a.recovery is not None:

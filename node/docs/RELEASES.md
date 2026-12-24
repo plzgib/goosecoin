@@ -163,7 +163,7 @@ versions make two different programs. It runs on every PR that touches it; a tag
    - that the Linux program says it is the line's version (`--check`), so a higher number cannot carry an
      older program.
 
-   Then the append job checks the line and every file once more and appends it. The checking tool comes
+   Then the append job takes only that same line, checks it and every file once more and appends it. The checking tool comes
    from the default branch, not from the tagged commit. From that moment wallets see it, and install it by
    themselves 20 minutes later on the test network (within the hour, counting the log append, GitHub's cache
    and the 10-minute looks), and a day later on mainnet. If a check fails, nothing is appended: fix the release and run
