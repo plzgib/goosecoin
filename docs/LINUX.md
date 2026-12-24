@@ -1,4 +1,4 @@
-# Goose3 on Linux
+# The Goosecoin wallet on Linux
 
 How to build and run the wallet on Linux, with GPU science through the distribution's BOINC client. Most people
 should use the Linux download on the release page ([check it first](VERIFY.md)); this page is for building it
