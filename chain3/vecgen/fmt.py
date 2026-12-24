@@ -10,7 +10,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.normpath(os.path.join(HERE, "..")))
 
 from goose3 import statefile  # noqa: E402
-from goose3.params import HASHED_U64, Params  # noqa: E402
+from goose3.params import HASHED_U64, MAIN_NET, Params  # noqa: E402
 
 NUMBERS = HASHED_U64 + ("POW_ALGO",)
 
@@ -95,6 +95,9 @@ def params_from_net(o):
                 DEV_SHARE=int(q.get("DEV_SHARE", "1")), LAUNCH_SEED=bytes.fromhex(q.get("LAUNCH_SEED", "00" * 32)),
                 ASERT_HALF_LIFE=int(q.get("ASERT_HALF_LIFE", "0")))
     p = Params(**vals)
+    # 05 §5: goosecoin-main takes no first state, not even the empty one it starts from; any other goes on and is refused
+    if p.NET_ID == MAIN_NET and fs == statefile.write_state(p, p.genesis_state(), p.GENESIS_HEIGHT):
+        return p
     state, h = statefile.read_state(p, fs)
     p = p.replace(FIRST_STATE=state)
     statefile.check_first_state(p, state)

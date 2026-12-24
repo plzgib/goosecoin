@@ -107,6 +107,7 @@ fn every_pinned_network_equals_the_python_reference_vectors() {
     for (net, id) in [
         ("goosecoin-3-test", "net/goosecoin-3-test"),
         ("goosecoin-3-rehearsal", "net/rehearsal"),
+        ("goosecoin-main", "net/goosecoin-main"),
     ] {
         let line = lines
             .lines()

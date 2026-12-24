@@ -3,7 +3,7 @@ state given as a state file, and the wallets and keys its scenarios use."""
 from . import fmt  # noqa: F401  (sets sys.path)
 from goose3 import crypto, invariants, statefile
 from goose3.chain import Wallet
-from goose3.params import MAX, POOL, VAULT, params_for_test, public_oracle_keys
+from goose3.params import MAIN_NET, MAX, POOL, VAULT, params_for_test, public_oracle_keys
 from goose3.state import Account, SciState, State, User
 from array import array
 
@@ -129,7 +129,8 @@ class Net:
         self.wallets = wallets or []
         self.extra = extra or {}
         self.fs = statefile.write_state(p, first, p.GENESIS_HEIGHT)
-        self.p = p.replace(FIRST_STATE=first, ORACLE_K=oracle[0], ORACLE_KEYS=tuple(pk for pk, _ in oracle[1]))
+        self.p = p.replace(ORACLE_K=oracle[0], ORACLE_KEYS=tuple(pk for pk, _ in oracle[1]),
+                           FIRST_STATE=None if p.NET_ID == MAIN_NET else first)       # 05 §5: goosecoin-main takes none
         self.obj = fmt.net_object(name, self.p, self.fs, note)
 
 
@@ -203,4 +204,14 @@ def build_all():
             "NET_ID goosecoin-main-rehearsal: goosecoin-main's column of 06 §1 (WINDOW_DAYS 7, MIN_ACCOUNTS 3, "
             "DEV_SHARE 0) with the public test keys, a short payout day and vault (DAY_BLOCKS 240, HOLD_BLOCKS 120, "
             "VAULT_DRIP_BLOCKS 240), GENESIS_TIME 1,800,000,000, the empty first state"))
+    gp = get_params(MAIN_NET)
+    add(Net(MAIN_NET, gp, gp.genesis_state(), (gp.ORACLE_K, [(pk, None) for pk in gp.ORACLE_KEYS]),
+            "goosecoin-main itself: every value of 06 §1, its launch keys (the public keys of spec/launch-keys-mainnet.json), "
+            "GENESIS_TIME and LAUNCH_SEED; its CHAIN_ID is the one of 06 §2"))
+    oo = (2, oracle_pairs([7, 8, 9]))
+    op = get_params(MAIN_NET, genesis_time=1_797_177_600, launch_seed=bytes.fromhex(SEED_TEST), admin_pk=secret_key(6)[0],
+                    dev_addr=wallet(0).addr, oracle_keys=[pk for pk, _ in oo[1]])
+    add(Net("main-own-keys", op, op.genesis_state(), oo,
+            "NET_ID goosecoin-main and its values, with keys whose secrets are known here (admin 06, oracles 07, 08 and 09: 31 zero "
+            "bytes then the byte), another GENESIS_TIME and LAUNCH_SEED, so another CHAIN_ID: entries signed for it can be accepted"))
     return nets

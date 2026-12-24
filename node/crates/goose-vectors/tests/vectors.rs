@@ -34,6 +34,40 @@ fn node_core_passes_every_vector() {
     run(env!("CARGO_BIN_EXE_core-vectors"), "vectors");
 }
 
+// The runner reads the goosecoin-main vectors and does not pass them by accident: one wrong digit fails the vector.
+#[test]
+fn a_wrong_digit_in_a_goosecoin_main_vector_fails() {
+    let dir = std::env::temp_dir().join(format!("goose-vectors-wrong-{}", std::process::id()));
+    for sub in ["nets", "chains"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    let failed = |id: &str| {
+        let bin = env!("CARGO_BIN_EXE_goose-vectors");
+        let out = Command::new(bin).arg(&dir).output().expect("start the runner");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(text.contains("\"summary\""), "{text}");
+        text.contains(&format!("\"id\":\"{id}\",\"ok\":false"))
+    };
+    // the chains use the networks, so the networks come first
+    for (file, id, key) in [
+        ("nets/goosecoin-main.json", "net/goosecoin-main", "\"chain_id\": \""),
+        ("nets/main-values-rounding.json", "net/main-values-rounding", "\"chain_id\": \""),
+        ("chains/goosecoin-main-first.jsonl", "chain/goosecoin-main-first", "\"tip\":\""),
+        ("chains/main-values-rounding-walk.jsonl", "chain/main-values-rounding-walk", "\"state_root\":\""),
+    ] {
+        let mut text = std::fs::read_to_string(spec("vectors").join(file)).unwrap();
+        std::fs::write(dir.join(file), &text).unwrap();
+        assert!(!failed(id), "{id} passes as it is");
+        let at = text.find(key).unwrap() + key.len();
+        let other = if text[at..].starts_with('0') { "1" } else { "0" };
+        text.replace_range(at..at + 1, other);
+        std::fs::write(dir.join(file), &text).unwrap();
+        assert!(failed(id), "{id} fails with one wrong digit");
+        std::fs::copy(spec("vectors").join(file), dir.join(file)).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn rules_pass_every_two_project_vector() {
     run(env!("CARGO_BIN_EXE_goose-vectors"), "vectors-2proj");
