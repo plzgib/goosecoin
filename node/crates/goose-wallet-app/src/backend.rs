@@ -3326,7 +3326,7 @@ impl Backend {
         Ok(
             json!({"threads": s.threads, "max_threads": max_threads(), "proxy": s.proxy, "pool_url": s.pool_url,
                   "start_mining": s.start_mining, "mining_waits": s.mining_waits, "mining_toasts": s.mining_toasts, "idle_lock": s.idle_lock,
-                  "idle_lock_minutes": IDLE_LOCK_SECONDS / 60, "keep_in_tray": s.keep_in_tray, "language": s.language, "own_node": s.own_node, "node_trouble": trouble, "classic_mining": s.classic_mining,
+                  "idle_lock_minutes": IDLE_LOCK_SECONDS / 60, "keep_in_tray": s.keep_in_tray, "faucet_seen": s.faucet_seen, "language": s.language, "own_node": s.own_node, "node_trouble": trouble, "classic_mining": s.classic_mining,
                   "unread": s.unread,
                   "schedule_on": s.schedule_on, "schedule": crate::schedule::to_json(&s.schedule),
                   "schedule_now": now_l.map(|(l, _)| l.name()), "schedule_next": next_l.map(|(m, l)| json!({"level": l.name(), "at": m}))}),
@@ -3512,6 +3512,7 @@ impl Backend {
         let mining_toasts = flag("mining_toasts")?;
         let idle_lock = flag("idle_lock")?;
         let keep_in_tray = flag("keep_in_tray")?;
+        let faucet_seen = flag("faucet_seen")?;
         let language = a
             .get("language")
             .map(|v| {
@@ -3579,6 +3580,9 @@ impl Backend {
         }
         if let Some(k) = keep_in_tray {
             lock(&self.inner).settings.keep_in_tray = k;
+        }
+        if let Some(s) = faucet_seen {
+            lock(&self.inner).settings.faucet_seen = s;
         }
         if let Some(l) = language {
             lock(&self.inner).settings.language = l;

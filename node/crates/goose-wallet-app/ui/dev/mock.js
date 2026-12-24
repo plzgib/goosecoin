@@ -186,7 +186,7 @@
   const nodeUp = () => { O.node = ''; O.edition = 'full'; O.mode = st.mining.mode = fullMode; st.syncUntil = Date.now() + 9000; };
   const mstate = () => !st.mining.on ? 'stopped' : O.mstate || (syncing() || nodeOff() ? 'waiting for the chain' : 'mining');
   const mining = () => { const m = st.mining, live = m.on && mstate() === 'mining'; return { on: m.on, threads: m.threads, max_threads: m.max_threads, hashrate: live ? Math.round(m.threads * 820 * (.97 + Math.random() * .06)) : 0, mode: m.mode, pool: m.mode === 'pool' ? POOL : null, shares: m.shares, blocks: m.blocks, state: mstate() }; };
-  const settings = () => ({ unread: st.unread || null, threads: st.mining.threads, max_threads: st.mining.max_threads, proxy: st.settings.proxy, pool_url: mini() ? POOL_URL : st.settings.pool_url, start_mining: st.settings.start_mining, mining_toasts: !!st.settings.mining_toasts, idle_lock: !!st.settings.idle_lock, idle_lock_minutes: 15, keep_in_tray: st.settings.keep_in_tray !== false, language: st.settings.language, own_node: !mini(), node_trouble: trouble(), classic_mining: !!st.settings.classic_mining,
+  const settings = () => ({ unread: st.unread || null, threads: st.mining.threads, max_threads: st.mining.max_threads, proxy: st.settings.proxy, pool_url: mini() ? POOL_URL : st.settings.pool_url, start_mining: st.settings.start_mining, mining_toasts: !!st.settings.mining_toasts, idle_lock: !!st.settings.idle_lock, idle_lock_minutes: 15, keep_in_tray: st.settings.keep_in_tray !== false, faucet_seen: !!st.settings.faucet_seen, language: st.settings.language, own_node: !mini(), node_trouble: trouble(), classic_mining: !!st.settings.classic_mining,
     schedule_on: !!st.settings.schedule_on, schedule: st.settings.schedule || [], schedule_now: st.settings.schedule_on && (st.settings.schedule || []).length ? 'flat' : null, schedule_next: st.settings.schedule_on && (st.settings.schedule || []).length ? { level: 'quiet', at: 4 * 1440 + 420 } : null });
   function science() {
     const s = st.sci; if (s.gpu === 'paused' && s.paused_until && s.paused_until <= now()) { s.gpu = 'off'; s.paused_until = null; }   // a pause that runs out reads "off" (UI-CONTRACT.md): science never starts again by itself
@@ -771,6 +771,7 @@
       if (a.checked === true) st.unread = null;
       if (a.start_mining != null) st.settings.start_mining = !!a.start_mining;
       if (a.mining_toasts != null) { if (typeof a.mining_toasts !== 'boolean') throw err('mining_toasts is true or false.'); st.settings.mining_toasts = a.mining_toasts; }
+      if (a.faucet_seen != null) { if (typeof a.faucet_seen !== 'boolean') throw err('faucet_seen is true or false.'); st.settings.faucet_seen = a.faucet_seen; }
       if (a.idle_lock != null) { if (typeof a.idle_lock !== 'boolean') throw err('idle_lock is true or false.'); st.settings.idle_lock = a.idle_lock; }
       if (a.language != null) { if (!/^[a-z]{2,3}(-[A-Za-z]{2,4})?$/.test(String(a.language))) throw err('language is a code like en or zh-CN.'); st.settings.language = a.language; sessionStorage.setItem('mock-lang', a.language); }
       if (a.classic_mining != null) { if (typeof a.classic_mining !== 'boolean') throw err('classic_mining is true or false.'); st.settings.classic_mining = a.classic_mining; }

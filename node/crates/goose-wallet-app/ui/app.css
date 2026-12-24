@@ -1448,8 +1448,9 @@ header.top .lang-btn{margin-top:10px}
 
 
 @media (min-width:761px){body[data-tab=faucet] .stage{padding:0 18px 16px}}
-.gf-unconf{display:flex;align-items:center;gap:20px;padding:26px;max-width:640px;margin:18px 0}
-.gf-unconf-egg{flex:none}
+.gf-intro{display:flex;align-items:center;gap:20px;padding:26px;max-width:640px;margin:18px 0}
+.gf-intro-egg{flex:none}
+.gf-intro .btn{margin-top:14px}
 .gf-dev-pill{--d:var(--yolk-d)}
 .gf-banner{margin:0 0 10px;padding:10px 14px;border-radius:14px;font-size:13.5px;font-weight:600;max-width:1160px;margin-inline:auto}
 .gf-banner.bad{background:#F8DCD2;color:var(--clay-t)}
@@ -1759,7 +1760,7 @@ header.top .lang-btn{margin-top:10px}
 @media (max-width:760px){
   body.has-faucet .tabbar{overflow-x:auto;justify-content:flex-start}
   body.has-faucet .tabbar .nav{flex:0 0 auto;min-width:56px}
-  .gf-unconf{flex-direction:column;text-align:center}
+  .gf-intro{flex-direction:column;text-align:center}
   .gf-nest-overlay{padding:8px;gap:8px;overflow-y:auto}
   .gf-overlay-card{padding:10px 13px;border-radius:15px;gap:5px;min-height:0;max-height:100%;box-shadow:4px 4px 0 var(--ink)}
   .gf-overlay-card h3{font-size:17px;line-height:1.12}

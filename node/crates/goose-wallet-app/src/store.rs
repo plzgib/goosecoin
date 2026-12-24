@@ -60,6 +60,8 @@ pub struct Settings {
     pub language: String,
     /// The first close to the tray has said, once, that the wallet is still running (never shown again).
     pub tray_hint_seen: bool,
+    /// The person pressed Play on the Faucet tab's first screen: the tab may talk to the faucet's server.
+    pub faucet_seen: bool,
     /// The wallet runs its own node (Full) instead of using the goose pool's (light mode).
     pub own_node: bool,
     /// Classic mining: mine as wallet 1.0.0 did (no huge pages, no pipelining). Off by default.
@@ -165,7 +167,7 @@ fn parse_settings(t: &[u8]) -> Option<Value> {
         && kind(&["proxy", "pool_url", "language", "allow_move_to"], Value::is_string)
         && kind(&["start_mining", "idle_lock", "keep_in_tray", "own_node", "solo", "gpu_on"], Value::is_boolean)
         && kind(&["pause_on_battery", "science_held", "schedule_on", "mining_toasts"], Value::is_boolean)
-        && kind(&["tray_hint_seen", "classic_mining", "running", "mining_waits"], Value::is_boolean)
+        && kind(&["tray_hint_seen", "faucet_seen", "classic_mining", "running", "mining_waits"], Value::is_boolean)
         && kind(&["threads", "paused_until", "temp_limit_c", "gpu_pct", "sci_user"], Value::is_u64)
         && kind(&["schedule_done"], Value::is_i64)
         && kind(&["fetchers", "schedule"], Value::is_array);
@@ -225,6 +227,7 @@ impl Settings {
                 .unwrap_or("en")
                 .to_string(),
             tray_hint_seen: v.get("tray_hint_seen").and_then(Value::as_bool).unwrap_or(false),
+            faucet_seen: v.get("faucet_seen").and_then(Value::as_bool).unwrap_or(false),
             own_node: v.get("own_node").and_then(Value::as_bool).unwrap_or(false),
             classic_mining: v.get("classic_mining").and_then(Value::as_bool).unwrap_or(false),
             pool_url: v.get("pool_url").and_then(Value::as_str).unwrap_or("").to_string(),
@@ -305,7 +308,7 @@ impl Settings {
         }
         write(
             &dir.join("settings.json"),
-            &json!({"threads": self.threads, "proxy": self.proxy, "start_mining": self.start_mining, "mining_toasts": self.mining_toasts, "idle_lock": self.idle_lock, "keep_in_tray": self.keep_in_tray, "language": self.language, "tray_hint_seen": self.tray_hint_seen, "own_node": self.own_node, "classic_mining": self.classic_mining,
+            &json!({"threads": self.threads, "proxy": self.proxy, "start_mining": self.start_mining, "mining_toasts": self.mining_toasts, "idle_lock": self.idle_lock, "keep_in_tray": self.keep_in_tray, "language": self.language, "tray_hint_seen": self.tray_hint_seen, "faucet_seen": self.faucet_seen, "own_node": self.own_node, "classic_mining": self.classic_mining,
                     "pool_url": self.pool_url, "solo": self.solo, "gpu_on": self.gpu_on, "paused_until": self.paused_until,
                     "pause_on_battery": self.pause_on_battery, "temp_limit_c": self.temp_limit_c, "gpu_pct": self.gpu_pct,
                     "science_held": self.science_held, "sci_user": self.sci_user, "fetchers": self.fetchers,

@@ -336,16 +336,20 @@ const GOOSE_FAUCET = (() => {
     };
   }
 
+  // The first visit says whose server the game runs on; nothing is asked of it before the person presses Play.
+  const introSeen = () => Boolean(PX.S.settings && PX.S.settings.faucet_seen);
+
   function view(px) {
     PX = px;
-    const f = px.S.info && px.S.info.faucet;
-    if (!f || !f.configured) {
+    const f = px.S.info.faucet;
+    if (!introSeen()) {
       return `${px.head('Faucet', 'Grab a Goose Egg')}
-        <section class="card key gf-unconf">
-          <div class="gf-unconf-egg">${eggSvg('golden', 54)}</div>
+        <section class="card key gf-intro">
+          <div class="gf-intro-egg">${eggSvg('golden', 54)}</div>
           <div>
-            <h2>The faucet is not open yet.</h2>
-            <p class="sub">This network’s faucet has not been configured. Once the official faucet address and server are assigned for this network, you can sneak past the goose right here.</p>
+            <h2>Before you play</h2>
+            <p class="sub">This game runs on its own server, not in your wallet. Playing sends your wallet address and network address there.</p>
+            <button type="button" class="btn go" id="gf-play">Play</button>
           </div>
         </section>`;
     }
@@ -468,8 +472,12 @@ const GOOSE_FAUCET = (() => {
 
   function wire(px) {
     PX = px;
-    const f = px.S.info && px.S.info.faucet;
-    if (!f || !f.configured || typeof GOOSE_FAUCET_SCENE === 'undefined') return;
+    if (!introSeen()) {
+      px.$('#gf-play').addEventListener('click', async () => {
+        if (await px.setSet({ faucet_seen: true }) && px.S.tab === 'faucet') px.show();
+      });
+      return;
+    }
 
     const st = createState();
     ST = st;

@@ -9,7 +9,7 @@ const STATUS = { mode: 'live', cooldown: { active: false }, daily_pool: { cap_go
 const EGG = { mode: 'live', egg_type: 'white', amount_goose: '0.1', txid: TX, cooldown: { active: true, retry_after_secs: 1200, reason: 'claim' } };
 
 // `answers`: what the wallet says to each command, a value or a function; `calls`: the commands asked
-async function game(answers = {}) {
+async function game(answers = {}, settings = { faucet_seen: true }) {
   const calls = [], toasts = [], sheets = [], waits = [], regular = [];
   let clock = 0;
   const p = page('', { performance: { now: () => clock }, setTimeout: (fn, ms) => waits.push({ fn, ms }), clearTimeout: (n) => { if (n) waits[n - 1] = null; } });
@@ -18,9 +18,11 @@ async function game(answers = {}) {
   p.window.GOOSE_FAUCET_SCENE.mount = () => new Proxy({}, { get: (o, k) => () => (k === 'getPickupReactionState' ? { inDelay: false, rampT: 1 } : undefined) });
   const say = { 'faucet.status': STATUS, 'faucet.attempt.start': { started: true, round: 'r_1' }, 'faucet.attempt.pickup': { egg_type: 'white', escape_mult: 1.12 }, ...answers };
   const call = async (name, args = {}) => { calls.push([name, JSON.parse(JSON.stringify(args))]); const a = say[name]; return typeof a === 'function' ? a(args) : a && JSON.parse(JSON.stringify(a)); };
-  const px = { S: { tab: 'faucet', info: { address: ME, faucet: { configured: true, dev: false, payments: true } }, settings: {} }, call, esc: String, num: String, shortA: String, ago: String, head: () => '', every: (fn, ms) => regular.push({ fn, ms }),
+  const px = { S: { tab: 'faucet', info: { address: ME, faucet: { configured: true, dev: false, payments: true } }, settings }, call, esc: String, num: String, shortA: String, ago: String, head: () => '', every: (fn, ms) => regular.push({ fn, ms }),
     onLeave() {}, openSheet: (title, html) => sheets.push(title + ' ' + html), pullWallet() {}, copyText() {}, toast: (...t) => toasts.push(t.join(' ')), oops: (e) => toasts.push(e.message), openSend() {}, $, RM: false };
   const show = async () => { box.innerHTML = F.view(px); F.wire(px); await p.settle(5); };
+  px.show = show;
+  px.setSet = async (args) => { calls.push(['settings.set', args]); Object.assign(px.S.settings, args); return true; };
   await show();
   const key = async (k, n = 1) => { while (n--) { clock += 100; $('#gf-canvas').on.keydown.forEach((fn) => fn({ key: k, preventDefault() {} })); await p.settle(1); } };
   return { p, $, box, calls, toasts, sheets, say, show, px,
@@ -32,6 +34,14 @@ async function game(answers = {}) {
     poll: async (ms) => { regular.filter((r) => r.ms === ms).forEach((r) => r.fn()); await p.settle(5); } };
 }
 
+{ // the first visit says whose server it is; nothing is asked of it before Play, and Play is asked for once
+  const g = await game({}, {});
+  await g.poll(15000);
+  check(g.box.textContent.includes('This game runs on its own server, not in your wallet. Playing sends your wallet address and network address there.') && g.calls.length === 0, 'the first screen asks the faucet nothing');
+  g.$('#gf-play').on.click.forEach((fn) => fn()); await g.p.settle(10);
+  check(g.calls[0][0] === 'settings.set' && g.calls[0][1].faucet_seen === true && g.asked('faucet.status').length === 1 && !!g.$('#gf-canvas'), 'Play is kept in the settings and opens the game');
+  await g.show(); check(!g.$('#gf-play') && !!g.$('#gf-canvas'), 'the next visit goes straight to the game');
+}
 { // a payout is called confirmed once the wallet's own node or pool has it in a block, to this address, with this amount
   const told = (g) => g.toasts.some((t) => t.includes('Payout confirmed on-chain'));
   for (const confirmed of [true, false]) {
