@@ -51,6 +51,8 @@ from goose3 import crypto, params as P  # noqa: E402
 env = os.environ
 net = env.get("NET_ID", "")
 which = env.get("FETCHER", "a")
+if which not in ("a", "b", "c"):
+    sys.exit("FETCHER must be a, b or c")
 pos = int(env["POSITION"])
 if not 0 <= pos <= 2:
     sys.exit("POSITION must be 0, 1 or 2")
@@ -123,8 +125,11 @@ conf = {
 }
 os.makedirs(data, mode=0o700, exist_ok=True)
 path = os.path.join(data, "conf.json")
-# the config holds the secret: readable by this user only, never printed
-with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+# the config holds the secret: a new file at every start (an old one would keep its permissions), readable by this
+# user only, never printed
+if os.path.lexists(path):
+    os.unlink(path)
+with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
     json.dump(conf, f)
 del secret, conf
 here = os.path.dirname(os.path.abspath(__file__))
