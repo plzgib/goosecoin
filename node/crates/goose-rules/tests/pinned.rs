@@ -107,6 +107,7 @@ fn every_pinned_network_equals_the_python_reference_vectors() {
     for (net, id) in [
         ("goosecoin-3-test", "net/goosecoin-3-test"),
         ("goosecoin-3-rehearsal", "net/rehearsal"),
+        ("goosecoin-main", "net/goosecoin-main"),
     ] {
         let line = lines
             .lines()
@@ -371,4 +372,41 @@ fn goosecoin_3_takes_no_change_made_on_purpose() {
         let e = check_against(&p, d, &v, &launch_pin).unwrap_err();
         assert!(e.0.contains("changed on purpose is refused"), "{d:?}: {e}");
     }
+}
+
+/// A rule change is announced at least 7 days ahead (CLAUDE.md): 20,160 blocks of 30 seconds.
+const NOTICE_BLOCKS: u64 = 20_160;
+
+/// (network, version, height of the chain when the release that adds the version came out), one row for every pair of
+/// a VERSION_SCHEDULE after its first. No program knows that height: it is written here by hand, for the review of
+/// that release to check. Empty, because no network has a later version yet.
+const RELEASED_AT: [(&str, u64, u64); 0] = [];
+
+fn enough_notice(net: &str, schedule: &[(u64, u64)], released_at: &[(&str, u64, u64)]) -> Result<(), String> {
+    for &(height, version) in &schedule[1..] {
+        let Some(row) = released_at.iter().find(|r| r.0 == net && r.1 == version) else {
+            return Err(format!("{net}: version {version} has no row in RELEASED_AT"));
+        };
+        if height < row.2 + NOTICE_BLOCKS {
+            return Err(format!("{net}: version {version} starts less than 7 days after its release"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn every_later_version_starts_at_least_seven_days_after_the_release_that_adds_it() {
+    // VERSION_SCHEDULE is in no hash and no pin (06 §3), so nothing else would notice
+    for net in NETWORKS {
+        let schedule = Values::network(net).unwrap().version_schedule;
+        enough_notice(net, &schedule, &RELEASED_AT).unwrap();
+    }
+    // the check itself: 7 days to the block, one block less, and a version nobody wrote down
+    let released_at = [("a", 2, 50_000), ("a", 3, 60_000)];
+    enough_notice("a", &[(0, 1), (70_160, 2), (80_160, 3)], &released_at).unwrap();
+    let refused = |net: &str, schedule: &[(u64, u64)]| enough_notice(net, schedule, &released_at).unwrap_err();
+    assert!(refused("a", &[(0, 1), (70_159, 2)]).contains("7 days"));
+    assert!(refused("a", &[(0, 1), (70_160, 2), (80_159, 3)]).contains("7 days"));
+    assert!(refused("a", &[(0, 1), (90_000, 4)]).contains("no row"));
+    assert!(refused("b", &[(0, 1), (70_160, 2)]).contains("no row"));
 }

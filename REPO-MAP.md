@@ -1,4 +1,4 @@
-# Goose3 repo map
+# Goosecoin repo map
 
 One page: what each folder is. Rules are in [CLAUDE.md](CLAUDE.md); the chain rules are in `spec/`.
 
