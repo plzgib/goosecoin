@@ -977,7 +977,7 @@ fn a_chain_that_starts_with_balances_is_not_followed() {
     let n = node(open(&p, &d), &d, false);
     let e = Explorer::new(Arc::new(p.with_first_state(first).unwrap()), &d);
     let _ = n.explorer.set(Arc::new(e));
-    n.explorer.get().unwrap().start(&n);
+    n.explorer.get().unwrap().clone().start(&n);
     let t = Instant::now();
     while ask(&n, "overview").unwrap_err().1 == "not_ready" {
         assert!(t.elapsed() < Duration::from_secs(20));
