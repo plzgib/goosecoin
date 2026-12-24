@@ -9,7 +9,7 @@ use std::thread::JoinHandle;
 
 use goose_wallet::addr;
 use goose_wallet_app::backend::{Backend, Config, Edition, TEST_NET_GENESIS};
-use goose_wallet_app::faucet::{DevOverride, MAIN_FAUCET, TEST_FAUCET};
+use goose_wallet_app::faucet::{DevOverride, TEST_FAUCET};
 use serde_json::{json, Value};
 
 struct TempDir(PathBuf);
