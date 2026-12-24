@@ -6,7 +6,7 @@
 //!
 //! The handlers only set a flag, which is all a signal handler may safely do; the watcher in `shell.rs`
 //! sees the flag, closes the backend and ends the program. A kill (-9) and a power cut cannot be covered by any
-//! program. No dependency: the two system calls are declared here, as `power.rs` does for the battery.
+//! program. No dependency: the system calls are declared here, as `power.rs` does for the battery.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -19,6 +19,7 @@ mod sys {
 
     extern "C" {
         fn signal(sig: i32, handler: usize) -> usize;
+        pub fn _exit(code: i32) -> !;
     }
 
     extern "C" fn on_signal(_: i32) {
@@ -79,6 +80,18 @@ pub fn asked() -> bool {
     STOP.load(Ordering::SeqCst)
 }
 
+/// Ends the program from a thread that is not the window's, once the backend is closed. On Unix with `_exit`, which
+/// skips the exit handlers: those of the web view take apart what the window's thread still uses, and it can crash (#233).
+pub fn end_now(code: i32) -> ! {
+    #[cfg(unix)]
+    // SAFETY: ends the process and touches none of its memory
+    unsafe {
+        sys::_exit(code);
+    }
+    #[cfg(not(unix))]
+    std::process::exit(code);
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -94,5 +107,31 @@ mod tests {
         // SAFETY: a signal this process has just taken over
         assert_eq!(unsafe { raise(15) }, 0);
         assert!(asked());
+    }
+
+    /// Run again (`--exact`, with the variable below set) this test program ends itself, with an exit handler that aborts.
+    #[test]
+    fn the_end_runs_no_exit_handler() {
+        extern "C" {
+            fn atexit(f: extern "C" fn()) -> i32;
+        }
+        extern "C" fn crash() {
+            std::process::abort();
+        }
+        if std::env::var_os("GOOSE_TEST_END").is_some() {
+            // SAFETY: the handler is a function of this program
+            assert_eq!(unsafe { atexit(crash) }, 0);
+            end_now(143);
+        }
+        let ended = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "ending::tests::the_end_runs_no_exit_handler",
+                "--test-threads=1",
+            ])
+            .env("GOOSE_TEST_END", "1")
+            .status()
+            .unwrap();
+        assert_eq!(ended.code(), Some(143), "{ended}");
     }
 }

@@ -383,7 +383,7 @@ fn stop_science_on_signal(backend: &Arc<Backend>) {
     let _ = std::thread::Builder::new().name("ending".into()).spawn(move || loop {
         if crate::ending::asked() {
             b.close();
-            std::process::exit(143);
+            crate::ending::end_now(143);
         }
         std::thread::sleep(Duration::from_millis(100));
     });
