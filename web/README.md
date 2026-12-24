@@ -35,6 +35,7 @@ web/
   tests/test_explorer.mjs  the Explorer's screens drawn in a tiny page (dom.mjs): every state, and hostile text
   tests/test_proof.mjs     "Ask for proof" (ui/proof.js), with real signatures
   tests/test_chart.mjs     the chart of daily numbers (ui/chart.js)
+  tests/test_faucet.mjs    the Faucet tab (ui/faucet.js): its first visit, claims and payouts
   tests/test_site.mjs      the website's explorer page: built twice, then run over a made-up node
   tests/run.sh             runs the checks with Node 20 or newer
 ```

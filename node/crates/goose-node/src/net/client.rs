@@ -256,14 +256,22 @@ fn is_loopback_host(host: &str) -> bool {
 }
 
 /// A connection to host:port made through the proxy (the proxy resolves the name).
-fn via_proxy(px: &Proxy, host: &str, port: u16, public_only: bool, wait: Duration) -> P<TcpStream> {
+fn via_proxy(
+    px: &Proxy,
+    host: &str,
+    port: u16,
+    public_only: bool,
+    allow_proxy_host: bool,
+    wait: Duration,
+) -> P<TcpStream> {
     match host.parse::<IpAddr>() {
         Ok(ip) if public_only && !is_public(&ip) => {
             return Err(PeerError::new("private", "no usable address"));
         }
         // a learned peer's name could resolve, at the proxy, to a private address that is not checked
-        // here: through a proxy a learned peer is an address or an onion name
-        Err(_) if public_only && !host.to_ascii_lowercase().ends_with(".onion") => {
+        // here: through a proxy a learned peer is an address or an onion name; an explicitly pinned
+        // host (`allow_proxy_host`) resolves remotely at the proxy and keeps normal TLS name checks
+        Err(_) if public_only && !allow_proxy_host && !host.to_ascii_lowercase().ends_with(".onion") => {
             return Err(PeerError::new("private", "a learned name through the proxy"));
         }
         _ => {}
@@ -525,8 +533,8 @@ pub fn fetch(
 /// with no body, which [`fetch`] refuses). Same proxy, TLS and bounds as [`fetch`]; the body of the
 /// answer is read within a small bound and dropped.
 pub fn post_json_status(scheme: &str, host: &str, port: u16, target: &str, obj: &Value, lim: &NetLimits) -> P<u16> {
-    let (status, _, _, _) = exchange(scheme, host, port, "POST", target, Some(obj), "*/*", 65536, true, false, lim, None)?;
-    Ok(status)
+    let out = exchange(scheme, host, port, "POST", target, Some(obj), "*/*", 65536, 65536, true, false, false, lim, None)?;
+    Ok(out.status)
 }
 
 /// [`fetch`] for an answer with lists of hex texts (headers, blocks, ids), which are read straight
@@ -544,14 +552,14 @@ pub fn fetch_lists(
     lim: &NetLimits,
     lists: &[ListSpec],
 ) -> P<(u16, Parsed, Option<IpAddr>)> {
-    let (status, raw, sa, _) =
-        exchange(scheme, host, port, method, target, obj, "application/json", max_bytes, public_only, false, lim, None)?;
-    let obj = if raw.is_empty() {
+    let out =
+        exchange(scheme, host, port, method, target, obj, "application/json", max_bytes, 65536, public_only, false, false, lim, None)?;
+    let obj = if out.body.is_empty() {
         return Err(PeerError::new("bad_answer", "not a JSON object").after_send());
     } else {
-        wire::parse_object_lists(&raw, 4, lists).map_err(|_| PeerError::new("bad_answer", "not a JSON object").after_send())?
+        wire::parse_object_lists(&out.body, 4, lists).map_err(|_| PeerError::new("bad_answer", "not a JSON object").after_send())?
     };
-    Ok((status, obj, sa))
+    Ok((out.status, obj, out.addr))
 }
 
 /// A GET for a file (the wallet's update check: the release log, a manifest, the program), through the
@@ -566,8 +574,8 @@ pub fn fetch_bytes(
     max_bytes: usize,
     lim: &NetLimits,
 ) -> P<(u16, Vec<u8>, Option<String>)> {
-    let (status, raw, _, location) = exchange(scheme, host, port, "GET", target, None, "*/*", max_bytes, false, true, lim, None)?;
-    Ok((status, raw, location))
+    let out = exchange(scheme, host, port, "GET", target, None, "*/*", max_bytes, 65536, false, false, true, lim, None)?;
+    Ok((out.status, out.body, out.location))
 }
 
 /// A page of a web site (the wallet's Kessler@Home sign-in and team join): a GET, or a POST of a URL-encoded
@@ -587,19 +595,13 @@ pub fn fetch_page(
 ) -> P<(u16, Vec<u8>, Option<String>)> {
     if !matches!(method, "GET" | "POST")
         || (method == "GET") == form.is_some()
-        || target.is_empty()
-        || !target.starts_with('/')
-        || target.bytes().any(|b| b <= b' ' || b == 0x7f)
-        || headers.iter().any(|(n, v)| {
-            n.is_empty()
-                || !n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                || v.bytes().any(|b| b < b' ' || b == 0x7f)
-        })
+        || !valid_target(target)
+        || !valid_headers(headers)
     {
         return Err(PeerError::new("bad_request", "not a request this client makes"));
     }
     let extra = Extra { headers, form };
-    let (status, raw, _, location) = exchange(
+    let out = exchange(
         scheme,
         host,
         port,
@@ -608,21 +610,105 @@ pub fn fetch_page(
         None,
         "text/html, */*",
         max_bytes,
+        65536,
+        false,
         false,
         true,
         lim,
         Some(&extra),
     )?;
-    Ok((status, raw, location))
+    Ok((out.status, out.body, out.location))
 }
 
-/// Extra request headers and a form body for [`fetch_page`].
+/// Bounded HTTP reply for a JSON session request (such as the wallet's faucet client).
+#[derive(Debug, Clone)]
+pub struct JsonReply {
+    pub status: u16,
+    pub body: Vec<u8>,
+    pub content_type: Option<String>,
+    pub set_cookies: Vec<String>,
+}
+
+/// A JSON GET or POST with bounded request/response sizes, explicit headers (such as `Cookie` and
+/// `Origin`), no redirects, and preserved `Set-Cookie` lines. Uses the same TLS, proxy and timeouts
+/// as [`fetch`].
+#[allow(clippy::too_many_arguments)]
+pub fn fetch_json_session(
+    scheme: &str,
+    host: &str,
+    port: u16,
+    method: &str,
+    target: &str,
+    obj: Option<&Value>,
+    headers: &[(&str, &str)],
+    max_bytes: usize,
+    head_cap: usize,
+    public_only: bool,
+    allow_proxy_host: bool,
+    lim: &NetLimits,
+) -> P<JsonReply> {
+    if !matches!(method, "GET" | "POST")
+        || (method == "GET" && obj.is_some())
+        || !valid_target(target)
+        || !valid_headers(headers)
+        || max_bytes == 0
+        || head_cap == 0
+    {
+        return Err(PeerError::new("bad_request", "not a request this client makes"));
+    }
+    let extra = Extra { headers, form: None };
+    let out = exchange(
+        scheme,
+        host,
+        port,
+        method,
+        target,
+        obj,
+        "application/json",
+        max_bytes,
+        head_cap,
+        public_only,
+        allow_proxy_host,
+        false,
+        lim,
+        Some(&extra),
+    )?;
+    Ok(JsonReply {
+        status: out.status,
+        body: out.body,
+        content_type: out.content_type,
+        set_cookies: out.set_cookies,
+    })
+}
+
+fn valid_target(target: &str) -> bool {
+    !target.is_empty() && target.starts_with('/') && !target.bytes().any(|b| b <= b' ' || b == 0x7f)
+}
+
+fn valid_headers(headers: &[(&str, &str)]) -> bool {
+    !headers.iter().any(|(n, v)| {
+        n.is_empty()
+            || !n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            || v.bytes().any(|b| b < b' ' || b == 0x7f)
+    })
+}
+
+/// Extra request headers and a form body for [`fetch_page`] and [`fetch_json_session`].
 struct Extra<'a> {
     headers: &'a [(&'a str, &'a str)],
     form: Option<&'a [u8]>,
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+struct RawReply {
+    status: u16,
+    body: Vec<u8>,
+    addr: Option<IpAddr>,
+    location: Option<String>,
+    content_type: Option<String>,
+    set_cookies: Vec<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn exchange(
     scheme: &str,
     host: &str,
@@ -632,12 +718,13 @@ fn exchange(
     obj: Option<&Value>,
     accept: &str,
     max_bytes: usize,
+    head_cap: usize,
     public_only: bool,
+    allow_proxy_host: bool,
     redirects: bool,
     lim: &NetLimits,
     extra: Option<&Extra>,
-) -> P<(u16, Vec<u8>, Option<IpAddr>, Option<String>)> {
-    let head_cap = 65536;
+) -> P<RawReply> {
     let t0 = Instant::now();
     let total_end = t0 + Duration::from_secs_f64(lim.client_total_seconds);
     let wait = Duration::from_secs_f64(lim.client_head_seconds);
@@ -646,7 +733,7 @@ fn exchange(
     }
     let (sa, tcp) = match proxy().filter(|_| !is_loopback_host(host)) {
         // through the proxy: the name is not resolved here (the peer's address is then unknown)
-        Some(px) => (None, via_proxy(&px, host, port, public_only, wait)?),
+        Some(px) => (None, via_proxy(&px, host, port, public_only, allow_proxy_host, wait)?),
         None => {
             let addrs = resolve(host, port, public_only)?;
             match connect(&addrs, wait) {
@@ -704,21 +791,25 @@ fn exchange(
     let mut r = Reader { c, limit: max_bytes + head_cap, total_end, buf: Vec::new(), read: 0 };
     let out = read_answer(&mut r, head_cap, max_bytes, redirects, lim).map_err(PeerError::after_send);
     let _ = r.c.timed().s.shutdown(Shutdown::Both);
-    let (status, raw, location) = out?;
-    Ok((status, raw, sa.map(|a| a.ip()), location))
+    let (status, body, location, content_type, set_cookies) = out?;
+    Ok(RawReply { status, body, addr: sa.map(|a| a.ip()), location, content_type, set_cookies })
 }
 
+#[allow(clippy::type_complexity)]
 fn read_answer(
     r: &mut Reader,
     head_cap: usize,
     max_bytes: usize,
     redirects: bool,
     lim: &NetLimits,
-) -> P<(u16, Vec<u8>, Option<String>)> {
+) -> P<(u16, Vec<u8>, Option<String>, Option<String>, Vec<String>)> {
     let head_end = Instant::now() + Duration::from_secs_f64(lim.client_head_seconds);
     let mut seen = 0;
     let i = loop {
         if let Some(i) = wire::find_new(&r.buf, b"\r\n\r\n", seen) {
+            if i + 4 > head_cap {
+                return Err(PeerError::new("bad_answer", "headers too long"));
+            }
             break i;
         }
         seen = r.buf.len();
@@ -729,12 +820,15 @@ fn read_answer(
             return Err(PeerError::new("bad_answer", "closed before the headers ended"));
         }
     };
-    let (status, headers) = parse_head(&r.buf[..i])?;
+    let (status, headers, set_cookies) = parse_head(&r.buf[..i])?;
     r.buf.drain(..i + 4);
+    let content_type = header(&headers, b"content-type")
+        .and_then(|v| std::str::from_utf8(v).ok())
+        .map(str::to_string);
     if (300..400).contains(&status) {
         let location = header(&headers, b"location").and_then(|v| std::str::from_utf8(v).ok()).map(str::to_string);
         return match location {
-            Some(l) if redirects => Ok((status, Vec::new(), Some(l))),
+            Some(l) if redirects => Ok((status, Vec::new(), Some(l), content_type, set_cookies)),
             _ => Err(PeerError::new("redirect", format!("status {status}"))),
         };
     }
@@ -743,10 +837,11 @@ fn read_answer(
     }
     let body_end = Instant::now() + Duration::from_secs_f64(lim.client_body_seconds);
     let raw = read_body(r, &headers, max_bytes, body_end)?;
-    Ok((status, raw, None))
+    Ok((status, raw, None, content_type, set_cookies))
 }
 
-fn parse_head(raw: &[u8]) -> P<(u16, Vec<(Vec<u8>, Vec<u8>)>)> {
+#[allow(clippy::type_complexity)]
+fn parse_head(raw: &[u8]) -> P<(u16, Vec<(Vec<u8>, Vec<u8>)>, Vec<String>)> {
     let lines: Vec<&[u8]> = raw.split(|&c| c == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l)).collect();
     if lines.len() > 100 {
         return Err(PeerError::new("bad_answer", "too many headers"));
@@ -761,6 +856,7 @@ fn parse_head(raw: &[u8]) -> P<(u16, Vec<(Vec<u8>, Vec<u8>)>)> {
     }
     let status: u16 = std::str::from_utf8(first[1]).unwrap().parse().unwrap();
     let mut headers: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut set_cookies: Vec<String> = Vec::new();
     for ln in &lines[1..] {
         let Some(c) = ln.iter().position(|&x| x == b':') else {
             return Err(PeerError::new("bad_answer", "header line"));
@@ -773,10 +869,16 @@ fn parse_head(raw: &[u8]) -> P<(u16, Vec<(Vec<u8>, Vec<u8>)>)> {
         if (n == b"content-length" || n == b"transfer-encoding") && headers.iter().any(|(k, _)| *k == n) {
             return Err(PeerError::new("bad_answer", "header twice"));
         }
+        if n == b"set-cookie" {
+            if let Ok(s) = std::str::from_utf8(&v) {
+                set_cookies.push(s.to_string());
+            }
+            continue;
+        }
         headers.retain(|(k, _)| *k != n);
         headers.push((n, v));
     }
-    Ok((status, headers))
+    Ok((status, headers, set_cookies))
 }
 
 fn header<'a>(h: &'a [(Vec<u8>, Vec<u8>)], name: &[u8]) -> Option<&'a [u8]> {
@@ -1001,7 +1103,8 @@ mod tests {
             s.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
         });
         let px = Proxy::Http { host: "localhost".into(), port };
-        via_proxy(&px, "8.8.8.8", 80, true, Duration::from_secs(5)).expect("the proxy answers on its next address");
+        via_proxy(&px, "8.8.8.8", 80, true, false, Duration::from_secs(5))
+            .expect("the proxy answers on its next address");
         t.join().unwrap();
     }
 }
@@ -1139,7 +1242,7 @@ mod slow_tls_tests {
         let mut c = tls(client_config(), "localhost", tcp, end).unwrap();
         c.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
         let mut r = Reader { c, limit: 1 << 20, total_end: end, buf: Vec::new(), read: 0 };
-        let out = read_answer(&mut r, 65536, 1 << 20, false, lim);
+        let out = read_answer(&mut r, 65536, 1 << 20, false, lim).map(|(s, b, l, _, _)| (s, b, l));
         let took = t0.elapsed();
         drop(r);
         t.join().unwrap();
@@ -1224,5 +1327,91 @@ mod slow_tls_tests {
         let took = t0.elapsed();
         assert_cut(out, took);
         t.join().unwrap();
+    }
+
+    #[test]
+    fn json_session_preserves_multiple_set_cookies_and_rejects_redirects() {
+        use std::net::TcpListener;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for s in l.incoming().take(3) {
+                let Ok(mut s) = s else { continue };
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let target = req.split_whitespace().nth(1).unwrap_or("/");
+                let resp = if target == "/redirect" {
+                    "HTTP/1.1 302 Found\r\nLocation: https://example.com/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string()
+                } else if target == "/big" {
+                    let b = "x".repeat(256);
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
+                } else {
+                    let body = if req.contains("Cookie: gf_id=abc.123") && req.contains("Origin: http://127.0.0.1") {
+                        r#"{"seen":true}"#
+                    } else {
+                        r#"{"seen":false}"#
+                    };
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nSet-Cookie: first=1; Path=/\r\nSet-Cookie: gf_id=abc.123; Path=/; HttpOnly\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                };
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        let lim = NetLimits::default();
+        let origin = format!("http://127.0.0.1:{port}");
+        let body = serde_json::json!({"ok": true});
+        let r = fetch_json_session(
+            "http",
+            "127.0.0.1",
+            port,
+            "POST",
+            "/api/test",
+            Some(&body),
+            &[("Origin", origin.as_str()), ("Cookie", "gf_id=abc.123")],
+            4096,
+            4096,
+            false,
+            false,
+            &lim,
+        )
+        .unwrap();
+        assert_eq!(r.status, 200);
+        assert_eq!(r.body, br#"{"seen":true}"#);
+        assert_eq!(r.set_cookies.len(), 2);
+        assert!(r.content_type.as_deref().unwrap_or("").starts_with("application/json"));
+
+        let err = fetch_json_session("http", "127.0.0.1", port, "GET", "/redirect", None, &[], 4096, 4096, false, false, &lim).unwrap_err();
+        assert_eq!(err.kind, "redirect");
+
+        let err = fetch_json_session("http", "127.0.0.1", port, "GET", "/big", None, &[], 64, 4096, false, false, &lim).unwrap_err();
+        assert_eq!(err.kind, "too_large");
+    }
+
+    #[test]
+    fn json_session_rejects_oversized_headers_delivered_in_single_read() {
+        use std::net::TcpListener;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let big_hdr = "a".repeat(600);
+                let body = r#"{"ok":true}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Pad: {big_hdr}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        let lim = NetLimits::default();
+        let err = fetch_json_session("http", "127.0.0.1", port, "GET", "/bighead", None, &[], 4096, 512, false, false, &lim).unwrap_err();
+        assert_eq!(err.kind, "bad_answer");
+        assert!(err.detail.contains("headers too long"), "{}", err.detail);
     }
 }

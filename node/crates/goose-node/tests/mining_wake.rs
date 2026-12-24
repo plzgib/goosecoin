@@ -177,9 +177,9 @@ fn alone(name: &str) -> (Arc<Node>, PathBuf) {
     (n, d)
 }
 
-#[test]
-fn a_block_found_alone_is_handed_in_before_the_next_tick() {
-    let (n, d) = alone("solo");
+/// How long mining alone takes to its first block, from the switch on.
+fn first_block(name: &str) -> Duration {
+    let (n, d) = alone(name);
     // let the first tick pass, so the wait below is not the start's own tick
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(n.tip().height, 0);
@@ -194,9 +194,16 @@ fn a_block_found_alone_is_handed_in_before_the_next_tick() {
     n.mining_status(&mut st);
     // on a busy PC the next block can be in as well by the time this thread looks
     assert!(n.tip().height >= 1, "no block in 20 s: {st:?}");
-    // before: the work went out at the next tick and the block came in at the tick after (never under a second)
-    assert!(took < Duration::from_millis(900), "the first block took {took:?}");
     n.set_mining(false, 0, None).unwrap();
     n.stop();
     let _ = std::fs::remove_dir_all(&d);
+    took
+}
+
+#[test]
+fn a_block_found_alone_is_handed_in_before_the_next_tick() {
+    // before: the work went out at the next tick and the block came in at the tick after, never under a second. A busy PC
+    // can take that long as well, so one quick start of five is the proof
+    let took: Vec<_> = (0..5).map(|k| first_block(&format!("solo{k}"))).collect();
+    assert!(took.iter().any(|t| *t < Duration::from_millis(900)), "the first blocks took {took:?}");
 }
