@@ -3244,6 +3244,18 @@ fn server_error_words(obj: &Map<String, Value>, fallback: &str) -> String {
     {
         return "Cooldown is active. Wait before trying again.".into();
     }
+    if lower.contains("time ran out") || lower.contains("ran out of time") {
+        return "Time ran out for this round. Start a fresh one.".into();
+    }
+    if lower.contains("pool just reset") {
+        return "The daily pool just reset. Start a fresh round.".into();
+    }
+    if lower.contains("launchpad") && lower.contains("broken") {
+        return "The launchpad is broken until the next round.".into();
+    }
+    if lower.contains("already looked at") && lower.contains("egg") {
+        return "You already looked at the egg in this round. Try again in the next round.".into();
+    }
     if lower.contains("daily cap")
         || lower.contains("faucet cap")
         || lower.contains("daily limit")
@@ -4296,6 +4308,20 @@ mod tests {
         assert!(lock(&f.state).pending_fire_key.is_some());
 
         let _ = srv.join();
+    }
+
+    #[test]
+    fn refusals_get_the_wallets_own_words() {
+        let said = |e: &str| server_error_words(json!({ "error": e }).as_object().unwrap(), "could not start a sneak");
+        for (server, words) in [
+            ("Time ran out on this attempt!", "Time ran out for this round. Start a fresh one."),
+            ("The daily pool just reset; daily cap refreshed.", "The daily pool just reset. Start a fresh round."),
+            ("The launchpad is broken this round.", "The launchpad is broken until the next round."),
+            ("You already looked at this egg this round.", "You already looked at the egg in this round. Try again in the next round."),
+            ("a reason this wallet has no words for", "could not start a sneak"),
+        ] {
+            assert_eq!(said(server), words);
+        }
     }
 
     #[test]
