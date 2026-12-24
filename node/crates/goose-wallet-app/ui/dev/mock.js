@@ -62,7 +62,10 @@
     mode: pick('mode', ['pool', 'alone'], 'pool'), gpu: pick('gpu', ['on', 'off', 'paused'], 'on'), battery: q.get('battery') === '1', linked: q.get('linked') === '1',
     mstate: q.get('mstate'), fast: q.get('fast') === '1', slow: q.get('slow') === '1', bar: q.get('bar') !== '0',
     fee: pick('fee', ['high'], 'normal'), refuse: q.get('refuse') === '1', pending: q.get('pending') === '16', nodefail: q.get('nodefail') === '1', nohistory: q.get('nohistory') === '1', server: pick('server', ['on', 'down', 'behind'], ''), node: pick('node', ['damaged', 'disk', 'back'], ''), temp: q.get('temp'), boinc: pick('boinc', ['down', 'starting'], 'ok'), client: pick('client', ['bundled', 'installed', 'none'], 'bundled'), kessler: pick('kessler', ['none', 'in', 'nogroup'], 'none'), installed: q.get('installed') === '1', link: pick('link', ['none', 'waiting', 'linked', 'move', 'switch'], q.get('linked') === '1' ? 'linked' : 'none'), fetchers: q.get('fetchers') !== '0',
-    update: pick('update', ['off', 'uptodate', 'waiting', 'keymove', 'installing', 'installed', 'offline', 'failed', 'refused', 'withdrawn'], 'uptodate'), withdrawn: q.get('withdrawn') === '1', tip: Math.max(0, Math.min(3600, parseInt(q.get('tip'), 10) || 0)) };
+    update: pick('update', ['off', 'uptodate', 'waiting', 'keymove', 'installing', 'installed', 'offline', 'failed', 'refused', 'withdrawn'], 'uptodate'), withdrawn: q.get('withdrawn') === '1', tip: Math.max(0, Math.min(3600, parseInt(q.get('tip'), 10) || 0)),
+    faucet: pick('faucet', ['ready', 'off', 'empty', 'cooldown', 'offline', 'mismatch', 'grace', 'uncertain'], 'ready'),
+    egg: pick('egg', ['random', 'white', 'brown', 'speckled', 'bronze', 'silver', 'golden'], 'random'),
+    rocket: pick('rocket', ['random', 'ko', 'miss', 'pad'], 'random') };
   const fullMode = O.mode, mini = () => O.edition === 'mini'; if (mini()) O.mode = 'pool';   // one app: the edition can flip while it runs
   const now = () => Math.floor(Date.now() / 1000);
   const T0 = Date.now() - 47 * 60000;   // the made-up wallet started 47 minutes before the page
@@ -175,7 +178,7 @@
   if (q.get('settings') === 'bad') { st.unread = 'settings.json is damaged'; st.mining.on = false; st.settings.proxy = ''; st.settings.start_mining = false; }
   const offline = () => { if (st.unread) throw err('the wallet is offline until its settings are checked'); };
   if (q.get('tray') === '1') setTimeout(() => emit('tray', { first: true }), 1500);   // ?tray=1: the first close to the tray, as the toast shows it
-  const info = () => ({ edition: O.edition, version: RUNNING, net: 'goosecoin-3-test', wallet: st.wallet, protected: st.protected, passphrase: st.passphrase, address: st.address, key_file_gone: !!st.keyGone, key_file_wrong: !!st.keyWrong, science_move: st.wallet === 'locked' && st.sci.seen != null && st.sci.moveTo && st.sci.moveTo !== st.sci.allow ? String(st.sci.seen) : null, settings_unread: !!st.unread, links: Object.assign({}, LINKS), kessler_invite: 'made-up-code' });
+  const info = () => ({ edition: O.edition, version: RUNNING, net: 'goosecoin-3-test', wallet: st.wallet, protected: st.protected, passphrase: st.passphrase, address: st.address, key_file_gone: !!st.keyGone, key_file_wrong: !!st.keyWrong, science_move: st.wallet === 'locked' && st.sci.seen != null && st.sci.moveTo && st.sci.moveTo !== st.sci.allow ? String(st.sci.seen) : null, settings_unread: !!st.unread, faucet: { configured: O.faucet !== 'off', dev: false, payments: O.faucet !== 'mismatch' }, links: Object.assign({}, LINKS), kessler_invite: 'made-up-code' });
   const balance = () => ({ balance_base: st.balance.toString(), balance_goose: goose(st.balance), held_goose: goose(st.held), dripping_goose: goose(st.drip), nonce: st.nonce, height: st.height, source: mini() ? 'reported by the pool' : 'your node' });
   const syncing = () => !mini() && Date.now() < st.syncUntil;
   const nodeOff = () => !mini() && !!O.node && O.node !== 'back';
@@ -183,7 +186,7 @@
   const nodeUp = () => { O.node = ''; O.edition = 'full'; O.mode = st.mining.mode = fullMode; st.syncUntil = Date.now() + 9000; };
   const mstate = () => !st.mining.on ? 'stopped' : O.mstate || (syncing() || nodeOff() ? 'waiting for the chain' : 'mining');
   const mining = () => { const m = st.mining, live = m.on && mstate() === 'mining'; return { on: m.on, threads: m.threads, max_threads: m.max_threads, hashrate: live ? Math.round(m.threads * 820 * (.97 + Math.random() * .06)) : 0, mode: m.mode, pool: m.mode === 'pool' ? POOL : null, shares: m.shares, blocks: m.blocks, state: mstate() }; };
-  const settings = () => ({ unread: st.unread || null, threads: st.mining.threads, max_threads: st.mining.max_threads, proxy: st.settings.proxy, pool_url: mini() ? POOL_URL : st.settings.pool_url, start_mining: st.settings.start_mining, open_alone: !!st.settings.open_alone, mining_toasts: !!st.settings.mining_toasts, idle_lock: !!st.settings.idle_lock, idle_lock_minutes: 15, keep_in_tray: st.settings.keep_in_tray !== false, language: st.settings.language, own_node: !mini(), node_trouble: trouble(), classic_mining: !!st.settings.classic_mining,
+  const settings = () => ({ unread: st.unread || null, threads: st.mining.threads, max_threads: st.mining.max_threads, proxy: st.settings.proxy, pool_url: mini() ? POOL_URL : st.settings.pool_url, start_mining: st.settings.start_mining, open_alone: !!st.settings.open_alone, mining_toasts: !!st.settings.mining_toasts, idle_lock: !!st.settings.idle_lock, idle_lock_minutes: 15, keep_in_tray: st.settings.keep_in_tray !== false, faucet_seen: !!st.settings.faucet_seen, language: st.settings.language, own_node: !mini(), node_trouble: trouble(), classic_mining: !!st.settings.classic_mining,
     schedule_on: !!st.settings.schedule_on, schedule: st.settings.schedule || [], schedule_now: st.settings.schedule_on && (st.settings.schedule || []).length ? 'flat' : null, schedule_next: st.settings.schedule_on && (st.settings.schedule || []).length ? { level: 'quiet', at: 4 * 1440 + 420 } : null });
   function science() {
     const s = st.sci; if (s.gpu === 'paused' && s.paused_until && s.paused_until <= now()) { s.gpu = 'off'; s.paused_until = null; }   // a pause that runs out reads "off" (UI-CONTRACT.md): science never starts again by itself
@@ -253,7 +256,99 @@
   }
   if (O.update === 'off') upOff(); else setTimeout(() => { if (!upd.last) upLook(); }, 1500);   // the first look, a little after start
   function upSwitch(name, withdrawn) { clearTimeout(upd.timer); O.update = name; O.withdrawn = !!withdrawn; Object.assign(upd, { busy: false, done: false, last: 0 }); if (name === 'off') { upOff(); emit('update', upStatus()); } else upLook(); }
-  const quote = (to, amount, fee) => { const a = toBase(amount), f = fee == null ? (O.fee === 'high' ? FEE * 150n : FEE) : toBase(fee); if (a <= 0n) throw err('Send more than zero.'); const c = checked(to);
+  /* ---- mock faucet state machine (matches Rust faucet.rs IPC contract) ---- */
+  const FAUCET_A = fakeAddr(77), masked = a => a.slice(0, 12) + '…' + a.slice(-6);
+  const F_TIERS = [
+    { egg_type: 'white', chance_pct: 52.0, pct_label: '52%', range: '0.01 – 0.14 GOOSE', min_goose: '0.01', max_goose: '0.14', mult: 1.12 },
+    { egg_type: 'brown', chance_pct: 28.0, pct_label: '28%', range: '0.15 – 0.30 GOOSE', min_goose: '0.15', max_goose: '0.30', mult: 1.26 },
+    { egg_type: 'speckled', chance_pct: 11.0, pct_label: '11%', range: '0.31 – 0.49 GOOSE', min_goose: '0.31', max_goose: '0.49', mult: 1.42 },
+    { egg_type: 'bronze', chance_pct: 5.0, pct_label: '5%', range: '0.50 – 0.69 GOOSE', min_goose: '0.50', max_goose: '0.69', mult: 1.60 },
+    { egg_type: 'silver', chance_pct: 2.5, pct_label: '2.5%', range: '0.70 – 0.90 GOOSE', min_goose: '0.70', max_goose: '0.90', mult: 1.80 },
+    { egg_type: 'golden', chance_pct: 1.5, pct_label: '1.5%', range: '1.00 GOOSE', min_goose: '1.00', max_goose: '1.00', mult: 2.05 },
+  ];
+  const fst = {
+    capCents: 5000,
+    usedCents: O.faucet === 'empty' ? 5000 : 345,
+    cooldownUntil: O.faucet === 'cooldown' ? now() + 1200 : 0,
+    cooldownReason: O.faucet === 'cooldown' ? 'claim' : null,
+    pendingCheck: false,
+    pendingClaims: 0,
+    stats: { total_claims: 142, golden_claims: 3, total_bites: 39, total_cents: 4185 },
+    recent: [
+      { address_masked: others[0], egg_type: 'golden', amount_goose: '1.00', txid: hexOf(48210), ts: now() - 180 },
+      { address_masked: others[1], egg_type: 'silver', amount_goose: '0.82', txid: hexOf(48204), ts: now() - 720 },
+      { address_masked: others[2], egg_type: 'brown', amount_goose: '0.24', txid: hexOf(48192), ts: now() - 1600 },
+      { address_masked: fakeAddr(11), egg_type: 'white', amount_goose: '0.09', txid: hexOf(48188), ts: now() - 2340 },
+      { address_masked: fakeAddr(12), egg_type: 'bronze', amount_goose: '0.63', txid: hexOf(48181), ts: now() - 3180 },
+      { address_masked: fakeAddr(13), egg_type: 'speckled', amount_goose: '0.41', txid: hexOf(48175), ts: now() - 4020 },
+      { address_masked: fakeAddr(14), egg_type: 'white', amount_goose: '0.12', txid: hexOf(48169), ts: now() - 4980 },
+      { address_masked: fakeAddr(15), egg_type: 'brown', amount_goose: '0.19', txid: hexOf(48160), ts: now() - 6120 },
+      { address_masked: fakeAddr(16), egg_type: 'silver', amount_goose: '0.77', txid: hexOf(48152), ts: now() - 7340 },
+      { address_masked: fakeAddr(17), egg_type: 'white', amount_goose: '0.06', txid: hexOf(48144), ts: now() - 8650 },
+      { address_masked: fakeAddr(18), egg_type: 'speckled', amount_goose: '0.36', txid: hexOf(48135), ts: now() - 9800 },
+      { address_masked: fakeAddr(19), egg_type: 'brown', amount_goose: '0.28', txid: hexOf(48126), ts: now() - 11400 },
+      { address_masked: fakeAddr(20), egg_type: 'bronze', amount_goose: '0.54', txid: hexOf(48118), ts: now() - 13100 },
+      { address_masked: fakeAddr(21), egg_type: 'white', amount_goose: '0.14', txid: hexOf(48109), ts: now() - 14900 },
+      { address_masked: fakeAddr(22), egg_type: 'golden', amount_goose: '1.00', txid: hexOf(48098), ts: now() - 16800 },
+    ],
+    roundSeq: 0, invSeq: 0, revSeq: 0,
+    rounds: new Map(),
+    invoices: new Map(),
+    drafts: new Map(),
+    creditsReady: 0,
+    launchesUsed: 0,
+    koUntil: 0,
+    padBroken: false,
+  };
+  for (const r of fst.recent) r.address_masked = masked(r.address_masked);
+  if (O.faucet === 'grace') {
+    const h = 'i_mock_grace1';
+    fst.invoices.set(h, { handle: h, quantity: 1, amountBase: 1000420n, amountGoose: '0.0100042', expiresAt: now() - 20, inGrace: true, paidTx: null, settled: false });
+  }
+  function faucetPickEgg() {
+    if (O.egg !== 'random') return F_TIERS.find(t => t.egg_type === O.egg) || F_TIERS[0];
+    let r = Math.random() * 100;
+    for (const t of F_TIERS) { r -= t.chance_pct; if (r <= 0) return t; }
+    return F_TIERS[0];
+  }
+  function faucetPool() {
+    const rem = Math.max(0, fst.capCents - fst.usedCents);
+    const secsReset = Math.max(1, 86400 - (now() % 86400));
+    return { cap_goose: (fst.capCents / 100).toFixed(2), used_goose: (fst.usedCents / 100).toFixed(2), remaining_goose: (rem / 100).toFixed(2), remaining_pct: Math.round((rem / fst.capCents) * 1000) / 10, reset_ts: now() + secsReset, secs_until_reset: secsReset, pacing_status: rem === 0 ? 'empty' : 'normal' };
+  }
+  function faucetCooldown() {
+    const left = Math.max(0, fst.cooldownUntil - now());
+    if (!left) {
+      if (fst.cooldownUntil > 0) { fst.launchesUsed = 0; fst.padBroken = false; }
+      fst.cooldownUntil = 0; fst.cooldownReason = null;
+    }
+    return { active: left > 0, retry_after_secs: left, reason: left > 0 ? fst.cooldownReason : null, until_ts: left > 0 ? fst.cooldownUntil : 0 };
+  }
+  function faucetStats() {
+    return { total_claims: fst.stats.total_claims, golden_claims: fst.stats.golden_claims, total_bites: fst.stats.total_bites, total_goose_sent: (fst.stats.total_cents / 100).toFixed(2), daily_goose_sent: (fst.usedCents / 100).toFixed(2), daily_cap_goose: (fst.capCents / 100).toFixed(2) };
+  }
+  function faucetNeedConfigured() {
+    need('open');
+    if (O.faucet === 'off') throw err('the faucet is not configured for this network yet');
+    if (O.faucet === 'offline') throw err('The faucet did not answer.');
+  }
+  function faucetActiveInv() {
+    for (const inv of fst.invoices.values()) {
+      if (!inv.settled && (inv.expiresAt > now() || inv.inGrace || inv.paidTx)) return inv;
+    }
+    return null;
+  }
+  function faucetDraftCheck(reviewId, to, amtBase) {
+    if (!reviewId) return null;
+    const d = fst.drafts.get(reviewId);
+    if (!d || d.expiresAt <= now()) throw err('This invoice has expired. Do not pay it.');
+    if (check(to) !== d.to) throw err("The faucet address does not match this wallet's trusted address.");
+    if (d.amountBase != null && amtBase !== d.amountBase) throw err('the payment amount does not match the faucet rocket invoice');
+    return d;
+  }
+
+  const quote = (to, amount, fee, reviewId) => { const a = toBase(amount), f = fee == null ? (O.fee === 'high' ? FEE * 150n : FEE) : toBase(fee); if (a <= 0n) throw err('Send more than zero.'); const c = checked(to);
+    faucetDraftCheck(reviewId, c.address, a);
     const enough = a + f <= st.balance; return { reserved: c.reserved, reserved_warning: c.reserved_warning, amount_goose: goose(a), fee_goose: goose(f), total_goose: goose(a + f), enough, why: enough ? null : `You can spend ${goose(st.balance)} GOOSE. This needs ${goose(a + f)} with the fee.`, fee_high: f > FEE * 100n }; };
   const need = w => { if (st.wallet === w) return;
     if (w !== 'none' && st.wallet === 'none') throw err('There is no wallet on this PC yet. Make one or bring one back first.', 'no_wallet');
@@ -323,14 +418,19 @@
       const dup = st.contacts.find((c, i) => c.address === address && i !== at); if (dup) throw err(`That address is already saved as ${dup.name}.`);
       if (at >= 0) st.contacts[at] = { name, address }; else st.contacts.push({ name, address }); return { contacts: st.contacts }; },
     'contacts.delete': a => { const n = st.contacts.length; st.contacts = st.contacts.filter(c => c.address !== a.address); if (st.contacts.length === n) throw err('That entry is no longer in the address book.'); return { contacts: st.contacts }; },
-    'wallet.quote': a => { need('open'); return quote(a.to, a.amount, a.fee); },
-    'wallet.send': a => { need('open'); const qv = quote(a.to, a.amount, a.fee); if (!qv.enough) throw err(qv.why);
+    'wallet.quote': a => { need('open'); return quote(a.to, a.amount, a.fee, a.review_id); },
+    'wallet.send': a => { need('open'); const qv = quote(a.to, a.amount, a.fee, a.review_id); if (!qv.enough) throw err(qv.why);
       if (qv.fee_high && a.fee_high_ok !== true) throw err(`A fee of ${qv.fee_goose} GOOSE is over 100 times the smallest fee. Confirm it to send.`);
       if (qv.reserved && a.reserved_ok !== true) throw err(RES_WORDS[qv.reserved] + ' Confirm it to send.');
       if (waiting().length >= 16) throw err('16 of your sends are still on their way. Wait for one to land in a block, then send again.');
       const id = 'tx-mock-' + (st.nextTx++), total = toBase(qv.total_goose); st.balance -= total; st.nonce++;
       st.items.unshift({ kind: 'sent', amount_goose: qv.amount_goose, other: check(a.to), id, height: null, time: now(), status: 'on its way', _at: Date.now(), _total: total, _refuse: st.refuseNext });
       st.refuseNext = false;
+      if (a.review_id) {
+        const d = fst.drafts.get(a.review_id);
+        fst.drafts.delete(a.review_id);
+        if (d && d.invHandle && fst.invoices.has(d.invHandle)) fst.invoices.get(d.invHandle).paidTx = id;
+      }
       emit('balance', balance()); return Object.assign({ id, status: 'on its way', warnings: [] }, qv); },
     'wallet.activity': () => { need('open'); return { items: st.items.map(({ _at, _total, _refuse, _stuck, ...x }) => x) }; },
     'message.sign': a => { need('open'); const text = msgText(a.text); return { address: st.address, message: text, proof: armor(text, st.address) }; },
@@ -360,6 +460,280 @@
         // name: the public Kessler@Home name (link code already taken out by the pool), null when none; f: days since the pool first saw it on the team
         w = [['NVIDIA GeForce RTX 4090', 1284000.4, 41200000, 0, 'honk_cruncher', 3], ['NVIDIA GeForce RTX 4070 Ti SUPER', 912300, 18800000, 0, 'Ñandú <b>über</b> 鹅 the longest name', 0], ['AMD Radeon RX 7900 XTX', 640250.7, 9210000, 1, null, 1], ['NVIDIA GeForce RTX 3060', 218400, 12400000, 0, 'night owl 4', 2], ['NVIDIA GeForce GTX 1660 SUPER', 96.4, 3120000, 3, 'kessler_fan_42', 365], [null, 41.9, 880000, null, 'NoCardName', null], ['Intel Arc A770', 12.3, 140000, 6, null, null]].map(([gpu, h, credit, d, name, f]) => ({ name, gpu, credit: Math.round(credit), credit_hour: h, last_seen: d == null ? null : d0 - d * 86400, first_seen: f == null ? null : d0 - f * 86400 }));
       return { ok: true, team: 79, ready: true, time: now(), updated: now() - 1260, count: 143, workers: w }; },
+    'faucet.status': () => {
+      faucetNeedConfigured();
+      const mismatch = O.faucet === 'mismatch';
+      const inv = faucetActiveInv();
+      const remLaunches = fst.padBroken ? 0 : Math.max(0, 2 - fst.launchesUsed);
+      const usable = fst.padBroken ? 0 : Math.min(fst.creditsReady, remLaunches);
+      const koLeft = Math.max(0, fst.koUntil - now());
+      const cd = faucetCooldown();
+      const lockedReason = (cd.active || fst.pendingCheck)
+        ? 'cooldown'
+        : (fst.usedCents >= fst.capCents ? 'pool_empty' : (koLeft > 0 ? 'ko_active' : (fst.padBroken ? 'pad_broken' : (remLaunches <= 0 ? 'max_launches' : ''))));
+      return {
+        mode: 'live', dev: false, payments_ready: !mismatch, rocket_payments_ready: !mismatch, storage_warning: false, address_mismatch: mismatch,
+        server_now: now(), cooldown: cd, pending_verification: fst.pendingCheck,
+        stats: faucetStats(), recent_claims: fst.recent, odds: F_TIERS.map(({ mult, ...x }) => x), daily_pool: faucetPool(),
+        donation: mismatch ? null : { available: true, address: FAUCET_A, is_demo_placeholder: false },
+        rocket: {
+          available: true, cost_base: '1000000', cost_goose: '0.01', max_launches: 2,
+          launches_used: fst.launchesUsed, launches_remaining: remLaunches,
+          credits_ready: fst.creditsReady, credits_usable: usable, credits_banked: Math.max(0, fst.creditsReady - usable),
+          credits_next_round: 0, credits_reorg_pending: 0,
+          buyable_remaining: fst.padBroken ? 0 : Math.max(0, 2 - fst.launchesUsed - fst.creditsReady),
+          min_confs: 1, ko_active: koLeft > 0, ko_deferred: false, ko_remaining_secs: koLeft, pad_broken: Boolean(fst.padBroken), locked_reason: lockedReason,
+          pending_invoice: inv && !mismatch ? { invoice: inv.handle, quantity: inv.quantity, amount_base: inv.amountBase.toString(), amount_goose: inv.amountGoose, expires_in_secs: Math.max(0, inv.expiresAt - now()), in_grace: inv.inGrace, min_confs: 1, paid_txid: inv.paidTx } : null,
+        },
+        config: { bite_cooldown_secs: 1200, claim_cooldown_secs: 1200, sensitivity: { safe_speed_px: 158, danger_speed_px: 252, bite_speed_px: 387, max_step_px: 117, speed_window_ms: 240, min_roundtrip_ms: 2000, proximity_radius_px: 220, proximity_boost: 2.65, escape_mult: Object.fromEntries(F_TIERS.map(t => [t.egg_type, t.mult])) } },
+      };
+    },
+    'faucet.attempt.start': () => {
+      faucetNeedConfigured();
+      const cd = faucetCooldown();
+      if (cd.active || fst.pendingCheck) return { started: false, reason: 'Cooldown is active. Wait before trying again.', cooldown: cd, pending_verification: fst.pendingCheck, daily_pool: faucetPool(), odds: F_TIERS.map(({ mult, ...x }) => x) };
+      if (fst.usedCents >= fst.capCents) throw err("Today's faucet pool is empty. Try again after reset.");
+      const handle = 'r_mock_' + (++fst.roundSeq);
+      const koLeft = Math.max(0, fst.koUntil - now());
+      const koLucky = O.rocket === 'ko' ? true : (O.rocket === 'miss' || O.rocket === 'pad') ? false : Math.random() < 0.04;
+      fst.rounds.set(handle, {
+        egg: null, amountCents: 0, settled: false, claimValidated: false,
+        startedAtMs: performance.now(), pickedUpAtMs: 0, koAllowed: koLucky || koLeft > 0,
+      });
+      return { started: true, round: handle, mode: 'live', ko_lucky: koLucky, paid_ko_active: koLeft > 0, ko_expires_at: koLeft > 0 ? fst.koUntil : 0, ko_remaining_secs: koLeft, cooldown: cd, daily_pool: faucetPool(), odds: F_TIERS.map(({ mult, ...x }) => x) };
+    },
+    'faucet.attempt.pickup': a => {
+      faucetNeedConfigured();
+      const rd = fst.rounds.get(a.round); if (!rd) throw err('unknown or expired round; start again from the bottom pad');
+      const koActive = Boolean((rd.koAllowed || fst.koUntil > now()) && a.goose_ko);
+      const elapsedMs = Math.max(0, performance.now() - rd.startedAtMs);
+      const minClimb = koActive ? 250 : 560;
+      const maxPeak = koActive ? 18.0 : Math.max(0.65, (387 / 540) * 1.75);
+      const maxStep = koActive ? 1.5 : Math.max(0.18, (117 / 540) * 1.55);
+      const pts = Array.isArray(a.trajectory) ? a.trajectory : [];
+      const scanErr = (() => {
+        if (elapsedMs < minClimb || pts.length < 5) return 'Too fast! The goose spotted your hand rushing the nest.';
+        for (const p of pts) {
+          if (!Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.t) || p.x < -0.05 || p.x > 1.05 || p.y < -0.05 || p.y > 1.05) {
+            return 'Invalid trajectory.';
+          }
+        }
+        const first = pts[0], last = pts[pts.length - 1];
+        if (first.y < 0.56) return 'You tried to reach in without creeping from the bottom box!';
+        if (last.y > 0.38 || last.x < 0.26 || last.x > 0.74) return 'Your hand has not reached the egg yet.';
+        const clientSpan = last.t - first.t;
+        if (clientSpan < minClimb * 0.75 || clientSpan > elapsedMs + 3000) return 'Too fast! The goose caught your hand climbing up.';
+        const cum = [0]; let tot = 0, ws = 0;
+        for (let i = 1; i < pts.length; i++) {
+          const p0 = pts[i - 1], p1 = pts[i];
+          if (p1.t < p0.t) return 'Invalid trajectory.';
+          const step = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+          if (p1.t === p0.t && step > 0.002) return 'Zero-time movement burst detected — the goose bit your hand!';
+          tot += step; cum.push(tot);
+          if (step > maxStep && !koActive) return 'Sudden jump detected! The goose lunged and bit your hand.';
+          while (ws < i - 1 && (p1.t - pts[ws].t) > 240) ws++;
+          const dtSec = Math.max(120, p1.t - pts[ws].t) / 1000;
+          const disp = Math.hypot(p1.x - pts[ws].x, p1.y - pts[ws].y);
+          const spd = Math.max(disp / dtSec, ((tot - cum[ws]) / dtSec) * 0.88);
+          if (spd > maxPeak && !koActive) return 'Too fast! The goose caught your hand moving toward the nest.';
+        }
+        if (tot < 0.22) return 'Approach path was too short.';
+        return null;
+      })();
+      if (scanErr) {
+        fst.rounds.delete(a.round);
+        fst.stats.total_bites++;
+        fst.cooldownUntil = now() + 1200; fst.cooldownReason = 'bite';
+        return { bitten: true, reason: scanErr, cooldown: faucetCooldown(), stats: faucetStats(), daily_pool: faucetPool(), odds: F_TIERS.map(({ mult, ...x }) => x) };
+      }
+      if (!rd.egg) {
+        const t = faucetPickEgg();
+        const lo = Math.round(parseFloat(t.min_goose) * 100), hi = Math.round(parseFloat(t.max_goose) * 100);
+        rd.egg = t; rd.amountCents = lo + Math.floor(Math.random() * (hi - lo + 1));
+        rd.pickedUpAtMs = performance.now();
+      }
+      return { bitten: false, egg_type: rd.egg.egg_type, escape_mult: rd.egg.mult, cooldown: faucetCooldown() };
+    },
+    'faucet.attempt.bite': a => {
+      faucetNeedConfigured();
+      fst.rounds.delete(a.round);
+      fst.stats.total_bites++;
+      fst.cooldownUntil = now() + 1200; fst.cooldownReason = 'bite';
+      return { bitten: true, cooldown: faucetCooldown(), stats: faucetStats(), daily_pool: faucetPool(), odds: F_TIERS.map(({ mult, ...x }) => x) };
+    },
+    'faucet.attempt.claim': a => {
+      faucetNeedConfigured();
+      const rd = fst.rounds.get(a.round); if (!rd || !rd.egg) throw err('Pick up the egg from the nest first.');
+      if (!rd.claimValidated) {
+        const koActive = Boolean((rd.koAllowed || fst.koUntil > now()) && a.goose_ko);
+        const nowMs = performance.now();
+        const totalMs = Math.max(0, nowMs - rd.startedAtMs);
+        const retMs = rd.pickedUpAtMs ? Math.max(0, nowMs - rd.pickedUpAtMs) : totalMs;
+        const minTotal = koActive ? 800 : 2000;
+        const minRet = koActive ? 160 : 560;
+        const basePeak = koActive ? 18.0 : Math.max(0.65, (387 / 540) * 1.75);
+        const maxStep = koActive ? 1.5 : Math.max(0.18, (117 / 540) * 1.55);
+        const escMult = koActive ? 1.0 : (rd.egg.mult || 1.0);
+        const pts = Array.isArray(a.trajectory) ? a.trajectory : [];
+        const scanErr = (() => {
+          if (totalMs < minTotal || pts.length < 10) return 'Too fast! The goose caught your hand escaping the nest.';
+          for (const p of pts) {
+            if (!Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.t) || p.x < -0.05 || p.x > 1.05 || p.y < -0.05 || p.y > 1.05) {
+              return 'Invalid trajectory.';
+            }
+          }
+          const first = pts[0], last = pts[pts.length - 1];
+          if (first.y < 0.56) return 'You tried to reach in without creeping from the bottom pad!';
+          if (last.y < 0.56) return 'Bring the egg slowly back into the Start Here box to claim it!';
+          let apexIdx = 0, bestD = Infinity;
+          for (let i = 0; i < pts.length; i++) {
+            const d = Math.hypot(pts[i].x - 0.5, pts[i].y - 0.242);
+            if (d < bestD) { bestD = d; apexIdx = i; }
+          }
+          const apex = pts[apexIdx];
+          if (apex.y > 0.38 || apex.x < 0.28 || apex.x > 0.72) return 'Your hand did not reach the egg before pulling back.';
+          if (apexIdx < 3 || (pts.length - 1 - apexIdx) < 3) return 'Too fast! The goose caught you snatching the egg.';
+          const clientSpan = last.t - first.t;
+          if (clientSpan < minTotal * 0.75 || clientSpan > totalMs + 3000) return 'Way too fast! The goose bit your hand.';
+          const clientRetMs = last.t - apex.t;
+          if (clientRetMs < minRet * 0.85 || (retMs < minRet && clientRetMs < minRet)) return 'Too fast on the way back! The goose caught you escaping.';
+          if (escMult > 1.01 && clientRetMs < Math.max(minRet, 950 * Math.sqrt(escMult))) return 'Too fast escaping with a rare egg! The goose caught your hand.';
+          let watchedEnd = pts.length - 1;
+          while (watchedEnd > apexIdx + 1 && pts[watchedEnd].y >= 0.78 && pts[watchedEnd - 1].y >= 0.78) watchedEnd--;
+          const wpts = pts.slice(0, watchedEnd + 1);
+          const cum = [0]; let tot = 0, ws = 0;
+          for (let i = 1; i < wpts.length; i++) {
+            const p0 = wpts[i - 1], p1 = wpts[i];
+            if (p1.t < p0.t) return 'Invalid trajectory.';
+            const step = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+            if (p1.t === p0.t && step > 0.002) return 'Zero-time movement burst detected — the goose bit your hand!';
+            tot += step; cum.push(tot);
+            if (step > maxStep && !koActive) return 'Sudden jump detected! The goose lunged and bit your hand.';
+            while (ws < i - 1 && (p1.t - wpts[ws].t) > 240) ws++;
+            const dtSec = Math.max(120, p1.t - wpts[ws].t) / 1000;
+            const disp = Math.hypot(p1.x - wpts[ws].x, p1.y - wpts[ws].y);
+            const spd = Math.max(disp / dtSec, ((tot - cum[ws]) / dtSec) * 0.88);
+            let cap = basePeak;
+            if (i > apexIdx && escMult > 1.01) {
+              const after = Math.max(0, p1.t - apex.t);
+              const mult = after < 1050 ? 1.0 : 1 + (escMult - 1) * Math.min(1, (after - 1050) / 600);
+              cap = basePeak / Math.sqrt(mult);
+            }
+            if (spd > cap && !koActive) return 'Too fast escaping with the egg! The goose caught your hand.';
+          }
+          if (tot < 0.44) return 'Roundtrip path was too short.';
+          return null;
+        })();
+        if (scanErr) {
+          fst.rounds.delete(a.round);
+          fst.stats.total_bites++;
+          fst.cooldownUntil = now() + 1200; fst.cooldownReason = 'bite';
+          return { outcome: 'bite', bitten: true, reason: scanErr, cooldown: faucetCooldown(), stats: faucetStats(), daily_pool: faucetPool(), odds: F_TIERS.map(({ mult, ...x }) => x) };
+        }
+        rd.claimValidated = true;
+      }
+      if (O.faucet === 'uncertain' && fst.pendingClaims < 1) {
+        fst.pendingClaims++; fst.pendingCheck = true;
+        return { outcome: 'pending', pending_verification: true, txid: null, reason: 'The payout is still being checked. Check your wallet before trying again.', cooldown: faucetCooldown() };
+      }
+      fst.rounds.delete(a.round);
+      const amtStr = (rd.amountCents / 100).toFixed(2);
+      const txid = hexOf(st.height + 100 + fst.stats.total_claims);
+      fst.usedCents = Math.min(fst.capCents, fst.usedCents + rd.amountCents);
+      fst.stats.total_claims++; if (rd.egg.egg_type === 'golden') fst.stats.golden_claims++;
+      fst.stats.total_cents += rd.amountCents;
+      fst.recent.unshift({ address_masked: masked(st.address || others[0]), egg_type: rd.egg.egg_type, amount_goose: amtStr, txid, ts: now() });
+      fst.recent = fst.recent.slice(0, 25);
+      fst.launchesUsed = 0; fst.koUntil = 0; fst.padBroken = false;
+      fst.cooldownUntil = now() + 1200; fst.cooldownReason = 'claim';
+      st.balance += toBase(amtStr);
+      st.items.unshift({ kind: 'received', amount_goose: amtStr, other: FAUCET_A, id: txid, height: st.height, time: now(), status: 'in block ' + st.height });
+      emit('balance', balance());
+      return { outcome: 'claim', mode: 'live', confirmed: true, confirmation_status: 'confirmed', egg_type: rd.egg.egg_type, amount_goose: amtStr, txid, pending_verification: false, cooldown: faucetCooldown(), stats: faucetStats(), recent_claims: fst.recent, daily_pool: faucetPool(), odds: F_TIERS.map(({ mult, ...x }) => x) };
+    },
+    'faucet.attempt.check': a => {
+      faucetNeedConfigured();
+      const rd = fst.rounds.get(a.round);
+      if (rd && rd.egg && fst.pendingCheck) {
+        fst.pendingCheck = false;
+        const cl = API['faucet.attempt.claim']({ round: a.round });
+        return { outcome: 'claim', confirmed: true, confirmation_status: 'confirmed', claim: { egg_type: cl.egg_type, amount_goose: cl.amount_goose, txid: cl.txid, mode: 'live', confirmed: true, confirmation_status: 'confirmed' }, pending_verification: false, cooldown: cl.cooldown, stats: cl.stats, recent_claims: cl.recent_claims, daily_pool: cl.daily_pool, odds: cl.odds };
+      }
+      return { outcome: 'claiming', claim: null, pending_verification: fst.pendingCheck, cooldown: faucetCooldown() };
+    },
+    'faucet.rocket.invoice': a => {
+      faucetNeedConfigured();
+      if (O.faucet === 'mismatch') throw err("The faucet address does not match this wallet's trusted address.");
+      const cd = faucetCooldown();
+      if (cd.active || fst.pendingCheck) throw err('Cooldown is active. Wait before buying rockets.');
+      if (fst.usedCents >= fst.capCents) throw err("Today's faucet pool is empty. Try again after reset.");
+      if (fst.padBroken) throw err('The launchpad is broken until the next round.');
+      if (a.quantity !== 1 && a.quantity !== 2) throw err('choose 1 or 2 rockets');
+      const qty = a.quantity;
+      const buyRem = Math.max(0, 2 - fst.launchesUsed - fst.creditsReady);
+      if (qty > buyRem) throw err('You have reached the rocket limit for this round.');
+      const tag = BigInt((100 + Math.floor(Math.random() * 800)) * 10);
+      const amountBase = BigInt(qty) * 1000000n + tag;
+      const handle = 'i_mock_' + (++fst.invSeq);
+      const inv = { handle, quantity: qty, amountBase, amountGoose: goose(amountBase), expiresAt: now() + 600, inGrace: false, paidTx: null, settled: false };
+      fst.invoices.set(handle, inv);
+      return { invoice: handle, quantity: qty, amount_base: amountBase.toString(), amount_goose: inv.amountGoose, expires_in_secs: 600, in_grace: false, min_confs: 1, paid_txid: null };
+    },
+    'faucet.rocket.check': a => {
+      faucetNeedConfigured();
+      const inv = fst.invoices.get(a.invoice);
+      if (!inv) return { paid: false, expired: true, in_grace: false, node_busy: false, txid: null, credits_granted: 0, credits_ready: fst.creditsReady, credits_next_round: 0, expires_in_secs: 0, min_confs: 1 };
+      const txItem = inv.paidTx ? st.items.find(x => x.id === inv.paidTx) : null;
+      if (inv.settled || (txItem && /^in block/.test(txItem.status))) {
+        if (!inv.settled) { inv.settled = true; fst.creditsReady += inv.quantity; }
+        return { paid: true, expired: false, in_grace: false, node_busy: false, txid: inv.paidTx || hexOf(st.height), credits_granted: inv.quantity, credits_ready: fst.creditsReady, credits_next_round: 0, launches_used: fst.launchesUsed, launches_remaining: Math.max(0, 2 - fst.launchesUsed), expires_in_secs: 0, min_confs: 1 };
+      }
+      return { paid: false, expired: false, in_grace: inv.inGrace, node_busy: false, txid: null, credits_granted: 0, credits_ready: fst.creditsReady, credits_next_round: 0, expires_in_secs: Math.max(0, inv.expiresAt - now()), min_confs: 1 };
+    },
+    'faucet.rocket.cancel': a => {
+      faucetNeedConfigured();
+      const inv = fst.invoices.get(a.invoice);
+      if (inv && inv.paidTx) throw err('this invoice already has a sent payment; wait for it to confirm');
+      fst.invoices.delete(a.invoice);
+      return { cancelled: true };
+    },
+    'faucet.rocket.fire': () => {
+      faucetNeedConfigured();
+      if (fst.padBroken) throw err('The launchpad is broken until the next round.');
+      if (fst.creditsReady <= 0 || fst.launchesUsed >= 2) throw err('No fueled rockets are ready. Buy a rocket first.');
+      fst.creditsReady--; fst.launchesUsed++;
+      const roll = Math.random();
+      const koHit = O.rocket === 'ko' ? true : (O.rocket === 'miss' || O.rocket === 'pad') ? false : roll < 0.03;
+      const padHit = O.rocket === 'pad' ? true : (O.rocket === 'ko' || O.rocket === 'miss') ? false : (!koHit && roll < 0.08);
+      if (koHit) fst.koUntil = now() + 14;
+      if (padHit) {
+        fst.padBroken = true;
+        fst.creditsReady = 0;
+        fst.launchesUsed = 2;
+      }
+      const targets = ['building', 'scientist', 'sun', 'meadow'];
+      const blds = ['dish', 'obs', 'lab', 'mast'];
+      const tk = koHit ? 'goose' : padHit ? 'launchpad' : targets[Math.floor(Math.random() * targets.length)];
+      const tb = tk === 'building' ? blds[Math.floor(Math.random() * blds.length)] : null;
+      const rem = fst.padBroken ? 0 : Math.max(0, 2 - fst.launchesUsed);
+      return { fired: true, ko_hit: koHit, ko_still_active: koHit, ko_expires_at: koHit ? fst.koUntil : 0, ko_remaining_secs: koHit ? 10 : 0, target_kind: tk, target_building: tb, target_sci_idx: tk === 'scientist' ? Math.floor(Math.random() * 5) : null, pad_broken: Boolean(fst.padBroken), credits_ready: fst.creditsReady, credits_usable: Math.min(fst.creditsReady, rem), credits_banked: Math.max(0, fst.creditsReady - rem), launches_used: fst.launchesUsed, launches_remaining: rem, buyable_remaining: fst.padBroken ? 0 : Math.max(0, 2 - fst.launchesUsed - fst.creditsReady) };
+    },
+    'faucet.prepare': a => {
+      faucetNeedConfigured();
+      if (O.faucet === 'mismatch') throw err("The faucet address does not match this wallet's trusted address.");
+      const rid = 'rev_mock_' + (++fst.revSeq);
+      if (a.kind === 'donation') {
+        const exp = now() + 180;
+        fst.drafts.set(rid, { to: FAUCET_A, amountBase: null, invHandle: null, expiresAt: exp });
+        return { kind: 'donation', to: FAUCET_A, amount_goose: null, review_id: rid, expires_at: exp };
+      }
+      const inv = fst.invoices.get(a.invoice);
+      if (!inv || inv.inGrace || inv.expiresAt <= now()) throw err('This invoice has expired. Do not pay it.');
+      if (inv.paidTx) throw err('This invoice already has a payment on its way.');
+      const exp = Math.min(inv.expiresAt, now() + 180);
+      fst.drafts.set(rid, { to: FAUCET_A, amountBase: inv.amountBase, invHandle: inv.handle, expiresAt: exp });
+      return { kind: 'rocket', to: FAUCET_A, amount_goose: inv.amountGoose, amount_base: inv.amountBase.toString(), review_id: rid, expires_at: exp };
+    },
     'mining.set': a => { if (a.on && st.unread) throw err('your settings could not be read, so the wallet is offline: look at Settings first'); if (typeof a.on !== 'boolean') throw err('mining.set needs on: true or false.'); if (!a.on && st.mining.on && st.sci && st.sci.gpu === 'on') throw err('Mining stays on while GPU science is on: your science is paid only in blocks this wallet helps mine. Switch science off or pause it first.'); st.mining.on = a.on; if (a.threads != null) st.mining.threads = Math.max(1, Math.min(st.mining.max_threads, a.threads | 0)); return mining(); },
     'chain.status': () => { if (mini()) offline(); return nodeOff() ? { height: null, synced: false, peers: 0, source: 'your node', block_seconds: 30, tip_time: null, trouble: trouble() } : ({ trouble: mini() ? null : trouble(), height: st.height, synced: !syncing(), peers: mini() ? null : syncing() ? 3 : 8, source: mini() ? POOL_URL : 'your node', block_seconds: 30, tip_time: st.tip }); },
     // the Explorer's reads: made-up blocks, the same shapes as the real wallet (UI-CONTRACT.md "The chain")
@@ -375,6 +749,8 @@
     // a send is "mined" when its id is one of a made-up block's sends, "waiting" when the id ends in ee, else "unknown"
     'chain.tx': a => { if (!/^[0-9a-f]{64}$/i.test(String(a.id || ''))) throw err('An id is 64 letters and digits (0 to 9, a to f).');
       const id = a.id.toLowerCase(), h = parseInt(id.slice(0, 8), 16), i = parseInt(id.slice(63), 16), b = Number.isInteger(h) && h >= 1 && h <= st.height ? mockBlock(h) : null;
+      const got = st.items.find(x => x.id === id && x.other === FAUCET_A && x.kind === 'received');   // a payout of the made-up faucet
+      if (got) return { id, kind: 'send', from: got.other, to: st.address, amount_goose: got.amount_goose, fee_goose: '0.01', height: got.height, block: hexOf(got.height), status: 'mined', time: got.time, confirmations: st.height - got.height + 1, place: 1, tx_count: 1 };
       if (!b || i >= b.tx_count || mockTx(h, i).id !== id) return { id, status: id.endsWith('ee') ? 'waiting' : 'unknown' };
       return Object.assign(mockTx(h, i), { status: 'mined', time: b.time, confirmations: st.height - h + 1, place: i + 1, tx_count: b.tx_count }); },
     // an address: the made-up people and this wallet have sends (those of the made-up blocks), any other was never used
@@ -397,6 +773,7 @@
       if (a.start_mining != null) { st.settings.start_mining = !!a.start_mining; if (!a.start_mining) st.settings.open_alone = false; }
       if (a.open_alone != null) { st.settings.open_alone = !!a.open_alone; if (a.open_alone) st.settings.start_mining = true; }
       if (a.mining_toasts != null) { if (typeof a.mining_toasts !== 'boolean') throw err('mining_toasts is true or false.'); st.settings.mining_toasts = a.mining_toasts; }
+      if (a.faucet_seen != null) { if (typeof a.faucet_seen !== 'boolean') throw err('faucet_seen is true or false.'); st.settings.faucet_seen = a.faucet_seen; }
       if (a.idle_lock != null) { if (typeof a.idle_lock !== 'boolean') throw err('idle_lock is true or false.'); st.settings.idle_lock = a.idle_lock; }
       if (a.language != null) { if (!/^[a-z]{2,3}(-[A-Za-z]{2,4})?$/.test(String(a.language))) throw err('language is a code like en or zh-CN.'); st.settings.language = a.language; sessionStorage.setItem('mock-lang', a.language); }
       if (a.classic_mining != null) { if (typeof a.classic_mining !== 'boolean') throw err('classic_mining is true or false.'); st.settings.classic_mining = a.classic_mining; }
@@ -499,7 +876,7 @@
   if (O.bar) addEventListener('DOMContentLoaded', () => {
     const bar = document.createElement('details'); bar.style.cssText = 'position:fixed;left:6px;bottom:6px;z-index:99;font:12px system-ui;background:#2B2A3A;color:#FFFDF7;border-radius:10px;padding:4px 9px;max-width:230px;opacity:.92';
     const sel = (k, list) => `<label style="display:flex;justify-content:space-between;gap:8px;margin:4px 0">${k}<select name="${k}">${list.map(v => `<option${String(O[k]) === v || (O[k] === true && (v === '1' || v === '16')) || (O[k] === false && v === '0') ? ' selected' : ''}>${v}</option>`).join('')}</select></label>`;
-    bar.innerHTML = `<summary style="cursor:pointer">dev mock</summary><form>${sel('edition', ['full', 'mini'])}${sel('wallet', ['open', 'locked', 'none'])}${sel('protected', ['1', '0'])}${sel('mode', ['pool', 'alone'])}${sel('gpu', ['on', 'off', 'paused'])}${sel('battery', ['0', '1'])}${sel('link', ['none', 'waiting', 'linked', 'move', 'switch'])}${sel('fast', ['0', '1'])}${sel('fee', ['normal', 'high'])}${sel('refuse', ['0', '1'])}${sel('pending', ['0', '16'])}${sel('nodefail', ['0', '1'])}${sel('update', ['uptodate', 'off', 'waiting', 'keymove', 'installing', 'installed', 'offline', 'failed', 'refused', 'withdrawn'])}${sel('withdrawn', ['0', '1'])}<button style="margin:4px 0;width:100%">Reload with these</button></form><p style="margin:4px 0">Password: <b>goose</b>. An address to send to:</p><p style="margin:0 0 4px;word-break:break-all;user-select:all;font-family:monospace">${others[0]}</p>`;
+    bar.innerHTML = `<summary style="cursor:pointer">dev mock</summary><form>${sel('edition', ['full', 'mini'])}${sel('wallet', ['open', 'locked', 'none'])}${sel('protected', ['1', '0'])}${sel('mode', ['pool', 'alone'])}${sel('gpu', ['on', 'off', 'paused'])}${sel('battery', ['0', '1'])}${sel('link', ['none', 'waiting', 'linked', 'move', 'switch'])}${sel('faucet', ['ready', 'off', 'empty', 'cooldown', 'offline', 'mismatch', 'grace', 'uncertain'])}${sel('egg', ['random', 'white', 'brown', 'speckled', 'bronze', 'silver', 'golden'])}${sel('rocket', ['random', 'ko', 'miss', 'pad'])}${sel('fast', ['0', '1'])}${sel('fee', ['normal', 'high'])}${sel('refuse', ['0', '1'])}${sel('pending', ['0', '16'])}${sel('nodefail', ['0', '1'])}${sel('update', ['uptodate', 'off', 'waiting', 'keymove', 'installing', 'installed', 'offline', 'failed', 'refused', 'withdrawn'])}${sel('withdrawn', ['0', '1'])}<button style="margin:4px 0;width:100%">Reload with these</button></form><p style="margin:4px 0">Password: <b>goose</b>. An address to send to:</p><p style="margin:0 0 4px;word-break:break-all;user-select:all;font-family:monospace">${others[0]}</p>`;
     const b2 = (t, fn) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = t; b.style.cssText = 'margin:0 4px 4px 0'; b.addEventListener('click', fn); bar.append(b); };
     b2('Lock from outside', () => window.gooseMock.lock());
     const toRes = a => { document.querySelector('[data-act="send"]').click(); const f = document.getElementById('s-to'); f.value = a; f.dispatchEvent(new Event('input', { bubbles: true })); };
