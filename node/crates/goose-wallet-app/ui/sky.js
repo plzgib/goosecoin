@@ -93,7 +93,7 @@ function createSky(canvas) {
   const gooseAt = () => [ISL.x + GOOSE.u, ISL.y + GOOSE.v], mouth = () => { const [x, y] = gooseAt(); return [x + 70, y - 124]; };
   function crumbs(x, y, col, n) { for (let i = 0; i < n; i++) P.push({ k: 1, x, y, vx: (rnd() - 0.5) * 190, vy: -60 - rnd() * 150, col: i % 3 ? col : COL.yolk, life: 0.55 + rnd() * 0.35, r: 1.4 + rnd() * 2.4 }); }
   function sparkle(x, y, n) { for (let i = 0; i < n; i++) { const a = rnd() * TAU, s = 60 + rnd() * 130; P.push({ k: 3, x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s * 0.7 - 40, col: [COL.yolk, COL.mint, COL.white, COL.clay][i % 4], life: 0.7 + rnd() * 0.6, r: 3 + rnd() * 3 }); } }
-  function tag(x, y, text, col, big) { tags.push({ x, y, text, t0: T, col: col || COL.ink, big: !!big }); }
+  function tag(x, y, text, col, big) { tags.push({ x, y, text: TR(text), t0: T, col: col || COL.ink, big: !!big }); }
 
   /* ---------- what happens ---------- */
   function fresh(quiet) {
@@ -202,7 +202,7 @@ function createSky(canvas) {
     G.head = drawMascot(g, x, y, { T, size: GOOSE.size, dir: 1, face: 1, run: 0, stride: 0, rear: G.rear, honk: 0, open: G.open,
       squat: Math.max(0, 1 - sq / 0.4), squatT: sq, bite: G.bite ? { x: G.bite.x, y: G.bite.y, k: G.biteK } : null, loot: -1 }, COL);
   }
-  // the sign is drawn, not text on the page, so it asks the language pack itself (lang/i18n.js) for its words
+  // the sign and the tags are drawn, not text on the page, so they ask the language pack (lang/i18n.js) for their words
   const TR = s => (window.GOOSE_I18N ? window.GOOSE_I18N.t(s) : s);
   function signLines() {
     const pct = Math.round(clamp(data.progress || 0, 0, 1) * 100);

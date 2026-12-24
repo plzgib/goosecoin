@@ -484,6 +484,7 @@ GOOSE_I18N.pack('id', {
     "found alone, this session": "ditemukan sendirian, sesi ini",
     "Found by": "Ditemukan oleh",
     "fresh task": "tugas baru",
+    "task #%": "tugas {1}%",
     "Fri": "Jum",
     "Fri #": "Jum {1}",
     "Friday": "Jumat",

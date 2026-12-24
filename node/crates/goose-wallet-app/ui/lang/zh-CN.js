@@ -485,6 +485,7 @@ GOOSE_I18N.pack('zh-CN', {
     "found alone, this session": "本次单独挖到",
     "Found by": "发现者",
     "fresh task": "新任务",
+    "task #%": "任务 {1}%",
     "Fri": "周五",
     "Fri #": "周五 {1}",
     "Friday": "星期五",

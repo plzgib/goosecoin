@@ -486,6 +486,7 @@ GOOSE_I18N.pack('bn', {
     "found alone, this session": "এই সেশনে একা পাওয়া",
     "Found by": "যিনি পেয়েছেন",
     "fresh task": "নতুন টাস্ক",
+    "task #%": "টাস্ক {1}%",
     "Fri": "শুক্র",
     "Fri #": "শুক্র {1}",
     "Friday": "শুক্রবার",

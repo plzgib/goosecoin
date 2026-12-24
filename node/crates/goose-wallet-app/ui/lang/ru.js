@@ -484,6 +484,7 @@ GOOSE_I18N.pack('ru', {
     "found alone, this session": "найдено в одиночку, за этот сеанс",
     "Found by": "Нашёл",
     "fresh task": "свежая задача",
+    "task #%": "задача {1}%",
     "Fri": "пт",
     "Fri #": "пт {1}",
     "Friday": "Пятница",

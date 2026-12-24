@@ -47,6 +47,29 @@ const KEPT = /^(not (a|the) |no (folder|program path)|Argon2 settings:|sealed se
 const said = files.flatMap(f => [...readFileSync(f, 'utf8').replace(/^#\[cfg\(test\)\][^]*?^}/gm, '').matchAll(/(?:Err|ok_or|ok_or_else|map_err|Some|push|=>|warnings|note = |let \w+ =)[\s(|_e]*(?:format!\(\s*)?"((?:\\[^]|[^"\\])*)"/g)])
   .map(m => m[1].replace(/\\\n\s*/g, '').replace(/\\"/g, '"')
     .replace('{SAFE}', 'Your GOOSE is safe: it is on the chain, not in this file.').replace(/{why}$|^{}(?=The )/, '')).filter(s => /^[A-Za-z{].* [a-z]+ .*[a-z]/.test(s) && !KEPT.test(s));
+// What the Mine and Science pictures draw while a task goes on and ends, shares count and a block is found: no text on the page,
+// so the pictures ask the engine themselves. They are run here for a while on a canvas that only notes what is written on it.
+const DRAWN = ['fresh task', 'task finished', 'Task finished', 'task 5%', '+1 share', '+2 shares', '+1,234 credit', 'HONK!'];
+const PICTURES = ['mascot.js', 'raid.js', 'sky.js'].map(f => readFileSync(join(LANG, '..', f), 'utf8')).join('\n');
+const PLAY = `{
+  const raid = GOOSE_RAID.createRaid(canvas), sky = GOOSE_SKY.createSky(canvas), run = n => { while (n--) tick(); };
+  raid.setData({ ein: { running: true, progress: 0.5 }, hash: { on: true, rate: 1 } }); sky.setData({ running: true, progress: 0 });
+  raid.setShown(true); sky.setShown(true); sky.setData({ progress: 0.05 });
+  raid.shares(1); run(150); raid.shares(2); run(150);
+  sky.taskDone(null); run(20); sky.taskDone(1234); raid.taskDone(); run(20);
+  raid.setData({ ein: { running: true, progress: 0 } }); sky.setData({ progress: 0 }); raid.block(); run(400);
+}`;
+function drawn(w) {
+  const texts = new Set(), next = []; let now = 0;
+  const pen = { fillText: s => texts.add(s), measureText: () => ({ width: 50 }), createImageData: () => ({ data: [] }) };
+  const g = new Proxy(pen, { get: (o, k) => o[k] || (() => {}), set: () => true });
+  w.canvas = { clientWidth: 1340, clientHeight: 700, getContext: () => g };
+  Object.assign(w, { performance: { now: () => now }, requestAnimationFrame: f => next.push(f), cancelAnimationFrame() {}, IntersectionObserver: class { observe() {} } });
+  w.tick = () => { now += 33; for (const f of next.splice(0)) f(now); };
+  w.document.createElement = () => ({ getContext: () => g });
+  vm.runInContext(PICTURES + PLAY, w);
+  return texts;
+}
 check(TEXTS.length > 400 && REFUSALS.length > 30, 'the texts of the screens and of the web wallet');
 const packs = readFileSync(join(LANG, 'index.js'), 'utf8').match(/(?<=GOOSE_I18N\.have\(')[^']+/g);
 check(packs.length >= 10, 'the list of packs');
@@ -64,6 +87,8 @@ for (const code of packs) {
     check((/^[A-Z]/.test(s) || as.some(t => word(t) != null)) && as.some(t => word(full(t)) != null), `${code}: no words for: ${s}`);
   }
   for (const s of SAID) { const v = w.GOOSE_I18N.word(s); check(v != null && !/\b(the|your|was|did|its)\b/i.test(v), `${code}: ${s} -> ${v}`); }
+  const seen = drawn(w);
+  for (const s of DRAWN) check(word(s) != null && seen.has(w.GOOSE_I18N.t(s)), `${code}: the pictures do not draw "${s}" in the pack's words`);
   // never half: one sentence without words (a name, a node's own text) leaves the whole message as it was written
   check(w.GOOSE_I18N.word('Zq xv. Try again in a moment.') == null && w.GOOSE_I18N.word('Try again in a moment.') != null, `${code}: a message is never half translated`);
   // only whole sentences are taken apart, and only a line that is a whole sentence answers for one: a name someone chose stays as written
