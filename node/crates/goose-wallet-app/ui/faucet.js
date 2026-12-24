@@ -1614,7 +1614,7 @@ const GOOSE_FAUCET = (() => {
         review_id: draft.review_id,
         lockTo: true,
         lockAmount: false,
-        note: 'Verified faucet wallet address for this network. Voluntary donations fund future payouts and do not raise today’s daily cap.',
+        note: 'Voluntary donations fund future payouts and do not raise today’s daily cap.',
         onSent: () => {
           if (!isAliveState(st)) return;
           st.flipMode = null;

@@ -527,7 +527,7 @@
       SEND.addr = r.address; f.classList.remove('bad');
       // the burn and the pool address are real addresses the chain takes: the wallet's words say where the GOOSE goes, nothing is blocked
       if (r.reserved) { m.textContent = r.reserved_warning || RES_HINT; m.className = 'hint warn'; f.classList.remove('good'); }
-      else if (SEND.draft && SEND.draft.lockTo && r.address === SEND.draft.to) { m.textContent = 'Verified faucet pool address for this network.'; m.className = 'hint ok'; f.classList.add('good'); }
+      else if (SEND.draft && SEND.draft.lockTo && r.address === SEND.draft.to) { m.textContent = "The faucet operator's address, built into this wallet."; m.className = 'hint ok'; f.classList.add('good'); }
       else { const nm = bkName(r.address); m.textContent = nm ? `That is ${nm}. The spelling checks out.` : 'That is a goose address. The spelling checks out.'; m.className = 'hint ok'; f.classList.add('good'); }
       quoteNow(); }
     catch (e) { if (gen !== SEND.gen || seq !== SEND.seq) return; m.textContent = e.message; m.className = 'hint bad'; f.classList.add('bad'); f.classList.remove('good'); }
