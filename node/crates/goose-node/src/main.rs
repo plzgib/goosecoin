@@ -213,6 +213,9 @@ fn build(a: &Args) -> Result<Plan, Usage> {
     if !NETS.contains(&net) {
         return usage(format!("unknown network {net:?}; the networks are {}", NETS.join(", ")));
     }
+    if net == "goosecoin-main" && a.clock_offset != 0 {
+        return usage("--clock-offset is for test networks: goosecoin-main runs on this computer's own clock");
+    }
     let (host, port) = split_listen(a.listen.as_deref(), a.public, default_port(net))?;
     if !a.public && !is_loopback(&host) {
         return usage("without --public the node listens on the loopback address only");
