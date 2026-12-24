@@ -129,7 +129,7 @@ two cases and no other. `app.info` then says "open" from the first call.
 
 - The start is a restart into an update and the wallet was open and mining as it began (or mining rested by the schedule):
   always, whatever the settings say. It opens and mines on. If mining was off, `open_alone` below opens the wallet and
-  mining stays off until the person starts it, or until the next start.
+  mining stays off until the person starts it, a new schedule level does, or the next start.
 - `open_alone` is on: at every start, after a crash or a power cut too. It opens and mines. But when the run that crashed had
   opened by itself too and had not lasted 10 minutes (`on_trial` in `settings.json`), mining may be what crashes the wallet:
   `mining_waits` is set, and the wallet stays locked until the person opens it. When that mark cannot be saved (a full

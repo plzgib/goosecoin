@@ -1943,15 +1943,20 @@ impl Backend {
         if !self.take_keys(Arc::new(keys), text, mines) {
             return;
         }
-        {
-            // kept before mining starts, for the start after a crash to find. When it cannot be kept (a full disk) mining
-            // waits for the person: if mining crashes the wallet, it would do so at every start
-            let mut i = lock(&self.inner);
-            i.settings.on_trial = true;
-            if i.settings.save(&self.cfg.data).is_err() {
-                i.settings.on_trial = false;
-                return;
+        // kept before mining starts, for the start after a crash to find. When it cannot be kept (a full disk) mining
+        // waits for the person: if mining crashes the wallet, it would do so at every start. Another program can hold the
+        // file for a moment, so it is tried for a second
+        lock(&self.inner).settings.on_trial = true;
+        let kept = (0..10).any(|_| {
+            let kept = lock(&self.inner).settings.save(&self.cfg.data).is_ok();
+            if !kept {
+                std::thread::sleep(Duration::from_millis(100)); // the lock is free meanwhile
             }
+            kept
+        });
+        if !kept {
+            lock(&self.inner).settings.on_trial = false;
+            return;
         }
         if self.mode() == "pool" {
             // the ticks sign in, until the pool answers (`signin_due`): a PC that just started may have no network yet, and
