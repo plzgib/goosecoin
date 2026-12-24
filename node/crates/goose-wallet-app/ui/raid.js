@@ -195,13 +195,13 @@ function createRaid(canvas) {
   function paper(x, y, n, pow) { for (let i = 0; i < n; i++) { const a = rnd() * TAU, s = pow * (0.3 + rnd()); P.push({ k: 0, x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s * 0.6 - pow * 0.7, rot: rnd() * TAU, vr: (rnd() - 0.5) * 14, col: [COL.white, COL.white, COL.yolk, COL.clay, COL.paper2][i % 5], life: 1.5 + rnd() * 1.7, fl: rnd() * TAU }); } }
   function crumbs(x, y, col, n) { for (let i = 0; i < n; i++) P.push({ k: 1, x, y, vx: (rnd() - 0.5) * 280, vy: -90 - rnd() * 230, col: i % 3 ? col : COL.ink, life: 0.6 + rnd() * 0.4, r: 2 + rnd() * 3.5 }); }
   function puff(x, y, r) { P.push({ k: 2, x, y, vx: (rnd() - 0.5) * 30, vy: -12 - rnd() * 16, r, life: 0.5, max: 0.5 }); }
-  function tag(x, y, text, col) { tags.push({ x, y, text, t0: T, col: col || COL.ink }); }
+  // drawn, not on the page: the words come from the language pack (lang/i18n.js); amounts stay as they are
+  const TR = s => (window.GOOSE_I18N ? window.GOOSE_I18N.t(s) : s);
+  function tag(x, y, text, col) { tags.push({ x, y, text: TR(text), t0: T, col: col || COL.ink }); }
   function eggShape(x, y, s) { g.fillStyle = COL.yolkDk; ell(g, x, y, 9.5 * s, 12 * s); g.fillStyle = COL.yolk; ell(g, x - 1.2 * s, y - 1.4 * s, 8.4 * s, 10.8 * s); g.fillStyle = COL.white; ell(g, x - 3.4 * s, y - 5 * s, 2 * s, 3.2 * s, 0.5); }
   function drawEgg() { const p = clamp((T - egg.t) / 1.05, 0, 1), x = mix(egg.x, VAULT_SPOT.u, p), y = mix(egg.y, VAULT_SPOT.v - 8, p), z = Math.abs(Math.sin(p * Math.PI * 3)) * 40 * (1 - p * 0.55) + 10 * p; g.fillStyle = COL.ground; ell(g, CX + x, CY + y + 1, 8, 2.6); eggShape(CX + x, CY + y - z - 10, outBack(p * 6)); }
   function vaultLines() {
     const v = data.vault || {}, n = (x, d) => Number(x || 0).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
-    // drawn, not on the page: the words come from the language pack (lang/i18n.js); amounts stay as they are
-    const TR = s => (window.GOOSE_I18N ? window.GOOSE_I18N.t(s) : s);
     const top = v.total > 0 ? `${TR("Science vault").toUpperCase()} · ${n(v.total, 2)} ${data.unit}` : TR("The science vault").toUpperCase();
     const note = TR(String(v.note || "released after its hold"));
     const sub = v.held > 0 ? `${TR("yours:")} ${n(v.held, 2)} · ${note}` : note;
@@ -346,7 +346,7 @@ function createRaid(canvas) {
     g.rotate(-0.07); star(8, 10, COL.clayDk); g.rotate(0.07);
     g.fillStyle = COL.yolk; tri(g, dx * 0.15, dy * 0.15 - 30, dx, dy, dx * 0.15, dy * 0.15 + 40);
     g.rotate(-0.07 + 0.015 * Math.sin(t * 50)); star(0, 0, COL.yolk);
-    g.fillStyle = COL.ink; g.font = '800 96px "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif'; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(MASCOT.shout, 0, 6);
+    g.fillStyle = COL.ink; g.font = '800 96px "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif'; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(TR(MASCOT.shout), 0, 6);
     g.restore();
   }
   function draw() {

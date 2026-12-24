@@ -14,22 +14,26 @@ const check = (cond, what) => { if (cond) ok++; else { bad++; console.error('FAI
 
 // ---- the engine: one piece of text on a page in a right-to-left pack without words
 const ENGINE = read('lang', 'i18n.js');
-function shown(text) {
+function engine(text, t = {}) {
   const body = { nodeType: 3, data: text, parentElement: { closest: () => null } };
   const classList = { add() {}, remove() {} };
   const box = { document: { body, documentElement: { classList } }, setTimeout() {}, MutationObserver: class { observe() {} } };
   box.window = box;
   runInNewContext(ENGINE, box);
-  box.GOOSE_I18N.pack('ar', { dir: 'rtl', t: {} });
+  box.GOOSE_I18N.pack('ar', { dir: 'rtl', t });
   box.GOOSE_I18N.use('ar');
-  return body.data;
+  return box;
 }
+const shown = (text) => engine(text).document.body.data;
 const ltr = (s) => `\u2066${s}\u2069`;
 for (const s of ['0.01 GOOSE', '1234.51 GOOSE', '1001.62345678 GOOSE', '0.00000001 GOOSE', '12345678 GOOSE', '12345678.12345678 GOOSE', '80 °C', '570_', '/home/you/goose'])
   check(shown(s) === ltr(s), `"${s}" is set apart, left to right: ${JSON.stringify(shown(s))}`);
 // an address or an id is copied as it shows: no marks in it
 for (const s of ['goose1yw79tm58yzu496uyrkmyl6ypr2e5eet7z7cyncnmzjk5dhmczx4qtgwfcu', '62345678ab', 'a1b2c3d4e5f60718', '12345678 90abcdef'])
   check(shown(s) === s, `"${s}" is not touched: ${JSON.stringify(shown(s))}`);
+
+// what the pictures draw is no text on the page: the engine hands out its words with the marks in them
+check(engine('', { 'task #%': 'المهمة {1}٪' }).GOOSE_I18N.t('task 45%') === `المهمة ${ltr('45٪')}`, 'a drawn number is set apart too');
 
 // ---- the style sheet: a number drawn in parts is a flex row, which the marks in its text cannot turn round
 const rule = /\n\[dir="rtl"\] :is\((.*)\)\{direction:ltr;unicode-bidi:isolate\}/.exec(read('app.css'));

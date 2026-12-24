@@ -12,9 +12,9 @@
 //!   the science look sets the target to 100 (everything thawed) whenever science is not running or held.
 //! - Everything it froze is thawed at 100 percent, on every look that finds science off, paused or held, at
 //!   quit, and if its worker thread dies. Before each round it writes what it is about to freeze to a small file
-//!   in the data folder (`gpu-work.frozen`), and the next start thaws exactly those programs (checked by their
-//!   start time, so a reused process number is never touched) and nothing else: a suspension BOINC or the person
-//!   made is never undone. A wallet's own bundled client dies with the wallet (its job object); an installed
+//!   in the data folder (`gpu-work.frozen`; when it cannot, nothing is frozen), and the next start thaws exactly
+//!   those programs (checked by their start time, so a reused process number is never touched) and nothing else:
+//!   a suspension BOINC or the person made is never undone. A wallet's own bundled client dies with the wallet (its job object); an installed
 //!   BOINC's programs stay frozen, at most for a rest, until the wallet is started again.
 //! - It touches only programs started by the wallet's own science client (below its process, started after it),
 //!   never the client itself and never the person's own installed BOINC or another wallet's.
@@ -68,7 +68,8 @@ type Sync2 = Arc<(Mutex<Shared>, Condvar)>;
 pub struct Throttle {
     shared: Sync2,
     worker: Option<JoinHandle<()>>,
-    /// A freeze that did not work (BOINC runs for another account): the dial then changes nothing.
+    /// A freeze that did not work (BOINC runs for another account) or could not be written down first: the dial
+    /// then changes nothing.
     failed: Arc<AtomicBool>,
 }
 
@@ -196,24 +197,22 @@ impl<F: Freezer> Worker<F> {
 
     fn freeze_round(&mut self, root: u32) {
         let progs = self.f.programs(root);
-        if let Some(j) = &self.journal {
-            // before anything is frozen: a wallet killed now is still thawed by the next start
-            let t: String = progs.iter().map(|p| format!("{} {}\n", p.pid, p.started)).collect();
-            let _ = std::fs::write(j, t);
+        if progs.is_empty() {
+            return;
         }
-        let (mut tried, mut done) = (0, 0);
+        // before anything is frozen: a wallet killed now is still thawed by the next start. No note, no freeze
+        let noted = self.journal.as_ref().is_none_or(|j| {
+            let t: String = progs.iter().map(|p| format!("{} {}\n", p.pid, p.started)).collect();
+            std::fs::write(j, t).is_ok()
+        });
         for p in progs {
-            tried += 1;
-            if self.f.freeze(p) {
+            if noted && self.f.freeze(p) {
                 self.frozen.push(p);
-                done += 1;
             }
         }
         // A program that ended between the look and the freeze is no failure: only a round in which nothing
         // could be frozen says the dial changes nothing, and the next good round says it does again.
-        if tried > 0 {
-            self.failed.store(done == 0, Ordering::SeqCst);
-        }
+        self.failed.store(self.frozen.is_empty(), Ordering::SeqCst);
     }
 
     fn run(mut self) {
@@ -721,6 +720,25 @@ mod tests {
             !d.join(JOURNAL).exists(),
             "nothing is frozen, so nothing is written down"
         );
+    }
+
+    #[test]
+    fn what_cannot_be_written_down_is_not_frozen() {
+        let d = tmp("no-note").join("gone"); // no such folder: the note cannot be written
+        let f = Fake::default();
+        let t = Throttle::with(f.clone(), Duration::from_millis(40), Some(d.join(JOURNAL)));
+        t.set(30, Some(1));
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(f.freezes.load(Ordering::SeqCst), 0, "a crash now would leave it frozen for good");
+        assert!(!t.working(), "the dial changes nothing");
+        // it can be written again: so does the dial work again
+        std::fs::create_dir_all(&d).unwrap();
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        let again = || t.working() == LIVE && f.freezes.load(Ordering::SeqCst) > 0;
+        while !again() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(again());
     }
 
     #[test]
