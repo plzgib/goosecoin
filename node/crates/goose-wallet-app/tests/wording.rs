@@ -187,6 +187,9 @@ fn the_faucet_screen_has_no_network_or_storage_and_is_gated_to_desktop() {
         assert!(!FAUCET.contains(bad), "faucet.js must not use {bad}");
         assert!(!SCENE.contains(bad), "faucet-scene.js must not use {bad}");
     }
-    assert!(APP.contains("const hasFaucet = () => !!(S.info && S.info.faucet && typeof GOOSE_FAUCET !== 'undefined');"));
+    // the tab is there only where the network has a faucet
+    assert!(APP.contains(
+        "const hasFaucet = () => !!(S.info && S.info.faucet && S.info.faucet.configured && typeof GOOSE_FAUCET !== 'undefined');"
+    ));
     assert!(CONTRACT.contains("`faucet.prepare`"));
 }

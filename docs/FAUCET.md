@@ -21,6 +21,10 @@ configured proxy with strict response bounds and zero direct webview network acc
   the wallet's standard Send confirmation sheet (`wallet.quote` -> user review -> Hold to send ->
   `wallet.send`). Transaction confirmation runs inside the wallet's existing WebView UI boundary, the
   same trust boundary as ordinary sends.
+- **The first visit asks.** The game runs on the faucet operator's server. The tab says so, and that playing sends the
+  wallet address and network address there, before its first request; Play is kept in the settings (`faucet_seen`).
+- **The wallet confirms payouts itself.** A payout is called confirmed once the wallet's own node or pool shows its
+  transaction in a block, to this wallet's address and with the amount named (`chain.tx`).
 - **No censorship.** Faucet address pinning only validates tagged drafts initiated from the Faucet tab.
   Ordinary sends without `review_id` remain completely unrestricted.
 
@@ -46,8 +50,7 @@ configured proxy with strict response bounds and zero direct webview network acc
 
 By default, both network constants (`MAIN_FAUCET` and `TEST_FAUCET`) in
 `node/crates/goose-wallet-app/src/faucet.rs` ship as `None`,
-so the tab stays cleanly disabled ("The faucet is not open yet.") until the maintainer assigns a
-verified public faucet.
+so the wallet shows no Faucet tab until the maintainer assigns a verified public faucet.
 
 1. On the authorized faucet server, read the faucet wallet's public `goose1...` receiving address:
 
@@ -119,7 +122,8 @@ Guards:
 
 ## Browser UI preview (dev mock)
 
-You can inspect and play the full Faucet tab in any browser without running a node or creating keys:
+You can inspect and play the full Faucet tab in any browser without running a node or creating keys (with
+`faucet=off` the tab is not there, as in a wallet with no faucet pinned):
 
 ```bash
 python3 -m http.server 8080 --bind 127.0.0.1 --directory node/crates/goose-wallet-app/ui

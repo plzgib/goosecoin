@@ -531,7 +531,7 @@ impl Faucet {
         }
     }
 
-    /// Exposed in `app.info.faucet`. Its presence identifies desktop faucet capability.
+    /// Exposed in `app.info.faucet`: the Faucet tab shows only when `configured` is true.
     pub fn info(&self) -> Value {
         json!({
             "configured": self.endpoint.is_some(),
