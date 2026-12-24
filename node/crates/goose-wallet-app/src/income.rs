@@ -39,12 +39,12 @@ pub fn receipts(eyes: &Eyes<'_>, me: &[u8; 32], after: u64, upto: u64) -> Option
         mined |= &head.miner == me && body.split.is_empty();
         for tx in &body.txs {
             match tx {
-                Tx::Send(s) if &s.to == me => out.push(Receipt {
-                    from: s.from,
-                    amount: s.amount,
-                    id: goose_rules::codec::to_hex(&tx.txid(eyes.p)),
-                    height,
-                }),
+                Tx::Send(s) if &s.to == me => {
+                    let id = goose_rules::codec::to_hex(&tx.txid(eyes.p));
+                    // its block was replaced during this look: only the later one it is in counts
+                    out.retain(|r: &Receipt| r.id != id);
+                    out.push(Receipt { from: s.from, amount: s.amount, id, height });
+                }
                 _ => {}
             }
         }

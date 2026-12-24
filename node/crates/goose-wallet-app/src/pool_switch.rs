@@ -83,6 +83,7 @@ impl Switch {
         // the computer's clock was set back: the waits do not grow by it
         self.asked_at = self.asked_at.min(now);
         self.hold_until = self.hold_until.min(now + SILENT_SECS);
+        self.back_at = self.back_at.map(|t| t.min(now));
         if !self.on_backup {
             if quiet >= SILENT_SECS && now >= self.hold_until {
                 let bounced = self.back_at.is_some_and(|t| now.saturating_sub(t) < BOUNCE_SECS);
@@ -135,6 +136,7 @@ impl Switch {
         match step {
             Step::ToBackup => {
                 self.on_backup = false;
+                self.ask_secs /= 2; // the next try doubles it again: only a move that takes makes it longer
                 self.hold_until = now + SILENT_SECS;
             }
             Step::ToMain => {
@@ -253,6 +255,14 @@ mod tests {
         s.undo(Step::ToBackup, then);
         assert_eq!(s.look(back, true, SILENT_SECS), Step::Stay);
         assert_eq!(s.look(back + SILENT_SECS, true, 2 * SILENT_SECS), Step::ToBackup);
+        // away again ten minutes after mining came back: no bounce, so the main pool is asked at the normal pace
+        let mut s = Switch::default();
+        assert_eq!(s.look(then, true, SILENT_SECS), Step::ToBackup);
+        s.asked(then, true);
+        assert_eq!(s.asked(then, true), Step::ToMain);
+        assert_eq!(s.look(back, true, 0), Step::Stay);
+        assert_eq!(s.look(back + BOUNCE_SECS, true, SILENT_SECS), Step::ToBackup);
+        assert_eq!(s.look(back + BOUNCE_SECS + ASK_SECS, true, 0), Step::Ask);
     }
 
     #[test]
@@ -314,6 +324,23 @@ mod tests {
         let t = 2 * ASK_SECS + BOUNCE_SECS + 1;
         assert_eq!(s.look(t, true, SILENT_SECS), Step::ToBackup);
         assert_eq!(s.look(t + ASK_SECS, true, 0), Step::Ask);
+    }
+
+    #[test]
+    fn a_move_that_did_not_take_does_not_make_the_pace_slower() {
+        let mut s = Switch::default();
+        assert_eq!(s.look(0, true, SILENT_SECS), Step::ToBackup);
+        s.asked(0, true);
+        assert_eq!(s.asked(0, true), Step::ToMain);
+        // silent again at once, and the first three moves are refused
+        for n in 1..=3 {
+            assert_eq!(s.look(n * SILENT_SECS, true, SILENT_SECS), Step::ToBackup);
+            s.undo(Step::ToBackup, n * SILENT_SECS);
+        }
+        let t = 4 * SILENT_SECS;
+        assert_eq!(s.look(t, true, SILENT_SECS), Step::ToBackup);
+        assert_eq!(s.look(t + ASK_SECS, true, 0), Step::Stay);
+        assert_eq!(s.look(t + 2 * ASK_SECS, true, 0), Step::Ask, "one bounce: asked every 4 minutes, not every 30");
     }
 
     #[test]
