@@ -403,13 +403,14 @@ jobs:
       - name: Release tool tests
         run: '"$RUNNER_TEMP/venv/bin/python" -m pytest node/tools/test_release_log.py node/tools/test_package_wallet.py -q'
 
-  # The web wallet (web/): its key code and reads against the vectors, the page built twice must be file for file the
-  # same and match its own SHA256SUMS, and the check of a page on the internet (web/check_live.py) must pass the built
-  # page and fail on a changed, missing, moved, cut or wrongly typed file and on a missing or doubled header.
+  # The browser code (web/) that the web wallet, the website's explorer page and the desktop wallet's screens share: the key
+  # code and the reads against the vectors, the screens, and the explorer page built twice must be file for file the same and
+  # match its own SHA256SUMS. The web wallet's page has its own tests in plzgib/goosecoin-web-wallet, which also runs them
+  # against this repository's main once a day.
   web:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    name: Web wallet
+    name: Shared web code
     runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 10
     steps:
@@ -423,12 +424,10 @@ jobs:
         run: node --version && sh web/tests/run.sh
       - name: Build twice and compare
         run: |
-          python3 web/build.py --out "$RUNNER_TEMP/web-a"
-          python3 web/build.py --out "$RUNNER_TEMP/web-b"
+          python3 web/build.py --explorer --out "$RUNNER_TEMP/web-a"
+          python3 web/build.py --explorer --out "$RUNNER_TEMP/web-b"
           diff -r "$RUNNER_TEMP/web-a" "$RUNNER_TEMP/web-b"
           cd "$RUNNER_TEMP/web-a" && sha256sum -c --quiet SHA256SUMS
-      - name: The check of a live page finds every difference
-        run: python3 web/tests/test_check_live.py
 
   # The release programs built twice in two folders must be byte for byte the same (node/tools/repro.sh).
   reproducible:

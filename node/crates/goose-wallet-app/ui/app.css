@@ -189,6 +189,29 @@ textarea.field{resize:vertical}
 .proofbox{margin:0;background:var(--white);border:2px solid var(--line);border-radius:14px;padding:9px 11px;height:112px;flex:none;overflow:auto;font:500 11.5px/1.5 var(--mono);color:var(--mute);white-space:pre-wrap;word-break:break-all;-webkit-user-select:all;user-select:all;unicode-bidi:plaintext}
 .proofbox:focus{outline:none;border-color:var(--ink)}
 textarea.proof-in{font-size:12px;line-height:1.5;word-break:break-all;min-height:96px}
+/* a chart of daily numbers (chart.js): the plot stretches, its words are HTML and keep their size */
+.chart{margin:0;min-width:0}
+.chart figcaption{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 12px;font-size:13px}
+.chart-now{color:var(--mute)} .chart-now b{color:var(--ink)}
+.chart-b{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;margin:14px 0 10px;color:var(--mute);font:500 11.5px/1 var(--mono)}
+.chart-y{display:flex;flex-direction:column-reverse;justify-content:space-between;text-align:right}
+.chart-y span{height:0;line-height:0}
+.chart-p{position:relative;height:150px;touch-action:pan-y}
+.chart-p svg{display:block;width:100%;height:100%;overflow:visible}
+.chart-p path{fill:none;vector-effect:non-scaling-stroke}
+.chart-g{stroke:var(--line-d)}
+.chart-bars .chart-v{fill:var(--mint-d)} .chart-line .chart-v{stroke:var(--mint-d);stroke-width:2;stroke-linejoin:round}
+.chart-x{position:absolute;top:0;bottom:0;border-left:1px solid var(--ink);pointer-events:none}
+.chart-o{position:absolute;width:8px;height:8px;margin:-4px;border-radius:50%;background:var(--mint-d);box-shadow:0 0 0 2px var(--paper2)}
+.chart-d{grid-column:2;position:relative;height:12px}
+.chart-d>span{position:absolute;white-space:nowrap}
+.chart details{max-height:260px;overflow:auto;font-size:13px}
+.chart summary{cursor:pointer}
+.chart table{border-collapse:collapse} .chart :is(td,th){padding:3px 0;padding-inline-end:24px;text-align:start;font-variant-numeric:tabular-nums}
+/* "Ask for proof" on an address page (proof.js) */
+.proof-ask form{display:flex;flex-direction:column;gap:12px;margin:12px 0}
+.proof-ask form>.btn{align-self:flex-start}
+.proof-ask :is(p,ol){margin-block:0} .proof-ask>p{margin-block:12px}
 .hint{font-size:13px;color:var(--mute);margin:-6px 0 0;min-height:18px}
 .hint.ok{color:var(--mint-t)} .hint.bad,.err{color:var(--clay-t);font-weight:600}
 .hint.warn{color:var(--ink);font-weight:600;background:var(--yolk);border-radius:10px;padding:7px 10px;margin-top:-4px}
@@ -1000,7 +1023,8 @@ body[data-tab=science] .top{position:sticky;top:0;z-index:5;box-shadow:8px 0 0 v
 /* ---- the Explorer tab: a bar (Back, and its pages), then cards. The overview's hero is the one key block: the
    height, the goose reading the chain, four numbers. Block lists are real tables. ---- */
 .ex,.ex>*,.ex-bar>*{min-width:0}
-#ex-list,#ex-b-sends{overflow-x:auto}
+#ex-list,#ex-b-sends,#ex-a-sends{overflow-x:auto}
+#ex-b-split summary{margin-top:10px;cursor:pointer;font-weight:600}
 .ex-bar{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap}
 .ex-nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .ex-find{display:flex;gap:8px;margin-inline-start:auto;flex:0 1 330px;min-width:0}
@@ -1020,7 +1044,7 @@ body[data-tab=science] .top{position:sticky;top:0;z-index:5;box-shadow:8px 0 0 v
 .ex-ill{display:block;width:276px;height:110px;flex:none;overflow:visible}
 .ex-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
 .ex-stat{min-width:0;padding:12px 16px;border-radius:16px;background:var(--paper)}
-.ex-stat b{display:block;margin:5px 0 2px;font:700 23px/1.1 var(--display);letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+.ex-stat b{display:block;overflow-wrap:anywhere;margin:5px 0 2px;font:700 23px/1.1 var(--display);letter-spacing:-.03em;font-variant-numeric:tabular-nums}
 .ex-stat b small{margin-inline-start:3px;font-size:.6em;color:var(--mute)}
 .ex-stat span{display:block;font-size:13px;line-height:1.35;color:var(--mute)}
 .ex-t{width:100%;margin-top:8px;border-collapse:collapse;font-size:14.5px;font-variant-numeric:tabular-nums}
@@ -1041,27 +1065,56 @@ body[data-tab=science] .top{position:sticky;top:0;z-index:5;box-shadow:8px 0 0 v
 .ex-note p{margin:0;min-width:0;flex:1 1 260px}
 .ex-pg2{justify-content:flex-end;margin-top:14px}
 .ex-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:6px}
-.ex-head h2{margin:0;font:700 21px/1.15 var(--display);letter-spacing:-.025em}
+.ex-head :is(h2,h3){margin:0;font:700 21px/1.15 var(--display);letter-spacing:-.025em}
 .ex-head h2:focus,.ex-big:focus{outline:none}
 .ex-head .ex-big{font:800 38px/1 var(--display);letter-spacing:-.035em}
 #ex-b-sub,#ex-x-sub{margin:2px 0 8px;font-size:15px;max-width:none}
 .card>h2.ex-amt{display:block;margin:4px 0 8px;font:800 44px/1 var(--display);letter-spacing:-.035em;font-variant-numeric:tabular-nums}
 .ex-amt .f{color:var(--mute)}
-#ex-b-sends td a{color:inherit;text-decoration-color:var(--line)}
+.ex-t td a{color:inherit;text-decoration-color:var(--line)}
 .ex-amt small{margin-inline-start:0;padding:5px 10px;border-radius:9px;background:var(--ink);color:var(--paper);font:500 12px/1 var(--mono);letter-spacing:.1em;vertical-align:.5em}
-#ex-x-k .chip,#ex-x-sub .chip{margin-block:0;margin-inline:6px 4px;color:var(--ink);text-transform:none;letter-spacing:.04em}
+#ex-x-k .chip,#ex-a-k .chip,#ex-x-sub .chip{margin-block:0;margin-inline:6px 4px;color:var(--ink);text-transform:none;letter-spacing:.04em}
 #ex-x-sub .chip{margin-inline-start:0}
-#ex-x-sub a,#ex-x-rec .kv a{color:var(--ink);font-weight:600}
+#ex-x-sub a,#ex-x-rec .kv a:not(.mono){color:var(--ink);font-weight:600}
 .ex-acts{margin-top:12px}
 #ex-b-rec .kv,#ex-x-rec .kv{align-items:baseline;padding:10px 0}
 #ex-b-rec .kv>span:first-child,#ex-x-rec .kv>span:first-child{flex:none;color:var(--mute)}
 #ex-b-rec .mono,#ex-x-rec .mono,#ex-b-sends .mono{font:400 13px/1.45 var(--mono);overflow-wrap:anywhere}
-#ex-b-rec a.mono{color:var(--ink)}
+#ex-b-rec a.mono,#ex-x-rec a.mono{color:var(--ink)}
 #ex-b-rec .link,#ex-x-rec .link{margin-inline-start:6px}
-#ex-b-sends .ex-t td:last-child{color:var(--mute)}
+#ex-b-sends .ex-t td:last-child,#ex-a-sends .fee,.ex-fold td{color:var(--mute)}
+.ex-a-top{display:flex;justify-content:space-between;align-items:flex-start;gap:16px 24px;flex-wrap:wrap}
+.ex-a-top>div{flex:1 1 300px;min-width:0}
+#ex-a-h{margin:6px 0;font:500 18px/1.4 var(--mono);overflow-wrap:anywhere;outline:none}
+.ex-a-top p{margin:0 0 8px}
+.ex-a-top .qr{width:112px}
+#ex-a-bal .ex-stats,#ex-a-bal .ex-wait{margin-top:12px}
+#ex-a-sends .ex-t .ex-fold td{white-space:normal;text-align:start}
+/* what an explorer server adds (explorer-more.js) */
+.ex-kvs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:0 36px;margin-top:14px}
+.ex-kvs .kv{align-items:baseline;padding:8px 0;border-top:2px solid var(--line)}
+.ex-kvs .kv>span:first-child{flex:none;color:var(--mute)}
+.ex-kvs .v{font-variant-numeric:tabular-nums}
+.ex-kvs a{color:inherit}
+#ex-m-src:empty{display:none}
+.ex-bar.lead :is(.ex-find,.hint){order:-1;flex:1 0 100%;margin:0;text-align:start}
+.ex-two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.ex-two .ex-id{display:none}
+.ex-end>span{display:inline-block}
+.ex-end i{font-style:normal;color:var(--mute)}
+[dir="rtl"] .ex-end i{display:inline-block;transform:scaleX(-1)}
+.ex-t .fee{color:var(--mute)}
+#ex-b-rw .ex-kvs{align-items:start}
+.ex-charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:14px;margin-top:12px}
+.ex-charts>div{min-width:0;padding:14px 16px;border-radius:16px;background:var(--paper)}
+.ex-charts .chart+.chart{margin-top:18px}
+#ex-m-sends,#ex-m-list{overflow-x:auto}
+#ex-m-kinds{margin:0 0 8px;overflow-x:auto}
+.ex-t .ex-end{white-space:normal}
 @media (max-width:1000px){
   .ex-ill{width:240px;height:96px}
   .ex-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .ex-two{grid-template-columns:minmax(0,1fr)}
 }
 @media (max-width:760px){
   .ex-ill{display:none}
@@ -1070,8 +1123,11 @@ body[data-tab=science] .top{position:sticky;top:0;z-index:5;box-shadow:8px 0 0 v
   .ex-t th,.ex-t td{padding-inline-end:10px}
   .ex-t .ex-id{display:none}
   #ex-list td:nth-last-child(2),#ex-list th:nth-last-child(2){padding-inline-end:0}
-  .ex-t td:nth-child(3){width:100%;max-width:0;overflow:hidden;text-overflow:ellipsis}   /* the finder takes the room that is left and is cut there */
-  .ex-t .mono{font-size:12px}
+  .ex-t :is(.fee,.wide){display:none}
+  .ex-seg a{padding-inline:6px}
+  .ex-end{width:100%}
+  .ex-t:not(.ex-m) td:nth-child(3){width:100%;max-width:0;overflow:hidden;text-overflow:ellipsis}   /* the finder takes the room that is left */
+  .ex-t .mono{font-size:12px;white-space:normal;overflow-wrap:anywhere}   /* never cut: the end of an address tells it from a look-alike */
   .ex-stat{padding:11px 14px}
   .ex-stat b{font-size:21px}
   .ex-nav{flex:1 0 100%}
@@ -1084,6 +1140,19 @@ body[data-tab=science] .top{position:sticky;top:0;z-index:5;box-shadow:8px 0 0 v
   #ex-b-rec .kv.long .v,#ex-x-rec .kv.long .v{text-align:start}
   .card>h2.ex-amt{font-size:34px}
   #ex-b-sends td:nth-child(-n+2){width:50%;max-width:0;overflow:hidden;text-overflow:ellipsis}
+  /* a send of an address takes two lines: the way, the other side and the amount; then its block and age */
+  #ex-a-sends :is(thead,.self,.fee){display:none}
+  #ex-a-sends :is(table,tbody){display:block}
+  #ex-a-sends tr{display:grid;grid-template-columns:36px minmax(0,1fr) auto;gap:2px 10px;padding:9px 0;border-top:2px solid var(--line)}
+  #ex-a-sends td{grid-area:1/2;width:auto;max-width:none;padding:0;border:0}
+  #ex-a-sends td:nth-child(1){grid-column:1}
+  #ex-a-sends td:nth-child(2){grid-row:2}
+  #ex-a-sends td:nth-child(3){grid-area:2/3;text-align:end}
+  #ex-a-sends td.r{grid-column:3}
+  #ex-a-sends .ex-fold td{grid-column:1/-1}
+  #ex-a-sends .ex-h tr:not(.ex-fold){grid-template-columns:78px minmax(0,1fr) auto}
+  #ex-a-sends .ex-h td:nth-child(3){grid-area:1/2;text-align:start}
+  #ex-a-sends .ex-h .chip{white-space:normal;overflow-wrap:anywhere}   /* a long word for a kind stays in its column */
 }
 
 /* ---- Windows contrast themes (forced colours). The system takes every background away there, so whatever is told

@@ -5,8 +5,7 @@
 'use strict';
 (() => {
   const A = ART, G = window.goose, K = A.K, RM = A.RM;
-  const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
-  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const { $, $$, esc, put, toBase, fromBase, grp, fmt, int, num, ago, clock, copyText } = GOOSE_BASE;
   const mq = matchMedia('(max-width:760px)');
   const root = $('#root');
   // Every error carries a code. "locked" sends the person to the unlock screen, "no_wallet" to setup.
@@ -17,21 +16,9 @@
     if (S.mode !== 'app' || !coded(e)) return;
     G.call('app.info').then(i => { if (S.mode !== 'app' || i.wallet === 'open') return; S.info = i; route(); }, () => {});
   }
-  const put = (key, text) => $$(`[data-b="${key}"]`).forEach(e => { if (e.textContent !== String(text)) e.textContent = text; });
 
   /* ---------- numbers and words ---------- */
-  const UNIT = 100000000n;
-  const toBase = s => { const m = /^(\d+)(?:\.(\d{1,8}))?$/.exec(String(s == null ? '0' : s).trim()); return m ? BigInt(m[1]) * UNIT + BigInt((m[2] || '').padEnd(8, '0')) : 0n; };
-  const fromBase = b => { const f = (b % UNIT).toString().padStart(8, '0').replace(/0+$/, ''); return (b / UNIT) + (f ? '.' + f : ''); };
-  const grp = i => String(i).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  // GOOSE text for the eye: grouped, at least `min` decimals, cut (never rounded up) at `max`
-  // Anything that is not plain digits comes out as "?", so text from a pool or node can never ride in as an amount.
-  const fmt = (s, min = 2, max = 4) => { const m = /^[-+−]?(\d+)(?:\.(\d+))?$/.exec(String(s == null ? '0' : s).trim()); if (!m) return '?'; const f = (m[2] || '').slice(0, max).replace(/0+$/, '').padEnd(min, '0'); return grp(m[1]) + (f ? '.' + f : ''); };
-  const int = x => { const n = Math.floor(Number(x)); return Number.isFinite(n) ? n : 0; };
-  const num = x => grp(Math.round(Number(x) || 0));
   const shortA = a => { a = String(a || ''); return a.length > 20 ? a.slice(0, 10) + '…' + a.slice(-5) : a; };
-  const ago = t => { const s = Math.max(0, Math.floor(Date.now() / 1000 - int(t))); return s < 60 ? s + ' s ago' : s < 3600 ? Math.floor(s / 60) + ' min ago' : s < 86400 ? Math.floor(s / 3600) + ' h ago' : Math.floor(s / 86400) + ' d ago'; };
-  const clock = t => { const d = new Date(int(t) * 1000), now = new Date(), hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); return d.toDateString() === now.toDateString() ? hm : ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()] + ' ' + hm; };
   // a time still to come, in words: "today at 14:20", "tomorrow at 09:05", "on Thursday at 14:20", "on 12 December at 14:20"
   const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'], MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   const when = t => { const d = new Date(int(t) * 1000), n = new Date(); if (t == null || d <= n) return 'soon';
@@ -101,12 +88,6 @@
     toast(n === 1 ? 'You found a block' : `You found ${n} blocks`, MINED.got ? '+' + fmt(fromBase(MINED.base)) + ' GOOSE' : 'The reward is on its way to your wallet.', 6000, '', 'mined');
   }
   const oops = e => { if (!coded(e)) toast('That did not work', e && e.message ? e.message : 'Try again in a moment.', 7000, 'calm'); };
-  async function copyText(text, btn) {
-    let ok = false;
-    try { await navigator.clipboard.writeText(text); ok = true; }
-    catch (e) { try { const ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0'; document.body.append(ta); ta.select(); ok = document.execCommand('copy'); ta.remove(); } catch (e2) {} }
-    if (btn) { const was = btn.textContent; btn.textContent = ok ? 'Copied' : 'Select it, then press ' + (/Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '') ? '⌘C' : 'Ctrl+C'); setTimeout(() => { btn.textContent = was; }, 1600); }
-  }
 
   /* ---------- shell: the rail of tabs and the stage. Every tab starts with the same slim top, one row: its name,
      its one line beside it (shown only where it fits whole), and the chain pills. ---------- */
@@ -207,7 +188,7 @@
     account_name: typeof s.account_name === 'string' && s.account_name ? s.account_name.slice(0, 60) : null, team_state: ['joined', 'not joined', 'unknown'].includes(s.team_state) ? s.team_state : 'unknown',
     setup_note: String(s.setup_note == null ? '' : s.setup_note).slice(0, 400), installed_account: s.installed_account === true });
   const LINKS = ['none', 'waiting for the code', 'linked', 'move waiting'];
-  async function pullChain() { try { const c = await call('chain.status'); if (c.height != null) c.height = int(c.height); c.block_seconds = int(c.block_seconds) || 30; S.chain = c; if (c.tip_time != null) S.tip = int(c.tip_time); noteBlock(c.height, S.tip); paintChain(); if (S.tab === 'mine') mineUpd(); else if (S.tab === 'settings') setUpd(); else if (S.tab === 'explorer') exTick(); } catch (e) {} }
+  async function pullChain() { try { const c = await call('chain.status'); if (c.height != null) c.height = int(c.height); c.block_seconds = int(c.block_seconds) || 30; S.chain = c; if (c.tip_time != null) S.tip = int(c.tip_time); noteBlock(c.height, S.tip); paintChain(); if (S.tab === 'mine') mineUpd(); else if (S.tab === 'settings') setUpd(); else if (S.tab === 'explorer') EXPL.tick(); } catch (e) {} }
   let wPulling = false, wSeq = 0;
   async function pullWallet(force) {
     if ((wPulling && !force) || S.mode !== 'app') return; wPulling = true; const seq = ++wSeq;
@@ -269,7 +250,7 @@
     const h = int(b.height);
     if (S.chain) S.chain.height = Math.max(S.chain.height, h); else S.chain = { height: h, synced: true, peers: null };
     S.tip = b.time != null ? int(b.time) : Math.floor(Date.now() / 1000); noteBlock(h, S.tip); paintChain();
-    if (S.tab === 'mine') mineBlock(); else if (S.tab === 'settings') setUpd(); else if (S.tab === 'explorer') exTick(); else if (S.tab === 'pool') GOOSE_POOL.block();
+    if (S.tab === 'mine') mineBlock(); else if (S.tab === 'settings') setUpd(); else if (S.tab === 'explorer') EXPL.tick(); else if (S.tab === 'pool') GOOSE_POOL.block();
     pullWallet();
   }
   function setMining(m) {
@@ -1386,217 +1367,15 @@
     S.moved = u; if (S.tab === 'science') sciUpd(); pullScience();
   }
 
-  /* ================= EXPLORER: the chain's blocks, read through chain.status and chain.blocks =================
-     #explorer            the overview: the height, a few numbers, the newest blocks
-     #explorer/blocks     every block, 20 a page, newest first
-     #explorer/blocks/N   the page whose top block is N
-     #explorer/block/Q    one block, by its height or its id: its record and the sends in it
-     #explorer/tx/ID      one send, by its id: in a block, waiting at the node, or not known to it
-     The overview and the first page follow the tip. The wallet asks its node for each block of a list, so a new
-     block is read alone and put on top: a page is not read again just because the chain moved (it is, every five
-     minutes, and so is a block's own page, so a block the chain dropped does not stay). Back leads up the trail (EX.trail),
-     and every note offers a way on. Every word that comes from the node or the pool goes through esc(), every
-     height and time through int(), and an id is 64 hex digits or it is nothing. */
-  const EX_PAGE = 20, EX_HOME = 10, HEX64 = /^[0-9a-f]{64}$/;
-  // d: the list on show, next: the height the answer gives for the page under it; b: the block on show, miss: the chain has no such block
-  const EX = { r: { page: 'home', top: null }, key: '', seq: 0, d: null, next: null, b: null, miss: false, x: null, fseq: 0, err: '', busy: false, trail: [] };   // x: the send on show
-  const exId = i => HEX64.test(i) ? i : '';
-  const exQ = t => { t = String(t == null ? '' : t).trim().toLowerCase().replace(/^#/, '').replace(/[,\s]/g, ''); return /^\d{1,12}$/.test(t) ? int(t) : HEX64.test(t) ? t : null; };   // a height, an id, or neither
-  const exRoute = p => p[0] === 'blocks' ? { page: 'blocks', top: /^\d{1,12}$/.test(p[1] || '') ? int(p[1]) : null } : p[0] === 'block' ? { page: 'block', q: exQ(p[1]) } : p[0] === 'tx' ? { page: 'tx', q: exId(String(p[1] || '').toLowerCase()) || null } : { page: 'home', top: null };
-  const exHash = r => r.page === 'blocks' ? 'explorer/blocks' + (r.top != null ? '/' + r.top : '') : r.page === 'block' ? 'explorer/block/' + (r.q == null ? '-' : r.q) : r.page === 'tx' ? 'explorer/tx/' + (r.q || '-') : 'explorer';
-  const EX_UP = { blocks: 'explorer', block: 'explorer/blocks', tx: 'explorer' };   // where Back leads when the person came from nowhere in this tab
-  const EX_DEEP = { home: 0, blocks: 1, block: 2, tx: 3 };
-  // The trail of pages behind this one, each deeper than the one before (overview, a list page, a block, a send). A
-  // page takes the place of every page on the trail that is as deep or deeper, so Back always leads up and never
-  // round in a circle, and it never walks through pager steps (Older, the block after).
-  function exEnter(r) {
-    const t = EX.trail;
-    while (t.length && EX_DEEP[t[t.length - 1].page] >= EX_DEEP[r.page]) t.pop();
-    t.push({ page: r.page, hash: exHash(r) });
-    return t.length > 1 ? t[t.length - 2].hash : EX_UP[r.page];
-  }
-  const exLive = () => (EX.r.page === 'home' || EX.r.page === 'blocks') && EX.r.top == null, exSize = () => EX.r.page === 'home' ? EX_HOME : EX_PAGE;
-  const exAddr = a => typeof a === 'string' && a ? a.slice(0, 90) : null;
-  const exList = d => (d && Array.isArray(d.blocks) ? d.blocks : []).filter(b => b && typeof b === 'object').map(b => ({ id: exId(b.id), height: int(b.height), time: int(b.time), miner: exAddr(b.miner), txs: int(b.tx_count) }));
-  const exBlock = b => ({ id: exId(b.id), height: int(b.height), time: int(b.time), miner: exAddr(b.miner), prev: exId(b.prev), conf: int(b.confirmations), size: int(b.size_bytes),
-    txs: (Array.isArray(b.txs) ? b.txs : []).filter(t => t && typeof t === 'object').map(exTx) });
-  const exTx = t => ({ id: exId(t.id), send: t.kind === 'send', from: exAddr(t.from), to: exAddr(t.to), amount: t.amount_goose, fee: t.fee_goose, height: int(t.height), time: int(t.time), conf: int(t.confirmations),
-    status: t.status === 'mined' || t.status === 'waiting' ? t.status : 'unknown' });
-  const exWhy = e => e && e.message ? String(e.message).slice(0, 300) : 'The node did not answer.';
-  V.explorer = () => {
-    const r = EX.r = exRoute(S.path), back = exEnter(r), seg = (to, name, on, here = on) => `<a href="#${to}"${on ? ' class="on"' : ''}${here ? ' aria-current="page"' : ''}>${name}</a>`;
-    return head('Explorer', 'He has read every block. Look through them yourself.') + `<div class="page ex">
-      <div class="ex-bar"><nav class="ex-nav" aria-label="Explorer pages">${r.page === 'home' ? '' : `<a class="btn sm" href="#${back}">${A.glyph('back')}Back</a>`}
-        <div class="ex-seg">${seg('explorer', 'Overview', r.page === 'home')}${seg('explorer/blocks', 'Blocks', r.page !== 'home', r.page === 'blocks')}</div></nav>
-        <form class="ex-find" data-form="ex-find" role="search" novalidate><input class="field" id="ex-q" type="search" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Block height, block id or send id" aria-label="Find a block by its height or its id, or a send by its id" aria-describedby="ex-q-msg"><button class="btn sm">Find</button></form>
-        <p class="hint bad" id="ex-q-msg" role="status"></p></div>
-      ${r.page === 'tx' ? `<section class="card key" aria-labelledby="ex-x-h"><p class="eyebrow" id="ex-x-k">Send</p><h2 class="ex-big ex-amt" id="ex-x-h" tabindex="-1">Send</h2>
-        <p class="st-sub" id="ex-x-sub"></p><div id="ex-x-rec"></div></section>`
-      : r.page === 'block' ? `<section class="card key" aria-labelledby="ex-b-h"><div class="ex-head"><h2 class="ex-big" id="ex-b-h" data-b="ex-b-t" tabindex="-1">${typeof r.q === 'number' ? 'Block ' + num(r.q) : 'Block'}</h2><div class="btns" id="ex-b-nav"></div></div>
-        <p class="st-sub" id="ex-b-sub"></p><div id="ex-b-rec"></div></section>
-      <section class="card" id="ex-b-sc" aria-labelledby="ex-b-sh" hidden><h3 id="ex-b-sh" data-b="ex-b-sh">Sends in this block</h3><div id="ex-b-sends"></div></section>`
-      : r.page === 'home' ? `<section class="card key ex-hero" aria-labelledby="ex-h">
-        <div class="ex-hero-top"><div class="ex-hero-txt"><p class="eyebrow">The chain now</p><h2 class="ex-big" id="ex-h" data-b="ex-tip" tabindex="-1">Block …</h2><p class="st-sub" data-b="ex-src"></p></div>${A.explorerScene()}</div>
-        <div class="ex-stats" id="ex-stats"></div></section>
-      <section class="card" aria-labelledby="ex-new-h"><h3 id="ex-new-h">Newest blocks<a class="link" href="#explorer/blocks">See all <span>→</span></a></h3><div id="ex-list"></div></section>`
-      : `<section class="card key" aria-labelledby="ex-bl-h"><div class="ex-head"><h2 id="ex-bl-h" data-b="ex-range" tabindex="-1">Blocks</h2><div class="btns" id="ex-pg1"></div></div><p class="mut" data-b="ex-of"></p>
-        <div id="ex-list"></div><div class="btns ex-pg2" id="ex-pg2" hidden></div></section>`}</div>`;
-  };
-  const setHTML = (el, h) => { if (el && el.dataset.h !== h) { el.dataset.h = h; el.innerHTML = h; } };
-  const exWho = m => m == null ? '<span class="ex-faint">the chain’s own rules</span>' : `${m === S.info.address ? '<span class="chip m">you</span> ' : ''}<span class="mono" title="${esc(m)}">${esc(shortA(m))}</span>`;
-  const exRow = b => `<tr class="click" data-act="ex-open" data-to="explorer/block/${b.height}"><th scope="row"><a href="#explorer/block/${b.height}">${num(b.height)}</a></th><td class="ex-age" data-ago="${b.time}" title="${esc(clock(b.time))}">${esc(ago(b.time))}</td><td>${exWho(b.miner)}</td>
-    <td class="r">${b.txs ? num(b.txs) : '<span class="ex-faint">0</span>'}</td><td class="mono ex-id" title="${b.id}">${b.id ? b.id.slice(0, 10) + '…' + b.id.slice(-6) : ''}</td></tr>`;
-  function exHead() {
-    const c = S.chain, h = tipHeight();
-    put('ex-tip', h == null ? 'Block …' : 'Block ' + num(h));
-    put('ex-src', !c ? 'Asking for the chain…' : mini() ? 'Every block of the chain, as the goose pool’s node reports it. With “Run my own node” in Settings, this wallet checks each one itself.'
-      : nodeDown() ? 'Your own node is not running, so the wallet cannot read the chain. The Wallet tab says why.' : c.synced ? 'Every block of the chain, checked by your own node.' : 'Your node is still catching up with the chain. The list fills in as it goes.');
-  }
-  const exStat = (k, v, sub) => `<div class="ex-stat"><p class="eyebrow">${k}</p><b>${v}</b><span>${sub}</span></div>`;
-  function exStats() {
-    const bs = EX.d || [], n = bs.length, c = S.chain, secs = int(c && c.block_seconds) || 30, avg = n > 1 ? (bs[0].time - bs[n - 1].time) / (n - 1) : 0;
-    setHTML($('#ex-stats'), exStat('Newest block', n ? esc(ago(bs[0].time)) : '…', n ? 'at ' + esc(clock(bs[0].time)) : '&nbsp;')
-      + exStat('Average block', avg > 0 ? avg.toFixed(1) + '<small>s</small>' : '…', `the rules aim for ${secs} s`)
-      + exStat('Sends', n ? num(bs.reduce((a, b) => a + b.txs, 0)) : '…', n ? `in the newest ${n} blocks` : '&nbsp;')
-      + exStat('Read from', mini() ? 'The goose pool' : 'Your node', !c ? '&nbsp;' : c.peers == null ? 'light mode' : num(int(c.peers)) + (int(c.peers) === 1 ? ' peer' : ' peers') + (c.synced ? '' : ', catching up')));
-  }
-  function exPager() {
-    const bs = EX.d || [], tip = tipHeight(), hi = bs.length ? bs[0].height : null, lo = bs.length ? bs[bs.length - 1].height : null;
-    const newer = !exLive() && hi != null && tip != null && hi < tip, older = bs.length > 0 && EX.next != null && EX.next > 0;
-    const btn = (on, to, label, aria) => on ? `<a class="btn sm" href="#${to}" aria-label="${aria}">${label}</a>` : `<button class="btn sm" aria-label="${aria}" disabled>${label}</button>`;
-    const h = btn(newer, newer && hi + EX_PAGE < tip ? 'explorer/blocks/' + (hi + EX_PAGE) : 'explorer/blocks', '‹ Newer', 'Newer blocks') + btn(older, 'explorer/blocks/' + (EX.next - 1), 'Older ›', 'Older blocks');
-    // a pager button that has the keyboard keeps it when the buttons are drawn again (a new block moves "Older")
-    // (found by its place, not its label: the label may be in another language by then)
-    const f = document.activeElement, box = f && f.closest('#ex-pg1,#ex-pg2'), at = box ? $$('a, button', box).indexOf(f) : -1;
-    setHTML($('#ex-pg1'), h); setHTML($('#ex-pg2'), h); const p2 = $('#ex-pg2'); if (p2) p2.hidden = bs.length < 10;
-    const back = at >= 0 && !f.isConnected && $$('a, button', $('#' + box.id))[at]; if (back) back.focus({ preventScroll: true });
-    put('ex-range', bs.length ? `Blocks ${num(lo)} to ${num(hi)}` : 'Blocks');
-    put('ex-of', tip == null ? '' : `of ${num(tip + 1)}, newest first${exLive() ? ', following the tip' : ''}`);
-  }
-  /* ---- one block ---- */
-  const exNote = (title, words, btn) => `<div class="ex-note"><p><b>${title}</b> ${words}</p>${btn}</div>`, EX_NEWEST = '<a class="btn sm" href="#explorer/blocks">Newest blocks</a>';
-  const exCopy = text => `<button class="link" data-act="ex-copy" data-copy="${esc(text)}">Copy</button>`;
-  const exKv = (k, v, long = '') => `<div class="kv${long}"><span>${k}</span><span class="v">${v}</span></div>`;   // long: a value that takes a line of its own on a phone
-  const exEnd = a => a == null ? '<span class="ex-faint">–</span>' : `${a === S.info.address ? '<span class="chip m">you</span> ' : ''}<span class="mono" title="${esc(a)}">${esc(shortA(a))}</span>`;
-  function exBlockPaint() {
-    const rec = $('#ex-b-rec'); if (!rec) return;
-    const b = EX.b, q = EX.r.q, tip = tipHeight(), sub = $('#ex-b-sub'), nav = $('#ex-b-nav'), sc = $('#ex-b-sc');
-    if (!b) { setHTML(sub, ''); setHTML(nav, ''); sc.hidden = true;
-      return setHTML(rec, q == null ? exNote('That is not a block.', 'A block is found by its height (a number) or by its id (64 letters and digits).', EX_NEWEST)
-        : EX.miss ? (typeof q === 'number' ? exNote(`There is no block ${num(q)} yet.`, tip != null ? `The chain is at block ${num(tip)}.` : 'The chain has not reached that height.', EX_NEWEST) : exNote('No block has this id.', 'Check the id, or find the block by its height. A send has an id of the same shape.', `<a class="btn sm" href="#explorer/tx/${q}">Look for a send with this id</a>`))
-        : EX.err ? exNote('The block could not be read.', esc(EX.err), '<button class="btn sm" data-act="ex-again">Try again</button>') : '<p class="ex-wait">Reading the block…</p>'); }
-    const conf = Math.max(b.conf, tip != null ? tip - b.height + 1 : 0), sends = b.txs.filter(t => t.send).length, own = b.txs.length - sends;
-    const step = (on, h, label, aria) => on ? `<a class="btn sm" href="#explorer/block/${h}" aria-label="${aria}">${label}</a>` : `<button class="btn sm" aria-label="${aria}" disabled>${label}</button>`;
-    put('ex-b-t', 'Block ' + num(b.height));
-    setHTML(nav, step(b.height > 0, b.height - 1, '‹ Before', 'The block before') + step(conf > 1, b.height + 1, 'After ›', 'The block after'));
-    setHTML(sub, `Found <span data-ago="${b.time}">${esc(ago(b.time))}</span>, with ${conf === 1 ? 'no block on top of it yet' : num(conf - 1) + (conf === 2 ? ' block' : ' blocks') + ' on top of it'}.`);
-    setHTML(rec, exKv('Found by', b.miner == null ? 'the chain’s own rules: the first block is not mined' : `${b.miner === S.info.address ? '<span class="chip m">you</span> ' : ''}<span class="mono">${esc(b.miner)}</span> ${exCopy(b.miner)}`, ' long')
-      + exKv('Time', esc(new Date(b.time * 1000).toLocaleString()))
-      + exKv('Confirmations', num(conf)) + exKv('Sends', num(sends) + (own ? ` <span class="ex-faint">and ${num(own)} of the chain’s own entries</span>` : '')) + exKv('Size', num(b.size) + ' bytes')
-      + exKv('Block id', b.id ? `<span class="mono">${b.id}</span> ${exCopy(b.id)}` : '–', ' long')
-      + exKv('The block before', b.prev && b.height > 0 ? `<a class="mono" href="#explorer/block/${b.height - 1}">${b.prev}</a>` : '<span class="ex-faint">none: this is the first block</span>', ' long'));
-    sc.hidden = !b.txs.length; put('ex-b-sh', sends === b.txs.length ? (sends === 1 ? '1 send in this block' : num(sends) + ' sends in this block') : 'In this block');
-    setHTML($('#ex-b-sends'), `<table class="ex-t"><thead><tr><th scope="col">From</th><th scope="col">To</th><th scope="col" class="r">Amount</th><th scope="col">Fee</th></tr></thead><tbody>${b.txs.map(t => t.send
-      ? `<tr${t.id ? ` class="click" data-act="ex-open" data-to="explorer/tx/${t.id}"` : ''} title="${t.id}"><td>${exEnd(t.from)}</td><td>${exEnd(t.to)}</td><td class="r">${t.id ? `<a href="#explorer/tx/${t.id}" aria-label="Open this send of ${esc(fmt(t.amount, 2, 8))} GOOSE"><b>${esc(fmt(t.amount, 2, 8))}</b></a>` : `<b>${esc(fmt(t.amount, 2, 8))}</b>`}</td><td>${esc(fmt(t.fee, 2, 8))}</td></tr>`
-      : `<tr title="${t.id}"><td colspan="4" class="ex-faint">An entry of the chain’s own (the keys of the science fetchers). It moves no GOOSE.</td></tr>`).join('')}</tbody></table>`);
-  }
-  async function exPullBlock() {
-    const q = EX.r.q, seq = ++EX.seq; if (q == null) return exBlockPaint();
-    EX.busy = true;
-    try { const b = await call('chain.block', typeof q === 'number' ? { height: q } : { id: q }); if (seq !== EX.seq) return; if (!b || typeof b !== 'object') throw 0; EX.b = exBlock(b); EX.miss = false; EX.err = ''; }
-    catch (e) { if (seq !== EX.seq) return; EX.miss = /^No such block/.test(exWhy(e)); EX.err = EX.miss ? '' : exWhy(e); if (EX.miss) EX.b = null; }   // a block read before stays on show unless the chain dropped it
-    EX.busy = false; exBlockPaint();
-  }
-  /* ---- one send ---- */
-  const exFull = a => a == null ? '–' : `${a === S.info.address ? '<span class="chip m">you</span> ' : ''}<span class="mono">${esc(a)}</span> ${exCopy(a)}`;
-  function exTxPaint() {
-    const rec = $('#ex-x-rec'); if (!rec) return;
-    const t = EX.x, id = EX.r.q, tip = tipHeight(), sub = $('#ex-x-sub'), again = '<button class="btn sm" data-act="ex-again">Look again</button>';
-    const top = (kind, title, words) => { setHTML($('#ex-x-k'), kind); setHTML($('#ex-x-h'), title); setHTML(sub, words); };
-    if (id == null) { top('Send', 'Send', ''); return setHTML(rec, exNote('That is not the id of a send.', 'The id of a send is 64 letters and digits (0 to 9, a to f).', EX_NEWEST)); }
-    const idRow = exKv('Send id', `<span class="mono">${id}</span> ${exCopy(id)}`, ' long');
-    if (!t) { top('Send', 'Send', ''); return setHTML(rec, EX.err ? exNote('The send could not be read.', esc(EX.err), again) : '<p class="ex-wait">Looking for the send…</p>'); }
-    if (t.status === 'unknown') { top('Send', 'No send with this id', 'It is in no block, and it is not waiting at the node this wallet reads. A send made a moment ago can take a few seconds to show: this page looks again at every new block.');
-      return setHTML(rec, idRow + `<div class="btns ex-acts">${again}<a class="btn sm" href="#explorer/block/${id}">Try it as a block id</a></div>`); }
-    if (t.status === 'waiting') { top('Send', 'On its way', '<span class="chip y">waiting</span> The node has this send, and no block holds it yet. It usually lands in the next block: this page looks again at every new one.');
-      return setHTML(rec, idRow); }
-    const conf = Math.max(t.conf, tip != null ? tip - t.height + 1 : 0), mine = t.from === S.info.address ? 'From your wallet' : t.to === S.info.address ? 'To your wallet' : '';
-    const block = `<a href="#explorer/block/${t.height}">${num(t.height)}</a>`, [ai, af] = esc(fmt(t.amount, 2, 8)).split('.');
-    top((t.send ? 'Send' : 'Chain entry') + (mine ? ` <span class="chip m">${mine}</span>` : ''), t.send ? `${ai}${af ? `<span class="f">.${af}</span>` : ''} <small>GOOSE</small>` : 'An entry of the chain’s own',
-      `<span class="chip m">in a block</span> In block ${block}, <span data-ago="${t.time}">${esc(ago(t.time))}</span>, with ${conf <= 1 ? 'no block on top of it yet' : num(conf - 1) + (conf === 2 ? ' block' : ' blocks') + ' on top of it'}.`);
-    setHTML(rec, (t.send ? exKv('From', exFull(t.from), ' long') + exKv('To', exFull(t.to), ' long') + exKv('Amount', esc(fmt(t.amount, 2, 8)) + ' GOOSE') + exKv('Network fee', esc(fmt(t.fee, 2, 8)) + ' GOOSE')
-        + ([t.amount, t.fee].every(v => /^\d+(\.\d{1,8})?$/.test(String(v).trim())) ? exKv('Total from the sender', esc(fmt(fromBase(toBase(t.amount) + toBase(t.fee)), 2, 8)) + ' GOOSE') : '')   // only from numbers that add up exactly
-      : exKv('What it is', 'The keys of the science fetchers, set by the chain’s rules. It moves no GOOSE.'))
-      + exKv('Block', block) + exKv('Confirmations', num(conf)) + exKv('Time', t.time ? esc(new Date(t.time * 1000).toLocaleString()) : '–') + idRow);
-  }
-  async function exPullTx() {
-    const id = EX.r.q, seq = ++EX.seq; if (id == null) return exTxPaint();
-    EX.busy = true; EX.xTip = tipHeight();   // the tip this answer is for: a send not in a block yet is asked for again when it moves
-    try { const t = await call('chain.tx', { id }); if (seq !== EX.seq) return; if (!t || typeof t !== 'object') throw 0; EX.x = exTx(t); EX.err = ''; }
-    catch (e) { if (seq !== EX.seq) return; if (!EX.x) EX.err = exWhy(e); }   // a send already on show stays as it is
-    EX.busy = false; exTxPaint();
-  }
-  ACT['ex-copy'] = t => copyText(t.dataset.copy || '', t);
-  ACT['ex-open'] = (t, e) => { if (!e.target.closest('a, button') && String(getSelection()) === '') location.hash = t.dataset.to; else if (e.target.closest('a')) location.hash = e.target.closest('a').getAttribute('href').slice(1); };
-  FORMS['ex-find'] = () => { const f = $('#ex-q'), q = exQ(f.value), m = $('#ex-q-msg');
-    if (q == null) { m.className = 'hint bad'; m.textContent = f.value.trim() ? 'Type a block height, like 1200, or the id of a block or a send (64 letters and digits).' : ''; return f.focus(); }
-    m.textContent = ''; if (typeof q === 'number') { f.value = ''; location.hash = 'explorer/block/' + q; return; }
-    // 64 hex digits: a send or a block. The send is asked for first; anything else is tried as a block, whose page says so if there is none.
-    const seq = ++EX.fseq, go = to => { if (seq !== EX.fseq || !f.isConnected) return; f.value = ''; m.textContent = ''; location.hash = to; };
-    m.className = 'hint'; m.textContent = 'Looking…';
-    call('chain.tx', { id: q }).then(t => go((exTx(t).status === 'unknown' ? 'explorer/block/' : 'explorer/tx/') + q)).catch(() => go('explorer/block/' + q)); };
-  IN['ex-q'] = () => { const m = $('#ex-q-msg'); EX.fseq++; m.textContent = ''; m.className = 'hint bad'; };
-
-  function exPaint() {
-    if (EX.r.page === 'block') return exBlockPaint(); if (EX.r.page === 'tx') return exTxPaint();
-    const box = $('#ex-list'); if (!box) return;
-    const r = EX.r, bs = EX.d, tip = tipHeight();
-    setHTML(box, !bs ? (EX.err ? `<div class="ex-note"><p><b>The blocks could not be read.</b> ${esc(EX.err)}</p><button class="btn sm" data-act="ex-again">Try again</button></div>` : '<p class="ex-wait">Reading the blocks…</p>')
-      : !bs.length ? `<div class="ex-note"><p><b>No blocks here.</b> ${r.top != null && tip != null && r.top > tip ? `The chain has not reached block ${num(r.top)} yet.` : 'The node has none for this page.'}</p><a class="btn sm" href="#explorer/blocks">Newest blocks</a></div>`
-      : (EX.err ? `<p class="mut bad">The newest block could not be read just now: ${esc(EX.err)}</p>` : '') + `<table class="ex-t"><thead><tr><th scope="col">Block</th><th scope="col">Age</th><th scope="col">Found by</th><th scope="col" class="r">Sends</th><th scope="col" class="ex-id">Block id</th></tr></thead><tbody>${bs.map(exRow).join('')}</tbody></table>`);
-    exHead(); if (r.page === 'home') exStats(); else exPager();
-  }
-  const exNext = d => d && d.next_before != null && int(d.next_before) > 0 ? int(d.next_before) : null;
-  async function exPull() {
-    if (EX.r.page === 'block') return exPullBlock(); if (EX.r.page === 'tx') return exPullTx();
-    const seq = ++EX.seq, a = { count: exSize() }; if (EX.r.top != null) a.before = EX.r.top + 1;
-    EX.busy = true;
-    try { const d = await call('chain.blocks', a); if (seq !== EX.seq) return; EX.d = exList(d); EX.next = exNext(d); EX.err = ''; }
-    catch (e) { if (seq !== EX.seq) return; EX.err = exWhy(e); }   // a list already on show stays, under a note
-    EX.busy = false; exPaint();
-  }
-  // The chain moved while a page that follows the tip is on show: only the blocks that are missing are read, from
-  // the tip the wallet knows down to the block on top of the list. That block comes back too: when it is no longer
-  // the same one (the chain dropped it), or a height is missing, the whole page is read again.
-  async function exFollow() {
-    if (S.tab !== 'explorer' || !exLive() || EX.busy) return;
-    const bs = EX.d, tip = tipHeight(); if (!bs || !bs.length) return exPull();
-    const top = bs[0], miss = tip - top.height; if (!(miss > 0)) return; if (miss >= exSize()) return exPull();
-    const seq = ++EX.seq; EX.busy = true;
-    try { const d = exList(await call('chain.blocks', { count: miss + 1, before: tip + 1 })); if (seq !== EX.seq) return;
-      const fits = d.length === miss + 1 && d.every((b, i) => b.height === tip - i) && d[miss].id === top.id && !!top.id;
-      if (!fits) { EX.busy = false; return exPull(); }
-      const all = d.slice(0, miss).concat(bs); EX.d = all.slice(0, exSize()); if (all.length > exSize()) EX.next = EX.d[EX.d.length - 1].height; EX.err = ''; }
-    catch (e) { if (seq !== EX.seq) return; EX.err = exWhy(e); }
-    EX.busy = false; exPaint();
-  }
-  // the chain moved, or its status came in. A block the chain had not reached is asked for again once it has.
-  // A send that is not in a block yet is asked for again at every new block.
-  function exTick() { const r = EX.r, tip = tipHeight(); exPaint();
-    if (r.page === 'block' && EX.miss && !EX.busy && typeof r.q === 'number' && tip >= r.q) exPullBlock();
-    else if (r.page === 'tx' && EX.x && EX.x.status !== 'mined' && !EX.busy && tip !== EX.xTip) { EX.xTip = tip; exPullTx(); }
-    else exFollow(); }
-  const exAges = () => { $$('[data-ago]').forEach(e => { const t = ago(e.dataset.ago); if (e.textContent !== t) e.textContent = t; }); if (EX.r.page === 'home') exStats(); };
-  ACT['ex-again'] = () => { EX.err = ''; exPaint(); exPull(); };
-  WIRE.explorer = came => {
-    const key = exHash(EX.r), moved = key !== EX.key, have = EX.r.page === 'block' ? EX.b : EX.r.page === 'tx' ? EX.x : EX.d;
-    if (moved) { EX.key = key; EX.d = EX.b = EX.x = null; EX.next = null; EX.miss = false; EX.err = ''; EX.seq++; EX.busy = false; }
-    exPaint();
-    // another page of this tab: the top of the page, and its heading gets the keyboard (and is read out)
-    if (moved && !came) { $('#stage').scrollTop = 0; const h = $('#ex-h, #ex-bl-h, #ex-b-h, #ex-x-h'); if (h) h.focus({ preventScroll: true }); }
-    if (moved || !have) exPull(); else exFollow();
-    every(() => { exAges(); exFollow(); }, 10000); every(() => { if (!EX.busy && (exLive() || EX.b || EX.x)) exPull(); }, 300000);
-  };
+  /* ================= EXPLORER: the chain's blocks and sends (explorer.js) ================= */
+  const EXPL = GOOSE_EXPLORER({ $, $$, call, esc, put, num, int, fmt, toBase, fromBase, ago, clock, head, every, copyText, tip: tipHeight, me: () => S.info.address, saves: document.documentElement.classList.contains('web'), book: bkName, devShare: () => !/^goosecoin-main/.test(S.info.net || ''), top: () => { $('#stage').scrollTop = 0; },
+    source: () => { const c = S.chain, n = int(c && c.peers); return { secs: int(c && c.block_seconds) || 30, from: mini() ? 'The goose pool' : 'Your node',
+      line: !c ? 'Asking for the chain…' : mini() ? 'Every block of the chain, as the goose pool’s node reports it. With “Run my own node” in Settings, this wallet checks each one itself.'
+        : nodeDown() ? 'Your own node is not running, so the wallet cannot read the chain. The Wallet tab says why.' : c.synced ? 'Every block of the chain, checked by your own node.' : 'Your node is still catching up with the chain. The list fills in as it goes.',
+      sub: !c ? '&nbsp;' : c.peers == null ? 'light mode' : num(n) + (n === 1 ? ' peer' : ' peers') + (c.synced ? '' : ', catching up') }; } });
+  V.explorer = () => EXPL.view(S.path);
+  WIRE.explorer = came => { EXPL.wire(came); if (came) bkLoad().then(EXPL.paint); };   // an address page shows the address book's name
+  Object.assign(ACT, EXPL.acts); Object.assign(FORMS, EXPL.forms); Object.assign(IN, EXPL.inputs);
 
   /* ================= SETTINGS (the old wallet's js/settings.js) =================
      Top to bottom: Your wallet (Backup, Sign a message, Check a proof, three tiles), the Kessler@Home setup steps,
@@ -2058,17 +1837,18 @@
      drops them. A signed message sends nothing and can never move GOOSE. */
   const dot = m => { m = String(m || 'try again in a moment'); return /[.!?…]$/.test(m) ? m : m + '.'; };
   const FIELD_OFF = 'autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"';
-  ACT['msg-sign'] = () => openSheet('Sign a message', `<form data-form="msg-sign" novalidate><p>Paste the exact text the bot gave you. Signing proves you hold this wallet. It sends nothing and costs nothing, and it can never move your GOOSE.</p>
+  ACT['msg-sign'] = () => openSheet('Sign a message', `<form data-form="msg-sign" novalidate><p>Paste the exact text that a bot, such as the one on Discord, or a person gave you. Signing proves you hold this wallet. It sends nothing and costs nothing, and it can never move your GOOSE.</p>
+    <p class="hint warn">Sign only if this line names you and you know the deal. A bot's text names no deal: sign it only if you asked the bot for it.</p>
     <label class="lab" for="m-text">Text to sign</label><input class="field" id="m-text" ${FIELD_OFF}>
     <p class="err" id="m-err" role="alert"></p><button class="btn go big" id="m-go" disabled>Sign</button></form>`);
   IN['m-text'] = t => { $('#m-go').disabled = !t.value; $('#m-err').textContent = ''; };
   FORMS['msg-sign'] = async f => { const inp = $('#m-text'), btn = $('#m-go'); if (!inp.value || btn.disabled) return; btn.disabled = inp.readOnly = true; btn.textContent = 'Signing…';
     try { const r = await call('message.sign', { text: inp.value }); if (!f.isConnected) return;   // the sheet was closed meanwhile
       sheetBody(`<div class="paperpad"><span class="lab" style="margin:0">Signed by</span><span class="mono-wrap">${esc(r.address)}</span><span class="lab" style="margin:6px 0 0">You signed</span><span class="said" translate="no">${esc(r.message)}</span></div>
-        <p>Pasting this proof shows the bot which address is yours.</p>
+        <p>This proof shows the bot or the person which address is yours.</p>
         <span class="lab" id="m-proof-l">Proof</span><pre class="proofbox" translate="no" id="m-proof" tabindex="0" aria-labelledby="m-proof-l">${esc(r.proof)}</pre>
         <div style="display:flex;gap:10px"><button class="btn" data-act="close">Done</button><button class="btn go big" style="flex:1" data-act="msg-copy">Copy proof</button></div>
-        <p>Paste it to the bot. Discord turns a long paste into a file; that is fine.</p>`);
+        <p>Paste it to the bot or the person who asked. Discord turns a long paste into a file; that is fine.</p>`);
       $('.sheet [data-act="msg-copy"]').focus(); }
     catch (e) { if (!f.isConnected) return; $('#m-err').textContent = 'Not signed: ' + dot(e && e.message); btn.disabled = inp.readOnly = false; btn.textContent = 'Sign'; } };
   ACT['msg-copy'] = t => { const p = $('#m-proof'); if (p) copyText(p.textContent, t); };

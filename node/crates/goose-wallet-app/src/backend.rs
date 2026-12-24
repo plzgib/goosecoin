@@ -173,6 +173,10 @@ pub const MAIN_FETCHERS: [&str; 3] = [
     "https://fetcher-c.plzgib.info",
 ];
 
+/// goosecoin-main's explorer server (a node started with `--explorer`; https). Empty: there is none yet, and `explorer.read`
+/// answers `{off: true}` without asking anyone.
+pub const MAIN_EXPLORER: &str = "";
+
 /// The goose pool a network's wallet uses until the person sets another.
 pub fn default_pool(net: &str) -> Option<&'static str> {
     match net {
@@ -876,6 +880,35 @@ fn num_text(v: Option<&Value>) -> u64 {
     }
 }
 
+/// The heights of a `/api/history` answer: whole numbers under `before`, each below the one before it, none the first
+/// block's (it holds no sends). None when they are anything else.
+fn heights_under(v: Option<&Value>, before: Option<u64>) -> Option<Vec<u64>> {
+    let mut under = before.unwrap_or(u64::MAX);
+    let mut out = vec![];
+    for x in v?.as_array()? {
+        let h = x.as_str()?.parse().ok().filter(|h| (1..under).contains(h))?;
+        under = h;
+        out.push(h);
+    }
+    Some(out)
+}
+
+/// The 32 bytes of a `goose1...` address. That form only: the hex form has no checksum, so a typo in it would be
+/// another address.
+pub(crate) fn goose1(text: &str) -> Result<goose_rules::hash::Addr, String> {
+    let text = text.trim();
+    if !text.to_ascii_lowercase().starts_with("goose1") {
+        return Err("a GOOSE address starts with goose1".into());
+    }
+    addr::decode(text).ok_or_else(|| {
+        if text.starts_with("goose1") {
+            "this address has a typo: check it letter by letter".to_string()
+        } else {
+            "a GOOSE address starts with goose1".to_string()
+        }
+    })
+}
+
 /// A block or send id as the screens give it: 64 hex digits (lower case after this).
 fn hex_id(v: &Value) -> Result<String, String> {
     let s = v.as_str().ok_or("an id is 64 letters and digits")?.trim().to_ascii_lowercase();
@@ -1241,6 +1274,9 @@ impl Backend {
             "chain.blocks" => self.chain_blocks(args),
             "chain.block" => self.chain_block(args),
             "chain.tx" => self.chain_tx(args),
+            "chain.address" => self.chain_address(args),
+            "chain.stats" => self.chain_stats(),
+            "explorer.read" => self.explorer_read(if self.cfg.net == "goosecoin-main" { MAIN_EXPLORER } else { "" }, args),
             "pool.stats" => self.pool_stats(),
             "pool.team" => self.pool_team(),
             "pool.science" => self.pool_science(),
@@ -2748,6 +2784,63 @@ impl Backend {
         }
     }
 
+    /// `chain.address`: what an address holds, and its sends, newest first: those in the blocks under `before` that
+    /// the node's `/api/history` names, each block read and checked as `chain.block` does. A page ends with the
+    /// block that fills it, or after [`ADDRESS_PAGE`] blocks.
+    ///
+    /// [`ADDRESS_PAGE`]: crate::explorer::ADDRESS_PAGE
+    fn chain_address(&self, a: &Value) -> R {
+        let who = goose1(arg_str(a, "addr")?)?;
+        let before = match a.get("before") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                Some(v.as_u64().filter(|b| *b > 0).ok_or("before is a height above 0: the blocks under it are listed")?)
+            }
+        };
+        let client = self.client()?;
+        let height = height_of(&client.status()?).ok_or("the node did not give its height")?;
+        let acc = client.account(&who)?;
+        let vesting = income::Snapshot::of(&acc.raw, height).vesting.iter().map(|v| v.1).fold(0, u64::saturating_add);
+        let locked = vesting.saturating_add(income::vault_held(&acc.raw, Some(height), self.p.vault_drip_blocks));
+        let mut q = format!("/api/history?addr={}", goose_rules::codec::to_hex(&who));
+        if let Some(b) = before {
+            q += &format!("&before={b}");
+        }
+        let heights = match client.call("GET", &q, None) {
+            Ok(o) => Some(heights_under(o.get("heights"), before).ok_or("the node's history does not read")?),
+            Err(e) if e.contains("not_found") => None, // a node from before 1.0.6 has no such call
+            Err(e) => return Err(e),
+        };
+        let (mut sends, mut last, mut next) = (vec![], 0, None);
+        for (n, &h) in heights.iter().flatten().enumerate() {
+            if n == crate::explorer::ADDRESS_PAGE || sends.len() >= crate::explorer::ADDRESS_PAGE {
+                next = Some(last);
+                break;
+            }
+            // a block that left the chain meanwhile took its sends along
+            if let Some((id, bytes, conf)) = self.read_block(&client, &format!("height={h}"), Some(h), None)? {
+                sends.extend(crate::explorer::sends_of(&self.p, &id, &bytes, &who, conf)?);
+            }
+            last = h;
+        }
+        Ok(json!({"address": addr::encode(&who), "name": crate::explorer::name(&self.p, &who),
+                  "balance_goose": send::show_amount(acc.balance, self.p.coin), "locked_goose": send::show_amount(locked, self.p.coin),
+                  "sends_made": acc.nonce, "height": height, "history": heights.is_some(), "sends": sends, "next_before": next}))
+    }
+
+    /// `chain.stats`: the chain's totals and today's, as the node counts them (`explorer::stats`).
+    fn chain_stats(&self) -> R {
+        let client = self.client()?;
+        let st = client.status()?;
+        let height = height_of(&st).ok_or("the node did not give its height")?;
+        let tip = match st.get("tip").and_then(Value::as_str) {
+            Some(id) if height > self.p.genesis_height => self.read_block(&client, &format!("id={id}"), Some(height), Some(id))?,
+            _ => None,
+        };
+        let day = client.call("GET", "/api/stats", None).ok(); // a node that is still counting, or does not count, has no day
+        crate::explorer::stats(&self.p, height, &st, tip.as_ref().map(|b| &b.1[..]), day.as_ref())
+    }
+
     // ------------------------------------------------------------------ the goose pool's own numbers (read only)
     /// One of the pool's read-only pages, asked of the goose pool whichever node the wallet uses. These pages
     /// are made for web pages too and carry fractions, which the node's own strict reader refuses, so the
@@ -2767,6 +2860,21 @@ impl Backend {
             (404, _) => Ok(None),
             _ => Err("the goose pool's answer does not read".into()),
         }
+    }
+
+    /// `explorer.read`: one call of the explorer server at `url` ("": there is none), read as a pool's page is.
+    pub fn explorer_read(&self, url: &str, a: &Value) -> R {
+        if url.is_empty() {
+            return Ok(json!({"off": true}));
+        }
+        crate::explorer::read_server(a, |path| {
+            self.pool_url_ok(url)?;
+            let (scheme, host, port) = goose_node::net::wire::peer_address(url).ok_or("the explorer server's address does not read")?;
+            let lim = goose_node::net::limits::NetLimits::default();
+            let (status, body, _) = goose_node::net::client::fetch_bytes(&scheme, &host, port, path, 1 << 20, &lim)
+                .map_err(|e| format!("the explorer server did not answer: {e}"))?;
+            Ok((status, serde_json::from_slice::<Value>(&body).ok().filter(Value::is_object)))
+        })
     }
 
     /// `pool.stats`: the pool's `GET /pool/stats`, as numbers only (nothing else the pool says reaches a screen).

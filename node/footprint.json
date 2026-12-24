@@ -2,7 +2,7 @@
   "_why": "R5 footprint budgets: the wallet stays small (g, 12-02: 'as small, unintrusive and private as possible'). Raise a number only on purpose, in its own commit, saying why.",
   "binary_bytes": {
     "goosecoin-wallet": 24100000,
-    "goosenode": 9500000,
+    "goosenode": 9700000,
     "goosewallet": 4500000
   },
   "check_peak_kb": {
@@ -13,5 +13,6 @@
     "light": 350000
   },
   "_window": "window_pss_kb: the wallet a person runs, its real window open 30 s in light mode, summed PSS of the wallet and its WebKitGTK web and network processes, under a virtual screen (xvfb, software drawing) on the release's Linux runner (ubuntu-22.04). Measured 12-03: 281,168 on that runner (CI), 331,000 to 345,000 on Ubuntu 24.04. Budget = the runner's number plus about 25%. Linux only.",
-  "_why_wallet_24100000": "12-06: g doubled the Linux wallet budget (12,050,000 -> 24,100,000) so pool miner speeds (#119, 12,058,600 bytes) are not blocked. Issue #125."
+  "_why_wallet_24100000": "12-06: g doubled the Linux wallet budget (12,050,000 -> 24,100,000) so pool miner speeds (#119, 12,058,600 bytes) are not blocked. Issue #125.",
+  "_why_goosenode_9700000": "12-23: the explorer server (--explorer, #264) is about 400,000 bytes: 9,572,600 on the release's runner. It is in goosenode alone, no wallet carries it."
 }
