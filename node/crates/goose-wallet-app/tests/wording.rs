@@ -177,3 +177,16 @@ fn the_unlock_screen_says_that_a_locked_wallet_cannot_cancel_a_move() {
     // a running wallet that is locked cancels nothing, so no text may promise it
     assert!(!APP.contains("that wallet is still running"));
 }
+
+#[test]
+fn the_faucet_screen_has_no_network_or_storage_and_is_gated_to_desktop() {
+    const FAUCET: &str = include_str!("../ui/faucet.js");
+    const SCENE: &str = include_str!("../ui/faucet-scene.js");
+    const CONTRACT: &str = include_str!("../UI-CONTRACT.md");
+    for bad in ["fetch(", "XMLHttpRequest", "WebSocket", "localStorage", "sessionStorage"] {
+        assert!(!FAUCET.contains(bad), "faucet.js must not use {bad}");
+        assert!(!SCENE.contains(bad), "faucet-scene.js must not use {bad}");
+    }
+    assert!(APP.contains("const hasFaucet = () => !!(S.info && S.info.faucet && typeof GOOSE_FAUCET !== 'undefined');"));
+    assert!(CONTRACT.contains("`faucet.prepare`"));
+}

@@ -334,6 +334,11 @@ pub struct Item {
     /// Not kept in the file: the account's number passed this send in a tick that found nothing, so what it
     /// cost is already in the balance the wallet measures changes from.
     pub absorbed: bool,
+    /// Optional faucet rocket invoice identifier durably bound to a sent payment before broadcast.
+    pub faucet_invoice: Option<String>,
+    /// Optional unix deadline (seconds) after which a pending faucet rocket payment is no longer
+    /// freshly rebroadcast by the ordinary retry loop (still tracked if already submitted).
+    pub faucet_invoice_expires_at: Option<u64>,
 }
 
 impl Item {
@@ -398,6 +403,11 @@ fn item_of(x: &Value) -> Option<Item> {
         status: Status::parse(&s("status").unwrap_or_default()),
         raw: s("raw").filter(|r| r.len() <= 16_384 && r.bytes().all(|b| b.is_ascii_hexdigit())),
         absorbed: false,
+        faucet_invoice: s("faucet_invoice").filter(|v| {
+            (6..=128).contains(&v.len())
+                && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        }),
+        faucet_invoice_expires_at: n("faucet_invoice_expires_at").filter(|&t| t > 0),
     })
 }
 
@@ -737,9 +747,16 @@ impl Activity {
             .items
             .iter()
             .map(|i| {
-                json!({"kind": i.kind, "amount": i.amount.to_string(), "fee": i.fee.to_string(), "other": i.other,
+                let mut m = json!({"kind": i.kind, "amount": i.amount.to_string(), "fee": i.fee.to_string(), "other": i.other,
                        "id": i.id, "nonce": i.nonce.map(|x| x.to_string()), "height": i.height.map(|x| x.to_string()),
-                       "time": i.time.to_string(), "status": i.status.text(), "raw": i.raw})
+                       "time": i.time.to_string(), "status": i.status.text(), "raw": i.raw});
+                if let Some(inv) = &i.faucet_invoice {
+                    m["faucet_invoice"] = Value::String(inv.clone());
+                }
+                if let Some(exp) = i.faucet_invoice_expires_at {
+                    m["faucet_invoice_expires_at"] = Value::String(exp.to_string());
+                }
+                m
             })
             .collect();
         let seen = self.seen.as_ref().map(|s| {
@@ -820,6 +837,8 @@ mod tests {
             status: Status::Refused("E_TX_NONCE".into()),
             raw: raw.map(String::from),
             absorbed: false,
+            faucet_invoice: None,
+            faucet_invoice_expires_at: None,
         };
         // the file cannot be read (a folder stands in its place) while the wallet starts
         std::fs::create_dir_all(dir.join("activity.json")).unwrap();
@@ -939,6 +958,8 @@ mod tests {
             status: Status::InBlock(n),
             raw: None,
             absorbed: false,
+            faucet_invoice: None,
+            faucet_invoice_expires_at: None,
         };
         let mut a = Activity::default();
         a.push(item("sent", Some("a"), 1));
@@ -965,7 +986,7 @@ mod tests {
 
     fn sent(id: &str, status: Status, raw: Option<String>) -> Item {
         Item { kind: "sent".into(), amount: 5, fee: 1, other: None, id: Some(id.into()), nonce: Some(1), height: None,
-               time: 9, status, raw, absorbed: false }
+               time: 9, status, raw, absorbed: false, faucet_invoice: None, faucet_invoice_expires_at: None }
     }
 
     fn damaged(dir: &std::path::Path) -> Vec<String> {

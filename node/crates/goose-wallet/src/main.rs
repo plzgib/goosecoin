@@ -32,7 +32,7 @@ use goose_wallet::{addr, keyfile, keys::Keys, message, node::NodeClient, params_
 
 const USAGE: &str = "usage: goosewallet --file FILE [--net NET] [--node URL] COMMAND ...
 commands: new [--no-password] [--passphrase] | restore [--no-password] [--passphrase] | address | words | balance |
-          send TO AMOUNT [--fee AMOUNT] | signin POOL_NAME [--hours N] | sign-message TEXT
+          send TO AMOUNT [--fee AMOUNT] [--nonce N] | signin POOL_NAME [--hours N] | sign-message TEXT
        goosewallet verify-message [PROOF_FILE]   (no --file: reads the proof from PROOF_FILE or stdin)
 a test node's chain: [--test-param NAME=N]... (goosecoin-3-test) [--genesis-time SECONDS] (goosecoin-3-test, goosecoin-main-rehearsal)";
 
@@ -46,6 +46,7 @@ struct Args {
     no_password: bool,
     passphrase: bool,
     fee: Option<String>,
+    nonce: Option<u64>,
     hours: u64,
     test_param: Vec<String>,
     genesis_time: Option<i128>,
@@ -60,6 +61,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
         no_password: false,
         passphrase: false,
         fee: None,
+        nonce: None,
         hours: 6,
         test_param: vec![],
         genesis_time: None,
@@ -83,6 +85,16 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             "--no-password" => a.no_password = true,
             "--passphrase" => a.passphrase = true,
             "--fee" => a.fee = Some(val()?),
+            "--nonce" => {
+                if a.nonce.is_some() {
+                    return Err("--nonce may only be given once".to_string());
+                }
+                a.nonce = Some(
+                    val()?
+                        .parse()
+                        .map_err(|_| "--nonce wants a whole number".to_string())?,
+                )
+            }
             "--test-param" => a.test_param.push(val()?),
             "--genesis-time" => {
                 a.genesis_time = Some(
@@ -100,6 +112,9 @@ fn parse(argv: &[String]) -> Result<Args, String> {
     }
     if !net_given {
         a.net = String::new(); // from the key file, or goosecoin-3-test for a new one
+    }
+    if a.nonce.is_some() && a.rest.first().map(String::as_str) != Some("send") {
+        return Err("--nonce is only for send".to_string());
     }
     Ok(a)
 }
@@ -258,6 +273,14 @@ fn run(a: Args) -> Result<Value, String> {
             };
             let n = node()?;
             let acc = n.account(&keys.addr)?;
+            if let Some(expected_nonce) = a.nonce {
+                if acc.nonce != expected_nonce {
+                    return Err(format!(
+                        "the node says this send would be refused: nonce_changed (expected {expected_nonce}, got {})",
+                        acc.nonce
+                    ));
+                }
+            }
             let q = n.quote(&keys.addr, amount, fee)?;
             if q.get("enough") != Some(&Value::Bool(true)) {
                 let code = q.get("code").and_then(Value::as_str).unwrap_or("?");
@@ -268,7 +291,7 @@ fn run(a: Args) -> Result<Value, String> {
             Ok(
                 json!({"ok": r.get("ok") == Some(&Value::Bool(true)), "id": goose_rules::codec::to_hex(&txid),
                       "status": r.get("status"), "code": r.get("code"), "to": addr::encode(&to),
-                      "amount": amount.to_string(), "fee": fee.to_string()}),
+                      "amount": amount.to_string(), "fee": fee.to_string(), "nonce": acc.nonce.to_string()}),
             )
         }
         ("signin", [name]) => {
@@ -285,6 +308,36 @@ fn run(a: Args) -> Result<Value, String> {
             Ok(json!({"ok": true, "address": keys.address(), "message": text, "proof": proof}))
         }
         _ => Err(USAGE.into()),
+    }
+}
+
+#[cfg(test)]
+mod nonce_tests {
+    use super::parse;
+
+    fn argv(xs: &[&str]) -> Vec<String> {
+        xs.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn nonce_flag_requires_single_send_command() {
+        let ok = parse(&argv(&["--nonce", "7", "send", "goose1abc", "1"])).unwrap();
+        assert_eq!(ok.nonce, Some(7));
+
+        let dup = parse(&argv(&["--nonce", "1", "--nonce", "2", "send", "goose1abc", "1"]))
+            .err()
+            .expect("duplicate --nonce should fail");
+        assert!(dup.contains("only be given once"), "{dup}");
+
+        let wrong_cmd = parse(&argv(&["--nonce", "1", "balance"]))
+            .err()
+            .expect("--nonce on balance should fail");
+        assert!(wrong_cmd.contains("only for send"), "{wrong_cmd}");
+
+        let bad_num = parse(&argv(&["--nonce", "nope", "send", "goose1abc", "1"]))
+            .err()
+            .expect("non-numeric --nonce should fail");
+        assert!(bad_num.contains("whole number"), "{bad_num}");
     }
 }
 

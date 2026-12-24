@@ -258,6 +258,8 @@ pub struct Backend {
     sending: Mutex<()>,
     /// When the sends on their way are looked for next (crate::tracker).
     looks: Mutex<tracker::Schedule>,
+    /// Native desktop faucet client (crate::faucet): never holds wallet keys or signs sends.
+    faucet: crate::faucet::Faucet,
 }
 
 /// When an own node that is not running is started again by itself (`node_watch`): soon after the first failure, then
@@ -1047,40 +1049,81 @@ pub fn make_data_dir(data: &std::path::Path) -> Result<(), String> {
 
 impl Backend {
     pub fn open(cfg: Config) -> Result<Arc<Backend>, String> {
-        Self::open_with(cfg, true)
+        Self::open_with_faucet(cfg, true, None)
     }
 
     /// For `--check`: the wallet as `open` makes it, but no setting is written (`settings.json` stays as it is,
     /// also when the flags given differ from it).
     pub fn open_to_look(cfg: Config) -> Result<Arc<Backend>, String> {
-        Self::open_with(cfg, false)
+        Self::open_with_faucet(cfg, false, None)
     }
 
-    fn open_with(cfg: Config, save: bool) -> Result<Arc<Backend>, String> {
-        Self::open_from(cfg, save, |data, count_start| {
-            crate::update::Updater::with_launch(
-                data.to_path_buf(),
-                crate::update::Sources::official(),
-                std::env::current_exe().ok(),
-                VERSION,
-                crate::update::enabled(),
-                count_start,
-            )
-        })
+    fn default_updater(data: &std::path::Path, count_start: bool) -> Arc<crate::update::Updater> {
+        crate::update::Updater::with_launch(
+            data.to_path_buf(),
+            crate::update::Sources::official(),
+            std::env::current_exe().ok(),
+            VERSION,
+            crate::update::enabled(),
+            count_start,
+        )
     }
 
     /// `updater` makes the updater on the data folder, and is told whether this start counts (a test brings its
     /// own: a test build has updates off).
+    #[cfg(test)]
     fn open_from(
         cfg: Config,
         save: bool,
         updater: impl FnOnce(&std::path::Path, bool) -> Arc<crate::update::Updater>,
+    ) -> Result<Arc<Backend>, String> {
+        Self::open_from_with_faucet(cfg, save, updater, None, false)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_with_faucet_test_payments(
+        cfg: Config,
+        save: bool,
+        faucet_override: Option<crate::faucet::DevOverride>,
+    ) -> Result<Arc<Backend>, String> {
+        Self::open_from_with_faucet(cfg, save, Self::default_updater, faucet_override, true)
+    }
+
+    pub fn open_with_faucet(
+        cfg: Config,
+        save: bool,
+        faucet_override: Option<crate::faucet::DevOverride>,
+    ) -> Result<Arc<Backend>, String> {
+        Self::open_from_with_faucet(cfg, save, Self::default_updater, faucet_override, false)
+    }
+
+    fn open_from_with_faucet(
+        cfg: Config,
+        save: bool,
+        updater: impl FnOnce(&std::path::Path, bool) -> Arc<crate::update::Updater>,
+        faucet_override: Option<crate::faucet::DevOverride>,
+        test_http_payments: bool,
     ) -> Result<Arc<Backend>, String> {
         make_data_dir(&cfg.data)?;
         // first of all, so that a start is counted before anything below can fail: an update that cannot open the
         // wallet is then put back after its tries. A look (--check) is no start of the program: it counts nothing
         let update = updater(&cfg.data, save);
         let p = Arc::new(goose_wallet::params_for(&cfg.net, &cfg.test_params, cfg.genesis_time)?);
+        #[cfg_attr(not(test), allow(unused_mut))]
+        let mut faucet = crate::faucet::Faucet::new(
+            cfg.data.clone(),
+            cfg.net.clone(),
+            &p,
+            &cfg.test_params,
+            cfg.genesis_time,
+            faucet_override.as_ref(),
+        )?;
+        #[cfg(test)]
+        if test_http_payments {
+            faucet.enable_test_http_payments();
+        }
+        #[cfg(not(test))]
+        let _ = test_http_payments;
         let mut settings = Settings::load(&cfg.data);
         // The last run on this folder ended without a quit (a crash, a kill, a power cut): this start turns nothing
         // on by itself (#158). Mining waits for the person (`Settings::mining_waits`, saved below with the rest), and
@@ -1209,6 +1252,7 @@ impl Backend {
             link: Arc::new(Mutex::new(Link::default())),
             sending: Mutex::new(()),
             looks: Mutex::new(tracker::Schedule::default()),
+            faucet,
         });
         if save {
             // The start is complete: from here a wallet runs on the folder. Only a quit takes the mark away
@@ -1271,6 +1315,50 @@ impl Backend {
             "pool.stats" => self.pool_stats(),
             "pool.team" => self.pool_team(),
             "pool.science" => self.pool_science(),
+            "faucet.status" => {
+                let sess = self.faucet_session()?;
+                self.faucet.status(&sess, args)
+            }
+            "faucet.attempt.start" => {
+                let sess = self.faucet_session()?;
+                self.faucet.attempt_start(&sess, args)
+            }
+            "faucet.attempt.pickup" => {
+                let sess = self.faucet_session()?;
+                self.faucet.attempt_pickup(&sess, args)
+            }
+            "faucet.attempt.bite" => {
+                let sess = self.faucet_session()?;
+                self.faucet.attempt_bite(&sess, args)
+            }
+            "faucet.attempt.claim" => {
+                let sess = self.faucet_session()?;
+                self.faucet.attempt_claim(&sess, args)
+            }
+            "faucet.attempt.check" => {
+                let sess = self.faucet_session()?;
+                self.faucet.attempt_check(&sess, args)
+            }
+            "faucet.rocket.invoice" => {
+                let sess = self.faucet_session()?;
+                self.faucet.rocket_invoice(&sess, args)
+            }
+            "faucet.rocket.check" => {
+                let sess = self.faucet_session()?;
+                self.faucet.rocket_check(&sess, args)
+            }
+            "faucet.rocket.cancel" => {
+                let sess = self.faucet_session()?;
+                self.faucet.rocket_cancel(&sess, args)
+            }
+            "faucet.rocket.fire" => {
+                let sess = self.faucet_session()?;
+                self.faucet.rocket_fire(&sess, args)
+            }
+            "faucet.prepare" => {
+                let sess = self.faucet_session()?;
+                self.faucet.prepare(&sess, args)
+            }
             "report.send" => self.report_send(args),
             "settings.get" => self.settings_get(),
             "settings.set" => self.settings_set(args),
@@ -1728,6 +1816,22 @@ impl Backend {
         keyfile::replace(&self.file, text)
     }
 
+    fn faucet_session(&self) -> Result<crate::faucet::SessionTicket, String> {
+        let i = lock(&self.inner);
+        let addr = match &i.keys {
+            Some(k) => k.address(),
+            None => {
+                return Err(if self.file.exists() || i.key_kept.is_some() {
+                    "the wallet is locked"
+                } else {
+                    "there is no wallet yet"
+                }
+                .to_string());
+            }
+        };
+        self.faucet.capture_session(&addr)
+    }
+
     fn source(&self) -> &'static str {
         match self.edition() {
             Edition::Full => "your node",
@@ -1762,6 +1866,7 @@ impl Backend {
                   "address": head.map(|h| h.addr), "key_file_gone": file == KeyFile::Gone, "key_file_wrong": file == KeyFile::Wrong,
                   "science_move": moving.filter(|_| wallet == "locked"),
                   "settings_unread": lock(&self.inner).settings.unread.is_some(),
+                  "faucet": self.faucet.info(),
                   "links": {"kessler_team": LINKS[0], "source": LINKS[1], "explorer": LINKS[2], "kessler_signup": LINKS[3]},
                   "kessler_invite": crate::kessler::INVITE}),
         )
@@ -1925,6 +2030,7 @@ impl Backend {
 
     /// A wallet just opened, from the key file text `text`: mining starts if the setting says so.
     fn opened(&self, keys: Arc<Keys>, text: Zeroizing<String>) {
+        let addr_str = keys.address();
         let start = {
             let mut i = lock(&self.inner);
             i.keys = Some(keys);
@@ -1932,6 +2038,36 @@ impl Backend {
             self.last_touch.store(now(), Ordering::SeqCst);
             i.last = None;
             i.signin_until = 0;
+            let recovered: Vec<crate::faucet::RecoveredPayment> = i
+                .activity
+                .items
+                .iter()
+                .filter(|x| {
+                    x.kind == "sent"
+                        && (!matches!(x.status, Status::Refused(_)) || x.status.refused_over_number())
+                })
+                .filter_map(|x| {
+                    Some(crate::faucet::RecoveredPayment {
+                        invoice_id: x.faucet_invoice.clone()?,
+                        txid: x.id.clone()?,
+                        to: x.other.clone()?,
+                        amount_base: x.amount,
+                        created_at: x.time,
+                    })
+                })
+                .collect();
+            let refused_invoices: Vec<String> = i
+                .activity
+                .items
+                .iter()
+                .filter(|x| {
+                    x.kind == "sent"
+                        && matches!(x.status, Status::Refused(_))
+                        && !x.status.refused_over_number()
+                })
+                .filter_map(|x| x.faucet_invoice.clone())
+                .collect();
+            self.faucet.on_open(&addr_str, &recovered, &refused_invoices);
             // after a crash the setting waits for the person's next own instruction (#158)
             i.settings.start_mining && !i.settings.mining_waits
         };
@@ -1957,6 +2093,7 @@ impl Backend {
                 goose_node::net::guard::log::warn("the wallet locked, but mining did not take the stop");
             }
         }
+        self.faucet.on_lock();
         Ok(json!({}))
     }
 
@@ -2248,6 +2385,15 @@ impl Backend {
             Some(_) => return Err("fee is text, like \"0.01\"".into()),
         };
         let keys = self.keys()?;
+        if let Some(rv) = a.get("review_id") {
+            if !rv.is_null() {
+                let rid = rv
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 128)
+                    .ok_or("review_id must be a non-empty string")?;
+                self.faucet.check_draft(rid, &keys.address(), &to, amount)?;
+            }
+        }
         let c = self.client()?;
         let sends = self.open_sends(&keys.addr);
         let q = c.quote(&keys.addr, amount, fee)?;
@@ -2332,6 +2478,47 @@ impl Backend {
         }
         // this send's number is above the account's: sends of this wallet are still waiting before it
         let behind_earlier = nonce > acc.nonce;
+        // Revalidate and exclusively reserve any faucet draft immediately before signing so that
+        // expiry/grace updates, concurrent cancellation, or a crash after Activity save cannot
+        // permit a stale or duplicate rocket payment.
+        let reservation = match a.get("review_id") {
+            None | Some(Value::Null) => None,
+            Some(rv) => {
+                let rid = rv
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 128)
+                    .ok_or("review_id must be a non-empty string")?;
+                Some(self.faucet.reserve_draft(rid, &keys.address(), &to, amount)?)
+            }
+        };
+        let faucet_invoice = reservation
+            .as_ref()
+            .and_then(|r| r.invoice_id().map(str::to_string));
+        let faucet_invoice_expires_at = reservation
+            .as_ref()
+            .and_then(|r| r.invoice_expires_at());
+        if faucet_invoice.is_some() && behind_earlier {
+            return Err(
+                "wait for your earlier pending send to land before paying for a rocket order"
+                    .into(),
+            );
+        }
+        if faucet_invoice.is_some() && self.full().is_none() {
+            let eyes = tracker::Eyes {
+                client: &c,
+                local: None,
+                p: &self.p,
+            };
+            if matches!(
+                eyes.ask(&"00".repeat(32), height_of(&st).unwrap_or(0)),
+                Err(tracker::Fail::NoCall)
+            ) {
+                return Err(
+                    "this pool cannot verify rocket payments: switch to a newer pool or use your own node"
+                        .into(),
+                );
+            }
+        }
         let (txid, raw) = send::build_send(&self.p, &keys, to, amount, fee, nonce)?;
         let id = goose_rules::codec::to_hex(&txid);
         // written down BEFORE it goes out: if the answer is lost, the send is still known (and offered
@@ -2360,6 +2547,8 @@ impl Backend {
                 status: Status::OnItsWay,
                 raw: Some(goose_rules::codec::to_hex(&raw)),
                 absorbed: false,
+                faucet_invoice,
+                faucet_invoice_expires_at,
             });
             if let Err(e) = i.activity.save(&self.cfg.data) {
                 // an error means it was not sent: the send must not stay "on its way" in memory, or the
@@ -2369,6 +2558,18 @@ impl Backend {
             }
         }
         let mut warnings = vec![];
+        if faucet_invoice_expires_at.is_some_and(|exp| now() >= exp) {
+            let mut i = lock(&self.inner);
+            i.activity.items.retain(|x| x.id.as_deref() != Some(id.as_str()));
+            let save_failed = i.activity.save(&self.cfg.data).is_err();
+            drop(i);
+            if save_failed {
+                if let Some(res) = reservation {
+                    res.commit(&id, amount);
+                }
+            }
+            return Err("This invoice has expired. Do not pay it.".into());
+        }
         match c.post_tx(&raw) {
             Ok(r) if r.get("ok") == Some(&Value::Bool(true)) => {}
             Ok(r) if behind_earlier && node_word(r.get("code")) == "E_TX_NONCE" => {
@@ -2382,19 +2583,32 @@ impl Backend {
                 );
             }
             Ok(r) => {
-                // the node said no: the send is not on its way, by its word alone (see `refused_may_land`)
+                // the node said no: the send is not on its way, by its word alone (see `refused_may_land`).
+                // Dropping `reservation` releases the invoice lock once the Activity update succeeds, unless
+                // the refusal was over the nonce (where the tx may still have landed) or saving failed.
                 let code = node_word(r.get("code"));
+                let refused_status = Status::Refused(code.clone());
+                let keep_invoice_locked = refused_status.refused_over_number();
                 let mut i = lock(&self.inner);
                 for x in i.activity.items.iter_mut().filter(|x| x.id.as_deref() == Some(id.as_str())) {
-                    x.status = Status::Refused(code.clone());
+                    x.status = refused_status.clone();
                 }
-                let _ = i.activity.save(&self.cfg.data);
+                let save_failed = i.activity.save(&self.cfg.data).is_err();
+                drop(i);
+                if save_failed || keep_invoice_locked {
+                    if let Some(res) = reservation {
+                        res.commit(&id, amount);
+                    }
+                }
                 return Err(format!("the node did not take this send: {}", refusal_words(&code)));
             }
             Err(_) => warnings.push(
                 "The node did not answer. The send is saved and offered again every minute; do not send it again."
                     .to_string(),
             ),
+        }
+        if let Some(res) = reservation {
+            res.commit(&id, amount);
         }
         v["id"] = Value::from(id);
         v["status"] = Value::from("on its way");
@@ -3345,6 +3559,7 @@ impl Backend {
             crate::proxy::set(&p)?;
             proxy_new = lock(&self.inner).settings.proxy != p;
             lock(&self.inner).settings.proxy = p;
+            self.faucet.on_proxy_change();
         }
         if let Some(s) = start_mining {
             let mut i = lock(&self.inner);
@@ -4533,6 +4748,8 @@ impl Backend {
                         status: Status::InBlock(r.height),
                         raw: None,
                         absorbed: false,
+                        faucet_invoice: None,
+                        faucet_invoice_expires_at: None,
                     });
                 }
                 if came > 0 && !undecided && !unexplained {
@@ -4563,6 +4780,8 @@ impl Backend {
                             status: Status::InBlock(height.unwrap_or(0)),
                             raw: None,
                             absorbed: false,
+                            faucet_invoice: None,
+                            faucet_invoice_expires_at: None,
                         });
                     }
                 }
@@ -4589,6 +4808,8 @@ impl Backend {
                                 status: Status::InBlock(height.unwrap_or(0)),
                                 raw: None,
                                 absorbed: false,
+                                faucet_invoice: None,
+                                faucet_invoice_expires_at: None,
                             });
                         }
                     }
@@ -4665,7 +4886,8 @@ impl Backend {
     /// this wallet's own sends nor behind its last look (a node that is syncing does not have the money yet, while
     /// the send waits elsewhere and lands): for a number the account has used, the node says the number is used, the
     /// account (read again) shows it used, no lower-numbered send of this wallet is still open, and the
-    /// node's lookup finds the send in no block and not waiting. Not finding a send never refuses it.
+    /// node's lookup finds the send in no block and not waiting. Not finding an ordinary send never refuses it
+    /// (expired faucet rocket payments whose nonce is unused are softly released as `invoice_expired`, still tracked 120 blocks).
     fn resend(
         &self,
         c: &NodeClient,
@@ -4675,27 +4897,50 @@ impl Backend {
         st: &serde_json::Map<String, Value>,
     ) {
         let tip = height_of(st);
-        // (id, signed bytes, number) of the sends on their way; the numbers of the sends still open (on their
-        // way, or in a block not yet deep); whether the node has not reached the highest block any send of this wallet
-        // is in, or the last look, or its height is not believable: then it is not asked for a refusal
-        type Due = Vec<(String, String, Option<u64>)>;
-        let (due, open, behind): (Due, Vec<u64>, bool) = {
+        // (id, signed bytes, number, optional rocket invoice deadline) of the sends on their way; the numbers
+        // of the sends still open (on their way, or in a block not yet deep); whether the node has not reached
+        // the highest block any send of this wallet is in, or the last look, or its height is not believable:
+        // then it is not asked for a refusal
+        type Due = Vec<(String, String, Option<u64>, Option<u64>)>;
+        let now_s = now();
+        let (due, mut pending_counts, mut open_counts, behind): (
+            Due,
+            std::collections::HashMap<u64, usize>,
+            std::collections::HashMap<u64, usize>,
+            bool,
+        ) = {
             let mut i = lock(&self.inner);
-            i.resent_at = i.resent_at.min(now()); // the clock was set back: the wait does not grow by it
-            if now() < i.resent_at + RESEND_SECONDS {
+            i.resent_at = i.resent_at.min(now_s); // the clock was set back: the wait does not grow by it
+            if now_s < i.resent_at + RESEND_SECONDS {
                 return;
             }
-            i.resent_at = now();
+            i.resent_at = now_s;
             let sent = || i.activity.items.iter().filter(|x| x.kind == "sent");
+            let mut due: Due = sent()
+                .filter(|x| x.status.is_pending())
+                .filter_map(|x| {
+                    let deadline = x
+                        .faucet_invoice_expires_at
+                        .or_else(|| x.faucet_invoice.as_ref().map(|_| x.time.saturating_add(900)));
+                    Some((x.id.clone()?, x.raw.clone()?, x.nonce, deadline))
+                })
+                .collect();
+            due.sort_by_key(|(_, _, n, _)| n.unwrap_or(u64::MAX));
+            let mut pending_counts = std::collections::HashMap::new();
+            for n in sent().filter(|x| x.status.is_pending()).filter_map(|x| x.nonce) {
+                *pending_counts.entry(n).or_insert(0) += 1;
+            }
+            let mut open_counts = std::collections::HashMap::new();
+            for n in sent()
+                .filter(|x| x.status.is_pending() || matches!(x.status, Status::InBlock(_)) && x.raw.is_some())
+                .filter_map(|x| x.nonce)
+            {
+                *open_counts.entry(n).or_insert(0) += 1;
+            }
             (
-                sent()
-                    .filter(|x| x.status.is_pending())
-                    .filter_map(|x| Some((x.id.clone()?, x.raw.clone()?, x.nonce)))
-                    .collect(),
-                sent()
-                    .filter(|x| x.status.is_pending() || matches!(x.status, Status::InBlock(_)) && x.raw.is_some())
-                    .filter_map(|x| x.nonce)
-                    .collect(),
+                due,
+                pending_counts,
+                open_counts,
                 tip.is_none_or(|t| sent().filter_map(|x| x.height).any(|h| t < h))
                     || self.behind_last_look(&i.activity, addr, st),
             )
@@ -4706,7 +4951,47 @@ impl Backend {
             p: &self.p,
         };
         let mut refused = vec![];
-        for (k, raw, n) in due {
+        let mut expired_released_nonces = std::collections::HashSet::<u64>::new();
+        let drop_nonce = |counts: &mut std::collections::HashMap<u64, usize>, n: u64| {
+            if let Some(cnt) = counts.get_mut(&n) {
+                *cnt = cnt.saturating_sub(1);
+            }
+        };
+        let has_in_range = |counts: &std::collections::HashMap<u64, usize>, lo: u64, hi: u64| {
+            counts.iter().any(|(&m, &cnt)| cnt > 0 && m >= lo && m < hi)
+        };
+        for (k, raw, n, inv_exp) in due {
+            // Never freshly rebroadcast a faucet rocket payment after its invoice payment window has ended
+            // (re-sample the clock per item so an earlier slow node call cannot cross a later deadline).
+            // Tracker continues watching any transaction already submitted, and if the node has no record
+            // of the expired send we release the nonce via a soft refusal (`refused_over_number`) so
+            // later ordinary sends never stall behind a dead nonce while still correcting if it lands.
+            if inv_exp.is_some_and(|exp| now() >= exp) {
+                if !behind {
+                    if let Some(n) = n {
+                        if let Ok(now_nonce) = c.account(addr).map(|a| a.nonce) {
+                            if tip.is_some_and(|t| eyes.ask(&k, t).is_ok_and(|a| a == tracker::Answer::Unknown)) {
+                                let code = if now_nonce > n {
+                                    Some("nonce_used_elsewhere")
+                                } else if now_nonce == n {
+                                    Some("invoice_expired")
+                                } else if !has_in_range(&pending_counts, now_nonce, n) {
+                                    Some("E_TX_NONCE")
+                                } else {
+                                    None
+                                };
+                                if let Some(code) = code {
+                                    drop_nonce(&mut pending_counts, n);
+                                    drop_nonce(&mut open_counts, n);
+                                    expired_released_nonces.insert(n);
+                                    refused.push((k, code.to_string()));
+                                }
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             let Ok(bytes) = goose_rules::codec::from_hex(&raw) else { continue };
             // a node that cannot answer now is asked again next time
             let Ok(r) = c.post_tx(&bytes) else { continue };
@@ -4726,13 +5011,20 @@ impl Backend {
                 //   one is still open (a gap that nothing of this wallet fills: a send in between was refused).
                 let Ok(now_nonce) = c.account(addr).map(|a| a.nonce) else { continue };
                 let (code, free) = if now_nonce > n {
-                    ("nonce_used_elsewhere", !open.iter().any(|m| *m < n))
+                    ("nonce_used_elsewhere", !has_in_range(&open_counts, 0, n))
                 } else if now_nonce < n {
-                    ("E_TX_NONCE", !open.iter().any(|m| *m >= now_nonce && *m < n))
+                    ("E_TX_NONCE", !has_in_range(&open_counts, now_nonce, n))
                 } else {
                     continue;
                 };
                 if free && tip.is_some_and(|t| eyes.ask(&k, t).is_ok_and(|a| a == tracker::Answer::Unknown)) {
+                    if code == "E_TX_NONCE"
+                        && expired_released_nonces.iter().any(|&m| m >= now_nonce && m < n)
+                    {
+                        drop_nonce(&mut pending_counts, n);
+                        drop_nonce(&mut open_counts, n);
+                        expired_released_nonces.insert(n);
+                    }
                     refused.push((k, code.to_string()));
                 }
             } else if n >= nonce {
@@ -4745,6 +5037,7 @@ impl Backend {
         }
         // not while a send is made: it would miss the refusal
         let _one = lock(&self.sending);
+        let mut refused_invoices = Vec::new();
         let mut i = lock(&self.inner);
         for (id, code) in &refused {
             for x in i
@@ -4755,11 +5048,21 @@ impl Backend {
             {
                 if x.status.is_pending() {
                     x.status = Status::Refused(code.clone());
+                    if !x.status.refused_over_number() {
+                        if let Some(inv_id) = x.faucet_invoice.clone() {
+                            refused_invoices.push(inv_id);
+                        }
+                    }
                 }
             }
         }
-        let _ = i.activity.save(&self.cfg.data);
+        let saved_ok = i.activity.save(&self.cfg.data).is_ok();
         drop(i);
+        if saved_ok {
+            for inv_id in refused_invoices {
+                self.faucet.forget_paid_invoice(&inv_id);
+            }
+        }
         for (id, code) in refused {
             self.event("refused", json!({"id": id, "code": code}));
         }
@@ -4944,6 +5247,7 @@ impl Backend {
         }
         let _ = i.settings.save(&self.cfg.data);
         drop(i);
+        self.faucet.on_close();
         self.stop_engines();
         stopped_it
     }
@@ -5726,5 +6030,574 @@ mod own_node_tests {
         let c = chain(&b);
         done(&b, &dir);
         assert_eq!(c["height"], 5, "{c}");
+    }
+}
+
+#[cfg(test)]
+mod faucet_rocket_send_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
+
+    fn test_dir(name: &str) -> PathBuf {
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!(
+            "goose-backend-faucet-{name}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    fn read_http(stream: &std::net::TcpStream) -> Option<(String, String, Vec<u8>)> {
+        let mut r = BufReader::new(stream.try_clone().ok()?);
+        let mut line = String::new();
+        r.read_line(&mut line).ok()?;
+        let mut parts = line.split_whitespace();
+        let method = parts.next()?.to_string();
+        let target = parts.next()?.to_string();
+        let mut len = 0usize;
+        loop {
+            let mut h = String::new();
+            r.read_line(&mut h).ok()?;
+            if h == "\r\n" || h == "\n" || h.is_empty() {
+                break;
+            }
+            if let Some((k, v)) = h.split_once(':') {
+                if k.trim().eq_ignore_ascii_case("content-length") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+            }
+        }
+        let mut body = vec![0u8; len];
+        if len > 0 {
+            r.read_exact(&mut body).ok()?;
+        }
+        Some((method, target, body))
+    }
+
+    #[test]
+    fn rocket_send_refuses_queue_behind_earlier_and_stops_rebroadcast_after_expiry() {
+        let pinned = addr::encode(&[77u8; 32]);
+        let other = addr::encode(&[88u8; 32]);
+        let params = goose_wallet::params_for("goosecoin-3-test", &[], Some(1_800_000_000)).unwrap();
+        let chain_id = goose_rules::codec::to_hex(&params.chain_id());
+
+        // Mock node server with controllable nonce, post_tx mode, post counter, and tx lookup.
+        let node_nonce = Arc::new(AtomicU64::new(0));
+        let post_drop = Arc::new(AtomicBool::new(false));
+        let post_count = Arc::new(AtomicUsize::new(0));
+        let mined_txids: Arc<Mutex<std::collections::HashSet<String>>> =
+            Arc::new(Mutex::new(std::collections::HashSet::new()));
+        let waiting_txid: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let tx_lookup_missing = Arc::new(AtomicBool::new(false));
+        let node_stop = Arc::new(AtomicBool::new(false));
+
+        let nl = TcpListener::bind("127.0.0.1:0").unwrap();
+        let node_url = format!("http://127.0.0.1:{}", nl.local_addr().unwrap().port());
+        nl.set_nonblocking(true).unwrap();
+        let (nn, pd, pc, mt, wt, tlm, ns, cid, node_params) = (
+            node_nonce.clone(),
+            post_drop.clone(),
+            post_count.clone(),
+            mined_txids.clone(),
+            waiting_txid.clone(),
+            tx_lookup_missing.clone(),
+            node_stop.clone(),
+            chain_id.clone(),
+            params.clone(),
+        );
+        let node_srv = std::thread::spawn(move || {
+            while !ns.load(Ordering::SeqCst) {
+                let Ok((mut s, _)) = nl.accept() else {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    continue;
+                };
+                let _ = s.set_nonblocking(false);
+                let Some((method, target, req_body)) = read_http(&s) else { continue };
+                if method == "POST" && target == "/api/tx" {
+                    pc.fetch_add(1, Ordering::SeqCst);
+                    if pd.load(Ordering::SeqCst) {
+                        drop(s);
+                        continue;
+                    }
+                    let expected_nonce = nn.load(Ordering::SeqCst);
+                    let tx_nonce = serde_json::from_slice::<Value>(&req_body)
+                        .ok()
+                        .and_then(|v| v["tx"].as_str().map(str::to_string))
+                        .and_then(|hex| goose_rules::codec::from_hex(&hex).ok())
+                        .and_then(|raw| goose_rules::offer::decode_tx(&node_params, 200, &raw).ok())
+                        .and_then(|tx| match tx {
+                            goose_rules::codec::Tx::Send(s) => Some(s.nonce),
+                            _ => None,
+                        });
+                    let body = if tx_nonce.is_some_and(|n| n != expected_nonce) {
+                        json!({"ok": false, "status": "rejected", "code": "E_TX_NONCE"})
+                    } else {
+                        json!({"ok": true, "status": "accepted"})
+                    }
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes());
+                    continue;
+                }
+                let body = if target.starts_with("/api/status") {
+                    json!({"ok": true, "ready": true, "net_id": "goosecoin-3-test", "chain_id": cid, "height": "200", "time": now().to_string()})
+                } else if target.starts_with("/api/account") {
+                    json!({"ok": true, "balance": "500000000", "nonce": nn.load(Ordering::SeqCst).to_string(), "height": "200"})
+                } else if target.starts_with("/api/quote") {
+                    json!({"ok": true, "enough": true, "fee": "1000000"})
+                } else if target.starts_with("/api/tx?id=") {
+                    if tlm.load(Ordering::SeqCst) {
+                        json!({"ok": false, "code": "not_found"})
+                    } else {
+                        let qid = target.trim_start_matches("/api/tx?id=");
+                        let mined = mt.lock().unwrap().contains(qid);
+                        let waiting = wt.lock().unwrap().as_deref() == Some(qid);
+                        if mined {
+                            json!({"ok": true, "status": "mined", "height": "200", "confirmations": "1"})
+                        } else if waiting {
+                            json!({"ok": true, "status": "waiting"})
+                        } else {
+                            json!({"ok": true, "status": "unknown"})
+                        }
+                    }
+                } else {
+                    json!({"ok": false, "code": "not_found"})
+                }
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+
+        // Mock live faucet server issuing one rocket invoice + accepting cancel.
+        let fl = TcpListener::bind("127.0.0.1:0").unwrap();
+        let faucet_url = format!("http://127.0.0.1:{}", fl.local_addr().unwrap().port());
+        fl.set_nonblocking(true).unwrap();
+        let faucet_stop = Arc::new(AtomicBool::new(false));
+        let (fs, pin_bg) = (faucet_stop.clone(), pinned.clone());
+        let inv_seq = Arc::new(AtomicUsize::new(0));
+        let inv_bg = inv_seq.clone();
+        let faucet_srv = std::thread::spawn(move || {
+            while !fs.load(Ordering::SeqCst) {
+                let Ok((mut s, _)) = fl.accept() else {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    continue;
+                };
+                let _ = s.set_nonblocking(false);
+                let Some((_method, target, _body)) = read_http(&s) else { continue };
+                let (extra_hdr, body) = if target.starts_with("/api/status") {
+                    (
+                        "Set-Cookie: gf_id=abcdefghij.0123456789abcdef01234567; Path=/; HttpOnly; Max-Age=86400\r\n",
+                        json!({
+                            "ok": true,
+                            "mode": "live",
+                            "donation": {"available": true, "address": pin_bg},
+                            "rocket": {"available": true, "cost_atomic": 1_000_000, "max_launches": 2, "buyable_remaining": 2},
+                        }),
+                    )
+                } else if target == "/api/rocket/invoice" {
+                    let n = inv_bg.fetch_add(1, Ordering::SeqCst) + 1;
+                    (
+                        "",
+                        json!({
+                            "ok": true,
+                            "mode": "live",
+                            "invoice_id": format!("inv_deadline_{n:02}"),
+                            "pay_to": pin_bg,
+                            "quantity": 1,
+                            "amount_atomic": 1_000_020,
+                            "amount_goose": "0.0100002",
+                            "expires_in_secs": 300,
+                            "in_grace": false,
+                            "min_confs": 1,
+                        }),
+                    )
+                } else if target == "/api/rocket/cancel" {
+                    ("", json!({"ok": true}))
+                } else {
+                    ("", json!({"ok": false, "error": "not found"}))
+                };
+                let body = body.to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{extra_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+
+        let dir = test_dir("rocket-deadline");
+        let w = Backend::open_with_faucet_test_payments(
+            Config {
+                edition: Some(Edition::Mini),
+                data: dir.clone(),
+                net: "goosecoin-3-test".into(),
+                test_params: vec![],
+                genesis_time: Some(1_800_000_000),
+                peers: vec![],
+                pool_url: Some(node_url.clone()),
+                allow_private_peers: true,
+            },
+            true,
+            Some(crate::faucet::DevOverride {
+                origin: faucet_url.clone(),
+                address: pinned.clone(),
+                rocket_unit_base: None,
+            }),
+        )
+        .unwrap();
+        assert_eq!(w.call("wallet.create", &json!({"password": null, "passphrase": null}))["ok"], true);
+        assert_eq!(w.call("faucet.status", &json!({}))["ok"], true);
+
+        // 1. Send an ordinary transaction (stays pending at nonce=0 while node_nonce=0).
+        let ord = w.call("wallet.send", &json!({"to": other, "amount": "0.1"}));
+        assert_eq!(ord["ok"], true, "{ord}");
+        assert_eq!(post_count.load(Ordering::SeqCst), 1);
+
+        // 2. Prepare a rocket order and attempt wallet.send -> MUST refuse while earlier send is pending!
+        let inv1 = w.call("faucet.rocket.invoice", &json!({"quantity": 1}));
+        assert_eq!(inv1["ok"], true, "{inv1}");
+        let h1 = inv1["invoice"].as_str().unwrap().to_string();
+        let prep1 = w.call("faucet.prepare", &json!({"kind": "rocket", "invoice": h1}));
+        assert_eq!(prep1["ok"], true, "{prep1}");
+        let rk_queued = w.call(
+            "wallet.send",
+            &json!({
+                "to": pinned,
+                "amount": prep1["amount_goose"],
+                "review_id": prep1["review_id"],
+            }),
+        );
+        assert_eq!(rk_queued["ok"], false, "rocket send behind earlier pending send must fail: {rk_queued}");
+        assert!(
+            rk_queued["error"].as_str().unwrap_or("").contains("earlier pending send"),
+            "{rk_queued}"
+        );
+        assert_eq!(post_count.load(Ordering::SeqCst), 1, "must not broadcast queued rocket payment");
+        // Reservation dropped cleanly -> invoice can still be cancelled!
+        assert_eq!(w.call("faucet.rocket.cancel", &json!({"invoice": h1}))["ok"], true);
+
+        // 3. Mark ordinary send mined (node_nonce=1) so no pending sends remain.
+        mined_txids.lock().unwrap().insert(ord["id"].as_str().unwrap().to_string());
+        node_nonce.store(1, Ordering::SeqCst);
+        w.tick();
+
+        // 4. Pay a fresh rocket invoice while POST /api/tx drops connection -> saved pending with deadline!
+        let inv2 = w.call("faucet.rocket.invoice", &json!({"quantity": 1}));
+        let h2 = inv2["invoice"].as_str().unwrap().to_string();
+        let prep2 = w.call("faucet.prepare", &json!({"kind": "rocket", "invoice": h2}));
+        post_drop.store(true, Ordering::SeqCst);
+        let rk_sent = w.call(
+            "wallet.send",
+            &json!({
+                "to": pinned,
+                "amount": prep2["amount_goose"],
+                "review_id": prep2["review_id"],
+            }),
+        );
+        assert_eq!(rk_sent["ok"], true, "{rk_sent}");
+        let rk_txid = rk_sent["id"].as_str().unwrap().to_string();
+        assert_eq!(post_count.load(Ordering::SeqCst), 2);
+
+        // Before deadline: resend() DOES re-offer post_tx once.
+        w.offer_sends_again_now();
+        w.tick();
+        assert_eq!(post_count.load(Ordering::SeqCst), 3, "unexpired rocket order should retry once");
+
+        // Fast-forward rocket order past its persisted deadline while the node ALREADY has it waiting:
+        // resend() MUST NOT call post_tx, and MUST keep tracking it while Waiting -> InBlock!
+        *waiting_txid.lock().unwrap() = Some(rk_txid.clone());
+        {
+            let mut i = lock(&w.inner);
+            let item = i
+                .activity
+                .items
+                .iter_mut()
+                .find(|x| x.id.as_deref() == Some(rk_txid.as_str()))
+                .expect("rocket activity row");
+            assert!(item.faucet_invoice_expires_at.is_some(), "deadline must be stored on Activity item");
+            item.faucet_invoice_expires_at = Some(now().saturating_sub(5));
+            i.activity.save(&w.cfg.data).unwrap();
+        }
+        w.offer_sends_again_now();
+        w.tick();
+        assert_eq!(
+            post_count.load(Ordering::SeqCst),
+            3,
+            "expired rocket order MUST NEVER be rebroadcast by resend()"
+        );
+
+        // Once that already-submitted expired rocket tx mines, tracker settles it!
+        *waiting_txid.lock().unwrap() = None;
+        mined_txids.lock().unwrap().insert(rk_txid.clone());
+        node_nonce.store(2, Ordering::SeqCst);
+        w.tick();
+        let act = w.call("wallet.activity", &json!({}));
+        let row = act["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"].as_str() == Some(rk_txid.as_str()))
+            .unwrap();
+        assert_eq!(row["status"], "in block 200", "already-submitted expired rocket tx must still track to confirmation");
+
+        // 5. Expired rocket order that NEVER reached the node (status=unknown, node_nonce == 2),
+        //    with BOTH a stale lower pending row (nonce=0 < node_nonce=2) AND an ordinary send
+        //    already queued behind the rocket (nonce=3):
+        //    In ONE resend() sweep:
+        //      - expired rocket (nonce=2) MUST NOT be reposted and MUST become refused (invoice_expired),
+        //        not blocked by the stale nonce=0 row;
+        //      - queued ordinary send (nonce=3) gets E_TX_NONCE from the nonce-checking mock node and
+        //        MUST ALSO clear as refused (E_TX_NONCE) in the very same sweep (never left stalled!);
+        //      - a fresh ordinary send immediately claims freed nonce=2 and is accepted by the node!
+        let inv3 = w.call("faucet.rocket.invoice", &json!({"quantity": 1}));
+        let h3 = inv3["invoice"].as_str().unwrap().to_string();
+        let prep3 = w.call("faucet.prepare", &json!({"kind": "rocket", "invoice": h3}));
+        post_drop.store(true, Ordering::SeqCst);
+        let rk3 = w.call(
+            "wallet.send",
+            &json!({
+                "to": pinned,
+                "amount": prep3["amount_goose"],
+                "review_id": prep3["review_id"],
+            }),
+        );
+        assert_eq!(rk3["ok"], true, "{rk3}");
+        let rk3_txid = rk3["id"].as_str().unwrap().to_string();
+        assert_eq!(post_count.load(Ordering::SeqCst), 4);
+
+        // Queue TWO ordinary sends at nonces 3 and 4 behind the still-pending rocket send at nonce=2.
+        post_drop.store(false, Ordering::SeqCst);
+        let ord_queued = w.call("wallet.send", &json!({"to": other, "amount": "0.1"}));
+        assert_eq!(ord_queued["ok"], true, "{ord_queued}");
+        let ord_queued_txid = ord_queued["id"].as_str().unwrap().to_string();
+        assert_eq!(post_count.load(Ordering::SeqCst), 5);
+        let ord_queued_2 = w.call("wallet.send", &json!({"to": other, "amount": "0.1"}));
+        assert_eq!(ord_queued_2["ok"], true, "{ord_queued_2}");
+        let ord_queued_2_txid = ord_queued_2["id"].as_str().unwrap().to_string();
+        assert_eq!(post_count.load(Ordering::SeqCst), 6);
+        let stale_txid = "aa".repeat(32);
+        {
+            let mut i = lock(&w.inner);
+            // Inject a non-expired stale lower OnItsWay row at nonce=0 (< node_nonce=2) that stays pending
+            // across the sweep, proving a lower stale row cannot block nonce=2 from releasing as invoice_expired.
+            i.activity.items.push(crate::store::Item {
+                kind: "sent".into(),
+                amount: 5_000_000,
+                fee: 1_000_000,
+                other: Some(other.clone()),
+                id: Some(stale_txid.clone()),
+                nonce: Some(0),
+                height: None,
+                time: now().saturating_sub(1200),
+                status: crate::tracker::Status::OnItsWay,
+                raw: Some("00".into()),
+                absorbed: false,
+                faucet_invoice: None,
+                faucet_invoice_expires_at: None,
+            });
+            let item = i
+                .activity
+                .items
+                .iter_mut()
+                .find(|x| x.id.as_deref() == Some(rk3_txid.as_str()))
+                .expect("rk3 activity row");
+            item.faucet_invoice_expires_at = Some(now().saturating_sub(5));
+            i.activity.save(&w.cfg.data).unwrap();
+        }
+        w.offer_sends_again_now();
+        w.tick();
+        // Stale non-expired row (nonce=0) + 2 queued ordinary sends (nonces 3 & 4) post (6 -> 9); expired rk3 MUST NOT post!
+        assert_eq!(post_count.load(Ordering::SeqCst), 9, "expired rocket tx must not be reposted");
+        let act3 = w.call("wallet.activity", &json!({}));
+        let row_stale = act3["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"].as_str() == Some(stale_txid.as_str()))
+            .unwrap();
+        assert_eq!(row_stale["status"], "on its way", "stale lower row stayed pending throughout the sweep");
+        let row3 = act3["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"].as_str() == Some(rk3_txid.as_str()))
+            .unwrap();
+        assert_eq!(row3["status"], "refused (invoice_expired)");
+        let row_q = act3["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"].as_str() == Some(ord_queued_txid.as_str()))
+            .unwrap();
+        assert_eq!(
+            row_q["status"],
+            "refused (E_TX_NONCE)",
+            "first queued ordinary send must clear in the same resend sweep once expired rocket releases nonce"
+        );
+        let row_q2 = act3["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"].as_str() == Some(ord_queued_2_txid.as_str()))
+            .unwrap();
+        assert_eq!(
+            row_q2["status"],
+            "refused (E_TX_NONCE)",
+            "second queued ordinary send must also clear in the same resend sweep"
+        );
+
+        // Sending to `other` without `again_ok` triggers the safer-sends double-pay guard; confirming with `again_ok`
+        // immediately claims freed nonce=2 and is accepted by the nonce-checking node!
+        let ord2_guarded = w.call("wallet.send", &json!({"to": other, "amount": "0.1"}));
+        assert_eq!(ord2_guarded["ok"], false, "safer-sends guard must require again_ok: {ord2_guarded}");
+        assert!(
+            ord2_guarded["error"].as_str().unwrap_or("").contains("refused an earlier send"),
+            "{ord2_guarded}"
+        );
+        let ord2 = w.call("wallet.send", &json!({"to": other, "amount": "0.1", "again_ok": true}));
+        assert_eq!(ord2["ok"], true, "ordinary send after expired rocket refusal must succeed at nonce 2: {ord2}");
+        assert_eq!(post_count.load(Ordering::SeqCst), 10);
+        mined_txids.lock().unwrap().insert(ord2["id"].as_str().unwrap().to_string());
+        node_nonce.store(3, Ordering::SeqCst);
+        w.tick();
+
+        // Remove the synthetic stale row before step 6 so post_count stays strictly isolated to rk4.
+        {
+            let mut i = lock(&w.inner);
+            i.activity.items.retain(|x| x.id.as_deref() != Some(stale_txid.as_str()));
+            i.activity.save(&w.cfg.data).unwrap();
+        }
+
+        // 6. Expired rocket order whose nonce was taken elsewhere (node_nonce > n, unknown):
+        //    resend() detects nonce_used_elsewhere WITHOUT calling post_tx!
+        let inv4 = w.call("faucet.rocket.invoice", &json!({"quantity": 1}));
+        let h4 = inv4["invoice"].as_str().unwrap().to_string();
+        let prep4 = w.call("faucet.prepare", &json!({"kind": "rocket", "invoice": h4}));
+        post_drop.store(true, Ordering::SeqCst);
+        let rk4 = w.call(
+            "wallet.send",
+            &json!({
+                "to": pinned,
+                "amount": prep4["amount_goose"],
+                "review_id": prep4["review_id"],
+                "again_ok": true,
+            }),
+        );
+        assert_eq!(rk4["ok"], true, "{rk4}");
+        let rk4_txid = rk4["id"].as_str().unwrap().to_string();
+        assert_eq!(post_count.load(Ordering::SeqCst), 11);
+        {
+            let mut i = lock(&w.inner);
+            let item = i
+                .activity
+                .items
+                .iter_mut()
+                .find(|x| x.id.as_deref() == Some(rk4_txid.as_str()))
+                .expect("rk4 activity row");
+            item.faucet_invoice_expires_at = Some(now().saturating_sub(5));
+            i.activity.save(&w.cfg.data).unwrap();
+        }
+        node_nonce.store(4, Ordering::SeqCst);
+        w.offer_sends_again_now();
+        w.tick();
+        assert_eq!(post_count.load(Ordering::SeqCst), 11, "expired rocket tx must not call post_tx");
+        let act4 = w.call("wallet.activity", &json!({}));
+        let row4 = act4["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"].as_str() == Some(rk4_txid.as_str()))
+            .unwrap();
+        assert_eq!(row4["status"], "refused (nonce_used_elsewhere)");
+
+        // 7. Older light-wallet pool without GET /api/tx?id= (Fail::NoCall):
+        //    new rocket payments are refused before broadcast, and an existing expired rocket tx
+        //    is NOT falsely marked invoice_expired while lookup is unavailable.
+        let inv5 = w.call("faucet.rocket.invoice", &json!({"quantity": 1}));
+        let h5 = inv5["invoice"].as_str().unwrap().to_string();
+        let prep5 = w.call("faucet.prepare", &json!({"kind": "rocket", "invoice": h5}));
+        post_drop.store(true, Ordering::SeqCst);
+        let rk5 = w.call(
+            "wallet.send",
+            &json!({
+                "to": pinned,
+                "amount": prep5["amount_goose"],
+                "review_id": prep5["review_id"],
+                "again_ok": true,
+            }),
+        );
+        assert_eq!(rk5["ok"], true, "{rk5}");
+        let rk5_txid = rk5["id"].as_str().unwrap().to_string();
+        assert_eq!(post_count.load(Ordering::SeqCst), 12);
+        {
+            let mut i = lock(&w.inner);
+            let item = i
+                .activity
+                .items
+                .iter_mut()
+                .find(|x| x.id.as_deref() == Some(rk5_txid.as_str()))
+                .expect("rk5 activity row");
+            item.faucet_invoice_expires_at = Some(now().saturating_sub(5));
+            i.activity.save(&w.cfg.data).unwrap();
+        }
+        tx_lookup_missing.store(true, Ordering::SeqCst);
+        w.offer_sends_again_now();
+        w.tick();
+        assert_eq!(post_count.load(Ordering::SeqCst), 12, "expired rocket tx must not repost on NoCall");
+        let act5 = w.call("wallet.activity", &json!({}));
+        let row5 = act5["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"].as_str() == Some(rk5_txid.as_str()))
+            .unwrap();
+        assert_eq!(
+            row5["status"], "on its way",
+            "expired rocket tx must not be falsely released when pool lacks /api/tx"
+        );
+
+        // Clear rk5 so next rocket send is not behind an earlier send, then confirm new rocket payment is refused on NoCall pool.
+        {
+            let mut i = lock(&w.inner);
+            i.activity.items.retain(|x| x.id.as_deref() != Some(rk5_txid.as_str()));
+            i.activity.save(&w.cfg.data).unwrap();
+        }
+        let inv6 = w.call("faucet.rocket.invoice", &json!({"quantity": 1}));
+        let h6 = inv6["invoice"].as_str().unwrap().to_string();
+        let prep6 = w.call("faucet.prepare", &json!({"kind": "rocket", "invoice": h6}));
+        let rk6 = w.call(
+            "wallet.send",
+            &json!({
+                "to": pinned,
+                "amount": prep6["amount_goose"],
+                "review_id": prep6["review_id"],
+                "again_ok": true,
+            }),
+        );
+        assert_eq!(rk6["ok"], false, "rocket send on pool without /api/tx must be refused: {rk6}");
+        assert!(
+            rk6["error"].as_str().unwrap_or("").contains("cannot verify rocket payments"),
+            "{rk6}"
+        );
+        assert_eq!(post_count.load(Ordering::SeqCst), 12, "must not broadcast rocket on unsupported pool");
+
+        w.close();
+        node_stop.store(true, Ordering::SeqCst);
+        faucet_stop.store(true, Ordering::SeqCst);
+        let _ = node_srv.join();
+        let _ = faucet_srv.join();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
