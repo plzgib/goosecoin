@@ -3,6 +3,7 @@
 
 pub mod client;
 pub mod desk;
+pub mod explorer;
 pub mod guard;
 pub mod jobs;
 pub mod json;

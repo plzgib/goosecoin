@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use goose_node::core::Core;
 use goose_node::limits::Limits;
+use goose_node::net::explorer::Explorer;
 use goose_node::net::guard::log;
 use goose_node::net::limits::NetLimits;
 use goose_node::net::node::{Node, Options};
@@ -39,7 +40,7 @@ const USAGE: &str = "usage: goosenode --net NAME --data FOLDER [--listen HOST:PO
   [--advertise ADDRESS] [--allow-private-peers] [--origin ORIGIN]... [--alone] [--clock-offset SECONDS]
   [--chain-id] [--sync-every SECONDS] [--rate-scale X] [--no-discovery] [--silence SECONDS]
   [--test-param NAME=N]... [--genesis-time SECONDS] [--mine ADDRESS] [--threads N]
-  [--pool-name NAME --pool-operator ADDRESS] [--join-pool ADDRESS --signin FILE]";
+  [--pool-name NAME --pool-operator ADDRESS] [--join-pool ADDRESS --signin FILE] [--explorer]";
 
 struct Usage(String);
 
@@ -78,6 +79,8 @@ struct Args {
     pool_operator: Option<String>,
     join_pool: Option<String>,
     signin: Option<String>,
+    /// Keep the explorer's index and answer /api/explorer/.
+    explorer: bool,
 }
 
 fn parse_args(argv: &[String]) -> Result<Args, Usage> {
@@ -133,6 +136,7 @@ fn parse_args(argv: &[String]) -> Result<Args, Usage> {
             "--pool-operator" => a.pool_operator = Some(val()?),
             "--join-pool" => a.join_pool = Some(val()?),
             "--signin" => a.signin = Some(val()?),
+            "--explorer" => a.explorer = true,
             "-h" | "--help" => return usage(USAGE),
             f => return usage(format!("unknown flag {f:?}\n{USAGE}")),
         }
@@ -413,6 +417,9 @@ fn run(a: &Args, plan: Plan) -> Result<i32, Usage> {
             node.team.watch(("https".into(), "kesslerathome.org".into(), 443), &data.join("pool"));
             node.science.watch(("https".into(), "kesslerathome.org".into(), 443), &data.join("pool"));
         }
+    }
+    if a.explorer {
+        let _ = node.explorer.set(Arc::new(Explorer::new(node.params.clone(), &data)));
     }
     let threads = a.threads as usize;
     let started = (|| {

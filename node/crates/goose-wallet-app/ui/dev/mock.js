@@ -10,6 +10,8 @@
    "locked" or "no_wallet"; gooseMock.refuse() refuses the oldest send on its way; gooseMock.opened lists opened links.
    Settings has "Run my own node": settings.set {own_node} takes about 2.5 s here, flips app.info's edition, and a node
    that was just switched on is "catching up" for 9 s. &nodefail=1 makes that switch fail with words.
+   &nohistory=1: the node is too old to list the sends of an address.
+   &server=on|down|behind: an explorer server (explorer.read), one that does not answer, or one 500 blocks behind; none without it.
    &node=damaged|disk|back (with &edition=full): the own node is not running, because its folder is damaged (node.renew starts it
    in a new one) or because the disk is full ("Try again" starts it), or it runs again after such a stop (back).
    &temp=<degrees>|none (the GPU's temperature; none = unknown) &boinc=down (BOINC is not running, so no task runs), starting (the wallet's own client is still starting) or deaf (the installed BOINC runs but does not take the wallet's stop).
@@ -59,7 +61,7 @@
   const O = { edition: pick('edition', ['mini', 'full'], 'full'), wallet: pick('wallet', ['none', 'locked', 'open'], 'open'), protected: q.get('protected') !== '0',
     mode: pick('mode', ['pool', 'alone'], 'pool'), gpu: pick('gpu', ['on', 'off', 'paused'], 'on'), battery: q.get('battery') === '1', linked: q.get('linked') === '1',
     mstate: q.get('mstate'), fast: q.get('fast') === '1', slow: q.get('slow') === '1', bar: q.get('bar') !== '0',
-    fee: pick('fee', ['high'], 'normal'), refuse: q.get('refuse') === '1', pending: q.get('pending') === '16', nodefail: q.get('nodefail') === '1', node: pick('node', ['damaged', 'disk', 'back'], ''), temp: q.get('temp'), boinc: pick('boinc', ['down', 'starting'], 'ok'), client: pick('client', ['bundled', 'installed', 'none'], 'bundled'), kessler: pick('kessler', ['none', 'in', 'nogroup'], 'none'), installed: q.get('installed') === '1', link: pick('link', ['none', 'waiting', 'linked', 'move', 'switch'], q.get('linked') === '1' ? 'linked' : 'none'), fetchers: q.get('fetchers') !== '0',
+    fee: pick('fee', ['high'], 'normal'), refuse: q.get('refuse') === '1', pending: q.get('pending') === '16', nodefail: q.get('nodefail') === '1', nohistory: q.get('nohistory') === '1', server: pick('server', ['on', 'down', 'behind'], ''), node: pick('node', ['damaged', 'disk', 'back'], ''), temp: q.get('temp'), boinc: pick('boinc', ['down', 'starting'], 'ok'), client: pick('client', ['bundled', 'installed', 'none'], 'bundled'), kessler: pick('kessler', ['none', 'in', 'nogroup'], 'none'), installed: q.get('installed') === '1', link: pick('link', ['none', 'waiting', 'linked', 'move', 'switch'], q.get('linked') === '1' ? 'linked' : 'none'), fetchers: q.get('fetchers') !== '0',
     update: pick('update', ['off', 'uptodate', 'waiting', 'keymove', 'installing', 'installed', 'offline', 'failed', 'refused', 'withdrawn'], 'uptodate'), withdrawn: q.get('withdrawn') === '1', tip: Math.max(0, Math.min(3600, parseInt(q.get('tip'), 10) || 0)) };
   const fullMode = O.mode, mini = () => O.edition === 'mini'; if (mini()) O.mode = 'pool';   // one app: the edition can flip while it runs
   const now = () => Math.floor(Date.now() / 1000);
@@ -101,7 +103,7 @@
   const hexOf = h => (h >>> 0).toString(16).padStart(8, '0').repeat(8);
   // made-up blocks: a few miners take turns (this wallet among them), and the blocks are not exactly 30 seconds apart
   const mockBlock = h => ({ id: hexOf(h), height: h, time: st.tip - (st.height - h) * 30 + (h === st.height ? 0 : h * 7 % 13 - 6), miner: h === 0 ? null : h % 4 === 0 && st.address ? st.address : others[h % 3], tx_count: h === 0 ? 0 : h % 3 });
-  const mockTx = (h, i) => ({ id: hexOf(h).slice(0, 62) + '0' + i, kind: 'send', from: (h + i) % 5 === 0 && st.address ? st.address : others[(h + i) % 3], to: others[(h + i + 1) % 3], amount_goose: ((h % 7 + 1) * 1.25 + i).toString(), fee_goose: '0.01', height: h, block: hexOf(h) });
+  const mockTx = (h, i) => ({ id: hexOf(h).slice(0, 62) + '0' + i, kind: 'send', from: (h + i) % 5 === 0 && st.address ? st.address : others[(h + i) % 3], to: others[(h + i + 1) % 3], amount_goose: h % 16 === 9 ? '0.00001' : ((h % 7 + 1) * 1.25 + i).toString(), fee_goose: '0.01', height: h, block: hexOf(h) });
   const st = {
     contacts: [{ name: "Mum", address: fakeAddr(11) }, { name: "Dad", address: fakeAddr(12) }],
     wallet: O.wallet, protected: fresh ? false : O.protected, passphrase: false, password: 'goose', words: null, address: fresh ? null : fakeAddr(3),
@@ -134,6 +136,35 @@
       return { t, seconds, work: Math.round(rate * seconds), blocks: i % 6 === 2 ? 1 : 0, expected: Math.round(seconds / 3600 * 24) / 24 * 0.9 }; });
     const blocks = Array.from({ length: 8 }, (_, i) => ({ height: st.height - i * 9, time: now() - 600 - i * 3100, address: mix[i === 2 ? 0 : (i % mix.length)], you: i === 2, effort: [0.62, 1.4, 0.8, 2.35, 1.0, 0.31, 1.15, 0.9][i], reward: 220000000 }));
     return { reward: 220000000, miners_part: 43560000, dev_share: true, hours, luck_24h: { blocks: 4, expected: 3.6 }, recent_blocks: blocks, paid_today: { blocks: 2, miners: 87120000 }, vault: { height: st.height - 9, time: now() - 4100, set_aside: 53400000 } };
+  }
+  /* ---- an explorer server's answers (chain3/goosenode/INTERFACE.md §3) about the same made-up blocks, `h` being the newest it has read ---- */
+  function served(a, h) {
+    const T = v => String(v), base = g => T(toBase(g)), COIN = 10n ** 8n, before = a.before == null ? h + 1 : Number(a.before), day0 = Math.floor(st.tip / 86400) * 86400, REWARD = 218000000n;
+    const at = a.addr && check(a.addr), me = at === st.address, name = at === BURN_A ? 'burn' : at === POOL_A ? 'pool' : null, used = me || others.includes(at);
+    const time = n => T(mockBlock(n).time), send = (n, i) => { const t = mockTx(n, i); return { id: t.id, height: T(n), time: time(n), from: t.from, to: t.to, amount: base(t.amount_goose), fee: base(t.fee_goose) }; };
+    const list = (key, rows, more, r = { height: T(h) }) => { let n = before - 1; for (; n > 0 && rows.length < 25; n--) rows.push(...more(n)); return { ...r, [key]: rows, next: n > 0 ? T(n + 1) : null }; };
+    const wait = [others[0], st.address || others[1]].map((from, i) => ({ id: hexOf(st.height + 1).slice(0, 62) + 'e' + i, from, to: others[i + 1], amount: '125000000', fee: '1000000' }));
+    const fees = 1000000n * BigInt(h), burned = 4200n * COIN + fees * 3n / 10n, days = n => Array.from({ length: n }, (_, i) => ({ day: day0 - (n - 1 - i) * 86400, i, part: i === n - 1 ? Math.max(1, st.tip - day0) / 86400 : 1 }));
+    switch (a.what) {
+      case 'overview': return { height: T(h), id: hexOf(h), time: time(h), tip: T(st.height), mined: T(REWARD * BigInt(h)), burned: T(burned), circulating: T(REWARD * BigInt(h) - burned), max_supply: T(10n ** 15n), next_reward: T(REWARD), holders: '1311', addresses: '1702', sends: T(h), sent: T(BigInt(h) * 5n * COIN), fees: T(fees), fees_burned: T(fees * 3n / 10n), fees_to_pool: T(fees * 4n / 10n) };
+      case 'address': { const bal = me ? st.balance : name || used ? toBase('1204.75') : 0n, u = used ? 1n : 0n, sent = 940n * COIN * u, fee = COIN * 41n / 100n * u, mined = 310n * COIN * u, un = 420n * COIN * u, was = used || name ? { height: '12', time: time(12) } : null;
+        return { height: T(h), addr: at, name, balance: T(bal), locked_pool: T(60n * COIN * u), locked_vault: T(28n * COIN * u), sends_out: T(41n * u), sends_in: used || name ? '63' : '0', sent: T(sent), received: T(bal + sent + fee - mined - un), fees: T(fee), mined: T(mined), blocks_mined: T(1420n * u), science_pool: T(300n * COIN * u), science_vault: T(208n * COIN * u), unlocked: T(un),
+          first: was, last: was && { height: T(h - 3), time: time(h - 3) }, first_from: !was || name === 'pool' ? null : me ? { kind: 'mined' } : { kind: 'send', addr: others.find(o => o !== at), id: mockTx(13, 0).id } }; }
+      case 'history': { const k = a.kind || 'all', is = (...l) => k === 'all' || l.includes(k);
+        const D = (kind, n, amount, more) => ({ kind, height: T(n), time: time(n), amount: T(amount), ...more });
+        return list('lines', !used || before <= h || !is('science') ? [] : [D('unlocked', h, 14n * COIN, { day: T(day0) }), D('vault', h - 1, 7n * COIN), D('pool', h - 1, 11n * COIN)], n => k === 'science' ? [] : (is('mined') && mockBlock(n).miner === at ? n > h - 200 ? [D('mined', n, 43600000)] : n % 40 ? [] : [D('mined', n, 43600000 * 9, { day: T(Math.floor(time(n) / 86400) * 86400), blocks: '9' })] : [])
+          .concat(...Array.from({ length: mockBlock(n).tx_count }, (_, i) => send(n, i)).filter(t => (t.from === at && is('out')) || (t.to === at && is('in'))).map(t => ({ kind: t.from === at ? 'out' : 'in', ...t }))), { height: T(h), addr: at }); }
+      case 'days': return at ? { height: T(h), addr: at, days: used || name ? days(40).map(d => ({ day: T(d.day), balance: d.i === 39 && me ? T(st.balance) : T((1204n + BigInt(d.i * 37 % 300)) * COIN), received: '500000000', sent: '300000000', fees: '1000000', mined: '87000000', unlocked: '14000000' })) : [] }
+        : { height: T(h), days: days(17).map(d => { const n = Math.round((d.i ? 2880 : 900) * d.part) || 1, sends = n + d.i * 71 % 400; return { day: T(d.day), blocks: T(n), sends: T(sends), sent: T(BigInt(sends) * 5n * COIN), fees: T(sends * 1000000), burned: T(sends * 300000 + 5000000000), active: T(300 + d.i * 17), new: T(120 - d.i * 5), hashes: T(n * 41000000 + d.i * 9e9), mined: T(REWARD * BigInt(n)), science: d.i ? '900000000000' : '0' }; }) };
+      case 'blocks': return list('blocks', [], n => { const b = mockBlock(n); return [{ height: T(n), id: b.id, time: T(b.time), miner: b.miner, pool: n % 5 === 0, paid: n % 5 ? '1' : '5', sends: T(b.tx_count), size: T(600 + 330 * b.tx_count), reward: T(REWARD), fees: T(b.tx_count * 1000000) }]; });
+      case 'block': { const n = Number(a.height), b = API['chain.block']({ height: n }), all = b.split.reduce((s, m) => s + m.weight, 0), f = b.tx_count * 1000000; if (n > h) throw err('the explorer server has no such block');
+        const part = 43164000, miners = all ? b.split.map(m => ({ addr: m.address, amount: T(Math.floor(part * m.weight / all)) })) : [{ addr: b.miner, amount: T(part) }];
+        return { height: T(n), id: b.id, reward: T(REWARD), to_pool: '64746000', to_vault: '107910000', fees: T(f), fees_burned: T(f * 3 / 10), fees_to_pool: T(f * 4 / 10), granted_pool: n % 2880 ? '0' : '900000000000', granted_vault: n % 2880 ? '0' : '600000000000', miners }; }
+      case 'sends': return list('sends', [], n => Array.from({ length: mockBlock(n).tx_count }, (_, i) => send(n, i)));
+      case 'top': return { height: T(h), top: [st.address || others[2], ...others, POOL_A].map((x, i) => ({ addr: x, name: x === POOL_A ? 'pool' : null, balance: T((9000n - BigInt(i) * 1700n) * COIN), locked: i % 2 ? '8800000000' : '0', share: (9 - i * 1.7).toFixed(4) })) };
+      case 'waiting': return { height: T(h), sends: wait.filter(t => !at || t.from === at || t.to === at) };
+    }
+    throw err('what is one of overview, address, history, days, blocks, block, sends, top, waiting');
   }
   const POOL = 'the RandomX pool', POOL_URL = 'https://pool.goosecoin.test'; st.settings.pool_url = O.mode === 'alone' ? '' : POOL_URL;
 
@@ -339,12 +370,24 @@
     'chain.block': a => { const h = a.height != null ? a.height : parseInt(String(a.id || '').toLowerCase().slice(0, 8), 16);
       if (!Number.isInteger(h) || h < 0 || h > st.height) throw err('No such block on the chain.');
       const b = mockBlock(h); return Object.assign(b, { prev: hexOf(h - 1), confirmations: st.height - h + 1, size_bytes: 600 + 330 * b.tx_count,
+        split: h % 5 ? [] : [b.miner, ...others, fakeAddr(61)].filter((x, i, l) => x && l.indexOf(x) === i).map((address, i) => ({ address, weight: [700000, 90000, 4300, 21, 1][i] })),
         txs: Array.from({ length: b.tx_count }, (_, i) => mockTx(h, i)) }); },
     // a send is "mined" when its id is one of a made-up block's sends, "waiting" when the id ends in ee, else "unknown"
     'chain.tx': a => { if (!/^[0-9a-f]{64}$/i.test(String(a.id || ''))) throw err('An id is 64 letters and digits (0 to 9, a to f).');
       const id = a.id.toLowerCase(), h = parseInt(id.slice(0, 8), 16), i = parseInt(id.slice(63), 16), b = Number.isInteger(h) && h >= 1 && h <= st.height ? mockBlock(h) : null;
       if (!b || i >= b.tx_count || mockTx(h, i).id !== id) return { id, status: id.endsWith('ee') ? 'waiting' : 'unknown' };
-      return Object.assign(mockTx(h, i), { status: 'mined', time: b.time, confirmations: st.height - h + 1 }); },
+      return Object.assign(mockTx(h, i), { status: 'mined', time: b.time, confirmations: st.height - h + 1, place: i + 1, tx_count: b.tx_count }); },
+    // an address: the made-up people and this wallet have sends (those of the made-up blocks), any other was never used
+    'chain.address': a => { const at = check(a.addr), me = at === st.address, name = at === BURN_A ? 'burn' : at === POOL_A ? 'pool' : null, used = me || others.includes(at), sends = [];
+      if (a.before != null && !(Number.isInteger(a.before) && a.before >= 1)) throw err('before is a height above 0: the blocks under it are listed.');
+      let h = a.before != null ? a.before - 1 : st.height;
+      for (; used && !O.nohistory && h > 0 && sends.length < 25; h--) { const b = mockBlock(h);
+        for (let i = b.tx_count - 1; i >= 0; i--) { const t = mockTx(h, i); if (t.from === at || t.to === at) sends.push(Object.assign(t, { time: b.time, confirmations: st.height - h + 1 })); } }
+      return { address: at, name, balance_goose: me ? goose(st.balance) : name || used ? '1204.75' : '0', locked_goose: me ? goose(st.held + st.drip) : used ? '88.5' : '0', sends_made: me ? st.nonce : used ? 41 : 0,
+        height: st.height, history: !O.nohistory, sends, next_before: sends.length && h > 0 ? h + 1 : null }; },
+    // what the node itself counts: the overview shows it where there is no explorer server
+    'chain.stats': () => ({ height: st.height, hashrate: 61200, mined_goose: '105121.72', max_goose: '10000000', next_reward_goose: '2.1748', burned_goose: '312.0855', today: { complete: true, sends: 86, sent_goose: '5230.5', fees_goose: '0.86', burned_goose: '0.258' } }),
+    'explorer.read': a => { if (!O.server) return { off: true }; if (O.server === 'down') throw err('the explorer server did not answer'); return served(a, st.height - (O.server === 'behind' ? 500 : 0)); },
     'settings.get': () => settings(),
     'node.renew': () => { if (O.node !== 'damaged') throw err('a new folder would not help your own node: its folder stays as it is'); nodeUp(); return { kept: 'C:/Users/you/AppData/Roaming/GOOSECOIN/node-old' }; },
     'settings.set': a => { if (a.threads != null) st.mining.threads = Math.max(1, Math.min(st.mining.max_threads, a.threads | 0));
