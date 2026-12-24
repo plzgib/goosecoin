@@ -9,6 +9,7 @@ pub mod bundle;
 pub mod contacts;
 pub mod ending;
 pub mod explorer;
+pub mod faucet;
 pub mod full;
 pub mod income;
 pub mod instance;

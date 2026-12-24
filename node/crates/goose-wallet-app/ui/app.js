@@ -74,8 +74,12 @@
   const isPay = (a, items) => a.kind === 'received' && !actGo(a) && !a.other && a.height != null && items.some(x => (x.kind === 'pool' || x.kind === 'vault') && x.height != null && int(x.height) === int(a.height));
   // GOOSE that came in: one toast for each kind. More of the same kind while it shows is counted into it.
   const MANY = new Map([['received', n => `Received ${n} times`], ['pool', n => `${n} goose pool payouts`], ['vault', n => `${n} science vault releases`]]);
-  function gotToast(kind, n, base, one) {
+  function gotToast(kind, n, base, one, other, h) {
     const t = liveToast('got ' + kind); if (t) { n += t.n; base += t.base; }
+    if (S.tab === 'faucet' && kind === 'received' && n === 1 && other && !mq.matches) {
+      const title = '+' + fmt(fromBase(base)) + ' GOOSE received' + (h != null ? ' · block ' + num(h) : '');
+      return toast(title, 'From ' + other, 6000, '', 'got ' + kind, { n, base });
+    }
     toast(n === 1 ? one : MANY.has(kind) ? MANY.get(kind)(n) : `${one}, ${n} times`, '+' + fmt(fromBase(base)) + ' GOOSE', 6000, '', 'got ' + kind, { n, base });
   }
   // a block this wallet found: the mining news counts it and the activity brings its GOOSE. Both go into one toast.
@@ -91,7 +95,9 @@
 
   /* ---------- shell: the rail of tabs and the stage. Every tab starts with the same slim top, one row: its name,
      its one line beside it (shown only where it fits whole), and the chain pills. ---------- */
-  const TABS = [['wallet', 'Wallet'], ['mine', 'Mine'], ['science', 'Science'], ['pool', 'Pool'], ['leaderboard', 'Leaderboard', 'Board'], ['explorer', 'Explorer'], ['settings', 'Settings']];
+  const TABS = [['wallet', 'Wallet'], ['mine', 'Mine'], ['science', 'Science'], ['pool', 'Pool'], ['faucet', 'Faucet'], ['leaderboard', 'Leaderboard', 'Board'], ['explorer', 'Explorer'], ['settings', 'Settings']];
+  const hasFaucet = () => !!(S.info && S.info.faucet && S.info.faucet.configured && typeof GOOSE_FAUCET !== 'undefined');   // no tab before the network has a faucet
+  const activeTabs = () => TABS.filter(([t]) => t !== 'faucet' || hasFaucet());
   const V = Object.create(null), WIRE = Object.create(null);   // no inherited names: a tab is only what is listed here
   const testnet = () => !!S.info && /test|rehearsal/.test(S.info.net || '');
   const pills = (more = '') => `<div class="status">${more}<span class="pill" id="pill-chain"><i></i><span data-b="chain">Block …</span></span><span class="pill hide-ph" id="pill-src" style="--d:var(--clay)" hidden><i></i><span data-b="peers"></span></span></div>`;
@@ -112,7 +118,8 @@
   const bugBtn = w => `<button class="bug-${w}" type="button" data-act="report" data-from="tab" title="Report a bug" aria-label="Report a bug"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">${A.ICON.bug}</svg><span>Report</span></button>`;
   function shell() {
     document.body.classList.add('in-app');
-    const nav = TABS.map(([t, n, short]) => `<a class="nav" href="#${t}" data-tab="${t}"${short ? ` aria-label="${n}"` : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${A.ICON[t]}</svg>${short ? `<span class="long">${n}</span><span class="short" aria-hidden="true">${short}</span>` : `<span>${n}</span>`}</a>`).join('');   // a long name has a short one for a narrow phone
+    document.body.classList.toggle('has-faucet', hasFaucet());
+    const nav = activeTabs().map(([t, n, short]) => `<a class="nav" href="#${t}" data-tab="${t}"${short ? ` aria-label="${n}"` : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${A.ICON[t]}</svg>${short ? `<span class="long">${n}</span><span class="short" aria-hidden="true">${short}</span>` : `<span>${n}</span>`}</a>`).join('');   // a long name has a short one for a narrow phone
     root.innerHTML = `<div class="app"><nav class="rail" id="rail" aria-label="Tabs"><div class="mark">${A.mark(46)}</div>${nav}
       <div class="rail-foot">${bugBtn('rail')}${testnet() ? '<span class="rtag">TESTNET</span>' : ''}<span class="rtag" data-b="edition"${edLabel() ? '' : ' hidden'}>${edLabel()}</span></div></nav>
       <main class="stage" id="stage"></main></div>
@@ -121,7 +128,7 @@
   function show() {
     if (S.mode !== 'app') return;
     clearTimers();
-    const [tab, ...path] = location.hash.slice(1).split('/'), id = V[tab] ? tab : 'wallet';   // "#explorer/blocks": a tab and a page of it
+    const [tab, ...path] = location.hash.slice(1).split('/'), id = (V[tab] && (tab !== 'faucet' || hasFaucet())) ? tab : 'wallet';   // "#explorer/blocks": a tab and a page of it
     const came = S.tab !== id;   // false when the same tab is only drawn again
     if (came && S.tab) S.prevTab = S.tab;   // a bug report (opened from Settings) names the tab the person came from
     S.tab = id; S.path = V[tab] ? path : []; closeSheet(); document.body.dataset.tab = id;
@@ -207,23 +214,27 @@
       const k = itemKey(a);
       if (a.id && a.status === 'on its way') S.pend.add(a.id);
       else if (a.id && S.pend.has(a.id)) { S.pend.delete(a.id); if (/^in block/.test(a.status)) onLanded({ id: a.id, height: a.height }, a); else if (/^refused/.test(a.status)) onRefused({ id: a.id, code: (/\(([^)]*)\)/.exec(a.status) || [])[1] }, a); }
-      if (!first && !seen.has(k) && a.kind !== 'sent' && !a.old) { const gk = a.kind === 'received' && isPay(a, items) ? 'rpay' : a.kind, g = got.get(gk) || { n: 0, base: 0n, one: actLabel(a), h: null }; g.n++; if (a.height != null) g.h = int(a.height); g.base += toBase(a.amount_goose); got.set(gk, g); a._new = true; }
+      if (!first && !seen.has(k) && a.kind !== 'sent' && !a.old) { const gk = a.kind === 'received' && isPay(a, items) ? 'rpay' : a.kind, g = got.get(gk) || { n: 0, base: 0n, one: actLabel(a), other: a.other || '', h: null }; g.n++; if (a.height != null) g.h = int(a.height); g.base += toBase(a.amount_goose); got.set(gk, g); a._new = true; }
       seen.add(k);
     }
-    got.forEach((g, kind) => { if (kind === 'mined') minedToast(0, g.n, g.base); else if (mtoasts() || !QUIET.has(kind)) gotToast(kind, g.n, g.base, g.one); if (PAYK.has(kind)) paidIn(kind, g); if (kind === 'vault') sxCallout(g); });
+    got.forEach((g, kind) => { if (kind === 'mined') minedToast(0, g.n, g.base); else if (mtoasts() || !QUIET.has(kind)) gotToast(kind, g.n, g.base, g.one, g.other, g.h); if (PAYK.has(kind)) paidIn(kind, g); if (kind === 'vault') sxCallout(g); });
     S.seen = seen; S.items = items;
   }
   function onLanded(l, item) {
     if (!l || S.landed.has(l.id)) return; S.landed.add(l.id); S.pend.delete(l.id);
     const a = item || S.items.find(x => x.id === l.id);
-    const t = liveToast('landed'), n = t ? t.n + 1 : 1;
-    toast(n === 1 ? 'Landed in block ' + num(l.height) : n + ' sends landed', n > 1 ? 'They are in the chain now.' : a ? fmt(a.amount_goose) + ' GOOSE reached ' + shortA(a.other) : 'Your send is in the chain.', 6000, '', 'landed', { n });
+    const isFaucetRocket = S.tab === 'faucet' && typeof GOOSE_FAUCET !== 'undefined' && GOOSE_FAUCET.isRocketPaymentTx && GOOSE_FAUCET.isRocketPaymentTx(l.id);
+    if (!isFaucetRocket) {
+      const t = liveToast('landed'), n = t ? t.n + 1 : 1;
+      toast(n === 1 ? 'Landed in block ' + num(l.height) : n + ' sends landed', n > 1 ? 'They are in the chain now.' : a ? fmt(a.amount_goose) + ' GOOSE reached ' + shortA(a.other) : 'Your send is in the chain.', 6000, '', 'landed', { n });
+    }
     const sc = S.tab === 'wallet' && $('#w-scene'); if (sc && !RM) { sc.classList.add('honking'); setTimeout(() => sc.classList.remove('honking'), 2400); }
+    if (S.tab === 'faucet' && typeof GOOSE_FAUCET !== 'undefined' && GOOSE_FAUCET.onWalletLanded) GOOSE_FAUCET.onWalletLanded(l.id);
     if (!item) pullWallet();
   }
   // why a send was refused, in words (the backend's refusal_words has the same ones); an unknown code is shown as it is
   const WHY = new Map([['E_TX_FUNDS', 'not enough GOOSE for the amount and the fee'], ['E_TX_AMOUNT', 'the amount must be more than zero'], ['E_TX_FEE', 'the fee is below the smallest fee'],
-    ['E_TX_ADDR', 'the chain does not take a send to this address'], ['E_TX_NONCE', 'its number does not fit: another send used it, or an earlier one has not landed'], ['nonce_used_elsewhere', 'another send used its number'],
+    ['E_TX_ADDR', 'the chain does not take a send to this address'], ['E_TX_NONCE', 'its number does not fit: another send used it, or an earlier one has not landed'], ['nonce_used_elsewhere', 'another send used its number'], ['invoice_expired', 'the rocket order expired before the node took this send'],
     ['E_TX_KEY', 'the node did not accept its signature'], ['E_TX_SIG', 'the node did not accept its signature']]);
   const why = code => WHY.get(code) || String(code).slice(0, 40);
   const refusedCode = st => (/^refused \(([^)]*)\)/.exec(String(st || '')) || [])[1];
@@ -250,7 +261,7 @@
     const h = int(b.height);
     if (S.chain) S.chain.height = Math.max(S.chain.height, h); else S.chain = { height: h, synced: true, peers: null };
     S.tip = b.time != null ? int(b.time) : Math.floor(Date.now() / 1000); noteBlock(h, S.tip); paintChain();
-    if (S.tab === 'mine') mineBlock(); else if (S.tab === 'settings') setUpd(); else if (S.tab === 'explorer') EXPL.tick(); else if (S.tab === 'pool') GOOSE_POOL.block();
+    if (S.tab === 'mine') mineBlock(); else if (S.tab === 'settings') setUpd(); else if (S.tab === 'explorer') EXPL.tick(); else if (S.tab === 'pool') GOOSE_POOL.block(); else if (S.tab === 'faucet' && typeof GOOSE_FAUCET !== 'undefined' && GOOSE_FAUCET.onBlock) GOOSE_FAUCET.onBlock(h);
     pullWallet();
   }
   function setMining(m) {
@@ -436,7 +447,7 @@
   /* ---- send, in three steps: the amount and the address, one more look, done. The wallet checks the address and
      gives the quote; the last step waits for a held button, and for a switch when the address is the burn address
      or the goose pool's account, or when the fee is very high. ---- */
-  const SEND = { to: '', addr: null, amt: '', quote: null, seq: 0, qseq: 0 };
+  const SEND = { to: '', addr: null, amt: '', quote: null, seq: 0, qseq: 0, gen: 0, draft: null };
   const TO_HINT = 'A goose address starts with goose1.', RES_HINT = 'This is not a person\'s address.';
   const OWN_HINT = 'That is your own address. You cannot send GOOSE to yourself.';
   const RES_YES = { burn: 'Yes, send to the burn address', pool: 'Yes, send to the goose pool\'s account' };
@@ -447,52 +458,104 @@
   const qRow = (k, v, sub = '', cls = '') => `<div class="row${cls}"><div class="l"><b>${k}</b>${sub ? `<span>${sub}</span>` : ''}</div><div class="r">${v}</div></div>`;
   const quoteRows = q => qRow('Network fee', esc(q.fee_goose) + ' GOOSE', 'goes to the chain, not to this wallet') + qRow('Total', esc(q.total_goose) + ' GOOSE', '', ' total');
   function sendForm() {
+    const d = SEND.draft;
+    const lockAmt = !!(d && d.lockAmount), lockTo = !!(d && d.lockTo);
     sheetBody(`<form data-form="send-review" novalidate>
+      ${d && d.note ? `<div class="gf-send-note">${esc(d.note)}</div>` : ''}
       <label class="lab" for="s-amt">Amount</label>
-      <div class="amtwrap"><input class="amount" id="s-amt" inputmode="decimal" placeholder="0.00" autocomplete="off" spellcheck="false" aria-describedby="s-amt-msg" value="${esc(SEND.amt)}"><span class="unit">GOOSE</span></div>
+      <div class="amtwrap"><input class="amount" id="s-amt" inputmode="decimal" placeholder="0.00" autocomplete="off" spellcheck="false" aria-describedby="s-amt-msg" value="${esc(SEND.amt)}"${lockAmt ? ' readonly' : ''}><span class="unit">GOOSE</span></div>
       <p class="hint" id="s-amt-msg" aria-live="polite"></p>
-      <label class="lab" for="s-to">To</label><input class="field mono" id="s-to" placeholder="goose1…" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="s-to-msg" value="${esc(SEND.to)}">
+      <label class="lab" for="s-to">To</label><input class="field mono" id="s-to" placeholder="goose1…" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="s-to-msg" value="${esc(SEND.to)}"${lockTo ? ' readonly' : ''}>
       <p class="hint" id="s-to-msg" aria-live="polite">${TO_HINT}</p>
-      <p class="hint"><button type="button" class="link" data-act="send-book">Pick from the address book</button></p>
+      ${lockTo ? '' : '<p class="hint"><button type="button" class="link" data-act="send-book">Pick from the address book</button></p>'}
       <div class="rows" id="s-quote" hidden></div>
       <button class="btn go big" id="s-review" disabled>Review</button></form>${dots(1)}`);
-    sendAmtHint(); if (SEND.to) checkTo(); $(SEND.amt && !SEND.to ? '#s-to' : '#s-amt').focus();
+    sendAmtHint(); if (SEND.to) checkTo(); $(lockAmt && lockTo ? '#s-review' : (SEND.amt && !SEND.to ? '#s-to' : '#s-amt')).focus();
   }
   const sendAmtHint = (bad) => { const m = $('#s-amt-msg'); if (!m) return; m.className = 'hint' + (bad ? ' bad' : ''); m.textContent = bad || (S.bal ? `You can spend ${fmt(S.bal.spendable_goose || S.bal.balance_goose, 2, 8)} GOOSE, ${src()}.` : ''); };
-  ACT.send = async () => { Object.assign(SEND, { to: '', addr: null, amt: '', quote: null, qfor: null }); await bkLoad(); openSheet('Send', ''); sendForm(); };
+  function clearSendSheet(myGen) {
+    if (SEND.gen === myGen) {
+      checkToSoon.cancel();
+      quoteSoon.cancel();
+      SEND.gen++;
+      SEND.seq++;
+      SEND.qseq++;
+      SEND.addr = null;
+      SEND.quote = null;
+      SEND.qfor = null;
+      SEND.draft = null;
+    }
+  }
+  function reopenSendSheet(title) {
+    const myGen = ++SEND.gen;
+    checkToSoon.cancel();
+    quoteSoon.cancel();
+    SEND.seq++;
+    SEND.qseq++;
+    openSheet(title, '', () => clearSendSheet(myGen));
+    sendForm();
+  }
+  async function openSend(draft = null) {
+    const myGen = ++SEND.gen;
+    const frozenDraft = draft ? Object.freeze(Object.assign({}, draft)) : null;
+    await bkLoad();
+    if (SEND.gen !== myGen) return;
+    closeSheet();
+    checkToSoon.cancel();
+    quoteSoon.cancel();
+    SEND.seq++;
+    SEND.qseq++;
+    Object.assign(SEND, {
+      to: frozenDraft && frozenDraft.to ? String(frozenDraft.to) : '',
+      addr: null,
+      amt: frozenDraft && frozenDraft.amount ? String(frozenDraft.amount) : '',
+      quote: null,
+      qfor: null,
+      draft: frozenDraft,
+    });
+    openSheet(frozenDraft && frozenDraft.title ? frozenDraft.title : 'Send', '', () => clearSendSheet(myGen));
+    sendForm();
+  }
+  ACT.send = () => openSend(null);
   async function checkTo() {
-    const seq = ++SEND.seq, to = SEND.to.trim(), f = $('#s-to'), m = $('#s-to-msg'); SEND.addr = null; SEND.quote = null; sendGate();
+    const gen = SEND.gen, seq = ++SEND.seq, to = SEND.to.trim(), f = $('#s-to'), m = $('#s-to-msg');
+    if (!f || !m) return;
+    SEND.addr = null; SEND.quote = null; sendGate();
     if (!to) { m.textContent = TO_HINT; m.className = 'hint'; f.classList.remove('good', 'bad'); return; }
-    try { const r = await call('wallet.check_address', { to }); if (seq !== SEND.seq) return;
+    try { const r = await call('wallet.check_address', { to }); if (gen !== SEND.gen || seq !== SEND.seq) return;
       if (r.own) { m.textContent = OWN_HINT; m.className = 'hint bad'; f.classList.add('bad'); f.classList.remove('good'); return; }
       SEND.addr = r.address; f.classList.remove('bad');
       // the burn and the pool address are real addresses the chain takes: the wallet's words say where the GOOSE goes, nothing is blocked
       if (r.reserved) { m.textContent = r.reserved_warning || RES_HINT; m.className = 'hint warn'; f.classList.remove('good'); }
+      else if (SEND.draft && SEND.draft.lockTo && r.address === SEND.draft.to) { m.textContent = "The faucet operator's address, built into this wallet."; m.className = 'hint ok'; f.classList.add('good'); }
       else { const nm = bkName(r.address); m.textContent = nm ? `That is ${nm}. The spelling checks out.` : 'That is a goose address. The spelling checks out.'; m.className = 'hint ok'; f.classList.add('good'); }
       quoteNow(); }
-    catch (e) { if (seq !== SEND.seq) return; m.textContent = e.message; m.className = 'hint bad'; f.classList.add('bad'); f.classList.remove('good'); }
+    catch (e) { if (gen !== SEND.gen || seq !== SEND.seq) return; m.textContent = e.message; m.className = 'hint bad'; f.classList.add('bad'); f.classList.remove('good'); }
   }
   async function quoteNow() {
-    const seq = ++SEND.qseq, amt = amtText(SEND.amt); SEND.quote = null; sendGate();
+    const gen = SEND.gen, seq = ++SEND.qseq, amt = amtText(SEND.amt); SEND.quote = null; sendGate();
     if (amt === null) return sendAmtHint('That comma can be read two ways. For thousands leave it out; for decimals add a zero at the end.');
     if (amt && !amtOk(amt)) return sendAmtHint('Type an amount like 2.5, with at most 8 decimals.');
     sendAmtHint(); if (!SEND.addr || !amt) return;
-    try { const q = await call('wallet.quote', { to: SEND.addr, amount: amt }); if (seq !== SEND.qseq) return; SEND.quote = q; SEND.qfor = { to: SEND.addr, amt }; if (!q.enough) sendAmtHint(q.why || 'That is more than you can spend.'); }
-    catch (e) { if (seq !== SEND.qseq) return; sendAmtHint(e.message); }
+    const qArgs = { to: SEND.addr, amount: amt };
+    if (SEND.draft && SEND.draft.review_id) qArgs.review_id = SEND.draft.review_id;
+    try { const q = await call('wallet.quote', qArgs); if (gen !== SEND.gen || seq !== SEND.qseq) return; SEND.quote = q; SEND.qfor = { to: SEND.addr, amt }; if (!q.enough) sendAmtHint(q.why || 'That is more than you can spend.'); }
+    catch (e) { if (gen !== SEND.gen || seq !== SEND.qseq) return; sendAmtHint(e.message); }
     sendGate();
   }
   function sendGate() { const q = SEND.quote, box = $('#s-quote'), b = $('#s-review'); if (!b) return; box.hidden = !q; if (q) box.innerHTML = quoteRows(q); b.disabled = !quoteFits(); }
   const checkToSoon = debounce(checkTo, 350), quoteSoon = debounce(quoteNow, 350);
   // typing drops any answer still on its way for the old text (the counters), so an old quote can never come back
-  IN['s-to'] = t => { SEND.to = t.value; SEND.seq++; SEND.qseq++; SEND.addr = null; SEND.quote = null; sendGate(); checkToSoon(); };
-  IN['s-amt'] = t => { SEND.amt = t.value; SEND.qseq++; SEND.quote = null; sendGate(); quoteSoon(); };
+  IN['s-to'] = t => { if (SEND.draft && SEND.draft.lockTo) return; SEND.to = t.value; SEND.seq++; SEND.qseq++; SEND.addr = null; SEND.quote = null; sendGate(); checkToSoon(); };
+  IN['s-amt'] = t => { if (SEND.draft && SEND.draft.lockAmount) return; SEND.amt = t.value; SEND.qseq++; SEND.quote = null; sendGate(); quoteSoon(); };
   // the quote on the screen is for exactly this address and this amount
   const quoteFits = () => { const q = SEND.quote, f = SEND.qfor; return !!(q && q.enough && SEND.addr && f && f.to === SEND.addr && f.amt === amtText(SEND.amt)); };
   FORMS['send-review'] = () => { const q = SEND.quote; if (!quoteFits()) return;
     const secs = int(S.chain && S.chain.block_seconds) || 30, [ai, af] = esc(fmt(q.amount_goose, 4, 8)).split('.');
+    const d = SEND.draft;
     sheetBody(`<p class="eyebrow center">You're sending</p>
       <div class="sending"><span class="i">${ai}</span>${af ? `<span class="f">.${af}</span>` : ''}<small>GOOSE</small></div>
-      <span class="lab">To${bkName(SEND.addr) ? ` <span translate="no">· ${esc(bkName(SEND.addr))}</span>` : ''}</span><div class="addr">${esc(SEND.addr)}</div>
+      <span class="lab">To${d && d.lockTo ? ' · Goosecoin Faucet' : (bkName(SEND.addr) ? ` <span translate="no">· ${esc(bkName(SEND.addr))}</span>` : '')}</span><div class="addr">${esc(SEND.addr)}</div>
       ${q.reserved ? `<div class="warn"><b>${esc(q.reserved_warning || RES_HINT)}</b><label class="sw-t"><input type="checkbox" id="s-res-ok"><span>${esc(RES_YES[q.reserved] || 'Yes, send to this address')}</span></label></div>` : ''}
       <div class="rows">${qRow('Arrives', `next block, about ${secs} seconds`)}${quoteRows(q)}</div>
       ${q.fee_high ? `<div class="warn"><b>This fee is over 100 times the smallest fee.</b><p>You would pay ${esc(fmt(q.fee_goose, 0, 8))} GOOSE just to send. Go back if that is not what you want.</p><label class="sw-t"><input type="checkbox" id="s-fee-ok"><span>Yes, send with this high fee</span></label></div>` : ''}
@@ -507,26 +570,46 @@
   ACT['send-back'] = sendForm;
   ACT['send-now'] = async t => {
     if (!quoteFits()) return;   // what goes out is what the review screen showed
+    const d = SEND.draft;
+    if (d && d.isFaucet && !d.review_id) {
+      const m = $('#s-err');
+      if (m) m.textContent = 'This faucet payment draft is no longer valid; start it again from the Faucet tab.';
+      return;
+    }
     const args = { to: SEND.qfor.to, amount: SEND.qfor.amt }, lab = $('#s-now-l');
+    if (d && d.review_id) args.review_id = d.review_id;
     // a high fee goes out only after the person ticked the box on this very screen
     if (SEND.quote && SEND.quote.fee_high) { const ok = $('#s-fee-ok'); if (!ok || !ok.checked) return; args.fee_high_ok = true; }
     // the same for the burn or pool address: reserved_ok goes out only with its switch on
     if (SEND.quote && SEND.quote.reserved) { const ok = $('#s-res-ok'); if (!ok || !ok.checked) return; args.reserved_ok = true; }
     if (SEND.quote && SEND.quote.maybe_paid) { const ok = $('#s-again-ok'); if (!ok || !ok.checked) return; args.again_ok = true; }
+    const sendGen = SEND.gen;
     t.disabled = true; if (lab) lab.textContent = 'Signing…';
+    const onSent = d && d.onSent;
     try { const r = await call('wallet.send', args); if (r.id) S.pend.add(r.id);
-      sheetBody(`<svg class="done" viewBox="0 0 84 84" aria-hidden="true"><circle class="d-sh" cx="46" cy="46" r="36"/><circle class="d-fc" cx="42" cy="42" r="36"/><path d="M27 43l10.5 10.5L58 31"/></svg><h2 class="center sent">Sent</h2><p class="center donetxt"><b>${esc(fmt(r.amount_goose || SEND.amt, 0, 8))} GOOSE</b> is ${esc(r.status || 'on its way')}. It lands in the next block. The goose honks when it does, and Activity shows the block.</p>${warnUL(r.warnings)}<div class="btns" style="justify-content:center"><button class="btn go big" data-act="close" data-focus>Done</button></div>${dots(3)}`);
-      const d = $('.sheet [data-focus]'); if (d) d.focus();
+      if (SEND.gen === sendGen) SEND.draft = null;
+      if (onSent) { try { onSent(r.id); } catch (_) {} }
+      if (SEND.gen === sendGen) {
+        sheetBody(`<svg class="done" viewBox="0 0 84 84" aria-hidden="true"><circle class="d-sh" cx="46" cy="46" r="36"/><circle class="d-fc" cx="42" cy="42" r="36"/><path d="M27 43l10.5 10.5L58 31"/></svg><h2 class="center sent">Sent</h2><p class="center donetxt"><b>${esc(fmt(r.amount_goose || SEND.amt, 0, 8))} GOOSE</b> is ${esc(r.status || 'on its way')}. It lands in the next block. The goose honks when it does, and Activity shows the block.</p>${warnUL(r.warnings)}<div class="btns" style="justify-content:center"><button class="btn go big" data-act="close" data-focus>Done</button></div>${dots(3)}`);
+        const dEl = $('.sheet [data-focus]'); if (dEl) dEl.focus();
+      }
       pullWallet(); }
-    catch (e) { const m = $('#s-err'); if (m) m.textContent = e.message; if (t.isConnected) { t.disabled = false; if (lab) lab.textContent = 'Hold to send'; } }
+    catch (e) { if (SEND.gen === sendGen) { const m = $('#s-err'); if (m) m.textContent = e.message; if (t.isConnected) { t.disabled = false; if (lab) lab.textContent = 'Hold to send'; } } }
   };
   /* ---- the address book: named goose addresses the wallet keeps in its data folder (contacts.list, contacts.save,
      contacts.delete). The wallet checks each address when it is saved. It is only a convenience: it never blocks an
      address or a send. From Settings it is managed; from Send a click on a row picks that address. ---- */
-  const BK = { list: [], pick: false, edit: null, ask: null };
+  const BK = { list: [], pick: false, edit: null, ask: null, gen: 0, seq: 0, owner: null };
   const bkName = a => { const c = BK.list.find(x => x.address === a); return c ? c.name : ''; };
-  async function bkLoad() { try { BK.list = (await call('contacts.list')).contacts || []; } catch (e) {} }
-  const bkBack = () => { if (BK.pick) { openSheet('Send', ''); sendForm(); } else closeSheet(); };
+  async function bkLoad() {
+    const owner = (S.info && S.info.address) || null, seq = ++BK.seq;
+    if (BK.owner !== owner) { BK.list = []; BK.owner = owner; }
+    try {
+      const list = (await call('contacts.list')).contacts || [];
+      if (BK.seq === seq && ((S.info && S.info.address) || null) === owner && S.mode === 'app') { BK.list = list; BK.owner = owner; }
+    } catch (e) {}
+  }
+  const bkBack = () => { if (BK.pick) reopenSendSheet('Send'); else closeSheet(); };
   function bkShow(err = '') {
     const rows = BK.list.slice().sort((a, b) => a.name.localeCompare(b.name)).map(c => BK.ask === c.address
       ? `<div class="row"><div class="l"><b>Delete ${esc(c.name)}?</b><span>Only the saved name goes. The address and your GOOSE are not touched.</span></div><div class="r"><button class="btn sm" data-act="bk-keep">Keep</button> <button class="btn sm go" data-act="bk-del" data-a="${esc(c.address)}">Delete</button></div></div>`
@@ -536,13 +619,21 @@
       ${rows ? `<div class="rows bk-rows">${rows}</div>` : '<p class="none">No saved addresses yet.</p>'}${err ? `<p class="hint bad" role="alert">${esc(err)}</p>` : ''}
       <div class="btns"><button class="btn go" data-act="bk-add" data-focus>Add an address</button>${BK.pick ? '<button class="btn" data-act="bk-back">Back</button>' : ''}</div>`);
   }
-  function bkOpen(pick) { BK.pick = pick; BK.edit = null; BK.ask = null; openSheet('Address book', ''); bkLoad().then(bkShow); bkShow(); }
+  function bkOpen(pick) {
+    const owner = (S.info && S.info.address) || null;
+    if (BK.owner !== owner) { BK.list = []; BK.owner = owner; }
+    BK.pick = pick; BK.edit = null; BK.ask = null;
+    const gen = ++BK.gen;
+    openSheet('Address book', '', () => { if (BK.gen === gen) BK.gen++; });
+    bkLoad().then(() => { if (BK.gen === gen && BK.edit === null) bkShow(); });
+    bkShow();
+  }
   ACT['bk-open'] = () => bkOpen(false);
   ACT['send-book'] = () => bkOpen(true);
   ACT['bk-back'] = bkBack;
   ACT['bk-keep'] = () => { BK.ask = null; bkShow(); };
   ACT['bk-ask'] = t => { BK.ask = t.dataset.a; bkShow(); };
-  ACT['bk-pick'] = t => { SEND.to = t.dataset.a; SEND.addr = null; SEND.quote = null; openSheet('Send', ''); sendForm(); };
+  ACT['bk-pick'] = t => { SEND.to = t.dataset.a; SEND.addr = null; SEND.quote = null; reopenSendSheet('Send'); };
   function bkForm(c) {
     BK.edit = c;
     sheetBody(`<form data-form="bk-save" novalidate><label class="lab" for="bk-name">Name</label><input class="field" id="bk-name" maxlength="40" autocomplete="off" placeholder="Mum" value="${esc(c.name)}">
@@ -557,10 +648,23 @@
   FORMS['bk-save'] = async () => {
     const e = BK.edit, err = $('#bk-err'), b = $('.sheet form .go'); if (!e) return;
     const name = $('#bk-name').value, address = $('#bk-addr').value.trim(); err.textContent = ''; if (b) b.disabled = true;
-    try { const r = await call('contacts.save', e.was ? { name, address, was: e.was } : { name, address }); BK.list = r.contacts || []; BK.edit = null; bkShow(); }
-    catch (x) { err.textContent = x.message || 'The wallet could not save it.'; if (b) b.disabled = false; }
+    const gen = BK.gen, owner = (S.info && S.info.address) || null, seq = ++BK.seq;
+    try {
+      const r = await call('contacts.save', e.was ? { name, address, was: e.was } : { name, address });
+      if (BK.seq === seq && ((S.info && S.info.address) || null) === owner && S.mode === 'app') { BK.list = r.contacts || []; BK.owner = owner; }
+      if (BK.gen === gen) { BK.edit = null; bkShow(); }
+    }
+    catch (x) { if (BK.gen === gen) { if (err) err.textContent = x.message || 'The wallet could not save it.'; if (b) b.disabled = false; } }
   };
-  ACT['bk-del'] = async t => { let err = ''; try { BK.list = (await call('contacts.delete', { address: t.dataset.a })).contacts || []; } catch (e) { err = e.message || 'The wallet could not save it.'; await bkLoad(); } BK.ask = null; bkShow(err); };
+  ACT['bk-del'] = async t => {
+    const gen = BK.gen, owner = (S.info && S.info.address) || null, seq = ++BK.seq;
+    let err = '';
+    try {
+      const list = (await call('contacts.delete', { address: t.dataset.a })).contacts || [];
+      if (BK.seq === seq && ((S.info && S.info.address) || null) === owner && S.mode === 'app') { BK.list = list; BK.owner = owner; }
+    } catch (e) { err = e.message || 'The wallet could not save it.'; if (BK.gen === gen) await bkLoad(); }
+    if (BK.gen === gen && BK.edit === null) { BK.ask = null; bkShow(err); }
+  };
 
   /* Hold to send: the button has to be held for a moment (mouse, finger, or the Enter or space key), so a slip never
      sends. Letting go, leaving the button or losing the keyboard stops it. A screen reader's own "activate" comes as a
@@ -839,6 +943,10 @@
   V.pool = () => GOOSE_POOL.view(PX);
   WIRE.pool = () => GOOSE_POOL.wire(PX);
   ACT['pool-miner'] = t => GOOSE_POOL.minerSheet(t);
+  /* ================= FAUCET: Grab a Goose Egg (faucet.js, desktop capability only) ================= */
+  const FX = { S, call, esc, num, shortA, ago, head, every, onLeave, openSheet, pullWallet, copyText, toast, oops, openSend, setSet, show, $, RM };
+  V.faucet = () => GOOSE_FAUCET.view(FX);
+  WIRE.faucet = () => GOOSE_FAUCET.wire(FX);
   /* ================= LEADERBOARD: team 79's place on Kessler@Home and its climb (board.js) ================= */
   V.leaderboard = () => GOOSE_BOARD.view(PX);
   WIRE.leaderboard = () => GOOSE_BOARD.wire(PX);
@@ -1758,7 +1866,7 @@
     const adv = $('#st-adv'); adv.addEventListener('toggle', () => { ST.adv = adv.open; });
     const sch = $('#st-sch'); sch.addEventListener('toggle', () => { ST.sch = sch.open; });   // closed until asked, kept open while the page is redrawn
     if (ST.goUp) { ST.goUp = false; after(() => into($('#set-up')), 80); } };
-  ACT.lock = async () => { try { await call('wallet.lock'); S.info = await call('app.info'); route(); } catch (e) { oops(e); } };
+  ACT.lock = async () => { try { await call('wallet.lock'); if (typeof GOOSE_FAUCET !== 'undefined' && GOOSE_FAUCET.onSessionReset) GOOSE_FAUCET.onSessionReset(); S.info = await call('app.info'); route(); } catch (e) { oops(e); } };
   ACT.quit = async () => { await keyLook();
     if (keyLost()) return openSheet('Quit without the key file?', `<p><b>${S.info.key_file_gone ? 'Your key file is gone from this PC' : 'The key file on this PC is damaged, or another file took its place'}, and this wallet holds the last copy of your key.</b> If you quit now, only your 24 words${S.info.passphrase ? ' and your passphrase' : ''} can bring your GOOSE back.</p><p>Put the key file back first, or make sure you have all 24 words on paper.${S.info.key_file_gone ? '' : ' If you put this file there yourself, quit the wallet and open it again to use it.'}</p><p class="err" id="q-err" role="alert"></p><div class="btns"><button class="btn go big" type="button" data-act="key-back" data-focus>Put the key file back</button><button class="btn" type="button" data-act="close">Stay</button><button class="btn" type="button" data-act="quit-now">Quit without the key file</button></div>`);
     openSheet('Quit the wallet?', `<p>Quitting stops mining, GPU science in BOINC (for every project on this PC) and the wallet's own node. Then the window closes. Nothing keeps running behind your back.</p><p>Your GOOSE stays where it is, on the chain.</p><p class="err" id="q-err" role="alert"></p><div style="display:flex;gap:10px"><button class="btn" data-act="close">Stay</button><button class="btn ink big" style="flex:1" data-act="quit-now" data-focus>Quit wallet</button></div>`); };
