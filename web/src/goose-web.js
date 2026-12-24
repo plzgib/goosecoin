@@ -216,10 +216,10 @@ addEventListener('storage', (ev) => { if ([KEY('keyfile'), KEY('lock'), null].in
 // without Web Locks leaves the list as it is and sends nothing.
 const sends = () => store.list('sends').filter((x) => x && /^[0-9a-f]{64}$/.test(x.id) && typeof x.status === 'string'
   && /^\d{1,20}$/.test(x.nonce) && /^\d{1,20}$/.test(x.amount) && /^\d{1,20}$/.test(x.fee));
-// the newest KEEP_ITEMS lines, and every send still on its way however old
+// the newest KEEP_ITEMS lines, and however old every send still on its way or refused with a question to ask (`ask`)
 function saveSends(list) {
   let extra = list.length - KEEP_ITEMS;
-  store.set('sends', JSON.stringify(list.filter((x) => !(extra > 0 && x.status !== 'on its way' && extra--))));
+  store.set('sends', JSON.stringify(list.filter((x) => !(extra > 0 && x.status !== 'on its way' && !x.ask && extra--))));
 }
 // Wallet k's sends that a node may not have in its balance and number yet: on their way, or landed less than 2,880 blocks
 // down (a node that fell back behind such a block still gives the number the send used, and the balance from before it).
@@ -304,6 +304,7 @@ async function track(k, st) {
     if (x.status.startsWith('refused')) continue;   // still in no block
     if (x.status !== 'on its way') { x.status = 'on its way'; x.height = null; x.shown = now; }   // its block left the best chain
     if (!own(k, x)) continue;   // another wallet's: left as it is until that wallet is open
+    x.seen = false;   // the next send waits until the node shows this one again, or it is refused
     if (numberLanded(list, x)) refuse(x, 'nonce_used_elsewhere', st);
     else if (x.raw && now - (x.offered || 0) > RESEND_MS) {
       x.offered = now;
@@ -433,8 +434,8 @@ async function send(a) {
       // again, now that no other tab can send: one may have since the quote
       const owed = unpaid(k, mine, acc.nonce);
       if (owed + total > acc.balance) throw fail(WHY.E_TX_FUNDS);
-      // the node's yes or no to a send is not read here (postTx): a send goes out only behind sends the node has shown,
-      // never behind one it may have refused
+      // the node's yes or no to a send is not read here (postTx): a send goes out only behind sends the node showed at the
+      // last look, never behind one it may have refused
       for (const x of mine) if (x.status.startsWith('in block')) x.checked = 0;   // its block may have left the chain: the next look asks
       if (mine.some((x) => !x.seen)) {
         throw fail('an earlier send has not shown up at the node yet: wait until it does (at most 10 minutes), then send this one');

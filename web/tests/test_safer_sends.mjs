@@ -191,6 +191,30 @@ try {
     node.mine(); node.offer(W.unhex(lost[0])); node.mine();
     check(/may have arrived/.test(again.error || '') && got() === 0n, `asked before a send below a refused one's number (${again.error || 'sent unasked'}; paid ${got()})`);
   }
+  { // shown once, then no longer: the next send waits until the node shows it again, or it is refused and its number free
+    const t = await start();
+    await send(t);
+    const raw = node.posts[0].raw;
+    node.waiting.clear(); node.blind = true;
+    await minutes(t, 1);
+    const next = await send(t), n = node.posts.filter((p) => p.nonce === 1n).length;
+    check(/not shown up/.test(next.error || '') && n === 0, `nothing goes out behind a send the node no longer shows (${next.error || 'sent unasked'}, ${n} signed, ${kept()})`);
+    node.blind = false; node.offer(raw);
+    await minutes(t, 1);
+    const then = await send(t, '2');
+    node.mine();
+    check(!then.error && got() === 3n, `shown again, the next one goes (${then.error || got()})`);
+  }
+  { // a refused send that may land keeps its line, and its question, however many sends come after it
+    const t = await start();
+    const item = (n, more) => ({ id: n.toString(16).padStart(64, '0'), from: t.address, nonce: `${n}`, amount: '100000000', fee: '1000000', time: now / 1000, height: 3, seen: true, ...more });
+    data.set(KEY('sends'), JSON.stringify([item(0, { other: to, status: 'refused (not_taken)', height: null, refusedAt: 3, ask: true }),
+      ...Array.from({ length: 200 }, (_, i) => item(i + 1, { other: t.address, status: 'in block 3' }))]));
+    node.account(t.me).nonce = 201n;
+    await minutes(t, 1);
+    const s = await send(t);
+    check(/may have arrived/.test(s.error || ''), `asked about a refused send 200 sends ago (${s.error || 'sent unasked'})`);
+  }
   { // at most 16 sends are on their way at once, and a number no account can have reached is not believed
     const t = await start();
     for (let i = 0; i < 16; i++) await send(t);
