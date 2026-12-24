@@ -18,7 +18,7 @@ Mining and science
 - Blocks you find alone say "mined" in Activity.
 - Mining comes back sooner after a silent backup pool or a clock that was set back.
 - The Windows wallet mines with the fast build of RandomX.
-- A pause of science can no longer be left standing by mistake: it starts only once its note is saved.
+- Slowing science down can no longer leave it stopped after a crash.
 
 Wallet
 - The Explorer has a page for every address.
