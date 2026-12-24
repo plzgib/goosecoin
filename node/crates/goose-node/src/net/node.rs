@@ -1,6 +1,7 @@
 //! The node: puts the core, its thread, the server and the sync together, and is the context the
 //! calls (p2p, api, local) are written against (net/app.py).
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
@@ -24,7 +25,7 @@ use super::peers::Peers;
 use super::routes;
 use super::server::Server;
 use super::sync::Sync;
-use super::wire::Refused;
+use super::wire::{Refused, W};
 
 /// How many blocks a peer's stated chain may be ahead of ours before the node calls itself behind (a block
 /// just found elsewhere reaches us within a poll; that is not catching up).
@@ -153,7 +154,14 @@ pub struct Node {
     /// The team's per-worker science speed, for `GET /pool/science` (off until `science.watch`).
     pub science: crate::mine::science::ScienceStats,
     /// `--explorer`: the index of the chain and its answers (net/explorer.rs)
-    pub explorer: std::sync::OnceLock<Arc<super::explorer::Explorer>>,
+    pub explorer: std::sync::OnceLock<Arc<dyn Explore>>,
+}
+
+/// The node knows the explorer by this alone: a program that never sets one (the wallets) does not carry its code.
+pub trait Explore: Send + std::marker::Sync + std::panic::RefUnwindSafe {
+    fn start(self: Arc<Self>, node: &Arc<Node>);
+    fn join(&self);
+    fn answer(&self, n: &Node, path: &str, q: &BTreeMap<String, String>) -> W<Value>;
 }
 
 impl Node {
@@ -373,7 +381,7 @@ impl Node {
             s.start(self);
         }
         if let Some(e) = self.explorer.get() {
-            e.start(self);
+            e.clone().start(self);
         }
         log::info(&format!(
             "node started: {} on {}:{}{}",

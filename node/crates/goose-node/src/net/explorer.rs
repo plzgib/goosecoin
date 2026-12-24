@@ -27,7 +27,7 @@ use crate::{addr, hex, Fault};
 
 use super::guard::log;
 use super::jobs::Class;
-use super::node::Node;
+use super::node::{Explore, Node};
 use super::wire::{self, bad, Refused, W};
 
 type R<T> = Result<T, Fault>;
@@ -86,27 +86,6 @@ impl Explorer {
             shown: Mutex::new(None),
             stopped: AtomicBool::new(false),
             thread: Mutex::new(None),
-        }
-    }
-
-    pub fn start(self: &Arc<Self>, node: &Arc<Node>) {
-        let (me, node) = (self.clone(), node.clone());
-        let run = move || match catch_unwind(AssertUnwindSafe(|| me.follow(&node))) {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => me.stop(&e.0),
-            Err(_) => me.stop("the index panicked"),
-        };
-        *self.thread.lock().unwrap() = Some(
-            std::thread::Builder::new()
-                .name("explorer".into())
-                .spawn(run)
-                .expect("a thread"),
-        );
-    }
-
-    pub fn join(&self) {
-        if let Some(h) = self.thread.lock().unwrap().take() {
-            let _ = h.join();
         }
     }
 
@@ -175,8 +154,31 @@ impl Explorer {
         });
         Ok(())
     }
+}
 
-    pub fn answer(&self, n: &Node, path: &str, q: &BTreeMap<String, String>) -> W<Value> {
+impl Explore for Explorer {
+    fn start(self: Arc<Self>, node: &Arc<Node>) {
+        let (me, node) = (self.clone(), node.clone());
+        let run = move || match catch_unwind(AssertUnwindSafe(|| me.follow(&node))) {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => me.stop(&e.0),
+            Err(_) => me.stop("the index panicked"),
+        };
+        *self.thread.lock().unwrap() = Some(
+            std::thread::Builder::new()
+                .name("explorer".into())
+                .spawn(run)
+                .expect("a thread"),
+        );
+    }
+
+    fn join(&self) {
+        if let Some(h) = self.thread.lock().unwrap().take() {
+            let _ = h.join();
+        }
+    }
+
+    fn answer(&self, n: &Node, path: &str, q: &BTreeMap<String, String>) -> W<Value> {
         let (path, must, may) = CALLS.iter().find(|c| c.0 == path).expect("a call of the table");
         let known = |k: &String| must.contains(&k.as_str()) || may.contains(&k.as_str());
         if !must.iter().all(|k| q.contains_key(*k)) || !q.keys().all(known) {
