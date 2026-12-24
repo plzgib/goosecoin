@@ -825,16 +825,25 @@ class Core:
     def _hold(self, rec, body):
         if rec.id not in self.held:
             self._put_body(rec, body)
+        return Result("held" if self._add_held(rec) else "hold_full", None, rec.id)
+
+    def _add_held(self, rec):
+        """Puts a block whose body is stored on the hold list; False if it is the one that finds no room. The block
+        dropped to make room loses its body and is missing again. No connected peer is asked for it before it can
+        connect: until then it would only be dropped again."""
         dropped = self.held.add(rec.id, rec.time)
-        if dropped is not None:
-            with self.store.tx(full=False):
-                self.store.drop_body(dropped)
-            r = self.tree.get(dropped)
-            if r is not None and r.status == st.HEADER:
+        if dropped is None:
+            return True
+        with self.store.tx(full=False):
+            self.store.drop_body(dropped)
+        r = self.tree.get(dropped)
+        if r is not None:
+            self.side.set_size(dropped, len(r.raw))
+            if r.status == st.HEADER:
                 self.missing[dropped] = {"seen": r.seen, "out": {}, "from": {}}
-            if dropped == rec.id:
-                return Result("hold_full", None, rec.id)
-        return Result("held", None, rec.id)
+                for pi in self.peers.values():
+                    pi.asked.setdefault(dropped, [None, 0])[0] = r.time - self.limits.FUTURE_LIMIT
+        return dropped != rec.id
 
     def _block_failed(self, rec, e):
         if e.outcome == WRONG_BODY:
@@ -904,7 +913,7 @@ class Core:
                     continue
                 if c.time > now + self.limits.FUTURE_LIMIT:
                     if c.id not in self.held:
-                        self.held.add(c.id, c.time)
+                        self._add_held(c)
                     continue
                 self.held.remove(c.id)
                 r = self._connect_one(c, self.store.body(c.id), now)
@@ -1037,7 +1046,7 @@ class Core:
             parent = self.tree.get(rec.parent)
             if parent is not None and parent.status == st.VALID:
                 if rec.time > now + self.limits.FUTURE_LIMIT:
-                    self.held.add(rec.id, rec.time)
+                    self._add_held(rec)
                 else:
                     r = self._connect_one(rec, self.store.body(rec.id), now)
                     if r.status == "accepted":

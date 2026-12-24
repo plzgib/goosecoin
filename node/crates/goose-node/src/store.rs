@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use goose_rules::bigint::U512;
 use rusqlite::{params, Connection, OptionalExtension};
 
+use crate::net::guard::log;
 use crate::Fault;
 
 pub const SCHEMA_VERSION: u32 = 2;
@@ -41,16 +42,22 @@ CREATE TABLE best (height INTEGER PRIMARY KEY, id BLOB NOT NULL);
 CREATE TABLE statefiles (id BLOB PRIMARY KEY, height INTEGER NOT NULL, name TEXT NOT NULL);
 ";
 
-/// Which block of the best chain holds each transaction: the lookup of `GET /api/tx`. It is made
+/// Which block of the best chain holds each transaction (the lookup of `GET /api/tx`), and which blocks
+/// hold a send from or to each address (`GET /api/history`). It is made
 /// at every start if it is missing (a data folder from before it existed, or from the Python node),
 /// so it is not part of `SCHEMA` and the other node ignores it.
 const TXINDEX: &str = "
 CREATE TABLE IF NOT EXISTS txindex (txid BLOB PRIMARY KEY, height INTEGER NOT NULL) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS txindex_height ON txindex(height);
+CREATE TABLE IF NOT EXISTS addrindex (addr BLOB, height INTEGER, PRIMARY KEY (addr, height)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS addrindex_height ON addrindex(height);
 ";
-/// The meta key that says up to which block of the best chain `txindex` is complete: 8 bytes of
-/// height (big end first), then the block id.
-const TXINDEX_TIP: &str = "txindex_tip";
+/// The meta key that says up to which block of the best chain `txindex` and `addrindex` are complete:
+/// 8 bytes of height (big end first), then the block id. (A folder that only has the older `txindex_tip`
+/// gets both made again, once, and loses that mark with the rows it stood for.)
+const TXINDEX_TIP: &str = "index_tip";
+/// The most heights one `GET /api/history` answers.
+const HISTORY_MAX: i64 = 50;
 
 pub type Id = [u8; 32];
 
@@ -407,6 +414,9 @@ impl Store {
         self.db
             .execute("DELETE FROM txindex WHERE height>?1", [fork_height])
             .map_err(f)?;
+        self.db
+            .execute("DELETE FROM addrindex WHERE height>?1", [fork_height])
+            .map_err(f)?;
         let mut st = self.db.prepare_cached("INSERT INTO best VALUES (?1, ?2)").map_err(f)?;
         for (i, b) in ids.iter().enumerate() {
             st.execute(params![fork_height + 1 + i as i64, &b[..]]).map_err(f)?;
@@ -473,14 +483,34 @@ impl Store {
             .map(|h| h as u64))
     }
 
-    /// The transactions of the best-chain block at `height`. Inside tx().
-    pub fn txindex_add(&self, height: u64, txids: &[Id]) -> Result<(), Fault> {
+    /// The heights below `before` of the best-chain blocks that hold a send from or to `addr`, highest first.
+    pub fn history(&self, addr: &Id, before: u64) -> Result<Vec<u64>, Fault> {
+        let mut st = self
+            .db
+            .prepare_cached("SELECT height FROM addrindex WHERE addr=?1 AND height<?2 ORDER BY height DESC LIMIT ?3")
+            .map_err(f)?;
+        let it = st
+            .query_map(params![&addr[..], before.min(MAX_INT) as i64, HISTORY_MAX], |r| r.get::<_, i64>(0))
+            .map_err(f)?;
+        it.map(|h| h.map(|h| h as u64).map_err(f)).collect()
+    }
+
+    /// The transactions of the best-chain block at `height`, and the addresses its sends name. Inside tx().
+    pub fn txindex_add(&self, height: u64, (txids, addrs): &(Vec<Id>, Vec<Id>)) -> Result<(), Fault> {
+        let height = height.min(MAX_INT) as i64;
         let mut st = self
             .db
             .prepare_cached("INSERT OR REPLACE INTO txindex VALUES (?1, ?2)")
             .map_err(f)?;
         for t in txids {
-            st.execute(params![&t[..], height.min(MAX_INT) as i64]).map_err(f)?;
+            st.execute(params![&t[..], height]).map_err(f)?;
+        }
+        let mut st = self
+            .db
+            .prepare_cached("INSERT OR IGNORE INTO addrindex VALUES (?1, ?2)")
+            .map_err(f)?;
+        for a in addrs {
+            st.execute(params![&a[..], height]).map_err(f)?;
         }
         Ok(())
     }
@@ -502,15 +532,14 @@ impl Store {
 
     /// Forgets everything the lookup holds above `height` (all of it for `None`). Inside tx().
     pub fn txindex_forget(&self, height: Option<u64>) -> Result<(), Fault> {
-        match height {
-            Some(h) => self
-                .db
-                .execute("DELETE FROM txindex WHERE height>?1", [h.min(MAX_INT) as i64]),
-            None => self.db.execute("DELETE FROM txindex", []),
+        let above = height.map_or(-1, |h| h.min(MAX_INT) as i64);
+        for t in ["txindex", "addrindex"] {
+            self.db
+                .execute(&format!("DELETE FROM {t} WHERE height>?1"), [above])
+                .map_err(f)?;
         }
-        .map_err(f)?;
         self.db
-            .execute("DELETE FROM meta WHERE k=?1", [TXINDEX_TIP])
+            .execute("DELETE FROM meta WHERE k IN (?1, 'txindex_tip')", [TXINDEX_TIP])
             .map_err(f)?;
         Ok(())
     }
@@ -579,11 +608,14 @@ impl Store {
         w().map_err(|e| Fault(format!("a state file cannot be written: {e}")))
     }
 
-    pub fn remove_file(&self, name: &str) -> Result<(), Fault> {
+    /// Removes a file that is no longer listed. One that cannot be removed now stays for the sweep of a later
+    /// start, and the log says why.
+    pub fn remove_file(&self, name: &str) {
         match fs::remove_file(self.dir.join(name)) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(Fault(format!("a state file cannot be removed: {e}"))),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                log::warn(&format!("the old file {} cannot be removed yet: {e}", log::esc(name, 100)))
+            }
+            _ => {}
         }
     }
 
@@ -594,7 +626,7 @@ impl Store {
             for e in rd.flatten() {
                 let n = e.file_name().to_string_lossy().into_owned();
                 if n.starts_with("state-") && !listed.contains(&n) {
-                    self.remove_file(&n)?;
+                    self.remove_file(&n);
                 }
             }
         }
@@ -629,5 +661,24 @@ impl Store {
         self.db
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
             .map_err(f)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_leftover_file_that_cannot_be_removed_does_not_stop_the_start() {
+        let d = std::env::temp_dir().join(format!("goose-store-leftover-{}", std::process::id()));
+        let s = Store::open(&d, b"test-chain", b"params").unwrap();
+        fs::create_dir(d.join("state-held")).unwrap(); // a directory: removing it as a file fails
+        fs::write(d.join("state-old"), b"x").unwrap();
+        s.sweep_unlisted_files().unwrap();
+        s.remove_file("state-gone"); // no such file: nothing to say
+        assert!(d.join("state-held").exists() && !d.join("state-old").exists());
+        let said = |n: &str| log::lines().iter().any(|l| l.contains(&format!("the old file {n} cannot be removed yet")));
+        assert!(said("state-held") && !said("state-gone"));
+        let _ = fs::remove_dir_all(&d);
     }
 }

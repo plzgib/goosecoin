@@ -65,21 +65,22 @@ pub const NETWORKS: [&str; 6] = [
 pub const MAIN_NET: &str = "goosecoin-main";
 /// The main chain's rehearsal network (06 §1): goosecoin-main's values with the public test keys.
 pub const MAIN_REHEARSAL_NET: &str = "goosecoin-main-rehearsal";
-/// goosecoin-main's payout day: 2,880 blocks, one day of 30-second blocks (g, 2026-12-05).
+/// goosecoin-main's payout day: 2,880 blocks, one day of 30-second blocks (the maintainer, 2026-12-05).
 pub const MAIN_DAY_BLOCKS: u64 = 2_880;
-/// goosecoin-main's science credit window: 7 payout days (g, 2026-12-05; ISSUES O2).
+/// goosecoin-main's science credit window: 7 payout days (the maintainer, 2026-12-05; ISSUES O2).
 pub const MAIN_WINDOW_DAYS: u64 = 7;
-/// goosecoin-main's fewest science accounts for a payout (g, 2026-12-07: lowered from 25 to 3).
+/// goosecoin-main's fewest science accounts for a payout (the maintainer, 2026-12-07: lowered from 25 to 3).
 pub const MAIN_MIN_ACCOUNTS: u64 = 3;
-/// goosecoin-main's DEV_SHARE: 0, no dev share (g, 2026-12-08). Every goosecoin-3 network has 1.
+/// goosecoin-main's DEV_SHARE: 0, no dev share (the maintainer, 2026-12-08). Every goosecoin-3 network has 1.
 pub const MAIN_DEV_SHARE: u64 = 0;
-/// goosecoin-main's ASERT_HALF_LIFE (04 §2; issue 29, g 2026-12-08): 3,600 seconds. Every goosecoin-3 network has 0
-/// (the 60-block average rule for every block).
+/// goosecoin-main's ASERT_HALF_LIFE (04 §2; issue 29, the maintainer 2026-12-08): 3,600 seconds. Every goosecoin-3
+/// network has 0 (the 60-block average rule for every block).
 pub const MAIN_ASERT_HALF_LIFE: u64 = 3_600;
 /// goosecoin-main-rehearsal's built-in GENESIS_TIME; a rehearsal may start with its own (`--genesis-time`).
 pub const MAIN_REHEARSAL_GENESIS_TIME: u64 = 1_800_000_000;
-/// goosecoin-main-rehearsal only (06 §1; g, 2026-12-08 "short rehearsal, launch tonight"): goosecoin-main's payout
-/// day and vault at 1/12 the length, so one rehearsal sees a payout day and a vault hold and drip in about 3 hours.
+/// goosecoin-main-rehearsal only (06 §1; the maintainer, 2026-12-08 "short rehearsal, launch tonight"):
+/// goosecoin-main's payout day and vault at 1/12 the length, so one rehearsal sees a payout day and a vault hold and
+/// drip in about 3 hours.
 /// A 2-hour payout day. goosecoin-main keeps [`MAIN_DAY_BLOCKS`].
 pub const MAIN_REHEARSAL_DAY_BLOCKS: u64 = 240;
 /// goosecoin-main-rehearsal's vault hold: 1 hour (goosecoin-main: 1,440, 12 hours).
@@ -217,9 +218,9 @@ pub struct Values {
     /// Kept wide so that a value out of range is refused by a constraint. Hashed (06 §3) only when it is 2.
     pub header_format: u64,
     /// 03 §3.1, §4.1, 06 §1: 1, the dev wallet takes 1% of each block reward and 30% of each fee (every
-    /// goosecoin-3 network); 0, no dev share (goosecoin-main, g 2026-12-08): the reward is split 20% miners,
-    /// 30% goose pool, the rest to the science vault, and a fee 70% goose pool, 30% burned. Kept wide so that
-    /// a value out of range is refused by a constraint. Hashed (06 §3) only when it is 0.
+    /// goosecoin-3 network); 0, no dev share (goosecoin-main, the maintainer 2026-12-08): the reward is split 20%
+    /// miners, 30% goose pool, the rest to the science vault, and a fee 70% goose pool, 30% burned. Kept wide so
+    /// that a value out of range is refused by a constraint. Hashed (06 §3) only when it is 0.
     pub dev_share: u64,
     /// 04 §2, 06 §1 (issue 29): 0, the 60-block average rule for every block (every goosecoin-3 network);
     /// otherwise the half-life in seconds of the ASERT rule that takes over after block `2 + 4 * RETARGET_WINDOW`
@@ -362,8 +363,8 @@ impl Values {
         true
     }
 
-    /// The common values of 06 §1 (g, 2026-12-02: 10,000,000 GOOSE, 30-second blocks, 3-year half-life,
-    /// 1-day hold and 3 days of drip, fee 0.01 GOOSE, 48-hour credit window) for `net_id`, with the
+    /// The common values of 06 §1 (the maintainer, 2026-12-02: 10,000,000 GOOSE, 30-second blocks, 3-year half-life,
+    /// fee 0.01 GOOSE, 48-hour credit window; 2026-12-04: 12-hour hold and 24 hours of drip) for `net_id`, with the
     /// test keys where the network uses them. goosecoin-3 has its launch keys built in (ADMIN_PK,
     /// DEV_ADDR, ORACLE_KEYS from [`crate::launch`]); its GENESIS_TIME is 0 until the launch pin, and
     /// `Params::new` refuses goosecoin-3 at time 0. [`Values::launch`] sets all four (tests).
@@ -378,7 +379,7 @@ impl Values {
         let main = net_id == MAIN_NET;
         // 06 §1: goosecoin-main and its rehearsal network differ from goosecoin-3 in four values only
         let main_values = has_main_values(net_id);
-        // 06 §1 (g, 2026-12-08): the rehearsal network alone has a short payout day and vault
+        // 06 §1 (the maintainer, 2026-12-08): the rehearsal network alone has a short payout day and vault
         let rehearsal = net_id == MAIN_REHEARSAL_NET;
         Ok(Values {
             net_id: net_id.to_string(),
@@ -416,11 +417,11 @@ impl Values {
             snap_age_blocks: 240,
             spread_days: 24,
             pow_algo: if test { POW_TEST } else { POW_RANDOMX },
-            // 06 §1 (g, 2026-12-07): only goosecoin-3-xmrig (and a test variant) has the 190-byte header
+            // 06 §1 (the maintainer, 2026-12-07): only goosecoin-3-xmrig (and a test variant) has the 190-byte header
             header_format: if xmrig { HEADER_XMRIG as u64 } else { HEADER_CLASSIC as u64 },
-            // 06 §1 (g, 2026-12-08): no dev share on the main networks
+            // 06 §1 (the maintainer, 2026-12-08): no dev share on the main networks
             dev_share: if main_values { MAIN_DEV_SHARE } else { 1 },
-            // 04 §2 (issue 29, g 2026-12-08): ASERT on the main networks
+            // 04 §2 (issue 29, the maintainer 2026-12-08): ASERT on the main networks
             asert_half_life: if main_values { MAIN_ASERT_HALF_LIFE } else { 0 },
             // test: half the difficulty of 60-second blocks; otherwise about 2,000 hashes a second for 30 s
             start_target: if test {
@@ -464,7 +465,7 @@ impl Values {
             } else {
                 public_oracle_pks().to_vec()
             },
-            // 08a §2: every built-in network launches with Kessler@Home alone (g, 2026-12-03:
+            // 08a §2: every built-in network launches with Kessler@Home alone (the maintainer, 2026-12-03:
             // Asteroids@home comes after launch, as a rule change at a block height).
             sci_projects: vec![(1, 79)],
             // 06 §1 (issue 28): only goosecoin-main has one, set with the launch pin
@@ -476,7 +477,7 @@ impl Values {
         })
     }
 
-    /// goosecoin-3's values "set at launch" (06 §1): the launch keys are made by g on his PC.
+    /// goosecoin-3's values "set at launch" (06 §1): the launch keys are made by the maintainer on their own machine.
     pub fn launch(
         admin_pk: Vec<u8>,
         dev_addr: Addr,

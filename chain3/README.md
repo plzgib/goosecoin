@@ -1,9 +1,13 @@
 # chain3: the goosecoin-3 chain rules in Python
 
-This folder is a library, not a node. It implements the chain rules of `spec/` (files 01 to 06, 08 and 09; revision 3) in
+`goose3/` is a library, not a node. It implements the chain rules of `spec/` (files 01 to 06, 08 and 09; revision 3) in
 plain Python, written from the rulebook text alone, so that the rulebook can be tested for gaps and
 so that test vectors (work package 1.3) can be generated from it. It has no network, no disk
 storage, no mempool, no pool mode and no API.
+
+`goosenode/` is the reference node built on it (`python3 -m goosenode`); it runs test networks only. Unlike the Rust
+node in `node/`, it has no built-in `CHAIN_ID` check at start, and it listens on one default port, 8470, whatever the
+network (the Rust node uses 8475 for goosecoin-main and its rehearsal).
 
 Where the rulebook is unclear, silent or contradicts itself, the code takes the most literal reading
 and marks the place with a comment `SPEC-Q<n>`. `grep -rn SPEC-Q chain3/goose3` lists them. Those still open are listed under "Open questions" below.

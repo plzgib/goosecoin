@@ -293,8 +293,8 @@ impl PoolMember {
         }
         while !self.queue.is_empty() && self.sent_n < SHARES_PER_SECOND {
             let (job, nonce) = self.queue.remove(0);
-            if Some(&job) != self.job.as_ref() {
-                continue; // nothing is handed in for an old job (M10)
+            if Some(&job) != self.job.as_ref() && !self.is_win(&job, nonce) {
+                continue; // no plain share is handed in for an old job (M10)
             }
             self.sent_n += 1;
             if !self.resent.iter().any(|k| k.0 == job && k.1 == nonce) {
@@ -543,7 +543,7 @@ impl PoolMember {
         let key = (job.clone(), *nonce);
         if let Some(w) = self.wins.iter_mut().find(|w| w.0 == key.0 && w.1 == key.1) {
             // a winning block: handed in up to BLOCK_TRIES times, and a plain share makes way for it
-            if w.2 + 1 >= BLOCK_TRIES || Some(job) != self.job.as_ref() {
+            if w.2 + 1 >= BLOCK_TRIES {
                 self.resent.retain(|k| *k != key);
                 self.settled(action);
                 return;
@@ -648,9 +648,10 @@ impl PoolMember {
         self.last_work = Some(now);
         self.want_work = false;
         self.tip_seen = Some(core.tip.id);
-        self.queue.retain(|q| q.0 == job);
-        self.held.retain(|q| q.1 == job);
-        self.wins.retain(|w| w.0 == job);
+        // a winning block outlives its job: the pool still takes it on the last templates of its tip
+        let keep = |j: &str, n: u64| j == job || self.wins.iter().any(|w| w.0 == j && w.1 == n);
+        self.queue.retain(|q| keep(&q.0, q.1));
+        self.held.retain(|h| keep(&h.1, h.2));
         self.miner.set_job(job, &h, r.target.unwrap(), r.share_target);
         Ok(())
     }
@@ -937,6 +938,34 @@ mod tests {
         f.answer(9, refused("duplicate"), NOW);
         assert!(f.m.wins.is_empty());
         assert_eq!(f.m.blocks, 1);
+    }
+
+    #[test]
+    fn a_winning_block_is_still_handed_in_after_new_work_on_the_same_tip() {
+        let mut f = member("next-job");
+        f.m.found("j".into(), 7, false);
+        f.m.found("j".into(), 8, true);
+        assert_eq!(f.sent(NOW), vec![8, 7]);
+        f.answer(8, None, NOW); // held past the pool's call
+        f.m.found("j".into(), 9, false);
+        f.m.found("j".into(), 10, true);
+        let mut header = f.core.template([1; 32], &[], NOW, 0).unwrap().header.unwrap();
+        header.resize(194, 0);
+        let target: Hash = header[50..82].try_into().unwrap();
+        let work = WorkReply {
+            job: Some("k".into()),
+            height: Some(f.core.tip.height + 1),
+            header: Some(header),
+            target: Some(target),
+            share_target: Some(f.core.params.pow_limit),
+        };
+        f.m.answer(&f.core, &Action::Work("s".into()), Some(Reply::Work(work)), NOW).unwrap();
+        assert_eq!(f.m.job.as_deref(), Some("k"));
+        assert_eq!(f.sent(NOW + 1), vec![10], "the plain share went with its job");
+        f.answer(10, refused("busy"), NOW + 1);
+        assert_eq!(f.sent(NOW + 2), vec![10]);
+        f.answer(10, refused("old_job"), NOW + 2); // the pool's last word
+        assert_eq!(f.sent(NOW + HOLD_SECONDS), vec![8]);
     }
 
     #[test]

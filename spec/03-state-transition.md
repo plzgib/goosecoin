@@ -19,7 +19,7 @@ The steps run in exactly this order.
 | C5 | §4.5 | presence: who mined this block |
 | C6 | §4.6 | a waiting oracle set falls due |
 | C7 | §4.7 | science records: the snapshot, then the bookings |
-| C8 | §4.8 | vault drip: held vault coins whose 1-day hold is over unlock a little |
+| C8 | §4.8 | vault drip: held vault coins whose 12-hour hold is over unlock a little |
 | C9 | §4.9 | today's vault set-aside becomes new held tranches (payout days only) |
 | D | §4.10 | admin entries take effect: the oracle set |
 | E | §4.11 | daily tidy-up of lists (payout days only) |
@@ -98,16 +98,16 @@ nonce[from]   += 1
 if nonce was 0: key[from] = pk
 ```
 
-Every coin of the balance can be sent, however recently it arrived. The fee split is g's
+Every coin of the balance can be sent, however recently it arrived. The fee split is the maintainer's
 (2026-12-02); with the least fee of 0.01 GOOSE it is 0.004 to the goose pool, 0.003 to the dev wallet
 and 0.003 burned. A part of 0 changes nothing (no account is made for it). `DEV_ADDR` is an ordinary
-address (06 §1): its coins are g's and move by its key like any others. On a network with `DEV_SHARE` 0
-(goosecoin-main, g 2026-12-08) there is no dev part: 70% of a fee goes to the goose pool and 30% is
+address (06 §1): its coins are the maintainer's and move by its key like any others. On a network with `DEV_SHARE` 0
+(goosecoin-main, the maintainer 2026-12-08) there is no dev part: 70% of a fee goes to the goose pool and 30% is
 burned.
 
 ### 3.2 Not used
 
-It held the maturity tax of earlier drafts. g removed the tax on 2026-12-01.
+It held the maturity tax of earlier drafts. The maintainer removed the tax on 2026-12-01.
 
 ### 3.3 Not used
 
@@ -147,11 +147,11 @@ balance[VAULT]    += rest - pool_part - (sum of amt paid to members)
 mined             += r
 ```
 
-Rounding dust from the members' division goes to the vault. The split is g's (2026-12-02): 1% of
+Rounding dust from the members' division goes to the vault. The split is the maintainer's (2026-12-02): 1% of
 every reward to the dev wallet, then 20% / 30% / 50% to the miners, the goose pool and the science
 vault (was 10% / 20% / 70% with no dev share). In block 1 that is 2,197,954 base units to the dev
 wallet, 43,519,506 to the miners, 65,279,259 to the goose pool and 108,798,765 to the vault. On a
-network with `DEV_SHARE` 0 (goosecoin-main, g 2026-12-08) there is no dev part: the whole reward is
+network with `DEV_SHARE` 0 (goosecoin-main, the maintainer 2026-12-08) there is no dev part: the whole reward is
 split 20% / 30% / 50%.
 
 ### 4.2 Goose pool pays out

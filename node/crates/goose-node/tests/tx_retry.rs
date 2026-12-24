@@ -129,7 +129,10 @@ fn reply_http(s: &mut std::net::TcpStream, code: u16, body: &str) {
     );
 }
 
-/// What the fake peer says to one post: `(http code, status word)`, from the transaction's id.
+/// An error page, as a web proxy in front of a node answers it: not JSON.
+const PAGE: &str = "<html>502 Bad Gateway</html>";
+
+/// What the fake peer says to one post: `(http code, status word or PAGE)`, from the transaction's id.
 type Policy = Box<dyn Fn(&Hash) -> (u16, &'static str) + std::marker::Send>;
 
 /// What a run saw: the ids of the three waiting transactions, every id the peer was posted (in order,
@@ -220,7 +223,8 @@ fn run(name: &str, policy: Policy, list_extra: bool, done: impl Fn(&[Hash], &[Ha
                 g.push(id);
                 drop(g);
                 let (code, word) = policy(&id);
-                reply_http(&mut s, code, &format!("{{\"ok\":{},\"status\":\"{word}\"}}", code == 200));
+                let json = format!("{{\"ok\":{},\"status\":\"{word}\"}}", code == 200);
+                reply_http(&mut s, code, if word == PAGE { PAGE } else { &json });
             } else if list_extra && head.starts_with("GET /p2p/waiting") {
                 let b = format!("{{\"ok\":true,\"txs\":[\"{}\"],\"snapshot\":null}}", goose_node::hex(&extra_id));
                 reply_http(&mut s, 200, &b);
@@ -325,6 +329,20 @@ fn a_firm_no_is_not_repeated_and_does_not_block_the_rest() {
     for id in &seen.ids {
         assert!(seen.posted.contains(id), "the transactions after the refused one are posted");
         assert_eq!(count(&seen.posted, id), 1, "each is posted once, the refused one too");
+    }
+}
+
+#[test]
+fn a_payment_that_gets_an_error_page_every_time_does_not_hold_back_the_rest() {
+    let bad: Arc<Mutex<Option<Hash>>> = Arc::new(Mutex::new(None));
+    let policy: Policy = Box::new(move |id| match *bad.lock().unwrap().get_or_insert(*id) == *id {
+        true => (502, PAGE),
+        false => (200, "accepted"),
+    });
+    let all = |ids: &[Hash], got: &[Hash], _| ids.iter().all(|i| got.contains(i));
+    let seen = run("page", policy, false, all, Duration::from_secs(5));
+    for id in &seen.ids {
+        assert!(seen.posted.contains(id), "every payment reaches the peer");
     }
 }
 

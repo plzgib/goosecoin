@@ -1,6 +1,6 @@
 # GOOSECOIN node (Rust)
 
-goosecoin-3 is being built in Rust (g, 2026-12-02). The Python library in `chain3/goose3` is the
+goosecoin-3 is being built in Rust (the maintainer, 2026-12-02). The Python library in `chain3/goose3` is the
 reference and the test oracle: every Rust piece must give its answer on every vector in `spec/vectors`.
 
 | Crate | What |

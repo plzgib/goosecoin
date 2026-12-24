@@ -901,7 +901,7 @@ fn catch_up(n: &Arc<Node>, url: &str) -> S<()> {
         if res.status == "accepted" {
             backed = true;
             n.peers.with(url, |p| p.empty = 0);
-            gave(n, url, (hbs.len() as u64).saturating_sub(leading_known(&res)), 0);
+            gave(n, url, res.fresh as u64, 0);
         } else if res.status == "known" {
             // bodies are still to come for headers THIS peer gave: the work it states is real, not a claim
             let (params, batch, who) = (n.params.clone(), hbs.clone(), peer.clone());
@@ -1198,19 +1198,24 @@ fn waiting(n: &Arc<Node>, url: &str) -> S<()> {
             Ok(())
         })();
         if let Err(e) = sent {
-            // Posting stops here. The ones not sent are tried again on the next poll; one the peer
-            // firmly refused (a 4xx other than 429; a 5xx or a failure to reach it is not a no) stays
-            // marked, so it cannot hold up the rest. What the peer lists is still fetched below, so a
-            // peer that keeps refusing posts does not cut this node off from its waiting list.
+            // One the peer firmly refused (a 4xx other than 429; a 5xx or a failure to reach it is not a
+            // no) stays marked; any other is tried again on the next poll. A peer that answered this one
+            // still gets the rest, so one payment cannot hold them up; at a busy peer or one out of reach
+            // posting stops here. What the peer lists is still fetched below, so a peer that keeps
+            // refusing posts does not cut this node off from its waiting list.
             let firm = matches!(&e, Stop::Peer(PeerError { kind: "status", detail, .. }) if detail.starts_with("answer 4"));
+            let answered = matches!(&e, Stop::Peer(PeerError { kind: "status" | "bad_answer", .. }));
+            let end = if answered { i + 1 } else { to_push.len() };
             let mut pushed_all = s.pushed.lock().unwrap();
             if let Some(pushed) = pushed_all.get_mut(url) {
-                for t in &to_push[i + usize::from(firm)..] {
+                for t in &to_push[i + usize::from(firm)..end] {
                     pushed.shift_remove(t);
                 }
             }
             push_err = Some(e);
-            break;
+            if !answered {
+                break;
+            }
         }
     }
     for tid in missing.iter().take(64) {

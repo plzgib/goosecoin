@@ -27,7 +27,7 @@ const SQL_DAYS: &str = "CREATE TABLE IF NOT EXISTS miner_days (
     PRIMARY KEY (addr, day)) WITHOUT ROWID;";
 
 /// Rust node addition (`GET /pool/stats`): the pool's work, shares and blocks by UTC hour (kept 8 days; `expected`
-/// is the blocks the shares were worth) and the newest blocks it found (kept 200; `effort` is the blocks worth of
+/// is the blocks the shares were worth) and the newest blocks it found (kept: the newest 200 and all of today's; `effort` is the blocks worth of
 /// shares since the block before). Created when missing; the Python reference does not read them.
 const SQL_HISTORY: &str = "CREATE TABLE IF NOT EXISTS pool_hours (
     hour INTEGER PRIMARY KEY, shares INTEGER NOT NULL DEFAULT 0, work REAL NOT NULL DEFAULT 0,
@@ -316,8 +316,8 @@ impl PoolStore {
         )
         .map_err(f)?;
         tx.execute(
-            "DELETE FROM pool_blocks WHERE seq <= (SELECT MAX(seq) FROM pool_blocks) - ?",
-            [BLOCKS_KEPT],
+            "DELETE FROM pool_blocks WHERE seq <= (SELECT MAX(seq) FROM pool_blocks) - ? AND t < ?",
+            [BLOCKS_KEPT, (t / DAY * DAY) as i64], // today's blocks all stay: "paid today" counts them
         )
         .map_err(f)?;
         tx.commit().map_err(f)?;
@@ -811,7 +811,7 @@ mod tests {
     }
 
     #[test]
-    fn old_hours_and_blocks_beyond_the_newest_200_are_pruned() {
+    fn old_hours_and_blocks_before_today_beyond_the_newest_200_are_pruned() {
         let d = dir("prune");
         let mut s = open(&d);
         s.add_share(&A, T, None, 0, 1.0, 0.1).unwrap();
@@ -827,14 +827,16 @@ mod tests {
         for k in 0..205u64 {
             s.add_share(&A, T + 9 * DAY + k, block(k), 0, 1.0, 0.1).unwrap();
         }
+        assert_eq!(s.reader().read(T + 9 * DAY + 300, 10).unwrap().today.0, 205, "a day's blocks all count");
+        s.add_share(&A, T + 10 * DAY, block(205), 0, 1.0, 0.1).unwrap();
         let (count, low): (i64, i64) =
             s.db.query_row("SELECT COUNT(*), MIN(height) FROM pool_blocks", [], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })
             .unwrap();
-        assert_eq!((count, low), (200, 5));
-        let r = s.reader().read(T + 9 * DAY + 300, 10).unwrap();
-        assert_eq!((r.recent.len(), r.recent[0].height), (10, 204));
+        assert_eq!((count, low), (200, 6));
+        let r = s.reader().read(T + 10 * DAY, 10).unwrap();
+        assert_eq!((r.recent.len(), r.recent[0].height), (10, 205));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

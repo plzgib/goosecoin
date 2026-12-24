@@ -100,6 +100,8 @@ pub struct Res {
     /// the offer made the node do work that costs its sender no points (07 §5): a proof of work in
     /// the version probe that failed. The node slows such a sender down instead.
     pub costly: bool,
+    /// how many headers this offer stored: each one the core did not hold before, once
+    pub fresh: usize,
 }
 
 impl Res {

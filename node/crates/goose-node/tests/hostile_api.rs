@@ -1,5 +1,6 @@
 //! The answers of a node: `/api/` on a node that is not public answers only requests that name this
-//! PC, and the budget of large answers is taken before the work that makes them.
+//! PC, the budget of large answers is taken before the work that makes them, and a web page may read
+//! every answer under `/api/` and `/pool/` and none under `/local/`.
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -12,6 +13,7 @@ use goose_node::limits::Limits;
 use goose_node::net::jobs::Class;
 use goose_node::net::limits::NetLimits;
 use goose_node::net::node::{Node, Options};
+use goose_node::net::server::ProxyNet;
 use goose_node::testnet::test_values;
 use goose_rules::bigint::U512;
 use goose_rules::params::Params;
@@ -65,7 +67,7 @@ fn node(core: Core, public: bool, lim: NetLimits) -> Arc<Node> {
         port: 0,
         public,
         peers: vec![],
-        proxies: vec![],
+        proxies: vec![ProxyNet::parse("127.0.0.1").unwrap()], // a test may say whom a request comes from
         allow_private: true,
         origins: vec![],
         alone: true,
@@ -80,9 +82,13 @@ fn node(core: Core, public: bool, lim: NetLimits) -> Arc<Node> {
 
 /// One GET with the given `Host`; the HTTP status and the whole answer.
 fn get(port: u16, path: &str, host: &str) -> (u16, String) {
+    ask(port, &format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"))
+}
+
+/// One request as written; the HTTP status and the whole answer.
+fn ask(port: u16, req: &str) -> (u16, String) {
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
-    let req = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
     s.write_all(req.as_bytes()).unwrap();
     let mut out = String::new();
     let _ = s.read_to_string(&mut out);
@@ -150,6 +156,124 @@ fn a_public_node_answers_api_to_any_host() {
     let n = node(open(&d), true, NetLimits::default());
     let port = n.port();
     assert_eq!(get(port, "/api/status", "node.example").0, 200);
+    n.stop();
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+const OPEN: &str = "\r\nAccess-Control-Allow-Origin: *\r\n";
+
+#[test]
+fn a_page_may_read_every_answer_under_api_and_pool_and_none_under_local() {
+    let d = dir("pages");
+    let n = node(open(&d), true, NetLimits::default());
+    let port = n.port();
+    // a page's post: text/plain with an Origin, as a browser sends it without asking first
+    let post = |path: &str, body: &str| {
+        ask(
+            port,
+            &format!(
+                "POST {path} HTTP/1.1\r\nHost: h\r\nOrigin: https://page.example\r\nContent-Type: text/plain\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+    };
+    for (st, a) in [
+        (200, get(port, "/api/status", "h")),
+        (200, post("/api/tx", r#"{"tx":"00"}"#)), // a send the node refuses: the page reads why
+        (400, post("/api/tx", "{")),
+        (400, get(port, "/api/history", "h")),
+        (400, post("/api/status", "{}")),
+        (404, get(port, "/api/nothing", "h")),
+        (404, get(port, "/pool/stats", "h")), // this node is no pool
+        (404, post("/pool/hello", "{}")),
+    ] {
+        assert_eq!(a.0, st, "{}", a.1);
+        assert!(a.1.contains(OPEN), "{}", a.1);
+    }
+    for (st, a) in [
+        (200, get(port, "/p2p/info", "h")),
+        (403, get(port, "/local/status", &format!("127.0.0.1:{port}"))),
+        (404, get(port, "/local/nothing", "h")),
+        (404, get(port, "/api", "h")),
+        (404, get(port, "/", "h")),
+    ] {
+        assert_eq!(a.0, st, "{}", a.1);
+        assert!(!a.1.to_ascii_lowercase().contains("access-control"), "{}", a.1);
+    }
+    n.stop();
+
+    // on the PC's own node, with its secret: answered, and still not for a page
+    let n = node(open(&d), false, NetLimits::default());
+    let port = n.port();
+    let a = ask(
+        port,
+        &format!(
+            "GET /local/status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Goose-Token: {}\r\nConnection: close\r\n\r\n",
+            n.local_token
+        ),
+    );
+    assert_eq!(a.0, 200, "{}", a.1);
+    assert!(!a.1.to_ascii_lowercase().contains("access-control"), "{}", a.1);
+    n.stop();
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn what_a_page_posts_costs_its_visitor_no_points() {
+    let d = dir("pages-points");
+    let n = node(open(&d), true, NetLimits::default());
+    let post = |path: &str, from: &str, origin: &str| {
+        let body = r#"{"tx":"00"}"#;
+        let (port, len) = (n.port(), body.len());
+        let head = format!("POST {path} HTTP/1.1\r\nHost: h\r\nX-Forwarded-For: {from}\r\n{origin}");
+        ask(port, &format!("{head}Content-Length: {len}\r\nConnection: close\r\n\r\n{body}"))
+    };
+    let page = "Origin: https://page.example\r\n";
+    for (path, st) in [("/api/tx", 200), ("/p2p/tx", 403)] {
+        let a = post(path, "203.0.113.1", page);
+        assert_eq!(a.0, st, "{path}: {}", a.1);
+    }
+    assert_eq!(n.guard.points("203.0.113.1"), 0);
+    // a program that posts the same is counted as before
+    for (path, from) in [("/api/tx", "203.0.113.2"), ("/p2p/tx", "198.51.100.3")] {
+        assert_eq!(post(path, from, "").0, 200, "{path}");
+        assert!(n.guard.points(from) > 0, "{path}");
+    }
+    n.stop();
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_page_may_read_that_it_was_refused_for_asking_too_fast_or_too_much() {
+    let d = dir("pages-refused");
+    // one read a second, no burst: the second read is refused
+    let lim = NetLimits { rate_read: 1.0, burst_factor: 1.0, ..NetLimits::default() };
+    let n = node(open(&d), true, lim);
+    assert_eq!(get(n.port(), "/api/status", "h").0, 200);
+    let a = get(n.port(), "/api/status", "h");
+    assert_eq!(a.0, 429, "{}", a.1);
+    assert!(a.1.contains(OPEN), "{}", a.1);
+    let a = get(n.port(), "/local/status", "h");
+    assert_eq!(a.0, 429, "{}", a.1);
+    assert!(!a.1.to_ascii_lowercase().contains("access-control"), "{}", a.1);
+    n.stop();
+    // no room for any answer
+    let lim = NetLimits { answer_per_addr: 10, ..NetLimits::default() };
+    let n = node(open(&d), true, lim);
+    let a = get(n.port(), "/api/status", "h");
+    assert_eq!(a.0, 503, "{}", a.1);
+    assert!(a.1.contains(OPEN), "{}", a.1);
+    n.stop();
+    // a node that is not public refuses a page (403), and no page may read its answers, that one included
+    let n = node(open(&d), false, NetLimits::default());
+    let port = n.port();
+    let own = format!("GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
+    for (st, origin) in [(403, "Origin: https://page.example\r\n"), (200, "")] {
+        let a = ask(port, &format!("{own}{origin}Connection: close\r\n\r\n"));
+        assert_eq!(a.0, st, "{}", a.1);
+        assert!(!a.1.to_ascii_lowercase().contains("access-control"), "{}", a.1);
+    }
     n.stop();
     let _ = std::fs::remove_dir_all(&d);
 }

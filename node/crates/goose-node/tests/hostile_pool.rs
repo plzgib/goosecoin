@@ -6,7 +6,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -331,9 +331,28 @@ fn a_pool_behind_its_peers_gives_no_work_but_still_takes_shares_and_blocks() {
     assert_eq!(again.0, 200, "work is given again in step: {}", again.1);
 }
 
+/// One whole request, its head in lower case.
+fn read_request(s: &mut TcpStream) -> String {
+    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+    let (mut req, mut buf) = (Vec::new(), [0u8; 8192]);
+    loop {
+        let k = s.read(&mut buf).unwrap_or(0);
+        req.extend_from_slice(&buf[..k]);
+        let t = String::from_utf8_lossy(&req).to_ascii_lowercase();
+        let whole = t.split_once("\r\n\r\n").is_some_and(|(h, b)| {
+            let len = h.split("content-length:").nth(1).and_then(|x| x.lines().next()?.trim().parse().ok());
+            b.len() >= len.unwrap_or(0)
+        });
+        if k == 0 || whole {
+            return t;
+        }
+    }
+}
+
 /// A peer that states a long chain with `work` at its first of every two `info` answers and none at the other, and
-/// refuses everything else: its words never stop counting for want of headers.
-fn stating_peer(work: &'static str) -> String {
+/// refuses everything else: its words never stop counting for want of headers. Once `header` is set it states the
+/// long chain at every answer and gives that one header, three times in a page.
+fn stating_peer(work: &'static str, header: Arc<OnceLock<String>>) -> String {
     let p = params();
     let (chain, versions) = (hex(&p.chain_id()), hex(&goose_node::net::node::versions_hash(&p)));
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -342,12 +361,17 @@ fn stating_peer(work: &'static str) -> String {
         let mut claims = [("99999", work), ("0", "0")].into_iter().cycle();
         for s in l.incoming() {
             let Ok(mut s) = s else { continue };
-            let mut buf = [0u8; 8192];
-            let k = s.read(&mut buf).unwrap_or(0);
-            let (code, body) = if buf[..k].starts_with(b"GET /p2p/info") {
-                let (h, w) = claims.next().unwrap();
+            let req = read_request(&mut s);
+            let given = header.get();
+            let (code, body) = if req.starts_with("get /p2p/info") {
+                let (h, w) = claims.next().filter(|_| given.is_none()).unwrap_or(("99999", work));
                 let tip = "00".repeat(32);
                 (200, json!({"ok": true, "proto": 1, "chain_id": chain, "versions": versions, "height": h, "tip": tip, "work": w, "time": GENESIS.to_string()}))
+            } else if let (Some(_), Some((_, body))) = (given, req.split_once("\r\n\r\n").filter(|_| req.starts_with("post /p2p/locate"))) {
+                let ids: Value = serde_json::from_str(body).unwrap();
+                (200, json!({"ok": true, "id": ids["ids"][0], "height": p.genesis_height.to_string()}))
+            } else if let Some(h) = given.filter(|_| req.starts_with("get /p2p/headers")) {
+                (200, json!({"ok": true, "headers": [h, h, h]}))
             } else {
                 (429, json!({"ok": false}))
             };
@@ -361,6 +385,26 @@ fn stating_peer(work: &'static str) -> String {
     format!("http://127.0.0.1:{port}")
 }
 
+/// Runs until the time that peers' words alone may hold the node back is used up.
+fn spend_claims(n: &Node) {
+    let sync = n.sync.as_ref().unwrap();
+    let end = Instant::now() + Duration::from_secs(60);
+    while !sync.claims_spent() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(sync.claims_spent(), "the time was never counted");
+}
+
+/// For two seconds every call for work is answered with work.
+fn gives_work(port: u16, session: &str) {
+    let end = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < end {
+        let (st, v) = call(port, "GET", &format!("/pool/work?session={session}"), None);
+        assert_eq!(st, 200, "{v}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// Peers that only state longer chains hold the pool's work back for `claim_seconds` in all, however many they are;
 /// after that the pool gives work for as long as they go on.
 #[test]
@@ -370,26 +414,38 @@ fn a_pool_gives_work_again_when_peers_only_state_longer_chains() {
     for used in [&works[..1], &works[..]] {
         let d = dir(&format!("stated-{}", used.len()));
         let lim = NetLimits { sync_every: 0.05, claim_seconds: BUDGET, ..NetLimits::default() };
-        let urls: Vec<String> = used.iter().map(|w| stating_peer(w)).collect();
+        let urls: Vec<String> = used.iter().map(|w| stating_peer(w, Arc::default())).collect();
         let n = pool_node_with(&d, lim, urls, true);
         let port = n.port();
-        let end = Instant::now() + Duration::from_secs(60);
-        while !n.sync.as_ref().unwrap().claims_spent() && Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(n.sync.as_ref().unwrap().claims_spent(), "{} peers: the time was never counted", used.len());
+        spend_claims(&n);
         let (session, ..) = sign_in_and_work(port);
-        let end = Instant::now() + Duration::from_secs(2);
-        let mut asked = 0;
-        while Instant::now() < end {
-            let (st, v) = call(port, "GET", &format!("/pool/work?session={session}"), None);
-            assert_eq!(st, 200, "{} peers, call {asked}: {v}", used.len());
-            asked += 1;
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        gives_work(port, &session);
         n.stop();
         let _ = std::fs::remove_dir_all(&d);
     }
+}
+
+/// Three new headers show that a peer's longer chain is real; one header given three times is one.
+#[test]
+fn a_header_given_three_times_counts_once() {
+    let d = dir("padded");
+    let lim = NetLimits { sync_every: 0.05, claim_seconds: 2.0, ..NetLimits::default() };
+    let header = Arc::new(OnceLock::new());
+    let n = pool_node_with(&d, lim, vec![stating_peer("999999999999999999", header.clone())], true);
+    spend_claims(&n);
+    let (session, _, mut hdr, target, _) = sign_in_and_work(n.port());
+    let nonce = find(&hdr, &target, None, 0);
+    hdr[186..194].copy_from_slice(&nonce.to_le_bytes());
+    header.set(hex(&hdr)).unwrap();
+    let id = goose_rules::codec::block_id(&params(), &hdr);
+    let end = Instant::now() + Duration::from_secs(20);
+    while n.with_core(30.0, move |c| c.header(&id)).unwrap().is_none() {
+        assert!(Instant::now() < end, "the header never came");
+        gives_work(n.port(), &session);
+    }
+    gives_work(n.port(), &session);
+    n.stop();
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 // ---------------------------------------------------------------- the pool itself

@@ -34,7 +34,6 @@ pub struct Route {
     pub handler: Handler,
     pub max_body: usize,
     pub check: Option<Check>,
-    pub cors: bool,
 }
 
 pub struct Request {
@@ -71,6 +70,7 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
+/// `cors`: any web page may read the answer.
 pub fn answer_bytes(status: u16, obj: &Value, keep: bool, cors: bool) -> Vec<u8> {
     let body = serde_json::to_vec(obj).unwrap_or_default();
     let mut head = format!(
@@ -681,6 +681,10 @@ fn serve(node: &Arc<Node>, mut s: TcpStream, ip: IpAddr, id: u64) {
                 return;
             }
         };
+        // A web page may read every answer of a public node under `/api/` and `/pool/`, a refusal too: they hold
+        // nothing that is not public and the node keeps no login a page could borrow. `/local/` is never read by a
+        // page, and neither is any answer of a node that is not public.
+        let cors = node.public && (req.path.starts_with("/api/") || req.path.starts_with("/pool/"));
         let (route_i, need) = match admit(node, &mut req, id) {
             Ok(x) => x,
             Err(e) => {
@@ -690,7 +694,7 @@ fn serve(node: &Arc<Node>, mut s: TcpStream, ip: IpAddr, id: u64) {
                     && matches!(e.status, 403 | 404 | 429)
                     && req.header("content-length").is_none()
                     && req.header("transfer-encoding").is_none();
-                write_answer(&mut s, &lim, &answer_bytes(e.status, &error_obj(e.error, &e.detail), stay, false), stay);
+                write_answer(&mut s, &lim, &answer_bytes(e.status, &error_obj(e.error, &e.detail), stay, cors), stay);
                 if stay {
                     continue;
                 }
@@ -717,8 +721,8 @@ fn serve(node: &Arc<Node>, mut s: TcpStream, ip: IpAddr, id: u64) {
         }
         let route = &srv.routes[route_i];
         let data = match (route.handler)(node, &req) {
-            Ok((st, obj)) => answer_bytes(st, &obj, keep, route.cors),
-            Err(e) => answer_bytes(e.status, &error_obj(e.error, &e.detail), keep, route.cors),
+            Ok((st, obj)) => answer_bytes(st, &obj, keep, cors),
+            Err(e) => answer_bytes(e.status, &error_obj(e.error, &e.detail), keep, cors),
         };
         let (held, n) = (req.held.take(), data.len());
         let (data, taken) = if n <= held {
@@ -729,7 +733,7 @@ fn serve(node: &Arc<Node>, mut s: TcpStream, ip: IpAddr, id: u64) {
         } else {
             srv.answers.give(&req.addr, held);
             (
-                answer_bytes(503, &error_obj("busy", "too many answers waiting"), keep, false),
+                answer_bytes(503, &error_obj("busy", "too many answers waiting"), keep, cors),
                 0,
             )
         };

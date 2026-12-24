@@ -136,8 +136,17 @@ Read-only, and open to anyone who can reach the node, except where it says "loca
 | `GET /api/waiting` | `txs`: list of `{id, type, bytes, seen}` (at most 500, highest fee first), `snapshot`: `{id, export_time, base_height}` or null |
 | `GET /api/block?height=<n>` or `?id=<hex 32>` | `id`, `height`, `header` (hex), `block` (hex), `confirmations` |
 | `GET /api/tx?id=<hex 32>` | where a transaction is, by its id: `status` is `mined` (it is in a block of the node's best chain: `height`, `block` (the block's id) and `confirmations`, which counts that block), `waiting` (it is on the node's waiting list) or `unknown` (in no block of the best chain and not waiting here: it may have been dropped or never sent here; the node cannot say more). `unknown` is an answer, HTTP 200, so that a wallet can tell it from a node that has no such call (404 or 400). One indexed read, however long the chain. The node keeps the index with its best chain: a block that leaves the chain takes its transactions out, and a data folder without the index gets it made at start from the blocks it holds (node policy, not a consensus rule). The Rust node has this call; the Python reference node does not yet |
+| `GET /api/history?addr=<hex 32>` and optionally `&before=<n>` | `heights`: the heights of the best-chain blocks that hold a send from or to the address, as decimal strings, each once, newest first, at most 50, all below `before` (from the tip down when it is left out); `height`: the tip the list was read at. 50 entries: ask again with `before=` the last one; fewer: that was the end. An address no send names, or `before=0`, gives an empty list, not 404. Heights only: the reader fetches each block with `/api/block` and checks it, so the node can leave a block out but cannot make a send up. Not listed: block rewards, a miner's fees and the payouts of a block or of science, which are not sends (the balance of `/api/account` counts them). A reserved address is answered like any other. Counts as one read. Kept with the index of `/api/tx` and made with it at the node's first start on this version, before the node answers (one log line says so; node policy, not a consensus rule; Rust node addition) |
 | `GET /api/stats` | The chain's numbers for the explorer's dashboard (Rust node addition). Whole numbers are decimal strings: `sent_today`, `fees_today`, `burned_today` (30% of each fee, and what was sent to the burn address), `burned_all` (the burn address's balance), `active_addresses_today` (addresses that sent or received a send, the burn address not counted), `txs_today`, `blocks_today`, `mined`, `circulating` (mined minus burned, 03 §5), `dev_addr`, `dev_balance`, `dev_share` (a JSON true or false: whether the dev wallet takes 1% of each reward and 30% of each fee on this network, false on goosecoin-main), plus `height`, `time`, `day_start`, `net_id` and `complete` (false when a block of the day could not be read, then the day's numbers are short). "Today" is the UTC day so far, read from the best chain's blocks (at most 10,000 blocks and 64 MiB; `complete` is false past that), one scan at a time, and the answer is kept for 20 s (a request that comes while a scan runs gets the last answer, or 503 `busy` when there is none). Read-only; it changes no rule |
 
+- **Web pages.** Every answer of a public node under `/api/` and `/pool/`, a refusal too (400, 403, 404, 429, 502, 503),
+  carries `Access-Control-Allow-Origin: *`, so a page may read it; no answer under `/local/` or `/p2p/` does. A
+  refusal made before the request's head is read carries no header, so a page sees it as a failed request: a header
+  name twice, a line too long or badly ended, too many connections, a banned address. There is no `OPTIONS`: a page
+  posts `text/plain` with no header of its own. The answers hold nothing that is not public and the node knows no
+  login, so a page learns nothing it could not ask for itself. A node that is not public refuses every request
+  that carries an `Origin`, and none of its answers carries the header (Rust node). A public node refuses such a
+  request under `/p2p/` (403 `not_allowed`, Rust node).
 - A wallet builds and signs its own transactions (01 §7) and sends the bytes. The node
   holds no private key and has no call that signs or spends.
 - JSON views of blocks and transactions for people (the explorer's pages, the history of
@@ -177,8 +186,9 @@ Only on a node started as a pool.
   public host name with no port, login or query, path starting `/report-relay/`; used first, for hosts whose shared address Discord refuses; an invalid one is
   logged and skipped), else from `GOOSE_REPORT_WEBHOOK`, which
   must be a Discord webhook link (host `discord.com` or `discordapp.com`, path of the form `/api/` + `webhooks/<id>/<token>`); with none the desk is
-  closed and answers `not_ready` (503, "the report desk is closed"). The answer is `{"ok": true}` at
-  once: the message is sent in the background (no mention can fire) as one embed. It holds the text, `app` and
+  closed and answers `not_ready` (503, "the report desk is closed"). The answer is `{"ok": true}` once
+  the message is delivered, and `not_sent` (502) when it is not, or not within 4 s (the desk stops
+  trying then). The message is one embed (no mention can fire). It holds the text, `app` and
   `os`, and from a newer wallet `more` (issue #198), an object with only these keys, each optional: `id` (four capital hex digits, the title's "Bug #"), `doing` (up to 500
   characters, the rule of `text`), `contact` (a Discord name the person chose to give), `edition`, `tab`, `mining`,
   `science`, `chain` and `cpu` (each as `app`), `uptime` (whole seconds) and `log` (up to 2,000 characters, the rule of `text`; the desk
@@ -273,7 +283,7 @@ worth of shares since the block before, 1.0 being average luck); and `paid_today
 found on the UTC day so far and the miners' part of them). Each listed miner also has `cut`: an ESTIMATE of the
 fraction of `miners_part` it would get if a block were found now (from the share counts of the pay window; it
 does not know which addresses are new to the chain), 0 to 1, or null for a miner outside the top MAX_SPLIT.
-The history is in the tables `pool_hours` (kept 8 days) and `pool_blocks` (newest 200) of the pool's file, made
+The history is in the tables `pool_hours` (kept 8 days) and `pool_blocks` (the newest 200 and all of today's) of the pool's file, made
 when missing; the Python reference does not read them.
 
 `pool.vault` (Rust node addition, issue 147) is `{height, time, set_aside}` for the last payout day the pool saw, or

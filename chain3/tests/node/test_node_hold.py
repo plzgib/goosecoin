@@ -128,6 +128,36 @@ def test_F4_at_most_64_held_blocks_one_per_id_the_one_furthest_ahead_goes_first(
     core.close()
 
 
+def test_F4_a_block_dropped_from_the_hold_list_is_asked_for_only_when_it_can_connect(tmp_path, params, main):
+    c = gchain.Chain(params)
+    core = open_core(tmp_path, params)
+    core.held.max = 1
+    now = c.headers.tip_time
+    core.peer_connected("p", True, now)
+    near, far = (future_block(c, params, s, extranonce=s) for s in (300, 400))
+    assert core.offer_block("p", near, now).status == "held"
+    assert core.offer_block("p", far, now).status == "hold_full"
+    assert core.wanted(now + 279) == []
+    assert core.wanted(now + 280) == [(bid(core, far), ["p"])]
+    core.close()
+
+
+def test_F4_the_hold_list_stays_bounded_when_a_parent_connects(tmp_path, params, main):
+    c = gchain.Chain(params)
+    core = open_core(tmp_path, params)
+    core.held.max = 1
+    now = c.headers.tip_time
+    other = future_block(c, params, 200, extranonce=1)
+    parent = c.extend(nodehelp.wallets(1)[0].addr, time=now + 60)
+    child = c.extend(nodehelp.wallets(1)[0].addr, time=now + 500)
+    assert core.offer_headers("p", [parent[:194], child[:194]], now).status == "accepted"
+    assert core.offer_block("p", child, now + 380).status == "pending_parent"
+    assert core.offer_block("p", other, now).status == "held"                    # the clock was set back
+    assert core.offer_block("p", parent, now).status == "accepted"
+    assert not core.store.has_body(bid(core, child)) and bid(core, child) in core.missing
+    core.close()
+
+
 def test_F4_a_held_block_whose_parent_is_held_follows_it(tmp_path, params, main):
     c, blocks = main
     core = open_core(tmp_path, params)

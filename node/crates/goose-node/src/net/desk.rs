@@ -33,6 +33,9 @@ pub const PER_PEER: usize = 3;
 pub const PER_POOL: usize = 60;
 pub const PER_POOL_NEW: usize = 20;
 const HOUR: Duration = Duration::from_secs(3600);
+/// How long an answer waits for the delivery, and the delivery for the desk's link: shorter than a wallet waits
+/// for the pool. The desk stops trying to deliver a report when it answers that it was not sent.
+const WAIT: Duration = Duration::from_secs(4);
 /// Discord's embed bounds: a description of 4,096 characters, 6,000 for the whole embed
 const DESC_MAX: usize = 4000;
 
@@ -114,6 +117,7 @@ impl Desk {
             Some(u) if parse_relay(u).is_some() => "through the relay",
             _ => "to the Discord webhook",
         };
+        let lim = super::limits::NetLimits { client_total_seconds: WAIT.as_secs_f64(), ..lim };
         let d = Desk::new(url, Arc::new(move |url, msg| post(url, msg, &lim)));
         if d.is_open() {
             log::info(&format!("report desk open (posts {via})"));
@@ -161,8 +165,8 @@ impl Desk {
         Ok(())
     }
 
-    /// Checks the report, takes it into the limits and sends it on a background thread. `more` is what a
-    /// newer wallet adds (None from an older one).
+    /// Checks the report, takes it into the limits and sends it: Ok only once it is delivered, 502 when it is not
+    /// or takes longer than `WAIT`. `more` is what a newer wallet adds (None from an older one).
     pub fn report(&self, text: &str, app: &str, os: &str, more: Option<&Value>, who: (&str, &str), proven: bool) -> W<()> {
         let Some(url) = self.url.clone() else {
             return Err(Refused::new("not_ready", "the report desk is closed", 503));
@@ -175,11 +179,12 @@ impl Desk {
         // the signed-in address and the IP it comes from each have their own 3 an hour: new keys are free
         self.admit([who.0, who.1], proven, Instant::now())?;
         let send = self.send.clone();
-        std::thread::spawn(move || {
-            if !send(&url, &msg) {
-                log::warn("report desk: a report was not delivered");
-            }
-        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(send(&url, &msg)));
+        if rx.recv_timeout(WAIT) != Ok(true) {
+            log::warn("report desk: a report was not delivered");
+            return Err(Refused::new("not_sent", "the report was not delivered, try again later", 502));
+        }
         Ok(())
     }
 }
@@ -583,6 +588,22 @@ mod tests {
         let send: Sender = Arc::new(|_, _| true);
         assert!(Desk::new(Some("https://r.example.dev/report-relay/k".into()), send.clone()).is_open());
         assert!(!Desk::new(Some("https://evil.example/api/webhooks/1/abc".into()), send).is_open());
+    }
+
+    #[test]
+    fn a_report_is_taken_only_when_it_was_delivered_and_a_slow_delivery_is_not_waited_for() {
+        let desk = |send: Sender| Desk::new(Some("https://r.example.dev/report-relay/k".into()), send);
+        let report = |d: &Desk| d.report("the wallet froze", "1", "x", None, ("a", "ip"), true);
+        assert!(report(&desk(Arc::new(|_, _| true))).is_ok());
+        let e = report(&desk(Arc::new(|_, _| false))).unwrap_err();
+        assert_eq!((e.error, e.status), ("not_sent", 502));
+        let t0 = Instant::now();
+        let slow = desk(Arc::new(|_, _| {
+            std::thread::sleep(WAIT * 3);
+            true
+        }));
+        assert_eq!(report(&slow).unwrap_err().status, 502);
+        assert!(t0.elapsed() < WAIT * 2);
     }
 
     #[test]

@@ -31,6 +31,7 @@ use serde_json::{json, Value};
 
 use crate::hold::{Held, Orphans};
 use crate::limits::{unit_work, Limits};
+use crate::net::guard::log;
 use crate::side::SideSet;
 use crate::states::States;
 use crate::store::{self as st, Id, Store};
@@ -198,7 +199,7 @@ impl HeaderOffer {
         let mut ev = std::mem::take(&mut self.events);
         ev.append(&mut res.events);
         res.events = ev;
-        self.fresh.clear();
+        res.fresh = std::mem::take(&mut self.fresh).len();
         Some(res)
     }
 
@@ -212,6 +213,7 @@ impl HeaderOffer {
         let mut ev = self.events.clone();
         ev.append(&mut res.events);
         res.events = ev;
+        res.fresh = self.fresh.len();
         Some(res)
     }
 }
@@ -498,7 +500,7 @@ impl Core {
 
     fn finish(&mut self, mut res: Res) -> Res {
         res.events = std::mem::take(&mut self.events);
-        self.fresh.clear();
+        res.fresh = std::mem::take(&mut self.fresh).len();
         res
     }
 
@@ -1677,7 +1679,7 @@ impl Core {
         let path_ids: Vec<Id> = path.iter().map(|r| r.id).collect();
         let fork_h = fork.as_ref().map(|f| f.height as i64).unwrap_or(0);
         // the transactions of every block that joins the best chain, for the lookup by transaction id
-        let mut indexed: Vec<(u64, Vec<Id>)> = Vec::new();
+        let mut indexed = Vec::new();
         if becomes_best {
             for r in &path {
                 let ids = if r.id == rec.id {
@@ -1789,17 +1791,22 @@ impl Core {
         Ok(body.txs)
     }
 
-    /// The ids of the transactions of a block, from its header and body bytes.
-    fn txids_in(&self, header: &[u8], body: &[u8]) -> R<Vec<Id>> {
+    /// The ids of the transactions of a block, from its header and body bytes, and the sender and
+    /// recipient of each of its sends (the block's own payouts are not sends).
+    fn txids_in(&self, header: &[u8], body: &[u8]) -> R<(Vec<Id>, Vec<Id>)> {
         let mut b = header.to_vec();
         b.extend_from_slice(body);
         let (_, body) =
             block::decode_block(&self.params, &b).map_err(|e| Fault(format!("a block does not decode: {}", e.0)))?;
-        Ok(body.txs.iter().map(|t| t.txid(&self.params)).collect())
+        let addrs = body.txs.iter().flat_map(|t| match t {
+            Tx::Send(s) => vec![s.from, s.to],
+            Tx::OracleSet(_) => vec![],
+        });
+        Ok((body.txs.iter().map(|t| t.txid(&self.params)).collect(), addrs.collect()))
     }
 
     /// The same for a block that the store holds.
-    fn txids_stored(&self, bid: &Id) -> R<Vec<Id>> {
+    fn txids_stored(&self, bid: &Id) -> R<(Vec<Id>, Vec<Id>)> {
         let row = self
             .store
             .header(bid)?
@@ -1808,7 +1815,7 @@ impl Core {
         self.txids_in(&row.raw, &body)
     }
 
-    /// At start: the lookup by transaction id is brought up to the tip of the best chain. A data folder
+    /// At start: the lookup by transaction id and by address is brought up to the tip of the best chain. A data folder
     /// that has none yet (or that another node moved on, or whose chain was cut back) gets it made from
     /// the blocks it holds; one that is complete up to a block still on the best chain only adds what
     /// came after. A stop in the middle is picked up where the last piece ended.
@@ -1826,12 +1833,17 @@ impl Core {
                     s.txindex_mark(h, &id)
                 })?;
             }
-            _ => self.store.tx(false, |s| s.txindex_forget(None))?,
+            _ => {
+                if from <= tip_h {
+                    log::info(&format!("making the lookup of {} blocks before the node answers", tip_h - from + 1));
+                }
+                self.store.tx(false, |s| s.txindex_forget(None))?
+            }
         }
         while from <= tip_h {
             let to = tip_h.min(from.saturating_add(PIECE - 1));
             let ids = self.store.best_range(from, to)?;
-            let mut got: Vec<(u64, Vec<Id>)> = Vec::with_capacity(ids.len());
+            let mut got = Vec::with_capacity(ids.len());
             for (h, bid) in &ids {
                 got.push((*h, self.txids_stored(bid)?));
             }
@@ -1855,6 +1867,11 @@ impl Core {
             return Ok(None);
         };
         Ok(self.store.best_id(h)?.map(|b| (h, b)))
+    }
+
+    /// `GET /api/history`: the heights below `before` of the best-chain blocks with a send from or to `addr`.
+    pub fn history(&self, addr: &Id, before: u64) -> R<Vec<u64>> {
+        self.store.history(addr, before)
     }
 
     /// Hooks that follow a new tip: the waiting list (B-5, W-8).
@@ -1948,7 +1965,7 @@ impl Core {
         for (i, n) in drop {
             self.states.files.remove(&i);
             self.states.bad_files.remove(&i);
-            self.store.remove_file(&n)?;
+            self.store.remove_file(&n);
         }
         Ok(())
     }

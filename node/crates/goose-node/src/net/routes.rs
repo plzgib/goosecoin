@@ -94,9 +94,13 @@ fn result_obj(res: &Res, extra: Vec<(&str, Value)>) -> Value {
 
 // ================================================================ /p2p/
 
-fn p2p_gate(n: &Arc<Node>, _req: &Request) -> W<()> {
+/// Nodes call `/p2p/`, web pages do not: what a page posts there would count against its visitor.
+fn p2p_gate(n: &Arc<Node>, req: &Request) -> W<()> {
     if !n.public {
         return Err(Refused::new("not_found", "this node does not answer peers", 404));
+    }
+    if req.header("origin").is_some() {
+        return Err(Refused::new("not_allowed", "Origin", 403));
     }
     Ok(())
 }
@@ -440,6 +444,18 @@ fn account(n: &Arc<Node>, req: &Request) -> Ans {
     Ok((200, Value::Object(d)))
 }
 
+/// The heights of the best-chain blocks that hold a send from or to `addr`, newest first, at most 50 below
+/// `before` (the tip when left out). Heights only: the reader fetches and checks each block itself. Rewards
+/// and the payouts of a block are not sends and are not listed. `height` is the tip the list was read at.
+fn history(n: &Arc<Node>, req: &Request) -> Ans {
+    let a = q(req, if req.query.len() == 1 { &["addr"] } else { &["addr", "before"] })?;
+    let addr = wire::id32_str(&a["addr"], "addr")?;
+    let before = a.get("before").map_or(Ok(U64), |b| wire::decimal_str(b, "before", 19, None))?;
+    let (hs, tip) = n.run(Class::Reads, move |c| Ok((c.history(&addr, before)?, c.tip.height)))?;
+    let hs: Vec<String> = hs.iter().map(u64::to_string).collect();
+    Ok((200, json!({"ok": true, "height": tip.to_string(), "heights": hs})))
+}
+
 fn quote(n: &Arc<Node>, req: &Request) -> Ans {
     let a = q(req, &["from", "amount", "fee"])?;
     let from = wire::id32_str(&a["from"], "from")?;
@@ -478,7 +494,10 @@ fn api_tx_post(n: &Arc<Node>, req: &Request) -> Ans {
     let peer = Some(format!("api:{}", req.addr));
     let now = n.clock.now();
     let r2 = raw.clone();
-    let res = n.run(Class::Entries, move |c| c.offer_tx(&peer, &r2, now))?;
+    let mut res = n.run(Class::Entries, move |c| c.offer_tx(&peer, &r2, now))?;
+    if req.header("origin").is_some() {
+        res.penalty = 0; // a web page posted it: its visitor's address earns no points for that
+    }
     n.after(&req.addr, &res, "tx", &raw);
     let mut d = Map::new();
     d.insert("ok".into(), json!(matches!(res.status, "accepted" | "known")));
@@ -706,7 +725,7 @@ fn local_quit(n: &Arc<Node>, req: &Request) -> Ans {
 // ================================================================ the table
 
 fn r(method: &'static str, path: &'static str, handler: super::server::Handler, max_body: usize) -> Route {
-    Route { method, path, handler, max_body, check: None, cors: false }
+    Route { method, path, handler, max_body, check: None }
 }
 
 pub fn all(l: &NetLimits) -> Vec<Route> {
@@ -729,25 +748,20 @@ pub fn all(l: &NetLimits) -> Vec<Route> {
     for x in p2p.iter_mut() {
         x.check = Some(p2p_gate); // a node that is not public answers /p2p/ to nobody
     }
-    let cors = |mut x: Route| {
-        x.cors = true;
-        x.check = Some(api_gate);
-        x
-    };
-    let api = vec![
-        cors(r("GET", "/api/status", status, 0)),
-        cors(r("GET", "/api/stats", api_stats, 0)),
-        cors(r("GET", "/api/account", account, 0)),
-        cors(r("GET", "/api/quote", quote, 0)),
-        {
-            let mut x = r("POST", "/api/tx", api_tx_post, l.body_entry);
-            x.check = Some(api_gate);
-            x
-        },
-        cors(r("GET", "/api/tx", api_tx_get, 0)),
-        cors(r("GET", "/api/waiting", api_waiting, 0)),
-        cors(r("GET", "/api/block", api_block, 0)),
+    let mut api = vec![
+        r("GET", "/api/status", status, 0),
+        r("GET", "/api/stats", api_stats, 0),
+        r("GET", "/api/account", account, 0),
+        r("GET", "/api/history", history, 0),
+        r("GET", "/api/quote", quote, 0),
+        r("POST", "/api/tx", api_tx_post, l.body_entry),
+        r("GET", "/api/tx", api_tx_get, 0),
+        r("GET", "/api/waiting", api_waiting, 0),
+        r("GET", "/api/block", api_block, 0),
     ];
+    for x in api.iter_mut() {
+        x.check = Some(api_gate);
+    }
     let local = |mut x: Route| {
         x.check = Some(local_check);
         x
@@ -764,24 +778,12 @@ pub fn all(l: &NetLimits) -> Vec<Route> {
     };
     let pools = vec![
         pool(r("GET", "/pool/info", pool_info, 0)),
-        {
-            // read-only numbers for web pages (the website, MiningBoard): a page may read them
-            let mut x = pool(r("GET", "/pool/stats", pool_stats, 0));
-            x.cors = true;
-            x
-        },
-        {
-            // where Kessler@Home team 79 stands: read by wallets and web pages, so that none asks Kessler itself
-            let mut x = pool(r("GET", "/pool/team", pool_team, 0));
-            x.cors = true;
-            x
-        },
-        {
-            // how fast each worker of the team does science (read from the same public statistics)
-            let mut x = pool(r("GET", "/pool/science", pool_science, 0));
-            x.cors = true;
-            x
-        },
+        // read-only numbers for web pages (the website, MiningBoard)
+        pool(r("GET", "/pool/stats", pool_stats, 0)),
+        // where Kessler@Home team 79 stands: read by wallets and web pages, so that none asks Kessler itself
+        pool(r("GET", "/pool/team", pool_team, 0)),
+        // how fast each worker of the team does science (read from the same public statistics)
+        pool(r("GET", "/pool/science", pool_science, 0)),
         pool(r("POST", "/pool/hello", pool_hello, l.body_small)),
         pool(r("POST", "/pool/report", pool_report, l.body_small)),
         pool(r("GET", "/pool/work", pool_work, 0)),
