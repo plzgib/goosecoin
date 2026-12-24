@@ -1247,7 +1247,7 @@ GOOSE_I18N.pack('ru', {
     "Start mining": "Начать майнинг",
     "Start mining when the wallet opens": "Начинать майнинг при открытии кошелька",
     "a wallet with a password never opens by itself": "кошелёк с паролем никогда не открывается сам",
-    "Open and mine by itself when this PC restarts": "Открываться и майнить без участия человека после перезагрузки ПК",
+    "Open and mine by itself each time the wallet starts": "Открываться и майнить без участия человека при каждом запуске кошелька",
     "This wallet has a password, so it never opens by itself.": "У этого кошелька есть пароль, поэтому он никогда не открывается сам.",
     "After a power cut too. The wallet does not add itself to your PC’s start-up apps: do that yourself. GPU science stays off until you turn it on.": "И после отключения электричества тоже. Кошелёк не добавляет себя в автозагрузку вашего ПК: сделайте это сами. Наука на GPU остаётся выключенной, пока вы её не включите.",
     "The wallet opens and mines by itself each time it starts.": "Кошелёк открывается и начинает майнить сам при каждом запуске.",

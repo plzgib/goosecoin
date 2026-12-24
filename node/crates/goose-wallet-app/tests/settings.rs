@@ -60,6 +60,8 @@ fn settings_science_and_the_wallet_file_without_a_node() {
         .unwrap()
         .contains("not a command"));
     assert!(b.call("app.open_link", &json!({"url": "https://example.com"}))["ok"] == Value::Bool(false));
+    let r = b.call("settings.set", &json!({"open_alone": true}));
+    assert_eq!(r["error"], "there is no wallet yet", "{r}");
     // a wallet without a node: create, then the settings survive a restart and the GPU stays off
     let made = b.call("settings.set", &json!({"start_mining": false}));
     assert_eq!(made["start_mining"], false);
@@ -1410,8 +1412,8 @@ fn an_update_during_rest_does_not_lose_the_mining_that_rests() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// "Open and mine by itself when this PC restarts": off by default. Turned on, it turns the start setting on too, and a
-/// wallet without a password opens and mines at every start, after a crash or a power cut as well (mining does not wait
+/// "Open and mine by itself each time the wallet starts": off by default. Turned on, it turns the start setting on
+/// too, and a wallet without a password opens and mines at every start, after a crash or a power cut as well (mining does not wait
 /// then). GPU science stays off after the crash all the same. A look (--check) opens nothing.
 #[cfg(unix)]
 #[test]
@@ -1480,12 +1482,47 @@ fn with_the_switch_a_light_wallet_opens_before_the_network_is_there() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A wallet with a password never opens itself: the switch is refused, one that was on before the password came does
-/// nothing (mining waits after a crash as without it), and neither a restart note nor a settings file says otherwise.
+/// Mining that crashes the wallet soon after each start would never let the person in: when the run that crashed had itself
+/// opened and mined by itself and was under 10 minutes old, mining waits for the person. One power cut, or a later crash,
+/// still brings it back with no click.
+#[test]
+fn a_crash_soon_after_the_wallet_mined_by_itself_waits_for_the_person() {
+    for minutes in [9, 10] {
+        let (dir, b) = new_wallet(&format!("trial-{minutes}"), None, full);
+        assert_eq!(b.call("settings.set", &json!({"open_alone": true}))["open_alone"], true);
+        crash(b);
+        let b = full(&dir);
+        assert_eq!(seen(&b), opens_and_mines(), "one power cut");
+        b.tick();
+        b.ran_for(std::time::Duration::from_secs(minutes * 60));
+        crash(b);
+        let b = full(&dir);
+        if minutes == 10 {
+            assert_eq!(seen(&b), opens_and_mines(), "that run was no early crash");
+            quit(b);
+        } else {
+            assert_eq!(seen(&b), stays_locked());
+            assert_eq!(b.call("settings.get", &json!({}))["mining_waits"], true);
+            assert_eq!(b.call("wallet.unlock", &json!({"password": null}))["ok"], true);
+            assert_eq!(seen(&b), (json!("open"), json!(false)), "the person is in, and mining waits");
+            // their own start ends the wait, and the switch counts again
+            assert_eq!(b.call("mining.set", &json!({"on": true, "threads": 1}))["on"], true);
+            crash(b);
+            let b = full(&dir);
+            assert_eq!(seen(&b), opens_and_mines(), "after the person's own start");
+            quit(b);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// A wallet with a password never opens itself: the switch is refused, and a password turns it off for good, so that it is
+/// not on again once the password is gone. A restart note does not open the wallet either.
 #[test]
 fn a_wallet_with_a_password_never_opens_by_itself() {
     use goose_wallet_app::backend::RESTART_FILE;
     let (dir, b) = new_wallet("password-later", None, full);
+    let words = b.call("wallet.words", &json!({}))["words"].clone();
     assert_eq!(b.call("settings.set", &json!({"open_alone": true}))["open_alone"], true);
     assert_eq!(b.call("mining.set", &json!({"on": true, "threads": 1}))["on"], true);
     assert_eq!(b.call("wallet.password", &json!({"password": null, "new_password": "a long password"}))["ok"], true);
@@ -1493,7 +1530,7 @@ fn a_wallet_with_a_password_never_opens_by_itself() {
     assert_eq!(r["error"], "a wallet with a password never opens by itself", "{r}");
     quit(b);
     let v = saved_settings(&dir);
-    assert_eq!((&v["open_alone"], &v["start_mining"]), (&json!(true), &json!(true)), "{v}");
+    assert_eq!((&v["open_alone"], &v["start_mining"]), (&json!(false), &json!(true)), "{v}");
     let note = json!({"time": secs(), "mining": true, "science": false}).to_string();
     for start in ["after a quit", "after an update", "after a crash"] {
         if start == "after an update" {
@@ -1509,6 +1546,11 @@ fn a_wallet_with_a_password_never_opens_by_itself() {
             quit(b);
         }
     }
+    let b = full(&dir);
+    assert_eq!(b.call("wallet.recover", &json!({"words": words, "password": null}))["ok"], true);
+    assert_eq!(b.call("app.info", &json!({}))["protected"], false);
+    assert_eq!(b.call("settings.get", &json!({}))["open_alone"], false, "the switch came back with the password gone");
+    quit(b);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

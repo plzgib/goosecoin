@@ -1249,7 +1249,7 @@ GOOSE_I18N.pack('ur', {
     "Start mining": "مائننگ شروع کریں",
     "Start mining when the wallet opens": "والٹ کھلنے پر مائننگ شروع کریں",
     "a wallet with a password never opens by itself": "پاس ورڈ والا والٹ کبھی خود نہیں کھلتا",
-    "Open and mine by itself when this PC restarts": "یہ PC دوبارہ شروع ہونے پر خود کھلے اور مائننگ کرے",
+    "Open and mine by itself each time the wallet starts": "والٹ ہر بار شروع ہونے پر خود کھلے اور مائننگ کرے",
     "This wallet has a password, so it never opens by itself.": "اس والٹ کا پاس ورڈ ہے، اس لیے یہ کبھی خود نہیں کھلتا۔",
     "After a power cut too. The wallet does not add itself to your PC’s start-up apps: do that yourself. GPU science stays off until you turn it on.": "بجلی جانے کے بعد بھی۔ والٹ خود کو آپ کے PC کی اسٹارٹ اپ ایپس میں شامل نہیں کرتا: یہ آپ خود کریں۔ GPU سائنس تب تک بند رہتی ہے جب تک آپ اسے آن نہ کریں۔",
     "The wallet opens and mines by itself each time it starts.": "والٹ ہر بار چلنے پر خود کھلتا ہے اور مائننگ کرتا ہے۔",

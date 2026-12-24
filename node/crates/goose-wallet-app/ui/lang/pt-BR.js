@@ -1247,7 +1247,7 @@ GOOSE_I18N.pack('pt-BR', {
     "Start mining": "Iniciar mineração",
     "Start mining when the wallet opens": "Iniciar a mineração quando a carteira abrir",
     "a wallet with a password never opens by itself": "uma carteira com senha nunca abre sozinha",
-    "Open and mine by itself when this PC restarts": "Abrir e minerar sozinha quando este PC reiniciar",
+    "Open and mine by itself each time the wallet starts": "Abrir e minerar sozinha toda vez que a carteira for iniciada",
     "This wallet has a password, so it never opens by itself.": "Esta carteira tem senha, então nunca abre sozinha.",
     "After a power cut too. The wallet does not add itself to your PC’s start-up apps: do that yourself. GPU science stays off until you turn it on.": "Também depois de uma queda de energia. A carteira não se adiciona aos aplicativos de inicialização do seu PC: faça isso você mesmo. A ciência na GPU fica desligada até você ligar.",
     "The wallet opens and mines by itself each time it starts.": "A carteira abre e minera sozinha toda vez que é iniciada.",

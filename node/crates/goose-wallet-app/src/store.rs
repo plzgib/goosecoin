@@ -51,7 +51,7 @@ pub struct Settings {
     pub proxy: String,
     pub start_mining: bool,
     /// A wallet without a password opens at every start of the program and mines, with nobody there, after a power cut
-    /// too. Off by default; without effect while the wallet has a password.
+    /// too. Off by default; a password on the wallet turns it off.
     pub open_alone: bool,
     /// Pop a toast for every mining, goose pool and science vault payout (off by default: a toast stays for a receive from another wallet).
     pub mining_toasts: bool,
@@ -98,9 +98,11 @@ pub struct Settings {
     pub running: bool,
     /// Set by a start that found `running`: what was set before the crash ("start mining when the wallet opens",
     /// the weekly schedule) starts no mining until the person's next own turn-on (they start mining, turn science
-    /// on, or switch one of the two on). Kept over a quit and a restart: only the person ends it. Not set for a wallet
-    /// that opens by itself (`open_alone`).
+    /// on, or switch one of the two on). Kept over a quit and a restart: only the person ends it. With
+    /// `open_alone` on it is set only when the run that crashed was `on_trial`.
     pub mining_waits: bool,
+    /// This run opened the wallet and mined with nobody there, and has not lasted 10 minutes yet (`Backend::ran_for`).
+    pub on_trial: bool,
     /// The wallet was locked and not opened since: the next start leaves it locked, whatever `open_alone` says.
     pub locked: bool,
     /// Not kept in the file: why settings.json could not be read at this start. The values here are then a new
@@ -170,7 +172,7 @@ fn parse_settings(t: &[u8]) -> Option<Value> {
     let good = v.is_object()
         && kind(&["proxy", "pool_url", "language", "allow_move_to"], Value::is_string)
         && kind(&["start_mining", "idle_lock", "keep_in_tray", "own_node", "solo", "gpu_on"], Value::is_boolean)
-        && kind(&["pause_on_battery", "science_held", "schedule_on", "mining_toasts"], Value::is_boolean)
+        && kind(&["pause_on_battery", "on_trial", "science_held", "schedule_on", "mining_toasts"], Value::is_boolean)
         && kind(&["tray_hint_seen", "classic_mining", "running", "mining_waits", "open_alone", "locked"], Value::is_boolean)
         && kind(&["threads", "paused_until", "temp_limit_c", "gpu_pct", "sci_user"], Value::is_u64)
         && kind(&["schedule_done"], Value::is_i64)
@@ -267,6 +269,7 @@ impl Settings {
             schedule_done: v.get("schedule_done").and_then(Value::as_i64).unwrap_or(0),
             running: v.get("running").and_then(Value::as_bool).unwrap_or(false),
             mining_waits: v.get("mining_waits").and_then(Value::as_bool).unwrap_or(false),
+            on_trial: v.get("on_trial").and_then(Value::as_bool).unwrap_or(false),
             locked: v.get("locked").and_then(Value::as_bool).unwrap_or(false),
             unread,
         }
@@ -320,7 +323,7 @@ impl Settings {
                     "allow_move_to": self.allow_move_to, "schedule_on": self.schedule_on,
                     "schedule": crate::schedule::to_json(&self.schedule), "schedule_done": self.schedule_done,
                     "running": self.running, "mining_waits": self.mining_waits, "open_alone": self.open_alone,
-                    "locked": self.locked}),
+                    "on_trial": self.on_trial, "locked": self.locked}),
         )
     }
 }
@@ -888,7 +891,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// "Open and mine by itself when this PC restarts" and the mark of a locked wallet are kept as saved. A file from
+    /// "Open and mine by itself each time the wallet starts" and the marks beside it are kept as saved. A file from
     /// before they existed has them off, and only a real `true` turns them on.
     #[test]
     fn an_old_settings_file_has_the_open_by_itself_switch_off() {
@@ -898,11 +901,11 @@ mod tests {
         assert!(!Settings::load(&dir).open_alone, "no settings file");
         std::fs::write(dir.join("settings.json"), r#"{"threads": 2, "start_mining": true}"#).unwrap();
         let mut s = Settings::load(&dir);
-        assert!(s.start_mining && !s.open_alone && !s.locked, "a file from an earlier version");
-        (s.open_alone, s.locked) = (true, true);
+        assert!(s.start_mining && !s.open_alone && !s.on_trial && !s.locked, "a file from an earlier version");
+        (s.open_alone, s.on_trial, s.locked) = (true, true, true);
         s.save(&dir).unwrap();
         let s = Settings::load(&dir);
-        assert!(s.open_alone && s.locked);
+        assert!(s.open_alone && s.on_trial && s.locked);
         for not_true in ["1", r#""true""#, "null"] {
             std::fs::write(dir.join("settings.json"), format!(r#"{{"open_alone": {not_true}}}"#)).unwrap();
             assert!(!Settings::load(&dir).open_alone, "{not_true}");

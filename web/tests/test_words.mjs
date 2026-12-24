@@ -21,7 +21,7 @@ const SAID = [
   ...WHY.map(w => '1.5 GOOSE did not land. ' + REFUSED + (w === WHY[0] || w === WHY[4] ? 'It could still land until your next send uses its number.' : 'The chain will never take it.') + ' Reason: ' + w + '.'),
   '1.5 GOOSE did not land. ' + REFUSED + CHECK + ' Reason: another send used its number.',
   'The node refused an earlier send, but it may have arrived after all, or may still arrive. Check with the person you paid, or on another node, before you send again.',
-  'Open and mine by itself when this PC restarts', 'Science carries on. Mining stops when the wallet locks after 15 minutes. To stop everything, choose Quit from the goose icon’s menu.',
+  'Open and mine by itself each time the wallet starts', 'Science carries on. Mining stops when the wallet locks after 15 minutes. To stop everything, choose Quit from the goose icon’s menu.',
   'Mining and science carry on. To stop everything, choose Quit from the goose icon’s menu.',
   'The node stopped: disk is full. The wallet started it again.', 'Anna. Science stays off until you turn it on.',
   'Why: settings.json is damaged. That file is not lost: it stays in the wallet’s folder, under a name with “damaged” in it once you press the button. If another program is only holding the file, quit the wallet, close that program and open the wallet again: your old settings are then back.',

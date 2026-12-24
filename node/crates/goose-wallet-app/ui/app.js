@@ -803,7 +803,6 @@
     put('n-you', live && !alone && ph > 0 ? Math.min(100, m.hashrate / ph * 100).toFixed(1) + '%' : '–'); put('n-you-d', alone ? 'not used: mining alone' : !live ? 'while this PC mines' : ph > 0 ? 'of the pool\'s speed' : 'asking the goose pool…');
     minePool(); mineTape();
   }
-  const alonePick = s => s.open_alone && !!S.info && !S.info.protected;   // settings.get open_alone does nothing while the wallet has a password
   // the hero's caption and the controls band: the big Start / Stop (mining.set, as the bar's switch), start with the wallet, where it mines
   function mineCtl(m, live, alone) {
     const hero = $('#mv-hero'); if (!hero) return;
@@ -815,7 +814,7 @@
     put('mv-st', !m ? '…' : live ? 'On, mining now' : m.on ? 'On, waiting' : 'Off');
     put('mv-sts', !m ? 'Asking the miner…' : m.on ? `${m.threads} of ${m.max_threads} CPU threads. The bar below has the same switch.` : 'The bar below has the same switch.');
     const s = S.settings, sw = $('#mv-start'); sw.disabled = !s; if (s) sw.checked = !!s.start_mining;
-    put('mv-starts', !s ? '' : alonePick(s) && !s.mining_waits ? 'The wallet opens and mines by itself each time it starts.' : s.start_mining && !s.mining_waits ? 'Mining starts by itself when the wallet opens.' : 'When the wallet opens, mining waits for you.');
+    put('mv-starts', !s ? '' : s.open_alone && !s.mining_waits ? 'The wallet opens and mines by itself each time it starts.' : s.start_mining && !s.mining_waits ? 'Mining starts by itself when the wallet opens.' : 'When the wallet opens, mining waits for you.');
     const url = s ? s.pool_url || '' : '', solo = alone || (!!s && !url), own = !!S.info && !mini(), u = $('[data-b="mv-url"]');
     put('mv-where', !s && !m ? '…' : solo ? 'Solo, on its own' : 'Goose pool'); u.hidden = solo || !url; put('mv-url', url.replace(/^https?:\/\//, '').replace(/\/$/, ''));
     put('mv-wheres', !S.info ? '' : own ? 'Change it, or mine solo, in the' : 'Light mode always mines for a goose pool. See the');
@@ -1715,7 +1714,7 @@
           <div class="st-cols">
             <section class="st-blk" aria-labelledby="st-fx-h"><h3 id="st-fx-h">Start-up</h3>
               ${sw('st-start', 'Start mining when the wallet opens', s.start_mining)}
-              ${sw('st-alone', 'Open and mine by itself when this PC restarts', alonePick(s))}
+              ${sw('st-alone', 'Open and mine by itself each time the wallet starts', s.open_alone)}
               <p class="mut">${i.protected ? 'This wallet has a password, so it never opens by itself.' : 'After a power cut too. The wallet does not add itself to your PC’s start-up apps: do that yourself. GPU science stays off until you turn it on.'}</p>
               ${sw('st-mtoast', 'Show a message for each payout from mining or the goose pool', s.mining_toasts)}
               ${sw('st-tray', 'Keep running in the tray when I close the window', s.keep_in_tray !== false)}
@@ -1860,7 +1859,7 @@
     paintChecks(); schPaint(); swap($('#st-unread'), unreadCard(s));
     if (sc) { setupPaint(sc); sxSheetPaint(); }
     if (!s) return;
-    $('#st-start').checked = !!s.start_mining; const al = $('#st-alone'); al.checked = alonePick(s); al.disabled = !S.info || S.info.protected; $('#st-mtoast').checked = !!s.mining_toasts; $('#st-tray').checked = s.keep_in_tray !== false; $('#st-classic').checked = !!s.classic_mining; const idl = $('#st-idle'); if (idl) idl.checked = !!s.idle_lock;
+    $('#st-start').checked = !!s.start_mining; const al = $('#st-alone'); al.checked = s.open_alone; al.disabled = !S.info || S.info.protected; $('#st-mtoast').checked = !!s.mining_toasts; $('#st-tray').checked = s.keep_in_tray !== false; $('#st-classic').checked = !!s.classic_mining; const idl = $('#st-idle'); if (idl) idl.checked = !!s.idle_lock;
     const px = $('#st-proxy'); if (document.activeElement !== px) px.value = s.proxy || '';
     // whose BOINC it is decides: the wallet gives its proxy to the client it runs itself, and never touches one the person installed
     put('st-px-sci', !sc || sc.client === 'none' ? '' : sc.client === 'installed' ? 'GPU science does not use it: it runs in the BOINC you installed, which has a proxy setting of its own.' : 'GPU science uses it too. The science client starts again when you change it.');

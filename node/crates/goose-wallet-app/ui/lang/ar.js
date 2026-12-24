@@ -1249,7 +1249,7 @@ GOOSE_I18N.pack('ar', {
     "Start mining": "ابدأ التعدين",
     "Start mining when the wallet opens": "ابدأ التعدين عند فتح المحفظة",
     "a wallet with a password never opens by itself": "المحفظة ذات كلمة المرور لا تُفتح تلقائيًا أبدًا",
-    "Open and mine by itself when this PC restarts": "الفتح والتعدين تلقائيًا عند إعادة تشغيل هذا الكمبيوتر",
+    "Open and mine by itself each time the wallet starts": "الفتح والتعدين تلقائيًا في كل مرة تُشغَّل فيها المحفظة",
     "This wallet has a password, so it never opens by itself.": "لهذه المحفظة كلمة مرور، لذا لا تُفتح تلقائيًا أبدًا.",
     "After a power cut too. The wallet does not add itself to your PC’s start-up apps: do that yourself. GPU science stays off until you turn it on.": "وبعد انقطاع الكهرباء أيضًا. لا تضيف المحفظة نفسها إلى تطبيقات بدء التشغيل في جهازك: أضفها بنفسك. يبقى علم GPU متوقفًا حتى تشغّله.",
     "The wallet opens and mines by itself each time it starts.": "تُفتح المحفظة وتبدأ التعدين تلقائيًا في كل مرة تُشغَّل فيها.",

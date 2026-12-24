@@ -1248,7 +1248,7 @@ GOOSE_I18N.pack('zh-CN', {
     "Start mining": "开始挖矿",
     "Start mining when the wallet opens": "钱包打开时开始挖矿",
     "a wallet with a password never opens by itself": "有密码的钱包绝不会自动打开",
-    "Open and mine by itself when this PC restarts": "这台电脑重启后自动打开并挖矿",
+    "Open and mine by itself each time the wallet starts": "每次启动钱包时自动打开并挖矿",
     "This wallet has a password, so it never opens by itself.": "这个钱包有密码，所以绝不会自动打开。",
     "After a power cut too. The wallet does not add itself to your PC’s start-up apps: do that yourself. GPU science stays off until you turn it on.": "断电后也一样。钱包不会把自己加入电脑的开机启动项：请你自己添加。GPU 科学计算会保持关闭，直到你开启它。",
     "The wallet opens and mines by itself each time it starts.": "钱包每次启动时都会自动打开并挖矿。",

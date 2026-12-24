@@ -272,7 +272,8 @@ struct Again {
 
 /// The pauses, in seconds; the last one repeats.
 const AGAIN_AFTER: [u64; 5] = [10, 30, 60, 120, 300];
-/// A node started again is well once it has run this long: its trouble leaves the screen and the pauses start over.
+/// A node started again is well once it has run this long: its trouble leaves the screen and the pauses start over. So is
+/// a wallet that opened and mined by itself (`Settings::on_trial`).
 const WELL_AFTER: Duration = Duration::from_secs(600);
 
 impl Again {
@@ -756,12 +757,6 @@ fn take_restart_note(data: &std::path::Path) -> Option<(bool, bool)> {
     Some((v["mining"].as_bool() == Some(true), v["science"].as_bool() == Some(true)))
 }
 
-/// The wallet in this folder has no password: its key file opens with nobody there.
-fn no_password(data: &std::path::Path) -> bool {
-    let file = crate::store::read_patiently(&data.join("wallet.key")).map(Zeroizing::new);
-    file.is_ok_and(|b| std::str::from_utf8(&b).is_ok_and(|t| keyfile::read_head(t).is_ok_and(|h| !h.protected)))
-}
-
 type R = Result<Value, String>;
 
 /// A lock that a panicked thread left behind is still usable: the wallet keeps answering (each
@@ -1064,10 +1059,10 @@ impl Backend {
         // The last run on this folder ended without a quit (a crash, a kill, a power cut): this start turns nothing
         // on by itself (#158). Mining waits for the person (`Settings::mining_waits`, saved below with the rest), and
         // science reads "off" as after a quit (below). A look (--check) is no start: it reads the mark and changes
-        // nothing. Mining does not wait where the person's own switch says to go on with nobody there (`open_alone`).
+        // nothing. Mining does not wait where the person's own switch says to go on with nobody there (`open_alone`),
+        // unless the last run did just that and ended soon after: mining itself may be what crashes the wallet.
         let after_crash = save && settings.running;
-        let alone = settings.open_alone && settings.start_mining && no_password(&cfg.data);
-        if after_crash && !alone {
+        if after_crash && (!settings.open_alone || settings.on_trial) {
             settings.mining_waits = true;
         }
         if let Some(u) = &cfg.pool_url {
@@ -1138,7 +1133,7 @@ impl Backend {
         }
         let science_again = note.is_some_and(|(_, sci)| sci) && settings.gpu_on && settings.paused_until == 0;
         let mining_again = note.is_some_and(|(m, _)| m) && !unread;
-        let opens = save && (mining_again || alone && !settings.mining_waits && !settings.locked);
+        let opens = save && (mining_again || settings.open_alone && !settings.mining_waits && !settings.locked);
         let throttle = crate::throttle::Throttle::new(&cfg.data);
         let b = Arc::new(Backend {
             started: std::time::Instant::now(),
@@ -1200,6 +1195,7 @@ impl Backend {
             // failed above has not set it. A mark that cannot be written only means a crash is not noticed.
             let mut i = lock(&b.inner);
             i.settings.running = true;
+            i.settings.on_trial = opens;
             let _ = i.settings.save(&b.cfg.data);
         }
         if opens {
@@ -1868,6 +1864,7 @@ impl Backend {
         let sealed = self.seal_checked(&keys, &head.net, Some(new.as_bytes()))?;
         self.write_sealed(&sealed)?;
         lock(&self.inner).key_kept = Some(sealed);
+        self.password_ends_open_alone();
         self.remove_old_leftover(&head.addr);
         Ok(json!({"protected": true}))
     }
@@ -1948,6 +1945,7 @@ impl Backend {
             // after a crash the setting waits for the person's next own instruction (#158)
             i.settings.start_mining && !i.settings.mining_waits
         };
+        self.password_ends_open_alone();
         // a restart into an update with mining on: mining carries on
         let start = start | self.restart_mining.swap(false, Ordering::SeqCst) | self.science_needs_cpu();
         if start && matches!(self.schedule_now(), Some((crate::schedule::Level::Rest, _))) {
@@ -1956,6 +1954,16 @@ impl Backend {
             return false;
         }
         start
+    }
+
+    /// A wallet with a password never opens by itself, and does not begin to once the password is gone again.
+    fn password_ends_open_alone(&self) {
+        if self.key_protected() {
+            let mut i = lock(&self.inner);
+            if std::mem::take(&mut i.settings.open_alone) {
+                let _ = i.settings.save(&self.cfg.data);
+            }
+        }
     }
 
     fn lock(&self) -> R {
@@ -3239,7 +3247,7 @@ impl Backend {
         };
         let start_mining = flag("start_mining")?;
         let open_alone = flag("open_alone")?;
-        if open_alone == Some(true) && self.key_protected() {
+        if open_alone == Some(true) && self.key_text().and_then(|t| keyfile::read_head(&t))?.protected {
             return Err("a wallet with a password never opens by itself".into());
         }
         let mining_toasts = flag("mining_toasts")?;
@@ -4288,6 +4296,16 @@ impl Backend {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.tick_once()));
     }
 
+    /// This run has lasted `t`: once that is long enough, a crash or a power cut from here on is not taken for mining that
+    /// crashes the wallet, and the next start opens by itself again (`Settings::on_trial`). One save in each such run.
+    pub fn ran_for(&self, t: Duration) {
+        let mut i = lock(&self.inner);
+        if i.settings.on_trial && t >= WELL_AFTER {
+            i.settings.on_trial = false;
+            let _ = i.settings.save(&self.cfg.data);
+        }
+    }
+
     fn tick_once(&self) {
         // GPU science is looked after on a thread of its own (`start_science`): a slow tick never holds it
         if self.science_in_tick.load(Ordering::SeqCst) {
@@ -4295,6 +4313,7 @@ impl Backend {
         }
         // updates work while the wallet is locked: they never touch the keys
         self.update.tick(self.started.elapsed());
+        self.ran_for(self.started.elapsed());
         if self.update.take_changed() {
             self.event("update", self.update.status());
         }

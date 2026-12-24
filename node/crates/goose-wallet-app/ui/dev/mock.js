@@ -282,7 +282,7 @@
       if (!st.passphrase && a.passphrase) throw err('this wallet has no passphrase: leave it empty');
       const pw = secret(a.password, 'password'); st.wallet = 'open'; st.protected = pw != null; st.password = pw; return { address: st.address, warnings: [] }; },
     'wallet.password': a => { need('open'); if (st.protected && a.password !== st.password) throw err('wrong password, or the key file was changed');
-      const n = secret(a.new_password, 'new password'); if (n == null) throw err('choose a new password'); st.protected = true; st.password = n; return { protected: true }; },
+      const n = secret(a.new_password, 'new password'); if (n == null) throw err('choose a new password'); st.protected = true; st.password = n; st.settings.open_alone = false; return { protected: true }; },
     'wallet.balance': () => { need('open'); if (nodeOff()) throw err('your own node is not running: ' + trouble().text); return balance(); },
     'wallet.check_address': a => checked(a.to),
     // the address book (contacts.json in the real wallet): the same checks, kept in the page while it is open

@@ -1247,7 +1247,7 @@ GOOSE_I18N.pack('id', {
     "Start mining": "Mulai menambang",
     "Start mining when the wallet opens": "Mulai menambang saat dompet dibuka",
     "a wallet with a password never opens by itself": "dompet dengan kata sandi tidak pernah terbuka sendiri",
-    "Open and mine by itself when this PC restarts": "Buka dan menambang sendiri saat PC ini dimulai ulang",
+    "Open and mine by itself each time the wallet starts": "Buka dan menambang sendiri setiap kali dompet dijalankan",
     "This wallet has a password, so it never opens by itself.": "Dompet ini punya kata sandi, jadi tidak pernah terbuka sendiri.",
     "After a power cut too. The wallet does not add itself to your PC’s start-up apps: do that yourself. GPU science stays off until you turn it on.": "Juga setelah listrik padam. Dompet tidak menambahkan dirinya ke aplikasi startup PC Anda: lakukan sendiri. Sains GPU tetap mati sampai Anda menyalakannya.",
     "The wallet opens and mines by itself each time it starts.": "Dompet terbuka dan menambang sendiri setiap kali dijalankan.",
