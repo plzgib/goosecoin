@@ -87,8 +87,9 @@ Only these, copied unchanged into `vendor/` by `tools/vendor.mjs` (only the file
 | @noble/ciphers | 2.5.0 | XChaCha20-Poly1305 |
 | @scure/bip39 | 2.5.0 | the 24 words |
 
-All are MIT, plain JavaScript with no dependencies outside this list, and work in a browser and in Node. The page
-loads them from its own site (an import map), never from anywhere else. To update them:
+All are MIT, plain JavaScript with no dependencies outside this list, and work in a browser and in Node. Both pages load
+them from their own site, never from anywhere else (the web wallet through `vendor/importmap.json`, the explorer page by path).
+To update them:
 
 ```
 mkdir /tmp/v && cd /tmp/v && npm i @noble/post-quantum@X @noble/hashes@X @noble/ciphers@X @scure/bip39@X
