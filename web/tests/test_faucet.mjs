@@ -42,6 +42,16 @@ async function game(answers = {}, settings = { faucet_seen: true }) {
   check(g.calls[0][0] === 'settings.set' && g.calls[0][1].faucet_seen === true && g.asked('faucet.status').length === 1 && !!g.$('#gf-canvas'), 'Play is kept in the settings and opens the game');
   await g.show(); check(!g.$('#gf-play') && !!g.$('#gf-canvas'), 'the next visit goes straight to the game');
 }
+{ // one status call at a time, also over a visit of another tab
+  let give; const slow = () => new Promise((r) => { give = () => r(JSON.parse(JSON.stringify(STATUS))); });
+  const g = await game({ 'faucet.status': slow }), asked = () => g.asked('faucet.status').length;
+  await g.poll(15000); await g.poll(15000);
+  check(asked() === 1, 'a slow answer: the next looks are skipped');
+  give(); await g.p.settle(5); check(asked() === 1, 'an answer in time needs no second look');
+  await g.poll(15000); check(asked() === 2, 'the next look goes out again');
+  await g.show(); check(asked() === 2, 'the tab opened again waits for the running look');
+  give(); await g.p.settle(5); check(asked() === 3, 'and then asks for itself');
+}
 { // a payout is called confirmed once the wallet's own node or pool has it in a block, to this address, with this amount
   const told = (g) => g.toasts.some((t) => t.includes('Payout confirmed on-chain'));
   for (const confirmed of [true, false]) {

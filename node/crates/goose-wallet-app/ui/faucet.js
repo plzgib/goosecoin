@@ -204,7 +204,6 @@ const GOOSE_FAUCET = (() => {
       addressReady: true,
       biteCooldownSecs: 1200,
       claimCooldownSecs: 1200,
-      statusSeq: 0,
       cooldown: { active: false, untilPerfMs: 0, reason: null },
       pendingVerification: false,
       verifyingClaim: false,
@@ -700,16 +699,19 @@ const GOOSE_FAUCET = (() => {
 
   // ------------------------------------------------------------------ backend sync
 
+  // One status call at a time: a look while one runs is skipped. When something changed here meanwhile (a round, an
+  // order, another visit of the tab), the old answer is followed by one new look.
+  let statusBusy = false;
   async function pullStatus(showLoad) {
     const st = ST;
-    if (!isAliveState(st)) return;
-    const seq = ++st.app.statusSeq;
+    if (!isAliveState(st) || statusBusy) return;
+    statusBusy = true;
     const mutBefore = st.mutationSeq;
     st.lastStatusAt = Date.now();
     if (showLoad) st.loading = true;
     try {
       const r = await PX.call('faucet.status', {});
-      if (!isAliveState(st) || seq !== st.app.statusSeq) return;
+      if (!isAliveState(st)) return;
       st.status = r;
       st.loading = false;
       st.error = '';
@@ -717,10 +719,13 @@ const GOOSE_FAUCET = (() => {
       renderAll();
       requestSceneRender(st);
     } catch (e) {
-      if (!isAliveState(st) || seq !== st.app.statusSeq) return;
+      if (!isAliveState(st)) return;
       st.loading = false;
       st.error = (e && e.message) || 'The faucet did not answer.';
       renderAll();
+    } finally {
+      statusBusy = false;
+      if (ST && (ST !== st || st.mutationSeq !== mutBefore)) pullStatus(false);
     }
   }
 
