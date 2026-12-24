@@ -343,7 +343,8 @@ fn mini_and_full_wallets_mine_and_send() {
 }
 
 /// Mining alone on the wallet's own node (no goose pool): "Blocks you found" counts the blocks it finds, and
-/// what they pay is listed as "mined", not "received" (#35).
+/// what they pay is listed as "mined", not "received" (#35), also after more blocks than one look at a pool reads,
+/// while a send among them is "received" with its sender (#237).
 #[test]
 #[ignore]
 fn own_node_mining_counts_blocks_and_lists_them_as_mined() {
@@ -357,8 +358,8 @@ fn own_node_mining_counts_blocks_and_lists_them_as_mined() {
     // a node to sync from; it mines nothing itself
     let peer = pool_node(&tmp.join("peer"), genesis);
     let peer_url = format!("http://127.0.0.1:{}", peer.port());
-    let full = wallet(Edition::Full, &tmp.join("full"), genesis, None, vec![peer_url]);
-    ok(full.call("wallet.create", &json!({"password": null, "passphrase": "long walk off a short pier"})));
+    let full = wallet(Edition::Full, &tmp.join("full"), genesis, None, vec![peer_url.clone()]);
+    let made = ok(full.call("wallet.create", &json!({"password": null, "passphrase": "long walk off a short pier"})));
     until("the node follows the chain", 120, &[&full], || {
         let c = full.call("chain.status", &json!({}));
         c["ok"] == Value::Bool(true) && c["source"] == "your node"
@@ -376,6 +377,38 @@ fn own_node_mining_counts_blocks_and_lists_them_as_mined() {
         !a["items"].as_array().unwrap().iter().any(|x| x["kind"] == "received"),
         "block rewards are not received coins: {a}"
     );
+
+    // a second wallet gets some of it, to send back
+    let mini = wallet(Edition::Mini, &tmp.join("mini"), genesis, Some(peer_url), vec![]);
+    let other = ok(mini.call("wallet.create", &json!({"password": null, "passphrase": null})));
+    ok(mini.call("mining.set", &json!({"on": false})));
+    ok(full.call("wallet.send", &json!({"to": other["address"], "amount": "0.1"})));
+    let landed = |w: &Backend| {
+        let a = w.call("wallet.activity", &json!({}));
+        a["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["kind"] == "sent" && x["status"].as_str().unwrap().starts_with("in block"))
+    };
+    until("the second wallet has GOOSE", 120, &[&full, &mini], || landed(&full) && base(&mini) > 0);
+    // the first wallet does not look for 45 blocks and more: it mines them, and the send back is in one of them
+    let height = || full.call("chain.status", &json!({}))["height"].as_u64().unwrap_or(0);
+    let looked = height();
+    ok(mini.call("wallet.send", &json!({"to": made["address"], "amount": "0.05"})));
+    until("a long gap with a send in it", 360, &[&mini], || landed(&mini) && height() > looked + 45);
+    ok(full.call("mining.set", &json!({"on": false})));
+    let lines = |kind: &str| -> Vec<Value> {
+        let a = full.call("wallet.activity", &json!({}));
+        a["items"].as_array().unwrap().iter().filter(|x| x["kind"] == kind).cloned().collect()
+    };
+    let mined = lines("mined").len();
+    until("the gap is listed", 60, &[&full], || !lines("received").is_empty());
+    let got = lines("received");
+    assert_eq!(got.len(), 1, "the send alone is received: {got:?}");
+    assert_eq!((&got[0]["other"], &got[0]["amount_goose"]), (&other["address"], &json!("0.05")));
+    assert!(lines("mined").len() > mined, "the rewards of the gap are mined");
+    mini.close();
     full.close();
     peer.request_stop("the test ends");
     peer.stop();

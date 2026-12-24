@@ -2,7 +2,7 @@
 
 use goose_rules::bigint::U512;
 use goose_rules::codec::to_hex;
-use goose_rules::params::{Params, Values, HASHED_U64};
+use goose_rules::params::{Params, Values, HASHED_U64, MAIN_NET};
 use goose_rules::statefile;
 use serde_json::Value;
 
@@ -144,6 +144,10 @@ pub fn params_from_net(o: &Value) -> Result<Params, String> {
             .collect::<Result<_, String>>()?,
     };
     let p = Params::new(v).map_err(|e| e.0)?;
+    // 05 §5: goosecoin-main takes no first state, not even the empty one it starts from; any other goes on and is refused
+    if p.net_id == MAIN_NET && fs == statefile::write_state(&p, &p.first_state(), p.genesis_height)? {
+        return Ok(p);
+    }
     let (state, h) = statefile::read_state(&p, &fs, None).map_err(|e| e.to_string())?;
     let p = p.with_first_state(state.clone()).map_err(|e| e.0)?;
     statefile::check_first_state(&p, &state).map_err(|e| e.to_string())?;
