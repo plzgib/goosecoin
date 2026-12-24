@@ -6,32 +6,34 @@ A plain update: no chain rule changes. Wallets install it by themselves about a 
 away with "Update now".
 
 Faucet
-- A new tab with a game, Grab a Goose Egg, by SidGrip: sneak past the goose and win a little GOOSE. Rockets can be bought, and the faucet
+- A new tab with a game, Grab a Goose Egg, by SidGrip (#223): sneak past the goose and win a little GOOSE. Rockets can be bought, and the faucet
   can be fed.
 - The game runs on SidGrip's own server. Nothing is sent there before you press Play; after that it gets your wallet address and network
   address. Every payment still goes through the wallet's own Send form.
 
 Mining and science
 - Without a password on the wallet, mining goes on by itself after an update.
-- New switch: open and mine by itself each time the wallet starts, also after a power cut. It is off at first, and never works with a
-  password.
-- Blocks you find say "mined", also when they were found while the wallet was closed.
+- New switch: open and mine by itself each time the wallet starts, also after a power cut if it had run for 10 minutes. It is off at
+  first, and never works with a password.
+- Blocks you find alone say "mined" in Activity.
 - Mining comes back sooner after a silent backup pool or a clock that was set back.
 - The Windows wallet mines with the fast build of RandomX.
-- Science stays safely paused when its note cannot be saved.
+- A pause of science can no longer be left standing by mistake: it starts only once its note is saved.
 
 Wallet
-- The Explorer has address pages, charts and the top addresses.
+- The Explorer has a page for every address.
 - The words in the pictures are in all ten languages.
 - A new key file survives a power cut on Linux and Mac.
-- The Linux wallet closes cleanly when it is stopped with a signal.
+- The Linux wallet closes cleanly when it is stopped with a signal, and draws round shapes on Arch and openSUSE.
 - A payment in a block that was replaced shows once.
 
 Node and tools
 - `goosewallet send --nonce N` sends only as the account's next payment, so a payout can be tried again without paying twice.
+- Pool statistics and waiting sends cost a node less work.
 - An explorer server with the history of every address.
 - More test vectors for the mainnet rules, and mainnet refuses a clock offset.
 - The three fetchers take a user list of at most 8 MB.
+- The web wallet has its own repository now, plzgib/goosecoin-web-wallet.
 
 ## 1.0.6 (2026-12-24)
 
