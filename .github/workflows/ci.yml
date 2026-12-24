@@ -403,6 +403,33 @@ jobs:
       - name: Release tool tests
         run: '"$RUNNER_TEMP/venv/bin/python" -m pytest node/tools/test_release_log.py node/tools/test_package_wallet.py -q'
 
+  # The web wallet (web/): its key code and reads against the vectors, the page built twice must be file for file the
+  # same and match its own SHA256SUMS, and the check of a page on the internet (web/check_live.py) must pass the built
+  # page and fail on a changed, missing, moved, cut or wrongly typed file and on a missing or doubled header.
+  web:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    name: Web wallet
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    steps:
+      # actions/checkout v4.2.2, pinned to its commit
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      # Node and Python 3 come with the GitHub runner images; on another runner (LINUX_RUNNER) they must be installed,
+      # and run.sh stops with a clear line when Node is older than 20.
+      - name: Key code and reads
+        run: node --version && sh web/tests/run.sh
+      - name: Build twice and compare
+        run: |
+          python3 web/build.py --out "$RUNNER_TEMP/web-a"
+          python3 web/build.py --out "$RUNNER_TEMP/web-b"
+          diff -r "$RUNNER_TEMP/web-a" "$RUNNER_TEMP/web-b"
+          cd "$RUNNER_TEMP/web-a" && sha256sum -c --quiet SHA256SUMS
+      - name: The check of a live page finds every difference
+        run: python3 web/tests/test_check_live.py
+
   # The release programs built twice in two folders must be byte for byte the same (node/tools/repro.sh).
   reproducible:
     needs: changes

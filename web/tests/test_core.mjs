@@ -126,6 +126,16 @@ check(W.showAmount(150000000n, 100000000) === '1.5' && W.showAmount(1n, 10000000
   const w = new Uint8Array(32).fill(9);
   check(W.hex(W.secretWithPassphrase(w, 'g\u00fcnther')) === W.hex(W.secretWithPassphrase(w, 'gu\u0308nther')), 'NFKD passphrase');
 }
+// ---- the passphrases 1.0.5 takes, the short and the odd ones too, still give the same keys (goose-wallet/tests/core.rs)
+{
+  const v = JSON.parse(readFileSync(join(HERE, 'vectors', 'passphrases.json'), 'utf8')), w = h(v.words_bytes);
+  for (const c of v.passphrases) {
+    const k = W.keysFromWords(w, c.passphrase);
+    check(W.hex(k.secret) === c.secret && k.address === c.addr, `older passphrase ${JSON.stringify(c.passphrase)}`);
+  }
+  const { keys } = W.openKeyfile(v.keyfile.file, v.keyfile.password);
+  check(keys.address === v.keyfile.addr && W.hex(keys.words) === v.words_bytes, 'older key file with a short password');
+}
 // ---- only real bytes make a key; an empty passphrase is refused
 throws(() => W.keysFromSecret('a'.repeat(32)), 'string secret');
 throws(() => W.keysFromSecret(Array(32).fill(1)), 'array secret');

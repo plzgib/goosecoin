@@ -1,5 +1,5 @@
 //! The Mini wallet's mining: shares for the goose pool, with no node of its own. It trusts the pool's
-//! work (g's pick for the Mini, 12-02: no balance proofs, the pool is trusted and the screens say so),
+//! work (the maintainer's pick for the Mini, 12-02: no balance proofs, the pool is trusted and the screens say so),
 //! so it checks only the form of what the pool sends. The Full wallet's member (goose-node
 //! `mine::member`) checks the work against its own chain instead.
 //!

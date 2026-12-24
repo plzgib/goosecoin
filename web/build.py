@@ -8,9 +8,9 @@ A rehearsal started with its own first block time T has its own CHAIN_ID: `goose
 --genesis-time T --chain-id` prints it.
 
 It copies the desktop wallet's screens (node/crates/goose-wallet-app/ui, without dev/), adds the browser window.goose
-(web/src), the vendored JavaScript (checked against web/vendor/VENDOR.json first) and an index.html with a strict
-Content-Security-Policy: scripts only from the page's own site (plus the hash of its import map), connections only to
-the one node. Python 3 only; no npm, no network.
+(web/src), the vendored JavaScript (checked against web/vendor/VENDOR.json first) and an index.html with the strict
+Content-Security-Policy of web/vercel.json: scripts only from the page's own site (plus the hash of its import map),
+connections only to the one node. Python 3 only; no npm, no network.
 """
 import argparse
 import base64
@@ -76,6 +76,16 @@ def main():
     node = node_origin(a.node or default_node or die(f"--node is needed for {a.net}"))
     version = re.search(r'^version\s*=\s*"([^"]+)"', CARGO.read_text(), re.M).group(1)
     packages = check_vendor()
+    importmap = json.dumps(json.loads((WEB / "vendor" / "importmap.json").read_text()), separators=(",", ":"))
+    digest = base64.b64encode(hashlib.sha256(importmap.encode()).digest()).decode()
+    # The policy is written once, in web/vercel.json, as the host sends it. The page's own tag is the same policy for
+    # this build's node, without frame-ancestors (only a header can set that).
+    main_node = NETS["main"][2]
+    header = next(h["value"] for h in json.loads((WEB / "vercel.json").read_text())["headers"][0]["headers"] if h["key"] == "Content-Security-Policy")
+    rules = {d.split()[0]: d.split()[1:] for d in header.split("; ")}
+    if f"'sha256-{digest}'" not in rules.get("script-src", ()) or main_node not in rules.get("connect-src", ()):
+        die(f"web/vercel.json's Content-Security-Policy needs script-src 'self' 'sha256-{digest}' and connect-src {main_node}")
+    csp = "; ".join(d for d in header.replace(main_node, node).split("; ") if not d.startswith("frame-ancestors"))
 
     final = Path(a.out).resolve()
     if any(final == p or final in p.parents for p in (ROOT, WEB, UI, Path.cwd().resolve())):
@@ -89,7 +99,7 @@ def main():
             die(f"{out} is in the way")
         shutil.rmtree(out)
     shutil.copytree(UI, out, ignore=shutil.ignore_patterns("dev", "vercel.json"))
-    (out / MARK).write_text("built by web/build.py\n")
+    (out / MARK).write_bytes(b"built by web/build.py\n")   # bytes, here and below: the same files on Windows (no CRLF)
     for pkg, info in packages.items():
         (out / "vendor" / pkg).mkdir(parents=True, exist_ok=True)
         for name in info["files"]:
@@ -98,25 +108,12 @@ def main():
             shutil.copyfile(WEB / "vendor" / pkg / name, dst)
     for name in ("wallet-core.js", "reads.js", "goose-web.js", "kdf-worker.js", "web.css"):
         shutil.copyfile(WEB / "src" / name, out / name)
-    (out / "net.js").write_text(
+    (out / "net.js").write_bytes((
         "// Written by web/build.py: the one network and node this page is for.\n"
         f"export default {json.dumps({'net': net, 'chainId': chain_id, 'node': node, 'minFee': str(MIN_FEE), 'genesisTime': genesis_time, 'version': version})};\n"
-    )
+    ).encode())
 
-    importmap = json.dumps(json.loads((WEB / "vendor" / "importmap.json").read_text()), separators=(",", ":"))
-    digest = base64.b64encode(hashlib.sha256(importmap.encode()).digest()).decode()
-    csp = "; ".join([
-        "default-src 'none'",
-        f"script-src 'self' 'sha256-{digest}'",
-        "worker-src 'self'",
-        "style-src 'self' 'unsafe-inline'",   # the screens set a few style attributes, as in the desktop app
-        "img-src 'self' data:",
-        "font-src 'self'",
-        f"connect-src {node}",
-        "base-uri 'none'",
-        "form-action 'none'",
-    ])
-    page = (UI / "index.html").read_text()
+    page = (UI / "index.html").read_text("utf-8")
     scripts = re.findall(r'<script src="([^"]+)"></script>', page)
     if "app.js" not in scripts:
         die("ui/index.html has no app.js script")
@@ -134,12 +131,10 @@ def main():
     page = page.replace('<link rel="stylesheet" href="app.css">', '<link rel="stylesheet" href="app.css">\n<link rel="stylesheet" href="web.css">', 1)
     if "web.css" not in page or "Content-Security-Policy" not in page:
         die("ui/index.html is not in the shape this script knows")
-    (out / "index.html").write_text(page)
-    # the same policy for the host to send as a header, where frame-ancestors also works (a page cannot set it itself)
-    (out / "HEADERS.txt").write_text(
-        f"Content-Security-Policy: {csp}; frame-ancestors 'none'\nReferrer-Policy: no-referrer\n"
-        "X-Content-Type-Options: nosniff\nCache-Control: no-cache\n"
-    )
+    (out / "index.html").write_bytes(page.encode())
+    # every file of the page and its SHA-256, as sha256sum writes them: `sha256sum -c SHA256SUMS` in the folder checks a copy
+    names = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file() and p.name != MARK)
+    (out / "SHA256SUMS").write_bytes("".join(f"{hashlib.sha256((out / n).read_bytes()).hexdigest()}  {n}\n" for n in names).encode())
     if final.exists():
         shutil.rmtree(final)
     out.rename(final)

@@ -1,4 +1,4 @@
-//! The wallet's own updates (g's release key hardening, card 08:46 UTC 12-02), with the rules of
+//! The wallet's own updates (the maintainer's release key hardening, card 08:46 UTC 12-02), with the rules of
 //! [`goose_update`]: every release must be in the public release log, an automatic install waits (20 minutes
 //! on the test network, a day on mainnet) from when this wallet first saw it (the person can click "Update
 //! now"), and what is installed is exactly the signed file. The new program is put in place, and the wallet
@@ -328,6 +328,9 @@ impl Updater {
     /// The wallet quits of its own accord: that start was fine.
     pub fn quit_ok(&self) {
         self.mark_healthy();
+        if !self.busy.load(Ordering::Acquire) {
+            self.put_back_when_gone();
+        }
     }
 
     /// `update.check`'s answer.
@@ -377,6 +380,14 @@ impl Updater {
             eprintln!("could not note the failed start ({e})");
         }
         true
+    }
+
+    /// The program this run put in place is gone (an antivirus may have taken it): the old one goes back, as after a
+    /// failed start. Never while an install is under way.
+    fn put_back_when_gone(&self) {
+        if self.exe.as_ref().is_some_and(|p| !p.exists()) {
+            self.put_back_after_failed_start();
+        }
     }
 
     /// True once after the status changed (the backend sends the `update` event).
@@ -493,6 +504,7 @@ impl Updater {
         let offline = |e: String| ("offline", format!("Could not reach the release log: {e}"));
         let refused = |e: String| ("refused", format!("Updates are stopped: {e}"));
         let local = self.src.local_test;
+        self.put_back_when_gone();
         let text = get(&self.src.log_url, goose_update::MAX_LOG_BYTES, local).map_err(offline)?;
         let log = Log::parse(
             &text,
@@ -795,6 +807,31 @@ mod tests {
         let again = Updater::with_launch(dir.clone(), src.clone(), Some(exe.clone()), "1.0.0", true, true);
         assert!(!lock(&again.st).note.contains("did not start"));
         assert!(!again.status()["note"].as_str().unwrap().contains("did not start"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The program put in place went before the wallet restarted into it: the next look, or the quit, puts the old one back.
+    #[test]
+    fn a_new_program_that_is_gone_before_the_restart_puts_the_old_one_back() {
+        let dir = std::env::temp_dir().join(format!("goose-update-gone-{}", std::process::id()));
+        for quit in [false, true] {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let exe = dir.join("goosecoin-wallet");
+            std::fs::write(dir.join("goosecoin-wallet.prev"), b"old program").unwrap();
+            let mut src = Sources::official();
+            src.log_url = "http://127.0.0.1:1/log".into(); // nothing listens there
+            src.local_test = true;
+            let u = Updater::with_launch(dir.clone(), src, Some(exe.clone()), "1.0.0", false, false);
+            *lock(&u.installed) = Some(Version(1, 0, 1));
+            if quit {
+                u.quit_ok();
+            } else {
+                let _ = u.run(false, now());
+            }
+            assert_eq!(std::fs::read(&exe).ok().as_deref(), Some(&b"old program"[..]), "quit {quit}");
+            assert!(!u.restart_wanted(), "quit {quit}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

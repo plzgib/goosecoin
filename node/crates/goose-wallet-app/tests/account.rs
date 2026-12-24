@@ -687,7 +687,7 @@ fn a_job_that_starts_while_the_client_is_leaving_gets_a_new_client() {
 
 /// #106: a link still waiting for the code stops with the sign-out, so the wallet does not keep asking for an account it
 /// is no longer signed in to (a sign-in with the wrong account is undone by signing out). A link the chain shows stays.
-// g chose (12-17) to leave this one out on macOS until science comes to the Mac (issue 157, v1.1.0): there it
+// the maintainer chose (12-17) to leave this one out on macOS until science comes to the Mac (issue 157, v1.1.0): there it
 // sticks at "Signing out" now and then (a timing race with the stand-in client). It runs on Linux and Windows.
 #[cfg_attr(target_os = "macos", ignore = "macOS: flaky until science comes to the Mac (issue 157, v1.1.0)")]
 #[test]

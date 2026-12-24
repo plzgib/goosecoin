@@ -264,6 +264,29 @@ fn js_call(f: &str, a: &Value, b: &Value) -> String {
     format!("window.__goose && window.__goose.{f}({a}, {b});")
 }
 
+/// Says why the wallet cannot start and gives the exit code for it, 2. The data folder is let go first, so a start
+/// made while the message waits is a wallet of its own. On Windows a person who opened the wallet gets a message
+/// box as well: a window program started from Explorer has no console to print on. Never for --check or --smoke,
+/// where nobody is there to click it away.
+fn cannot_start(why: &str, person: bool) -> i32 {
+    crate::instance::release();
+    eprintln!("the wallet cannot start: {why}");
+    if person {
+        #[cfg(windows)]
+        {
+            #[link(name = "user32")]
+            extern "system" {
+                fn MessageBoxW(owner: *mut std::ffi::c_void, text: *const u16, title: *const u16, kind: u32) -> i32;
+            }
+            let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+            let (text, title) = (wide(&format!("The wallet cannot start: {why}")), wide("GOOSE"));
+            // SAFETY: both texts end in 0 and live until the call is back (0x10: the error icon, an OK button)
+            unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), 0x10) };
+        }
+    }
+    2
+}
+
 pub fn main() -> i32 {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let (mut cfg, start) = match parse(&argv) {
@@ -278,18 +301,15 @@ pub fn main() -> i32 {
     // one wallet on a data folder: a wallet in the tray is shown instead of a second one being started
     if start != Start::Check {
         // another wallet holding the folder is asked to show its window (a wallet that is just quitting is waited
-        // for a few seconds, then this start takes the folder: instance.rs)
-        match crate::instance::claim_or_ask(&cfg.data, Duration::from_secs(5)) {
+        // for, longer than a slow quit takes, then this start takes the folder: instance.rs)
+        match crate::instance::claim_or_ask(&cfg.data, Duration::from_secs(20)) {
             Ok(crate::instance::Claim::Mine) => {}
             Ok(crate::instance::Claim::Running) => {
                 println!("the wallet is already running: its window is being shown");
                 // a smoke test that opened no window of its own has tested nothing: not a pass
                 return if start == Start::Smoke { 7 } else { 0 };
             }
-            Err(e) => {
-                eprintln!("the wallet cannot start: {e}");
-                return 2;
-            }
+            Err(e) => return cannot_start(&e, start == Start::Window),
         }
     }
     // --check writes no setting (Backend::open_to_look)
@@ -300,10 +320,7 @@ pub fn main() -> i32 {
     };
     let backend = match opened {
         Ok(b) => b,
-        Err(e) => {
-            eprintln!("the wallet cannot start: {e}");
-            return 2;
-        }
+        Err(e) => return cannot_start(&e, start == Start::Window),
     };
     if start == Start::Check {
         let info = backend.call("app.info", &json!({}));
@@ -388,9 +405,8 @@ fn run(backend: Arc<Backend>, smoke: bool) -> i32 {
     {
         Ok(w) => w,
         Err(e) => {
-            eprintln!("the wallet cannot open its window: {e}");
             backend.close();
-            return 2;
+            return cannot_start(&format!("its window did not open ({e})"), !smoke);
         }
     };
     let b = backend.clone();
@@ -421,6 +437,8 @@ fn run(backend: Arc<Backend>, smoke: bool) -> i32 {
             let (name, args) = (name.to_string(), m.get("args").cloned().unwrap_or(json!({})));
             let (b, p) = (b.clone(), p.clone());
             if name == "app.quit" {
+                // a start from here on opens a wallet of its own, once this one has ended (instance.rs)
+                crate::instance::mark_quitting();
                 let _ = p.send_event(Ui::Hide);
             }
             let _ = std::thread::Builder::new().name("call".into()).spawn(move || {
@@ -447,9 +465,15 @@ fn run(backend: Arc<Backend>, smoke: bool) -> i32 {
     let webview = match webview {
         Ok(w) => w,
         Err(e) => {
-            eprintln!("the wallet cannot open its webview: {e}");
+            window.set_visible(false); // no empty window stays behind the message
             backend.close();
-            return 2;
+            // Windows 10 can be without its web view (Windows 11 has it built in)
+            let needs = if cfg!(windows) {
+                ". If this PC has no Microsoft Edge WebView2 Runtime, install it from Microsoft, then open the wallet"
+            } else {
+                ""
+            };
+            return cannot_start(&format!("its web view did not open{needs} ({e})"), !smoke);
         }
     };
     window_up.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -483,7 +507,6 @@ fn run(backend: Arc<Backend>, smoke: bool) -> i32 {
         // a new version is in place and no send is on its way: restart into it (never in --smoke)
         if !smoke && b.restart_due() {
             let _ = p.send_event(Ui::Restart);
-            return;
         }
         std::thread::sleep(Duration::from_secs(3));
     });
@@ -576,6 +599,8 @@ fn run(backend: Arc<Backend>, smoke: bool) -> i32 {
             // then the new program starts with the same arguments and carries on where this one was (its window
             // is shown, as at any start; the folder is let go first so it is not taken for a second wallet)
             Event::UserEvent(Ui::Restart) => {
+                // a send that began since the tick looked goes first (a later tick asks again); none begins from here on
+                let Some(_no_send) = backend.restart_hold() else { return };
                 window.set_visible(false);
                 drop(tray.take());
                 let program = backend.restart_program();

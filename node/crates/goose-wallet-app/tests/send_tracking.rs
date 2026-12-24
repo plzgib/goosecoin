@@ -837,9 +837,11 @@ fn a_gap_that_nothing_of_the_wallet_fills_refuses_the_sends_behind_it() {
     r.w.offer_sends_again_now();
     r.w.tick();
     assert_eq!(r.statuses(), ["refused (E_TX_AMOUNT)", "refused (E_TX_NONCE)"]);
-    // a new send takes number 0 again
+    // a new send takes number 0 again: the old number 1 could land behind it, so the person is asked first
     *r.pool.post.lock().unwrap() = json!({"ok": true, "status": "known"});
-    ok(r.w.call("wallet.send", &json!({"to": to, "amount": "0.01"})));
+    let e = r.w.call("wallet.send", &json!({"to": to, "amount": "0.01"}));
+    assert!(e.to_string().contains("may still arrive"), "{e}");
+    ok(r.w.call("wallet.send", &json!({"to": to, "amount": "0.01", "again_ok": true})));
 }
 
 #[test]
@@ -1670,6 +1672,54 @@ fn a_send_a_pool_refused_and_kept_is_not_paid_twice() {
 }
 
 #[test]
+fn a_refused_send_is_asked_about_until_the_same_person_is_paid_past_its_number() {
+    let r = rig_n("refused-asked", false);
+    let pay = |to: u8| json!({"to": Keys::from_secret(&[to; 32]).address(), "amount": "0.5"});
+    let may = || ok(r.w.call("wallet.quote", &pay(1)))["maybe_paid"].is_string();
+    let say = |v: Value| *r.pool.post.lock().unwrap() = v;
+    say(json!({"ok": false, "status": "rejected", "code": "E_TX_FEE"}));
+    assert_eq!(r.w.call("wallet.send", &pay(1))["ok"], Value::Bool(false));
+    assert!(!may(), "made again now it takes the same number");
+    // another send takes that number: the refused one may land in its place, beside one made again
+    say(json!({"ok": true}));
+    ok(r.w.call("wallet.send", &pay(2)));
+    assert!(may());
+    assert_eq!(r.w.call("wallet.send", &pay(1))["ok"], Value::Bool(false));
+    // the other send is in a block, but it paid somebody else, and a reorganisation can take it back: still asked
+    r.lands(5001);
+    r.block();
+    r.w.tick();
+    assert_eq!(r.statuses(), ["refused (E_TX_FEE)", "in block 5001"]);
+    assert!(may());
+    // the reorganisation comes; a yes is enough
+    r.unlands();
+    r.w.tick();
+    assert_eq!(r.statuses(), ["refused (E_TX_FEE)", "on its way"]);
+    assert!(may());
+    let mut sure = pay(1);
+    sure["again_ok"] = true.into();
+    ok(r.w.call("wallet.send", &sure));
+    assert_eq!(numbers_posted(&r)[..], [0, 0, 1]);
+    assert!(!may(), "asked once: the send made on that yes has a higher number");
+}
+
+#[test]
+fn a_refused_send_is_asked_about_also_when_its_number_paid_the_same_person() {
+    let r = rig_n("refused-same", false);
+    let pay = |amount: &str| json!({"to": Keys::from_secret(&[1; 32]).address(), "amount": amount});
+    *r.pool.post.lock().unwrap() = json!({"ok": false, "status": "rejected", "code": "E_TX_FEE"});
+    assert_eq!(r.w.call("wallet.send", &pay("0.5"))["ok"], Value::Bool(false));
+    *r.pool.post.lock().unwrap() = json!({"ok": true});
+    ok(r.w.call("wallet.send", &pay("0.6")));
+    r.lands(5001);
+    r.block();
+    r.w.tick();
+    assert_eq!(r.statuses(), ["refused (E_TX_FEE)", "in block 5001"]);
+    // a reorganisation can put the refused one in that one's place, beside the new one
+    assert!(ok(r.w.call("wallet.quote", &pay("0.5")))["maybe_paid"].is_string());
+}
+
+#[test]
 fn a_quote_and_the_spendable_figure_count_a_send_on_its_way() {
     // 10 GOOSE, and 0.5 and its fee on their way. The stand-in, like a node, quotes from the balance alone
     let r = rig("quote-counts");
@@ -2105,6 +2155,32 @@ fn a_node_that_does_not_have_the_last_sends_yet_gets_no_send_with_a_used_number(
     r.pool.height.store(5010, Ordering::SeqCst);
     r.pool.tip_age.store((DEEP - 10) * r.p.block_time, Ordering::SeqCst);
     r.w.tick();
+    ok(r.w.call("wallet.send", &json!({"to": to, "amount": "0.7"})));
+    assert_eq!(last_number(&r), "1");
+}
+
+#[test]
+fn a_node_that_catches_up_while_a_send_is_made_gets_no_send_with_a_used_number() {
+    let mut r = rig("used-number-race");
+    r.lands(5000);
+    r.w.tick();
+    r.pool.height.store(5000 + DEEP, Ordering::SeqCst);
+    r.w.tick(); // the send's signed bytes are let go: it holds no number by itself
+    r.unlands();
+    r.pool.height.store(4000, Ordering::SeqCst);
+    r.pool.tip_age.store((1000 + DEEP) * r.p.block_time, Ordering::SeqCst);
+    reopen(&mut r);
+    // the node has caught up right after it gave the account from before that send
+    let (nonce, height, age) = (r.pool.nonce.clone(), r.pool.height.clone(), r.pool.tip_age.clone());
+    *r.pool.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        nonce.store(1, Ordering::SeqCst);
+        height.store(5001 + DEEP, Ordering::SeqCst);
+        age.store(0, Ordering::SeqCst);
+    }));
+    let to = Keys::from_secret(&[3u8; 32]).address();
+    let e = r.w.call("wallet.send", &json!({"to": to, "amount": "0.7"}));
+    assert!(e.to_string().contains("still catching up"), "{e}");
+    assert_eq!(r.statuses(), ["in block 5000"], "nothing is written down");
     ok(r.w.call("wallet.send", &json!({"to": to, "amount": "0.7"})));
     assert_eq!(last_number(&r), "1");
 }

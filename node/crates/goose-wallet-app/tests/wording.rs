@@ -51,11 +51,39 @@ fn a_browser_never_translates_the_recovery_words() {
     for mark in [
         r#"<ol class="words" translate="no">"#,
         r#"<textarea class="field" id="g-rw" translate="no""#,
-        r#"<input class="field mono" id="g-c1" translate="no""#,
-        r#"<input class="field mono" id="g-c2" translate="no""#,
+        r#"<input class="field mono" id="g-c1" translate="no" ${FIELD_OFF}"#,
+        r#"<input class="field mono" id="g-c2" translate="no" ${FIELD_OFF}"#,
     ] {
         assert!(APP.contains(mark), "app.js lost {mark}");
     }
+}
+
+#[test]
+fn the_sheet_of_the_24_words_takes_no_answer_once_it_is_closed() {
+    // an answer that comes after its sheet was closed is dropped, the words and a refusal alike, whatever sheet is
+    // open by then
+    let form = &APP[APP.find("FORMS.words =").expect("FORMS.words")..];
+    let (words, refusal) = form.split_at(form.find("catch").expect("FORMS.words ends in a catch"));
+    let gone = "if (!f.isConnected) return;";
+    assert!(words.find(gone).expect("checked") < words.find("sheetBody(").expect("the words are drawn"));
+    assert!(refusal.find(gone).expect("checked") < refusal.find("textContent").expect("the refusal is written"));
+}
+
+#[test]
+fn a_quit_or_a_failed_start_is_never_in_the_way_of_the_next_start() {
+    const SHELL: &str = include_str!("../src/shell.rs");
+    // in the part of shell.rs that begins with `from`, `first` comes before `then`
+    let in_order = |from: &str, first: &str, then: &str| {
+        let part = &SHELL[SHELL.find(from).expect(from)..];
+        part.find(first).expect(first) < part.find(then).expect(then)
+    };
+    // Quit: this wallet takes no more notes before its window goes, so a start from then on opens a wallet of its
+    // own, and it waits for this one longer than a slow quit takes
+    assert!(in_order(r#"if name == "app.quit" {"#, "instance::mark_quitting();", "Ui::Hide"));
+    assert!(SHELL.contains("claim_or_ask(&cfg.data, Duration::from_secs(20))"));
+    // a start that failed: before its message waits for a click, the folder is free and no empty window is left
+    assert!(in_order("fn cannot_start(", "instance::release();", "MessageBoxW("));
+    assert!(in_order("let webview = match webview {", "window.set_visible(false);", "cannot_start("));
 }
 
 #[test]
@@ -69,7 +97,7 @@ fn science_workers_show_their_kessler_name_as_text() {
 
 #[test]
 fn the_rail_tag_says_node_only_and_home_offers_a_waiting_update() {
-    // g, 12-12: no LIGHT tag; a wallet that runs its own node says NODE
+    // the maintainer, 12-12: no LIGHT tag; a wallet that runs its own node says NODE
     assert!(APP.contains("const edLabel = () => mini() ? '' : 'NODE'"));
     assert!(!APP.contains("'LIGHT'") && !APP.contains("'OWN NODE'"));
     // the Home line: only while waiting with update_now, never during a key move or while installing

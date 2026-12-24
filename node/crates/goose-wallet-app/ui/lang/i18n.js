@@ -37,26 +37,44 @@
           if (p !== '{*}') return esc(p);
           plural.push(i > 0 && /[A-Za-z]$/.test(bits[i - 1])); return '(.*?)';
         }).join('') + '$');
-        I.wild.push({ re, out: v, hint: parts[0] || '', plural });
+        I.wild.push({ re, out: v, hint: parts[0] || '', plural, whole: /[.!?]$/.test(k) });
       } else if (k.includes('#')) I.numed.set(k, v);
       else I.exact.set(k, v);
     }
     I.wild.sort((a, b) => b.re.source.length - a.re.source.length);   // the longest pattern first: a short one never wins over it
   }
+  // the words of the line that is just this text, whatever its numbers, or null
+  function line(k) {
+    const nums = k.match(reNum), v = I.exact.get(k), n = v == null && nums ? I.numed.get(k.replace(reNum, '#')) : null;
+    return v != null ? v : n != null ? fill(n, nums) : null;
+  }
+  // the wallet's own message as a screen shows it, with a capital first or a full stop last that its line does not have
+  function own(k, look) {
+    if (/^\S+ \S+ ./.test(k)) for (const x of [k[0].toLowerCase() + k.slice(1), k.replace(/\.$/, '')]) {
+      const v = x !== k && look(x);
+      if (v) return (x[0] === k[0] ? v : v[0].toUpperCase() + v.slice(1)) + (x.length < k.length ? I.exact.get('Try again in a moment.').slice(-1) : '');
+    }
+    return null;
+  }
   // the words for one piece of English, or null
-  function word(s) {
+  function word(s, part) {
     const k = squeeze(s);
     if (!k || !/[A-Za-z]/.test(k)) return null;
-    let v = I.exact.get(k);
+    const v = line(k) || own(k, x => line(x) || own(x, line));
     if (v != null) return v;
-    const nums = k.match(reNum);
-    if (nums) { v = I.numed.get(k.replace(reNum, '#')); if (v != null) return fill(v, nums); }
+    // a message of whole sentences: each in its own words, by a line that is a whole sentence itself; when one has none,
+    // the text goes on as one piece (never half)
+    const parts = part ? [] : k.replace(/([.!?]) /g, '$1\n').split('\n');
+    if (parts.length > 1 && parts.every(p => /[.!?]$/.test(p))) {
+      const out = parts.map(p => word(p, true));
+      if (!out.includes(null)) return out.join(' ').replace(/([。！？]) /g, '$1');
+    }
     for (const w of I.wild) {
-      if (w.hint && !k.includes(w.hint)) continue;
+      if ((part && !w.whole) || (w.hint && !k.includes(w.hint))) continue;
       const m = w.re.exec(k);
       if (m) return fill(w.out, m.slice(1).map((x, i) => w.plural[i] && /^(e?s)?$/.test(x) ? '' : (x && word(x)) || x));
     }
-    return null;
+    return own(k, x => word(x, part));
   }
   const skipped = el => !el || (el.closest && !!el.closest(SKIP));
   // a box to type in keeps what is typed, but its hint (placeholder) and its label for screen readers are words
@@ -65,11 +83,12 @@
   // right to left: a number with a Latin unit or words ("68 °C", "1 h", "3.06 M") or a sign ("+3.18", "12 / 23") would show back to front ("C° 68"),
   // so each such stretch with no right-to-left letters in it is set apart, left to right (Unicode isolate marks)
   const ltrBits = s => s.replace(/[^\u0590-\u0669\u066D-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u2066-\u2069]+/g, m => {
-    if (!/\d/.test(m) || !(/[A-Za-z°%\u066A]/.test(m) || /^[+\-\u2212]\s*\d|\d\s+\S+\s+\d/.test(m.trim()))) return m;   // "+3.18" and "12 / 23" too
+    // "+3.18", "12 / 23", the start of a key ("570_") and a path ("/home/you") too
+    if (!(/\d/.test(m) && /[A-Za-z°%_\u066A]/.test(m)) && !/^[+\-\u2212]\s*\d|\d\s+\S+\s+\d|^\/\w/.test(m.trim())) return m;
     // an address or an id: never touched (it may be copied). The 8 decimals of an amount are not an id
     if (/goose1|[0-9a-f]{8}/i.test(m.replace(/\d+\.\d+|\d+(?= GOOSE)/g, ''))) return m;
-    // only from its first to its last letter, digit, sign, ° or %: a "·" or full stop beside it stays where it was
-    const i = m.search(/[A-Za-z0-9°%+\-\u2212\u066A-\u066C]/), j = m.length - [...m].reverse().join('').search(/[A-Za-z0-9°%+\-\u2212\u066A-\u066C]/);
+    // only from its first to its last letter, digit, sign, slash, ° or %: a "·" or full stop beside it stays where it was
+    const i = m.search(/[\w/°%+\-\u2212\u066A-\u066C]/), j = m.length - [...m].reverse().join('').search(/[\w/°%+\-\u2212\u066A-\u066C]/);
     return m.slice(0, i) + '\u2066' + m.slice(i, j) + '\u2069' + m.slice(j);
   });
   // text that is copied or checked as it shows (ids, keys) never gets the marks

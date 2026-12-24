@@ -28,7 +28,7 @@ const GOOSE_POOL = (() => {
   function view(x) {
     P.x = x;
     return x.head('Pool', 'The whole goose pool: mining and science, side by side.', '<a class="pill plink" href="#mine">This PC: Mine</a>') + `<div class="page poolview">
-      <div class="psc"><canvas id="poolCanvas" role="img" aria-label="The goose floats in a striped ring in a swimming pool. Coins rain into the water when the goose pool finds a block, and a radar dish pings when this PC finishes a science task."></canvas>
+      <div class="psc"><canvas id="poolCanvas" role="img" aria-label="The goose floats in a striped ring in a swimming pool. Coins rain into the water when the goose pool finds a block, and a radar dish pings when your science task is done."></canvas>
         <div class="pst l" id="pMine"></div><div class="pst r" id="pSci"></div><div class="ptoast" id="pToast" role="status"></div></div>
       <div class="two"><div class="pcol"><h2 class="wfh">Mining <small>RandomX</small></h2>
         <div class="card strip h1" id="pStrip"></div>

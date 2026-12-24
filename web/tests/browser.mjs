@@ -97,7 +97,7 @@ try {
   const list = await call('chain.blocks', { count: 5 });
   const tip = list.blocks[0];
   const nodeTip = await fetch(`${nodeUrl}/api/block?height=${tip.height}`).then((x) => x.json());
-  check(list.blocks.length === Math.min(5, tip.height + 1) && tip.id === nodeTip.id && list.next_before === list.blocks[list.blocks.length - 1].height, `chain.blocks: ${list.blocks.length} from ${tip.height}`);
+  check(list.blocks.length === Math.min(5, tip.height + 1) && tip.id === nodeTip.id && list.next_before === (list.blocks.at(-1).height || null), `chain.blocks: ${list.blocks.length} from ${tip.height}`);
   const blk = await call('chain.block', { height: Number(st.height) });
   check(blk.txs.some((t) => t.id === s.id && t.kind === 'send' && t.amount_goose === '0.5' && t.to === to), 'chain.block holds the send');
   check((await call('chain.block', { id: blk.id })).height === blk.height, 'chain.block by id');

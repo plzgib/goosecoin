@@ -123,22 +123,33 @@ fn clean_leftovers(dir: &Path) {
     }
 }
 
-/// settings.json as it is: `Ok(None)` when there is none, `Err` with the reason when it is there but cannot be used.
 /// A file that another program holds for a moment (a virus scan, a sync folder) is tried again for a second.
-fn read_settings(path: &Path) -> Result<Option<Value>, String> {
-    let mut tries = 0;
-    let t = loop {
+pub(crate) fn read_patiently(path: &Path) -> std::io::Result<Vec<u8>> {
+    for _ in 0..10 {
         match std::fs::read(path) {
-            Ok(t) => break t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(_) if tries < 10 => {
-                tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            Err(e) => return Err(format!("cannot read settings.json: {e}")),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::thread::sleep(std::time::Duration::from_millis(100)),
+            r => return r,
         }
-    };
-    parse_settings(&t).map(Some).ok_or("settings.json is damaged".into())
+    }
+    std::fs::read(path)
+}
+
+/// settings.json as it is: `Ok(None)` when there is none, `Err` with the reason when it is there but cannot be used, or
+/// when it went and only its old copy is left (`take_over` was cut off between the two).
+fn read_settings(dir: &Path) -> Result<Option<Value>, String> {
+    match read_patiently(&dir.join("settings.json")) {
+        Ok(t) => parse_settings(&t).map(Some).ok_or("settings.json is damaged".into()),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("cannot read settings.json: {e}")),
+        Err(_) if dir.join("wallet.key").exists() && names(dir).any(|f| f.starts_with("settings.json.damaged-")) => {
+            Err("settings.json is gone, and only an old copy of it is left".into())
+        }
+        Err(_) => Ok(None),
+    }
+}
+
+/// The names of the files in `dir`.
+fn names(dir: &Path) -> impl Iterator<Item = String> {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().map(|f| f.file_name().to_string_lossy().to_string())
 }
 
 /// The settings in `t`, or None when they are damaged.
@@ -165,8 +176,7 @@ fn parse_settings(t: &[u8]) -> Option<Value> {
 /// the same bytes from an earlier try, under any name, is used again. Returns the copy's file name.
 pub(crate) fn keep_bytes(dir: &Path, file: &str, bytes: &[u8]) -> Result<String, String> {
     let start = format!("{file}.damaged-");
-    for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let f = f.file_name().to_string_lossy().to_string();
+    for f in names(dir) {
         if f.starts_with(&start) && std::fs::read(dir.join(&f)).is_ok_and(|b| b == bytes) {
             return Ok(f);
         }
@@ -192,7 +202,7 @@ impl Settings {
     /// Writes no setting (`--check` relies on it): a key no wallet uses any more leaves the file with the next `save`.
     pub fn load(dir: &Path) -> Settings {
         clean_leftovers(dir);
-        let (v, unread) = match read_settings(&dir.join("settings.json")) {
+        let (v, unread) = match read_settings(dir) {
             Ok(v) => (v, None),
             Err(why) => (None, Some(why)),
         };
@@ -698,6 +708,14 @@ impl Activity {
         self.set_held_note(None);
     }
 
+    /// The save with the new send `id` failed: the lines are again as before that send (`was`), and older ones that the
+    /// save read back from the file stay.
+    pub fn take_back(&mut self, was: Vec<Item>, id: &str) {
+        let mut now = std::mem::replace(&mut self.items, was);
+        now.retain(|x| x.id.as_deref() != Some(id));
+        self.merge(now, None);
+    }
+
     /// Lines from another copy of the list (`theirs`, older) joined with these: one line each, these first where
     /// both have it, in time order. The newer last look wins.
     fn merge(&mut self, theirs: Vec<Item>, seen: Option<Seen>) {
@@ -784,6 +802,61 @@ impl Activity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A send whose save fails takes only itself back: lines that the save read back from a file that was held stay.
+    #[test]
+    fn a_failed_send_keeps_the_lines_read_back_from_the_file() {
+        let dir = std::env::temp_dir().join(format!("goose-take-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let line = |id: &str, raw: Option<&str>| Item {
+            kind: "sent".into(),
+            amount: 1,
+            fee: 1,
+            other: None,
+            id: Some(id.into()),
+            nonce: Some(0),
+            height: None,
+            time: 1,
+            status: Status::Refused("E_TX_NONCE".into()),
+            raw: raw.map(String::from),
+            absorbed: false,
+        };
+        // the file cannot be read (a folder stands in its place) while the wallet starts
+        std::fs::create_dir_all(dir.join("activity.json")).unwrap();
+        let mut a = Activity::load(&dir);
+        a.push(line("this run", Some("aa")));
+        std::fs::remove_dir(dir.join("activity.json")).unwrap();
+        let mut older = Activity::default();
+        older.push(line("older", None));
+        older.save(&dir).unwrap();
+        // the send: the refused line lets its bytes go, the new line comes, and the save reads the file again
+        let was = a.items.clone();
+        a.items[0].raw = None;
+        a.push(line("new", None));
+        a.save(&dir).unwrap();
+        a.take_back(was, "new");
+        let mut left: Vec<_> = a.items.iter().map(|x| (x.id.as_deref().unwrap(), x.raw.as_deref())).collect();
+        left.sort();
+        assert_eq!(left, [("older", None), ("this run", Some("aa"))]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// "Use these settings" was cut off between putting the old file aside and writing the new one: the next start waits
+    /// for the person again, and never goes online as a new wallet.
+    #[test]
+    fn settings_that_went_with_only_an_old_copy_left_are_unread() {
+        let dir = std::env::temp_dir().join(format!("goose-settings-went-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("settings.json.damaged-7"), "{").unwrap();
+        assert!(Settings::load(&dir).unread.is_none(), "no wallet here yet");
+        std::fs::write(dir.join("wallet.key"), "").unwrap();
+        let mut s = Settings::load(&dir);
+        assert!(s.unread.is_some() && !s.start_mining);
+        s.take_over(&dir).unwrap();
+        assert!(Settings::load(&dir).unread.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// #158: the mark of a running wallet and the wait after a crash are kept as saved, and a file from before
     /// they existed reads as a quit with nothing waiting.

@@ -102,7 +102,7 @@ fn request_waits(data: &Path) -> bool {
 }
 
 /// A start: claims the folder, or, where another wallet holds it, leaves that wallet the note to show its window.
-/// The holder may be a wallet that is quitting (the lock is held for about 4 s while it closes), so for up to
+/// The holder may be a wallet that is quitting (the lock is held while it closes, about 15 s at worst), so for up to
 /// `patience` the claim is tried again every 200 ms. Telling the two apart is cheap: a wallet that runs reads the
 /// note within half a second (the note is gone: delivered, `Running`), while a quitting one no longer reads it
 /// (`mark_quitting`) and lets go of the lock when it ends (the claim then succeeds and drops the old note).

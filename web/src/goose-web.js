@@ -12,7 +12,7 @@ import NET from './net.js';
 
 const COIN = 100000000;
 const LOCK_MINUTES = 15;
-const ON_ITS_WAY_MAX = 16, RESEND_MS = 60000, GIVE_UP_MS = 10 * 60000, KEEP_ITEMS = 200, NONCE_BELIEVABLE = 2 ** 48;
+const ON_ITS_WAY_MAX = 16, RESEND_MS = 60000, GIVE_UP_MS = 10 * 60000, KEEP_ITEMS = 200, HISTORY_BLOCKS = 30, NONCE_BELIEVABLE = 2 ** 48;
 const FETCH_MS = 15000;
 // the longest answers read: a node's (a whole block in hex is at most about 1 MiB) and the pool's pages (the desktop's cap)
 const NODE_MAX = 2 << 20, POOL_MAX = 1 << 20;
@@ -36,6 +36,7 @@ const WHY = {
   E_TX_SIG: 'the node did not accept its signature',
 };
 const DESKTOP = 'This runs in the desktop wallet. The web wallet holds and sends GOOSE only.';
+const NO_MEMORY = 'this device did not give the browser the 64 MiB of memory the key file needs: close other tabs and apps, then try again';
 // the wallet never runs inside another page (a frame could cover its buttons with others)
 if (window.top !== window.self) throw new Error('the web wallet does not run inside another page');
 const chainId = W.unhex(NET.chainId, 32);
@@ -46,7 +47,8 @@ const KEY = (k) => `goose-web/${NET.net}/${k}`;
 const store = {
   get: (k) => localStorage.getItem(KEY(k)),
   set: (k, v) => localStorage.setItem(KEY(k), v),
-  json: (k, d) => { try { const v = JSON.parse(store.get(k)); return v ?? d; } catch { return d; } },
+  // a kept list; one that does not read as a list counts as empty
+  list: (k) => { try { const v = JSON.parse(store.get(k)); return Array.isArray(v) ? v : []; } catch { return []; } },
 };
 const keyfile = () => store.get('keyfile');
 // asks the browser not to clear this site's storage when space runs short (some browsers clear it anyway after weeks
@@ -61,20 +63,25 @@ const NONE = () => fail('there is no wallet yet', 'no_wallet');
 
 // ------------------------------------------------------------------ Argon2id off the page's thread (kdf-worker.js)
 function kdf(password, salt, m, t, p) {
+  // both wallets write 64 MiB: more is never asked of a browser
+  if (m > W.M_KIB) throw fail('this key file asks for more than 64 MiB of memory: open it in the desktop wallet');
   return new Promise((resolve, reject) => {
     const w = new Worker(new URL('./kdf-worker.js', import.meta.url), { type: 'module' });
     const pw = new TextEncoder().encode(password);
-    w.onmessage = (e) => { w.terminate(); e.data.key ? resolve(e.data.key) : reject(fail(e.data.error || 'Argon2 failed')); };
+    w.onmessage = (e) => { w.terminate(); e.data.key ? resolve(e.data.key) : reject(fail(NO_MEMORY)); };
     w.onerror = () => { w.terminate(); reject(fail('the browser could not start the key worker')); };
     w.postMessage({ pw, salt, m, t, p }, [pw.buffer]);
   });
 }
-const seal = (keys, password) => W.sealKeyfileWith(kdf, keys, NET.net, password);
 const open = (text, password) => W.openKeyfileWith(kdf, text, password);
-// a new key file takes the old one's place only once it has opened again (as the desktop's seal_checked)
+// a new key file takes the old one's place only once it has opened again (as the desktop's seal_checked). The seal
+// binds its salt and Argon2 settings, so opening it needs the very key that sealed it: that key is used, not made twice
 async function sealChecked(keys, password) {
-  const text = await seal(keys, password);
-  const back = (await open(text, password)).keys;
+  let key;
+  const once = async (...a) => (key ??= await kdf(...a)).slice();
+  const text = await W.sealKeyfileWith(once, keys, NET.net, password);
+  const back = (await W.openKeyfileWith(once, text, password)).keys;
+  W.wipe(key);
   const same = back.address === keys.address && back.words.length === keys.words.length && back.words.every((b, i) => b === keys.words[i]);
   W.wipeKeys(back);
   if (!same) throw fail('the new key file did not open again: nothing changed');
@@ -136,8 +143,8 @@ async function getOrNone(path) {
   if (st !== 200 || !o) throw fail(`the node refused: ${word(o)}`);
   return o;
 }
-// POST /api/tx has no CORS on the node, so the page cannot read its answer: it is sent as a simple request and
-// where it went is asked afterwards (GET /api/tx, which has CORS). The send's id is known before it goes out.
+// The page does not read the answer to POST /api/tx (a node from before 1.0.6 has no CORS on it): it is sent as a simple
+// request, and where it went is asked afterwards (GET /api/tx). The send's id is known before it goes out.
 async function postTx(txHex) {
   await fetch(NET.node + '/api/tx', {
     method: 'POST', mode: 'no-cors', credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(FETCH_MS),
@@ -182,24 +189,32 @@ const vesting = (raw) => (Array.isArray(raw.vesting) ? raw.vesting : []).slice(0
   .reduce((s, x) => { try { return s + dec(x.left, 'left'); } catch { return s; } }, 0n);
 
 // ------------------------------------------------------------------ the open wallet, the idle lock, events
-let keys = null, lastUse = Date.now(), busy = 0;   // busy: when a send started (0: none)
+let keys = null, file = null, lastUse = Date.now(), busy = 0;   // file: the key file `keys` came from; busy: when a send started (0: none)
 const listeners = {};
 const emit = (ev, data) => (listeners[ev] || []).forEach((fn) => { try { fn(data); } catch (e) { console.error(e); } });
-const opened = (k) => { if (keys) W.wipeKeys(keys); keys = k; lastUse = Date.now(); balSeen = ''; tick(); };
-function lock() { if (keys) W.wipeKeys(keys); keys = null; }
-const need = () => { if (!keys) throw (keyfile() ? LOCKED() : NONE()); return keys; };
+const opened = (k, text = keyfile()) => { if (keys) W.wipeKeys(keys); keys = k; file = text; lastUse = Date.now(); balSeen = ''; past = { blocks: new Map() }; tick(); };
+// `why` when the wallet locked by itself: the screens are told
+function lock(why) { if (!keys) return; W.wipeKeys(keys); keys = null; if (why) emit('locked', { why }); }
+// the open wallet's key, only while the key file it came from is still this browser's: another tab may have put one in its place
+const need = () => { if (keys && keyfile() !== file) lock('elsewhere'); if (!keys) throw (keyfile() ? LOCKED() : NONE()); return keys; };
 // after every wait: the wallet may have been locked (and its key wiped) meanwhile
-const still = (k) => { if (keys !== k) throw LOCKED(); return k; };
-['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach((ev) => addEventListener(ev, () => { lastUse = Date.now(); }, { passive: true, capture: true }));
-setInterval(() => {
-  const sending = busy && Date.now() - busy < 120000;
-  if (keys && !sending && Date.now() - lastUse > LOCK_MINUTES * 60000) { lock(); emit('locked', { why: 'idle' }); }
-}, 10000);
+const still = (k) => { if (need() !== k) throw LOCKED(); return k; };
+// the idle lock: by the timer, and before any use counts, so that the first touch on a device that slept through the
+// timer locks the wallet and does not renew it. A clock set back does not make the wallet's last use later than now
+const idle = () => { lastUse = Math.min(lastUse, Date.now()); if (!(busy && Date.now() - busy < 120000) && Date.now() - lastUse > LOCK_MINUTES * 60000) lock('idle'); };
+const used = () => { idle(); lastUse = Date.now(); };
+['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach((ev) => addEventListener(ev, used, { passive: true, capture: true }));
+setInterval(idle, 10000);
+// leaving the page drops the key at once, also when the browser keeps the page for the Back button
+addEventListener('pagehide', () => lock('left'));
+// another tab locked the wallet, changed the key file or cleared everything (a null key): this tab locks too
+addEventListener('storage', (ev) => { if ([KEY('keyfile'), KEY('lock'), null].includes(ev.key)) lock('elsewhere'); });
 
 // ------------------------------------------------------------------ sends of this wallet (kept in this browser)
 // Every read-change-write of the list, and every send, runs under one lock that this wallet's tabs share (Web
-// Locks), so neither a tick nor a second tab writes over a send, and two tabs never sign the same number.
-const sends = () => store.json('sends', []).filter((x) => x && /^[0-9a-f]{64}$/.test(x.id) && typeof x.status === 'string'
+// Locks), so neither a tick nor a second tab writes over a send, and two tabs never sign the same number. A browser
+// without Web Locks leaves the list as it is and sends nothing.
+const sends = () => store.list('sends').filter((x) => x && /^[0-9a-f]{64}$/.test(x.id) && typeof x.status === 'string'
   && /^\d{1,20}$/.test(x.nonce) && /^\d{1,20}$/.test(x.amount) && /^\d{1,20}$/.test(x.fee));
 // the newest KEEP_ITEMS lines, and every send still on its way however old
 function saveSends(list) {
@@ -216,20 +231,21 @@ const openSends = (k, list) => list.filter((x) => (x.from ? x.from === k.address
 // paid for in it already. A line without `from` counts only when its signed bytes (a type byte, then the sender) are k's.
 const unpaid = (k, open, nonce) => open.reduce((sum, x) => (BigInt(x.nonce) >= nonce
   && (x.from || String(x.raw).slice(2, 66) === W.hex(k.addr)) ? sum + BigInt(x.amount) + BigInt(x.fee) : sum), 0n);
-// The number of the next send: after the open sends and the account's own number.
-const nextNonce = (open, nonce) => open.reduce((m, x) => (BigInt(x.nonce) + 1n > m ? BigInt(x.nonce) + 1n : m), nonce);
-// A send of k's was refused, and one with the number `next` could be mined beside it: the node's word is all there is for the
-// refusal. `ask`: no send was made since.
-const refusedMayLand = (k, list, next) => list.some((x) => x.from === k.address && x.ask && x.status.startsWith('refused') && BigInt(x.nonce) < next);
-const MAYBE_PAID = "The node refused an earlier send, but that send's number has been used since: it may have arrived after all. "
+// The number of the next send: the lowest one, from the account's own on, that no open send holds. So a refused send's
+// number is the first to be used again, and of two sends with one number only one can land.
+const nextNonce = (open, nonce) => { while (open.some((x) => BigInt(x.nonce) === nonce)) nonce++; return nonce; };
+// whose a line is: lines from before `from` was kept do not say, and count as k's
+const own = (k, x) => !x.from || x.from === k.address;
+// true when another send of x's wallet with x's number is in a block: while it is, x can never land
+const numberLanded = (list, x) => list.some((y) => y.from === x.from && y.nonce === x.nonce && y.status.startsWith('in block'));
+// A send of k's to `to` was refused, and a new one with the number `next` could be mined beside it, as their numbers differ:
+// the node's word is all there is for the refusal. `ask`: no send to `to` was made past its number since.
+const refusedMayLand = (k, list, next, to) => list.some((x) => own(k, x) && x.ask && x.other === to && x.status.startsWith('refused')
+  && BigInt(x.nonce) !== next);
+const MAYBE_PAID = 'The node refused an earlier send, but it may have arrived after all, or may still arrive. '
   + 'Check with the person you paid, or on another node, before you send again.';
-let queue = Promise.resolve();
-const exclusive = (fn) => {
-  if (navigator.locks) return navigator.locks.request(`goose-web/${NET.net}/sends`, fn);
-  const p = queue.then(() => fn());
-  queue = p.catch(() => {});
-  return p;
-};
+const exclusive = (fn) => (navigator.locks ? navigator.locks.request(`goose-web/${NET.net}/sends`, fn)
+  : Promise.reject(fail('this browser cannot keep two tabs of the wallet from sending at the same moment, so it sends nothing: open the wallet in an up-to-date browser, over https')));
 let tipSeen = null, balSeen = '', ticking = false;
 async function tick() {
   if (ticking) return;
@@ -245,7 +261,7 @@ async function tick() {
       const sig = JSON.stringify(b);
       if (keys === k && sig !== balSeen) { balSeen = sig; emit('balance', b); }
     } catch { /* the next tick */ }
-    await exclusive(() => track(k, st));
+    if (navigator.locks) await exclusive(() => track(k, st));
   } catch (e) {
     console.error(e);
   } finally {
@@ -256,17 +272,17 @@ const refuse = (x, code, st) => {
   x.status = `refused (${code})`; x.height = null; x.refusedAt = st.height; x.ask = true; delete x.raw;
   emit('refused', { id: x.id, code });
 };
-// Where each send is, by its id (GET /api/tx). Sends in a block are looked at again while a reorganisation could
-// still take them back (2,880 blocks; the newest 10 every tick, older ones every half hour), and refused ones for
-// 120 blocks in case they are in a block after all.
+// Where each send is, by its id (GET /api/tx). Asked at every look: a send on its way, one in the newest 10 blocks, and one
+// refused less than 120 blocks ago. Asked every half hour: a send in a block until a look finds it 2,880 blocks down, where no
+// reorganisation takes it back (its bytes go then, so `raw` says that look is still to come), and a refused one always, in
+// case it is in a block after all.
 async function track(k, st) {
   const list = sends(), now = Date.now();
-  let acc = null;
   for (const x of list) {
+    if (x.height > st.height) continue;   // a node that has not reached a send's block cannot take it back
     const deep = x.height == null ? 0 : st.height - x.height;
-    const due = x.status === 'on its way'
-      || (x.status.startsWith('in block') && (deep < 10 || (deep < 2880 && now - (x.checked || 0) > 1800000)))
-      || (x.status.startsWith('refused') && x.refusedAt != null && st.height - x.refusedAt < 120);
+    const due = x.status === 'on its way' || (x.status.startsWith('in block') && deep < 10) || st.height - x.refusedAt < 120
+      || ((deep < 2880 || x.raw) && now - (x.checked || 0) > 1800000);
     if (!due) continue;
     let o;
     try { o = await get('/api/tx?id=' + x.id); } catch { continue; }
@@ -274,31 +290,27 @@ async function track(k, st) {
     if (o.status === 'mined') {
       let h;
       try { h = Number(dec(o.height, 'height')); } catch { continue; }
+      if (h > st.height) continue;   // no block above the node's own tip is believed
       x.seen = true;
-      if (x.status !== `in block ${h}`) { x.status = `in block ${h}`; x.height = h; delete x.refusedAt; emit('landed', { id: x.id, height: h }); }
+      if (x.status !== `in block ${h}`) { x.status = `in block ${h}`; x.height = h; if (own(k, x)) emit('landed', { id: x.id, height: h }); }
       if (st.height - h >= 2880) delete x.raw;
       continue;
     }
     if (o.status === 'waiting') {
-      x.seen = true;
-      if (x.status !== 'on its way') { x.status = 'on its way'; x.height = null; delete x.refusedAt; }
+      x.seen = true; x.shown = now;
+      if (x.status !== 'on its way') { x.status = 'on its way'; x.height = null; }
       continue;
     }
-    if (x.status.startsWith('refused')) continue;   // still in no block: it stays refused
-    if (x.status !== 'on its way') { x.status = 'on its way'; x.height = null; }   // its block left the best chain
-    if (x.from && x.from !== k.address) continue;   // another wallet's: this account's number says nothing of it
-    if (!acc) { try { acc = await account(k.addr); } catch { continue; } }
-    if (acc.nonce > BigInt(x.nonce)) {
-      // its number is used: ask once more (it may have landed between the two answers) before calling it refused
-      let again;
-      try { again = await get('/api/tx?id=' + x.id); } catch { continue; }
-      if (again.status !== 'mined' && again.status !== 'waiting') refuse(x, 'nonce_used_elsewhere', st);
-    } else if (!x.seen && now - x.time * 1000 > GIVE_UP_MS) {
-      // offered every minute for ten minutes and never shown by the node: it did not take it
-      refuse(x, 'not_taken', st);
-    } else if (x.raw && now - (x.offered || 0) > RESEND_MS) {
+    if (x.status.startsWith('refused')) continue;   // still in no block
+    if (x.status !== 'on its way') { x.status = 'on its way'; x.height = null; x.shown = now; }   // its block left the best chain
+    if (!own(k, x)) continue;   // another wallet's: left as it is until that wallet is open
+    if (numberLanded(list, x)) refuse(x, 'nonce_used_elsewhere', st);
+    else if (x.raw && now - (x.offered || 0) > RESEND_MS) {
       x.offered = now;
       postTx(x.raw).catch(() => {});
+    } else if (st.ready && now - (x.shown || x.time * 1000) > GIVE_UP_MS) {
+      // offered under a minute ago (after a closed page too), and for ten minutes a node that is up to date has not shown it
+      refuse(x, 'not_taken', st);
     }
   }
   saveSends(list);
@@ -334,7 +346,7 @@ function checkAddress(to) {
 }
 
 // ------------------------------------------------------------------ contacts (not secret: names and addresses)
-const contacts = () => store.json('contacts', []).filter((c) => c && typeof c.name === 'string' && typeof c.address === 'string');
+const contacts = () => store.list('contacts').filter((c) => c && typeof c.name === 'string' && typeof c.address === 'string');
 function contactsSave(a) {
   const name = str(a, 'name').trim().replace(/\s+/g, ' ');
   if ([...name].length < 1 || [...name].length > 40 || /\p{Cc}/u.test(name)) throw fail('a name is 1 to 40 letters, with no control characters');
@@ -354,8 +366,8 @@ const explorer = R.explorer({ net: NET.net, chainId: NET.chainId, genesisTime: N
   tip: async () => (await status()).height, show });
 
 // ------------------------------------------------------------------ the goose pool's numbers (read only)
-// The pool's read-only pages, on the same node: numbers, addresses and short cleaned names only reach a screen. (The node
-// sends CORS only on a page's own answers: a refusal before the page (busy, no such page) reads "did not answer".)
+// The pool's read-only pages, on the same node: numbers, addresses and short cleaned names only reach a screen. (A node from
+// before 1.0.6 has no CORS on a refusal (busy, no such page): it reads "did not answer".)
 async function poolPage(path) {
   const { status: st, o } = await ask(path, 'the goose pool', POOL_MAX);
   if (st === 200 && o) return o;
@@ -390,23 +402,15 @@ async function quote(a) {
   if (total > 2n ** 64n - 1n) throw fail('too large');
   const list = sends(), open = openSends(k, list);
   await status();   // the node is on this wallet's chain
-  // the node quotes from the balance alone. With sends open the account is read in place of its quote, and what they still
-  // take is counted here: the node would refuse such a send, and this page cannot read that
-  let q, maybe = false;
-  if (open.length || refusedMayLand(k, list, 2n ** 64n)) {
-    const acc = await account(k.addr);
-    const code = amt < 1n ? 'E_TX_AMOUNT' : fee < MIN_FEE ? 'E_TX_FEE' : unpaid(k, open, acc.nonce) + total > acc.balance ? 'E_TX_FUNDS' : null;
-    q = { enough: !code, code };
-    maybe = refusedMayLand(k, list, nextNonce(open, acc.nonce));
-  } else q = await get(`/api/quote?from=${W.hex(k.addr)}&amount=${amt}&fee=${fee}`);
-  const enough = q.enough === true;
-  const code = String(q.code || '?').replace(/[^A-Za-z0-9_]/g, '').slice(0, 32);
+  // enough or not is the rules' own sum, made here on the balance the node reports, less what open sends still take
+  // (a node's own quote looks at the balance alone)
+  const acc = await account(k.addr);
+  const code = amt < 1n ? 'E_TX_AMOUNT' : fee < MIN_FEE ? 'E_TX_FEE' : unpaid(k, open, acc.nonce) + total > acc.balance ? 'E_TX_FUNDS' : null;
   return {
     view: {
-      to: c.address, amount_goose: show(amt), fee_goose: show(fee), total_goose: show(total), enough,
-      why: enough ? null : WHY[code] || (code === '?' ? 'the node did not say why' : `the node refused it (${code})`),
+      to: c.address, amount_goose: show(amt), fee_goose: show(fee), total_goose: show(total), enough: !code, why: code && WHY[code],
       fee_high: fee > MIN_FEE * FEE_HIGH_TIMES, reserved: c.reserved, reserved_warning: c.reserved_warning,
-      maybe_paid: maybe ? MAYBE_PAID : null,
+      maybe_paid: refusedMayLand(k, list, nextNonce(open, acc.nonce), c.address) ? MAYBE_PAID : null,
     },
     to: c.bytes, amt, fee, total,
   };
@@ -428,32 +432,28 @@ async function send(a) {
       const mine = openSends(k, list).filter((x) => BigInt(x.nonce) >= acc.nonce);
       // again, now that no other tab can send: one may have since the quote
       const owed = unpaid(k, mine, acc.nonce);
-      if (owed && owed + total > acc.balance) throw fail(WHY.E_TX_FUNDS);
-      // the node's yes or no to a send cannot be read here (no CORS on POST /api/tx): a send goes out only behind
-      // sends the node has shown, never behind one it may have refused
+      if (owed + total > acc.balance) throw fail(WHY.E_TX_FUNDS);
+      // the node's yes or no to a send is not read here (postTx): a send goes out only behind sends the node has shown,
+      // never behind one it may have refused
       for (const x of mine) if (x.status.startsWith('in block')) x.checked = 0;   // its block may have left the chain: the next look asks
       if (mine.some((x) => !x.seen)) {
         throw fail('an earlier send has not shown up at the node yet: wait until it does (at most 10 minutes), then send this one');
       }
       if (mine.length >= ON_ITS_WAY_MAX) throw fail(`${ON_ITS_WAY_MAX} sends are on their way: wait for one to land`);
       const nonce = nextNonce(mine, acc.nonce);
-      if (refusedMayLand(k, list, nonce) && a.again_ok !== true) throw fail(`${MAYBE_PAID} Go back to confirm it.`);
-      for (const x of list) if (x.from === k.address && BigInt(x.nonce) <= nonce) delete x.ask;
+      if (refusedMayLand(k, list, nonce, view.to) && a.again_ok !== true) throw fail(`${MAYBE_PAID} Go back to confirm it.`);
+      for (const x of list) if (own(k, x) && x.other === view.to && BigInt(x.nonce) < nonce) delete x.ask;
       const { txid, tx } = W.buildSend(net, still(k), to, amt, fee, nonce);
       // written down BEFORE it goes out, so a lost answer never leads to the same GOOSE sent twice
       const item = { id: txid, from: k.address, raw: tx, nonce: nonce.toString(), amount: amt.toString(), fee: fee.toString(), other: view.to,
         time: Math.floor(Date.now() / 1000), status: 'on its way', height: null, offered: Date.now(), seen: false };
       // a refused send made again with the same number has the same id: it takes the old line's place
-      saveSends([...list.filter((x) => x.id !== txid), item]);
+      const all = [...list.filter((x) => x.id !== txid), item];
+      saveSends(all);
       try { await postTx(tx); } catch { /* asked below */ }
       for (const ms of [800, 1600, 3200]) {
         await new Promise((r) => setTimeout(r, ms));
-        try { const o = await get('/api/tx?id=' + txid); if (o.status === 'waiting' || o.status === 'mined') { item.seen = true; break; } } catch { /* again */ }
-      }
-      if (item.seen) {
-        const now = sends();
-        const mineNow = now.find((x) => x.id === txid);
-        if (mineNow) { mineNow.seen = true; saveSends(now); }
+        try { const o = await get('/api/tx?id=' + txid); if (o.status === 'waiting' || o.status === 'mined') { item.seen = true; saveSends(all); break; } } catch { /* again */ }
       }
       const warnings = item.seen ? [] : ['The node has not shown this send yet. It is saved and offered again every minute for ten '
         + 'minutes; do not send it again. If the node never shows it, it is marked refused and the GOOSE stays in your wallet.'];
@@ -464,13 +464,43 @@ async function send(a) {
   }
 }
 
-function activity() {
-  need();
-  const items = sends().reverse().map((x) => ({
+// What reached or left this wallet's address in a block: the node names the blocks (GET /api/history), and each is read
+// and checked as the Explorer's are. Kept in memory while the wallet is open; the newest 10 blocks of the chain are read
+// again at each look, as a reorganisation can change them. A block's sends are kept last first. `since` is the tip at the
+// first list: what is at or under it was in the chain before this wallet looked, and is `old`, never news, however late
+// it is read.
+let past;   // of the open wallet: blocks (a block's height to the sends in it) and since
+async function history(k) {
+  const p = past, o = await get('/api/history?addr=' + W.hex(k.addr));   // a node from before 1.0.6 has no such page
+  const tip = Number(dec(o.height, 'height'));
+  const heights = (Array.isArray(o.heights) ? o.heights : []).slice(0, HISTORY_BLOCKS).map((h) => Number(dec(h, 'height')));
+  p.since ??= tip;
+  for (const h of p.blocks.keys()) if (!heights.includes(h)) p.blocks.delete(h);
+  await Promise.all(heights.filter((h) => !p.blocks.has(h) || tip - h < 10).map(async (h) => {
+    try {
+      const b = await explorer.block({ height: h });
+      p.blocks.set(h, b.txs.filter((t) => t.from === k.address || t.to === k.address).map((t) => ({ ...t, time: b.time })).reverse());
+    } catch { /* the next look */ }
+  }));
+}
+
+// What the blocks show: what arrived, and this wallet's sends, also those made elsewhere with the same key. Then this
+// browser's own list of sends (another wallet's, from before, are not this one's lines) for those no block read here holds:
+// a block's word, and its time, go before the list's.
+async function activity() {
+  const k = need();
+  await history(k).catch(() => {});   // no answer: the blocks read before
+  still(k);
+  const read = [...past.blocks.values()].flat(), ids = new Set(read.map((t) => t.id));
+  const made = sends().filter((x) => own(k, x) && !ids.has(x.id)).reverse().map((x) => ({
     kind: 'sent', amount_goose: show(BigInt(x.amount)), fee_goose: show(BigInt(x.fee)), other: x.other, id: x.id,
     height: x.height ?? null, time: x.time, status: x.status,
   }));
-  return { items };
+  const rest = read.map((t) => ({
+    ...(t.from === k.address ? { kind: 'sent', fee_goose: t.fee_goose, other: t.to } : { kind: 'received', other: t.from }),
+    amount_goose: t.amount_goose, id: t.id, height: t.height, time: t.time, status: `in block ${t.height}`, old: t.height <= past.since,
+  }));
+  return { items: [...made, ...rest].sort((a, b) => b.time - a.time) };
 }
 
 async function create(a, wordsBytes) {
@@ -555,8 +585,7 @@ async function changePassword(a) {
   let sealed;
   try { sealed = await sealChecked(back, pw); } finally { W.wipeKeys(back); }
   still(k);
-  if (keyfile() !== text) throw fail('the key file changed meanwhile: nothing changed');
-  store.set('keyfile', sealed);
+  store.set('keyfile', file = sealed);
   return { protected: true };
 }
 
@@ -585,7 +614,7 @@ const COMMANDS = {
     };
   },
   'app.open_link': (a) => { if (!Object.values(LINKS).includes(a.url)) throw fail('the wallet opens only its own links'); window.open(a.url, '_blank', 'noopener,noreferrer'); return {}; },
-  'app.touch': () => { lastUse = Date.now(); return {}; },
+  'app.touch': () => { used(); return {}; },
   'app.quit': () => { lock(); return {}; },
   'wallet.create': (a) => create(a, null),
   'wallet.restore': async (a) => { const v = await create(a, words(a)); delete v.words; return v; },
@@ -595,10 +624,11 @@ const COMMANDS = {
     const pw = secret(a, 'password', 'password');
     let k;
     try { k = (await open(text, pw)).keys; } catch (e) { throw fail(e.message); }
-    opened(k);
+    opened(k, text);
     return { address: k.address };
   },
-  'wallet.lock': () => { lock(); return {}; },
+  // the other tabs hear it and lock too; with the storage full they do not, and this one is locked all the same
+  'wallet.lock': () => { lock(); try { store.set('lock', String(Date.now())); } catch { /* full */ } return {}; },
   'wallet.words': async (a) => {
     const k = need();
     const pw = secret(a, 'password', 'password');
@@ -666,7 +696,7 @@ const COMMANDS = {
   'update.check': () => ({ version: NET.version, state: 'off', latest: null, ready_at: null, note: 'The web wallet is always the page as it is on the site.', checked_at: null, withdrawn: false, update_now: false }),
 };
 
-window.goose = {
+Object.defineProperty(window, 'goose', { value: Object.freeze({   // fixed: no later script can replace it or its functions
   call(name, args = {}) {
     const fn = COMMANDS[name] || desktop;
     return Promise.resolve().then(() => fn(args && typeof args === 'object' ? args : {})).catch((e) => {
@@ -674,6 +704,6 @@ window.goose = {
     });
   },
   on(event, fn) { (listeners[event] = listeners[event] || []).push(fn); },
-};
+}) });
 document.documentElement.classList.add('web');
 tick();

@@ -91,6 +91,19 @@ fn the_tray_and_the_screens_know_the_same_languages() {
     }
 }
 
+/// Issue 180: what Send says of a comma it does not guess (1,000) has its words in every pack.
+#[test]
+fn every_pack_has_the_comma_sentence() {
+    let s = "That comma can be read two ways. For thousands leave it out; for decimals add a zero at the end.";
+    assert!(
+        include_str!("../ui/app.js").contains(s),
+        "the screens no longer say: {s}"
+    );
+    for (code, text) in packs() {
+        assert!(text.contains(&format!("    \"{s}\": \"")), "{code}: no words for {s:?}");
+    }
+}
+
 /// Issue 104: the form for a new Kessler@Home account has its words in every pack, and no pack still says that the
 /// wallet makes none.
 #[test]
@@ -133,6 +146,73 @@ fn every_pack_has_the_new_account_sentences() {
         has("A sign-in or sign-out is running: wait for it to end.");
         has("Your Kessler@Home account is made, but this wallet is not signed in to it yet: {*}.");
         assert!(!text.contains("never makes a Kessler account"), "{code}");
+    }
+}
+
+/// The messages the screens join from sentences and numbers (a refused send, a landed one, the tray note) and the
+/// wallet's own words for a wrong password or recovery word: every pack has each sentence as the engine looks it up,
+/// a number as `#`. web/tests/test_words.mjs runs the engine itself on the whole messages.
+#[test]
+fn every_pack_has_the_joined_message_sentences() {
+    const APP: &str = include_str!("../ui/app.js");
+    for s in [
+        "'Landed in block ' + num(l.height) : n + ' sends landed'",
+        "' GOOSE reached ' + shortA(a.other)",
+        "n + ' sends were refused'",
+        "' GOOSE did not land. '",
+        "' Reason: ' + why(r.code) + '.'",
+        "`Science carries on. Mining stops when the wallet locks after ${st.idle_lock_minutes} minutes. `",
+    ] {
+        assert!(APP.contains(s), "the screens no longer say: {s}");
+    }
+    assert!(
+        APP.contains(r#"<span translate="no">· ${esc(bkName(SEND.addr))}</span>"#),
+        "a saved name in the Send review stays as written"
+    );
+    assert!(
+        ENGINE.contains("parts.every(p => /[.!?]$/.test(p))") && ENGINE.contains("out.includes(null)"),
+        "only whole sentences are taken apart, and a message is in the pack's words whole, or not at all"
+    );
+    for (code, text) in packs() {
+        for k in [
+            "Landed in block #",
+            "# sends landed",
+            "# GOOSE reached {*}",
+            "# sends were refused",
+            "# GOOSE did not land.",
+            "Reason: {*}.",
+            "Science carries on.",
+            "Mining stops when the wallet locks after # minutes.",
+            "wrong password, or the key file was changed",
+            "word # is not on the list",
+            "the words do not check out: one is wrong or out of order",
+        ] {
+            assert!(text.contains(&format!("    \"{k}\": \"")), "{code}: no words for {k:?}");
+        }
+    }
+}
+
+/// Issue 182: the sentences the web wallet shows too name no device, the "no password" warning speaks of no test
+/// coins, and every pack has the words.
+#[test]
+fn every_pack_has_the_sentences_that_fit_any_device() {
+    let app = include_str!("../ui/app.js")
+        .replace("${PW_MIN}", "{*}")
+        .replace("24 words", "# words")
+        + include_str!("../ui/pool.js");
+    assert!(!app.contains("test coins"));
+    for (code, text) in packs() {
+        for k in [
+            "The password seals the key file. You type it each time you open the wallet. Use at least {*} characters.",
+            "It seals the key file again. Your address and your GOOSE stay the same. Use at least {*} characters.",
+            "# words that bring this wallet back anywhere. Write them on paper. Anyone who has them can take your GOOSE.{*}",
+        ] {
+            assert!(app.contains(k.trim_end_matches("{*}")), "the screens no longer say: {k}");
+            assert!(text.contains(&format!("    \"{k}\": \"")), "{code}: no words for {k:?}");
+        }
+        assert!(!text.contains("test coins"), "{code}");
+        // the note on a missing font can show in a browser too
+        assert!(!text.contains("This PC has no"), "{code}: the font note names a device");
     }
 }
 

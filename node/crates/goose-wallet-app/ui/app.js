@@ -46,7 +46,7 @@
   // one app, two ways to run it: light ("mini", the goose pool reports the balance) or with its own node ("full").
   // The edition can change while the app is open (Settings, "Run my own node"), so it is read each time, never kept.
   const mini = () => !!S.info && S.info.edition === 'mini';
-  // the rail's tag says only that this wallet hosts its own node ("NODE"); a light wallet shows no tag at all (g, 12-12)
+  // the rail's tag says only that this wallet hosts its own node ("NODE"); a light wallet shows no tag at all (the maintainer, 12-12)
   const edLabel = () => mini() ? '' : 'NODE', edWords = () => mini() ? 'light mode' : 'own node';
   const paintEd = () => $$('[data-b="edition"]').forEach(e => { const t = edLabel(); if (e.textContent !== t) e.textContent = t; e.hidden = !t; });
   const src = () => !S.bal ? '' : S.bal.source === 'your node' ? 'from your node' : String(S.bal.source || '');
@@ -226,7 +226,7 @@
       const k = itemKey(a);
       if (a.id && a.status === 'on its way') S.pend.add(a.id);
       else if (a.id && S.pend.has(a.id)) { S.pend.delete(a.id); if (/^in block/.test(a.status)) onLanded({ id: a.id, height: a.height }, a); else if (/^refused/.test(a.status)) onRefused({ id: a.id, code: (/\(([^)]*)\)/.exec(a.status) || [])[1] }, a); }
-      if (!first && !seen.has(k) && a.kind !== 'sent') { const gk = a.kind === 'received' && isPay(a, items) ? 'rpay' : a.kind, g = got.get(gk) || { n: 0, base: 0n, one: actLabel(a), h: null }; g.n++; if (a.height != null) g.h = int(a.height); g.base += toBase(a.amount_goose); got.set(gk, g); a._new = true; }
+      if (!first && !seen.has(k) && a.kind !== 'sent' && !a.old) { const gk = a.kind === 'received' && isPay(a, items) ? 'rpay' : a.kind, g = got.get(gk) || { n: 0, base: 0n, one: actLabel(a), h: null }; g.n++; if (a.height != null) g.h = int(a.height); g.base += toBase(a.amount_goose); got.set(gk, g); a._new = true; }
       seen.add(k);
     }
     got.forEach((g, kind) => { if (kind === 'mined') minedToast(0, g.n, g.base); else if (mtoasts() || !QUIET.has(kind)) gotToast(kind, g.n, g.base, g.one); if (PAYK.has(kind)) paidIn(kind, g); if (kind === 'vault') sxCallout(g); });
@@ -253,12 +253,14 @@
   // (amount, fee, address, signature: the same for the chain at any time)
   const NEVER = ['nonce_used_elsewhere', 'E_TX_AMOUNT', 'E_TX_FEE', 'E_TX_ADDR', 'E_TX_KEY', 'E_TX_SIG'];
   const canLand = code => !NEVER.includes(code);
+  // that another send used the number is only the node's word
+  const ASK_THEM = 'Check with the person you paid before you pay again.';
   function onRefused(r, item) {
     if (!r || S.refused.has(r.id)) return; S.refused.add(r.id); S.pend.delete(r.id);
     const a = item || S.items.find(x => x.id === r.id);
     const t = liveToast('refused'), n = t ? t.n + 1 : 1, may = canLand(r.code) || !!(t && t.may);
-    const end = n > 1 ? (may ? 'Some could still land until your next send uses their numbers.' : 'None of them can land.')
-      : canLand(r.code) ? MAY_LAND : r.code === 'nonce_used_elsewhere' ? 'Another send used its number, so it never will.' : 'The chain will never take it.';
+    const end = n > 1 ? (may ? 'Some could still land until your next send uses their numbers.' : ASK_THEM)
+      : canLand(r.code) ? MAY_LAND : r.code === 'nonce_used_elsewhere' ? ASK_THEM : 'The chain will never take it.';
     toast(n === 1 ? 'A send was refused' : n + ' sends were refused', (n > 1 ? 'They did not land. ' : (a ? fmt(a.amount_goose) + ' GOOSE did not land. ' : 'It did not land. ')) + 'The GOOSE stays in your wallet. ' + end + (n === 1 && r.code ? ' Reason: ' + why(r.code) + '.' : ''), 10000, 'calm', 'refused', { n, may });
     if (!item) pullWallet();
   }
@@ -291,7 +293,7 @@
   const dust = b => b > 0n && b < 10000n;   // under 0.0001 GOOSE: fmt would print "0.00"
   const amtW = (b, s) => dust(b) ? '<0.0001' : fmt(s != null ? s : fromBase(b));
   const actAmt = a => esc((a.kind === 'sent' ? '−' : '+') + amtW(toBase(a.amount_goose), a.amount_goose));
-  const actStatus = (a, short) => { const st = String(a.status || ''); return st === 'on its way' ? '<span class="chip y">on its way</span>' : /^refused/.test(st) ? `<span class="chip c">refused</span>${refusedCode(st) ? ' ' + esc(why(refusedCode(st))) + '.' + (!short && canLand(refusedCode(st)) ? ' ' + MAY_LAND : '') : ''}` : esc(st.replace(/\d+/, d => grp(d))); };
+  const actStatus = (a, short) => { const st = String(a.status || ''); return st === 'on its way' ? '<span class="chip y">on its way</span>' : /^refused/.test(st) ? `<span class="chip c">refused</span>${refusedCode(st) ? ' ' + esc(why(refusedCode(st))) + '.' + (short ? '' : canLand(refusedCode(st)) ? ' ' + MAY_LAND : refusedCode(st) === 'nonce_used_elsewhere' ? ' ' + ASK_THEM : '') : ''}` : esc(st.replace(/\d+/, d => grp(d))); };
   const actAgo = a => esc(ago(a.time));
   // where a line leads in the Explorer: a send or receipt to its send page; nothing for the rest (a mined line's height is when the wallet noticed the reward, not the block it found)
   const actGo = a => /^refused/.test(String(a.status || '')) ? null : (a.kind === 'sent' || a.kind === 'received') && /^[0-9a-f]{64}$/i.test(String(a.id || '')) ? 'explorer/tx/' + a.id : null;
@@ -300,10 +302,9 @@
   const pending = () => S.items.filter(a => a.kind === 'sent' && a.status === 'on its way');
   const cap = t => { t = String(t || ''); return t.charAt(0).toUpperCase() + t.slice(1); };
   // the balance in two parts, the whole GOOSE big and four decimals small. Anything that is not plain digits is "?".
-  // A node that is not running and never told one: no number, a 0 would be a wrong one.
-  const balParts = () => { if (!S.bal && nodeDown()) return ['–', '']; const m = /^(\d+)(?:\.(\d+))?$/.exec(String(S.bal ? S.bal.balance_goose : '0').trim()); return m ? [grp(m[1]), '.' + ((m[2] || '') + '0000').slice(0, 4)] : ['?', '']; };
-  // where the numbers come from. In light mode every balance says "reported by the pool", also before the first answer.
-  const srcWords = () => S.bal ? src() : mini() ? 'reported by the pool' : '';
+  // Before anyone told one: no number, a 0 would be a wrong one.
+  const balNum = (k, min, max) => S.bal ? fmt(S.bal[k], min, max) : '–';
+  const balParts = () => { if (!S.bal) return ['–', '']; const m = /^(\d+)(?:\.(\d+))?$/.exec(String(S.bal.balance_goose).trim()); return m ? [grp(m[1]), '.' + ((m[2] || '') + '0000').slice(0, 4)] : ['?', '']; };
   V.wallet = () => head('Wallet', 'Everything he has brought back so far.', upHome()) + `<div class="page home">
       <div class="warn" id="w-node" role="status" hidden><b data-b="w-node-h"></b><span data-b="w-node-t"></span><span><button class="link" data-act="node-help">What you can do</button></span></div>
       <div class="hero">
@@ -399,14 +400,14 @@
   }
   function paintWallet() {
     if (S.tab !== 'wallet' || !$('#w-bal')) return;
-    const b = S.bal || {}, [i, f] = balParts(), w = srcWords();
+    const b = S.bal || {}, [i, f] = balParts(), w = src();
     put('bal-i', i); put('bal-f', f); fitBal();
     put('src', w ? ' · ' + w : S.bal ? '' : nodeDown() ? ' · waits for your node' : ' · counting your GOOSE…'); put('t-src', mini() ? w : '');   // light mode: the two balance tiles say so too
     const parts = [toBase(b.balance_goose), toBase(b.dripping_goose), toBase(b.held_goose)], all = parts[0] + parts[1] + parts[2], bar = $('#w-bar');
-    put('bal-sp', fmt(b.balance_goose)); put('drip', fmt(b.dripping_goose)); put('held', fmt(b.held_goose));
+    put('bal-sp', balNum('balance_goose')); put('drip', balNum('dripping_goose')); put('held', balNum('held_goose'));
     bar.classList.toggle('empty', all === 0n);
     parts.forEach((p, k) => { const seg = bar.children[k]; seg.hidden = p === 0n; seg.style.flexGrow = all > 0n ? String(Number(p * 10000n / all)) : '0'; });
-    const day = earnedToday(); put('t-drip', fmt(b.dripping_goose, 2, 2)); put('t-held', fmt(b.held_goose, 2, 2)); put('t-day', '+' + fmt(fromBase(day), 2, 2));
+    const day = earnedToday(); put('t-drip', balNum('dripping_goose', 2, 2)); put('t-held', balNum('held_goose', 2, 2)); put('t-day', '+' + fmt(fromBase(day), 2, 2));
     $('#w-drip').classList.toggle('zero', parts[1] === 0n); $('#w-held').classList.toggle('zero', parts[2] === 0n); $('#w-day').classList.toggle('zero', day === 0n);
     const p = pending(); $('#w-pend').hidden = !p.length;
     if (p.length) { put('pend-n', '−' + fmt(fromBase(p.reduce((n, a) => n + toBase(a.amount_goose), 0n)))); put('pend-s', (p.length === 1 ? 'on its way' : `on its way in ${p.length} sends`) + ', lands in the next block'); }
@@ -444,8 +445,8 @@
   ACT['act-open'] = t => { closeSheet(true); location.hash = t.getAttribute('href').slice(1); };
   ACT.link = async t => { const url = link(t.dataset.link); if (!url) return; try { await call('app.open_link', { url }); toast('Opened in your browser', t.textContent, 4000, 'calm'); } catch (e) { oops(e); } };
   ACT['act-filter'] = t => { S.actF = t.dataset.f; document.querySelectorAll('.filt .fbtn').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.f === S.actF))); $('#act-rows').innerHTML = actRows(); };
-  ACT.activity = () => { const b = S.bal || {}; S.actF = 'all'; openSheet('Activity', `<p>Everything that reached or left your wallet, newest first.</p>${S.actNote ? `<div class="warn" role="status">${esc(S.actNote)}</div>` : ''}${actFilterHTML()}<div class="rows" id="act-rows">${actRows()}</div>
-    <p class="eyebrow">Not spendable yet${srcWords() ? ' · ' + esc(srcWords()) : ''}</p><div class="rows"><div class="row"><i class="dot" style="--c:var(--yolk)"></i><div class="l"><b>In the science vault</b><span>released after its hold</span></div><div class="r" data-b="held">${esc(fmt(b.held_goose))}</div></div><div class="row"><i class="dot" style="--c:var(--mint)"></i><div class="l"><b>Unlocking for you</b><span>a little more in every block</span></div><div class="r" data-b="drip">${esc(fmt(b.dripping_goose))}</div></div></div>${link('explorer') ? `<p>Every block and every send is public. ${linkBtn('explorer', 'Open the chain explorer', 'link')}</p>` : ''}`); };
+  ACT.activity = () => { S.actF = 'all'; openSheet('Activity', `<p>Everything that reached or left your wallet, newest first.</p>${S.actNote ? `<div class="warn" role="status">${esc(S.actNote)}</div>` : ''}${actFilterHTML()}<div class="rows" id="act-rows">${actRows()}</div>
+    <p class="eyebrow">Not spendable yet${src() ? ' · ' + esc(src()) : ''}</p><div class="rows"><div class="row"><i class="dot" style="--c:var(--yolk)"></i><div class="l"><b>In the science vault</b><span>released after its hold</span></div><div class="r" data-b="held">${balNum('held_goose')}</div></div><div class="row"><i class="dot" style="--c:var(--mint)"></i><div class="l"><b>Unlocking for you</b><span>a little more in every block</span></div><div class="r" data-b="drip">${balNum('dripping_goose')}</div></div></div>${link('explorer') ? `<p>Every block and every send is public. ${linkBtn('explorer', 'Open the chain explorer', 'link')}</p>` : ''}`); };
   ACT['copy-addr'] = t => copyText(S.info.address || '', t);
   // the QR code is the plain address, drawn by the wallet itself (qr.js): no network, nothing leaves the page
   const qrPic = a => { const q = window.GOOSE_QR && window.GOOSE_QR.svg(a, 'QR code of your address'); return q ? `<div class="qrbox">${q}</div>` : ''; };
@@ -459,6 +460,8 @@
   const OWN_HINT = 'That is your own address. You cannot send GOOSE to yourself.';
   const RES_YES = { burn: 'Yes, send to the burn address', pool: 'Yes, send to the goose pool\'s account' };
   const amtOk = s => /^\d+(\.\d{1,8})?$/.test(s) && toBase(s) > 0n;
+  // the amount with a point: a keypad with only a comma types 0,5. A comma before exactly three digits (1,000) is never guessed: null
+  const amtText = s => { s = s.trim(); return /,\d{3}$/.test(s) ? null : s.replace(',', '.'); };
   const dots = n => `<div class="stepdots" role="img" aria-label="Step ${n} of 3">${[1, 2, 3].map(i => `<i${i === n ? ' class="on"' : ''}></i>`).join('')}</div>`;
   const qRow = (k, v, sub = '', cls = '') => `<div class="row${cls}"><div class="l"><b>${k}</b>${sub ? `<span>${sub}</span>` : ''}</div><div class="r">${v}</div></div>`;
   const quoteRows = q => qRow('Network fee', esc(q.fee_goose) + ' GOOSE', 'goes to the chain, not to this wallet') + qRow('Total', esc(q.total_goose) + ' GOOSE', '', ' total');
@@ -474,7 +477,7 @@
       <button class="btn go big" id="s-review" disabled>Review</button></form>${dots(1)}`);
     sendAmtHint(); if (SEND.to) checkTo(); $(SEND.amt && !SEND.to ? '#s-to' : '#s-amt').focus();
   }
-  const sendAmtHint = (bad) => { const m = $('#s-amt-msg'); if (!m) return; m.className = 'hint' + (bad ? ' bad' : ''); m.textContent = bad || `You can spend ${fmt(S.bal ? S.bal.spendable_goose || S.bal.balance_goose : '0', 2, 8)} GOOSE${srcWords() ? ', ' + srcWords() : ''}.`; };
+  const sendAmtHint = (bad) => { const m = $('#s-amt-msg'); if (!m) return; m.className = 'hint' + (bad ? ' bad' : ''); m.textContent = bad || (S.bal ? `You can spend ${fmt(S.bal.spendable_goose || S.bal.balance_goose, 2, 8)} GOOSE, ${src()}.` : ''); };
   ACT.send = async () => { Object.assign(SEND, { to: '', addr: null, amt: '', quote: null, qfor: null }); await bkLoad(); openSheet('Send', ''); sendForm(); };
   async function checkTo() {
     const seq = ++SEND.seq, to = SEND.to.trim(), f = $('#s-to'), m = $('#s-to-msg'); SEND.addr = null; SEND.quote = null; sendGate();
@@ -489,7 +492,8 @@
     catch (e) { if (seq !== SEND.seq) return; m.textContent = e.message; m.className = 'hint bad'; f.classList.add('bad'); f.classList.remove('good'); }
   }
   async function quoteNow() {
-    const seq = ++SEND.qseq, amt = SEND.amt.trim(); SEND.quote = null; sendGate();
+    const seq = ++SEND.qseq, amt = amtText(SEND.amt); SEND.quote = null; sendGate();
+    if (amt === null) return sendAmtHint('That comma can be read two ways. For thousands leave it out; for decimals add a zero at the end.');
     if (amt && !amtOk(amt)) return sendAmtHint('Type an amount like 2.5, with at most 8 decimals.');
     sendAmtHint(); if (!SEND.addr || !amt) return;
     try { const q = await call('wallet.quote', { to: SEND.addr, amount: amt }); if (seq !== SEND.qseq) return; SEND.quote = q; SEND.qfor = { to: SEND.addr, amt }; if (!q.enough) sendAmtHint(q.why || 'That is more than you can spend.'); }
@@ -502,12 +506,12 @@
   IN['s-to'] = t => { SEND.to = t.value; SEND.seq++; SEND.qseq++; SEND.addr = null; SEND.quote = null; sendGate(); checkToSoon(); };
   IN['s-amt'] = t => { SEND.amt = t.value; SEND.qseq++; SEND.quote = null; sendGate(); quoteSoon(); };
   // the quote on the screen is for exactly this address and this amount
-  const quoteFits = () => { const q = SEND.quote, f = SEND.qfor; return !!(q && q.enough && SEND.addr && f && f.to === SEND.addr && f.amt === SEND.amt.trim()); };
+  const quoteFits = () => { const q = SEND.quote, f = SEND.qfor; return !!(q && q.enough && SEND.addr && f && f.to === SEND.addr && f.amt === amtText(SEND.amt)); };
   FORMS['send-review'] = () => { const q = SEND.quote; if (!quoteFits()) return;
     const secs = int(S.chain && S.chain.block_seconds) || 30, [ai, af] = esc(fmt(q.amount_goose, 4, 8)).split('.');
     sheetBody(`<p class="eyebrow center">You're sending</p>
       <div class="sending"><span class="i">${ai}</span>${af ? `<span class="f">.${af}</span>` : ''}<small>GOOSE</small></div>
-      <span class="lab">To${bkName(SEND.addr) ? ' · ' + esc(bkName(SEND.addr)) : ''}</span><div class="addr">${esc(SEND.addr)}</div>
+      <span class="lab">To${bkName(SEND.addr) ? ` <span translate="no">· ${esc(bkName(SEND.addr))}</span>` : ''}</span><div class="addr">${esc(SEND.addr)}</div>
       ${q.reserved ? `<div class="warn"><b>${esc(q.reserved_warning || RES_HINT)}</b><label class="sw-t"><input type="checkbox" id="s-res-ok"><span>${esc(RES_YES[q.reserved] || 'Yes, send to this address')}</span></label></div>` : ''}
       <div class="rows">${qRow('Arrives', `next block, about ${secs} seconds`)}${quoteRows(q)}</div>
       ${q.fee_high ? `<div class="warn"><b>This fee is over 100 times the smallest fee.</b><p>You would pay ${esc(fmt(q.fee_goose, 0, 8))} GOOSE just to send. Go back if that is not what you want.</p><label class="sw-t"><input type="checkbox" id="s-fee-ok"><span>Yes, send with this high fee</span></label></div>` : ''}
@@ -547,7 +551,7 @@
       ? `<div class="row"><div class="l"><b>Delete ${esc(c.name)}?</b><span>Only the saved name goes. The address and your GOOSE are not touched.</span></div><div class="r"><button class="btn sm" data-act="bk-keep">Keep</button> <button class="btn sm go" data-act="bk-del" data-a="${esc(c.address)}">Delete</button></div></div>`
       : BK.pick ? `<button class="row bk-pick" data-act="bk-pick" data-a="${esc(c.address)}"><span class="l"><b translate="no">${esc(c.name)}</b><span class="mono">${esc(shortA(c.address))}</span></span></button>`
       : `<div class="row"><div class="l"><b translate="no">${esc(c.name)}</b><span class="mono" title="${esc(c.address)}">${esc(shortA(c.address))}</span></div><div class="r"><button class="btn sm" data-act="bk-edit" data-a="${esc(c.address)}">Edit</button> <button class="btn sm" data-act="bk-ask" data-a="${esc(c.address)}">Delete</button></div></div>`).join('');
-    sheetBody(`<p>${BK.pick ? 'Pick who to send to.' : 'Names for the addresses you use. They stay on this PC, in the wallet’s own folder.'}</p>
+    sheetBody(`<p>${BK.pick ? 'Pick who to send to.' : 'Names for the addresses you use. Only this wallet keeps them.'}</p>
       ${rows ? `<div class="rows bk-rows">${rows}</div>` : '<p class="none">No saved addresses yet.</p>'}${err ? `<p class="hint bad" role="alert">${esc(err)}</p>` : ''}
       <div class="btns"><button class="btn go" data-act="bk-add" data-focus>Add an address</button>${BK.pick ? '<button class="btn" data-act="bk-back">Back</button>' : ''}</div>`);
   }
@@ -772,7 +776,7 @@
     if (box.dataset.h !== html) { box.dataset.h = html; box.innerHTML = html; }
     put('p-day', g4(minedSince(dayStart()))); put('p-week', g4(minedSince(dayStart(6)))); put('p-all', g4(minedSince(0)));
     ['p-day', 'p-week', 'p-all'].forEach(k => put(k + '-d', 'GOOSE'));
-    put('p-src', 'Mined blocks and goose pool payouts in this wallet\'s activity' + (srcWords() ? ', ' + srcWords() : '') + '.');
+    put('p-src', 'Mined blocks and goose pool payouts in this wallet\'s activity' + (src() ? ', ' + src() : '') + '.');
   }
   function mineUpd() {
     if (S.tab !== 'mine' || !$('#raid')) return;
@@ -1019,7 +1023,7 @@
     if (document.activeElement !== gr || Date.now() - RB.gAt > 2500) gr.value = s.gpu_pct; paintRng(gr); put('sx-gpk', `${+gr.value}%`); gr.setAttribute('aria-valuetext', `${+gr.value} percent of the time`);
     gr.disabled = none; $$('[data-act="gp-dn"],[data-act="gp-up"]').forEach(x => { x.disabled = none; });
     put('sx-gpn', none ? 'No BOINC was found on this PC, so there is nothing to turn up or down.' : s.gpu_pct_live === false ? 'Kept, but only the wallet\'s own science client on Windows applies it. Science runs at full speed here.' : 'How much of the time the GPU task runs. 100 is all of it. Never turns science on.');
-    put('held', S.bal ? fmt(bal.held_goose) : '…'); put('held-d', 'GOOSE, released after its hold' + (srcWords() ? ' · ' + srcWords() : ''));
+    put('held', S.bal ? fmt(bal.held_goose) : '…'); put('held-d', 'GOOSE, released after its hold' + (src() ? ' · ' + src() : ''));
     put('drip', S.bal ? fmt(bal.dripping_goose) : '–'); put('drip-d', 'GOOSE, a little more every block');
     // the switch, the pause, battery and heat
     put('sciv', { run: 'On, running now', idle: 'On, no task right now', paused: ('Paused ' + sciUntil(s)).trim(), off: 'Off' }[st]);
@@ -1303,7 +1307,7 @@
   const MOVE_WORDS = 'Someone who knows your Kessler@Home password asked to move your science pay to another wallet. This wallet cancels it by itself. Change your Kessler@Home password.';
   const MOVE_OPEN = 'It can do that only while it is open. Keep it open and online until this warning is gone.';
   // said before Link is pressed, not only after the request is on its way
-  const LK_BEFORE = 'Before you link: if this Kessler account pays another wallet now, that wallet cancels this move whenever it is open (running and unlocked) in the next 7 days, unless you first give it this wallet\'s address there (Science, Allow a move). After a cancel the next try waits 7 days.';
+  const LK_BEFORE = 'Before you link: if this Kessler account pays another wallet now, that wallet cancels this move whenever it is open (running and unlocked) in the next 7 days, unless you first give it this wallet\'s address there (Science, Allow a move). If it cancels this move, a new try can start 7 days after this one.';
   // light mode: the wallet sees a move only as the goose pool tells it
   const LK_LIGHT = 'This wallet hears of moves through the goose pool. Run my own node to see them yourself.';
   const lkLight = () => mini() ? `<span class="mut">${LK_LIGHT}</span>` : '';
@@ -1636,11 +1640,11 @@
     return head('Settings', 'One thing to set. The rest is already done.', '', langBtn()) + `<div class="page st"><div id="st-unread">${unreadCard(S.settings)}</div>
       <p class="eyebrow st-secl" id="st-wallet-h">Your wallet</p>
       <section class="card st-links st-tiles" aria-labelledby="st-wallet-h">
-        <div class="st-link"><h3 class="st-tile-h">Backup</h3><p class="mut">24 words that bring this wallet back on any PC. Write them on paper. Anyone who has them can take your GOOSE.${i.passphrase ? ' This wallet also has a passphrase: the words alone do not open it.' : ''}</p>
+        <div class="st-link"><h3 class="st-tile-h">Backup</h3><p class="mut">24 words that bring this wallet back anywhere. Write them on paper. Anyone who has them can take your GOOSE.${i.passphrase ? ' This wallet also has a passphrase: the words alone do not open it.' : ''}</p>
           <div class="btns"><button class="btn ink" type="button" data-act="words">Show recovery words</button>${i.protected ? '<button class="btn" type="button" data-act="kf-save">Save a key file copy</button>' : ''}</div></div>
         <div class="st-link"><h3 class="st-tile-h">Sign a message</h3><p class="mut">Prove that this wallet is yours. It sends nothing.</p>
           <div class="btns"><button class="btn" type="button" data-act="msg-sign">Sign a message</button></div></div>
-        <div class="st-link"><h3 class="st-tile-h">Check a proof</h3><p class="mut">Check a signed message someone gave you, on this PC.</p>
+        <div class="st-link"><h3 class="st-tile-h">Check a proof</h3><p class="mut">Check a signed message someone gave you, here in the wallet.</p>
           <div class="btns"><button class="btn" type="button" data-act="msg-check">Check a proof</button></div></div>
       </section>
 
@@ -1685,10 +1689,10 @@
       <div class="st-sec" id="st-security">
         <section class="card key st-seccard" aria-labelledby="st-sec-h">
           <h3><span class="st-h3l" id="st-sec-h">Security <span class="st-h3s">${i.protected ? 'Unlocked' : 'Not protected'}</span></span><span class="st-padwrap">${A.padlock()}</span></h3>
-          ${i.protected ? `<div class="st-box"><p class="eyebrow">Lock</p><p class="st-sub">The key file on this PC is sealed with your password. Lock the wallet when you step away: locking stops mining, and the wallet asks for the password again.</p>
+          ${i.protected ? `<div class="st-box"><p class="eyebrow">Lock</p><p class="st-sub">The key file is sealed with your password. Lock the wallet when you step away: locking stops mining, and the wallet asks for the password again.</p>
             <div class="btns"><button class="btn ink big" type="button" data-act="lock">Lock now</button></div>
             ${sw('st-idle', `Lock the wallet after ${s.idle_lock_minutes} minutes without use`, s.idle_lock)}</div>
-            <div class="st-box"><p class="eyebrow">Password</p><p class="st-sub">Change the password that seals the key file on this PC. Your 24 words stay the same.</p>
+            <div class="st-box"><p class="eyebrow">Password</p><p class="st-sub">Change the password that seals the key file. Your 24 words stay the same.</p>
             <div class="btns"><button class="btn" type="button" data-act="pw-change">Change password</button></div></div>`
           : `<div class="st-box"><p class="eyebrow">Wallet password</p><p class="st-sub">This wallet has no password, so anyone using this PC can send your GOOSE and read your recovery words. Add one to seal the key file.</p>
             <div class="btns"><button class="btn ink" type="button" data-act="pw-change">Add a password</button></div>
@@ -1975,7 +1979,7 @@
     if (ST.goUp) { ST.goUp = false; after(() => into($('#set-up')), 80); } };
   ACT.lock = async () => { try { await call('wallet.lock'); S.info = await call('app.info'); route(); } catch (e) { oops(e); } };
   ACT.quit = async () => { await keyLook();
-    if (keyLost()) return openSheet('Quit without the key file?', `<p><b>${S.info.key_file_gone ? 'Your key file is gone from this PC' : 'The key file on this PC is damaged, or another file took its place'}, and this wallet holds the last copy of your key.</b> If you quit now, only your 24 words${S.info.passphrase ? ' and your passphrase' : ''} can bring your GOOSE back.</p><p>Put the key file back first, or make sure you have all 24 words on paper.</p><p class="err" id="q-err" role="alert"></p><div class="btns"><button class="btn go big" type="button" data-act="key-back" data-focus>Put the key file back</button><button class="btn" type="button" data-act="close">Stay</button><button class="btn" type="button" data-act="quit-now">Quit without the key file</button></div>`);
+    if (keyLost()) return openSheet('Quit without the key file?', `<p><b>${S.info.key_file_gone ? 'Your key file is gone from this PC' : 'The key file on this PC is damaged, or another file took its place'}, and this wallet holds the last copy of your key.</b> If you quit now, only your 24 words${S.info.passphrase ? ' and your passphrase' : ''} can bring your GOOSE back.</p><p>Put the key file back first, or make sure you have all 24 words on paper.${S.info.key_file_gone ? '' : ' If you put this file there yourself, quit the wallet and open it again to use it.'}</p><p class="err" id="q-err" role="alert"></p><div class="btns"><button class="btn go big" type="button" data-act="key-back" data-focus>Put the key file back</button><button class="btn" type="button" data-act="close">Stay</button><button class="btn" type="button" data-act="quit-now">Quit without the key file</button></div>`);
     openSheet('Quit the wallet?', `<p>Quitting stops mining, GPU science in BOINC (for every project on this PC) and the wallet's own node. Then the window closes. Nothing keeps running behind your back.</p><p>Your GOOSE stays where it is, on the chain.</p><p class="err" id="q-err" role="alert"></p><div style="display:flex;gap:10px"><button class="btn" data-act="close">Stay</button><button class="btn ink big" style="flex:1" data-act="quit-now" data-focus>Quit wallet</button></div>`); };
   ACT['quit-now'] = async t => { const was = t.textContent; t.disabled = true; t.textContent = 'Stopping everything…'; try { await call('app.quit'); sheetBody('<p>Everything is stopped. You can close this window.</p>'); } catch (e) { const m = $('#q-err'); if (m) m.textContent = e.message; t.disabled = false; t.textContent = was; } };
   /* Report a bug (report.send): what went wrong, and if the person likes, what they were doing and a Discord name for a
@@ -2016,26 +2020,26 @@
      where they are typed back): a browser that translates the page must never change one. */
   const wordsOL = w => `<ol class="words" translate="no">${w.map(x => `<li><span>${esc(x)}</span></li>`).join('')}</ol>`;
   const warnUL = w => Array.isArray(w) && w.length ? `<ul class="warn">${w.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
-  ACT.words = () => openSheet('Your 24 words', `<form data-form="words"><p>These words open this wallet on any PC. Anyone who sees them can take your GOOSE, so make sure nobody is looking at your screen.</p>
+  ACT.words = () => openSheet('Your 24 words', `<form data-form="words"><p>These words open this wallet anywhere. Anyone who sees them can take your GOOSE, so make sure nobody is looking at your screen.</p>
     ${S.info.protected ? '<label class="lab" for="w-pw">Your password</label><input class="field" type="password" id="w-pw" autocomplete="current-password">' : ''}
     <p class="err" id="w-err" role="alert"></p><button class="btn go big">Show the words</button></form>`, () => { const b = $('#sheet-body'); if (b) b.innerHTML = ''; });
   FORMS.words = async f => { const pw = $('#w-pw'), btn = f.querySelector('button'); btn.disabled = true;
-    try { const r = await call('wallet.words', { password: pw && pw.value ? pw.value : null }); if (pw) pw.value = '';
+    try { const r = await call('wallet.words', { password: pw && pw.value ? pw.value : null }); if (pw) pw.value = ''; if (!f.isConnected) return;   // the sheet was closed meanwhile: the words are drawn nowhere
       sheetBody(`<p>Write them on paper, in this order. Do not photograph them or paste them anywhere.</p>${wordsOL(wordList(r.words))}${r.passphrase ? '<p class="warn"><b>This wallet also has a passphrase.</b> The words alone do not open it. The passphrase is not shown anywhere.</p>' : ''}${warnUL(r.warnings)}<button class="btn" data-act="close">Done, hide them</button>`); }
-    catch (e) { const m = $('#w-err'); if (m) m.textContent = e.message; btn.disabled = false; } };
+    catch (e) { if (!f.isConnected) return; const m = $('#w-err'); if (m) m.textContent = e.message; btn.disabled = false; } };
   /* the shortest password a new one may be (the backend refuses a shorter one too: PASSWORD_MIN in backend.rs) */
   const PW_MIN = 10, PW_SHORT = `Use at least ${PW_MIN} characters. Three or four words in a row work well.`;
   /* a copy of the sealed key file (wallet.backup): it opens only with the password; the 24 words stay the main way back */
-  ACT['kf-save'] = () => openSheet('Save a key file copy', `<p>This saves a copy of the wallet’s sealed key file in your Documents folder (or your home folder). It opens only with your password. Move it to a USB stick or another safe place.</p><p class="mut">If that folder syncs to a cloud drive, the sealed copy goes there too, and it is only as strong as your password.</p>
+  ACT['kf-save'] = () => openSheet('Save a key file copy', `<p>This saves a copy of the wallet’s sealed key file. It opens only with your password. Move it to a USB stick or another safe place.</p><p class="mut">If it is saved in a folder that syncs to a cloud drive, the sealed copy goes there too, and it is only as strong as your password.</p>
     <p class="mut">Your 24 words stay the main way back: they work even if the password is forgotten.</p><p class="err" id="kf-err" role="alert"></p><button class="btn go big" type="button" data-act="kf-go">Save the copy</button>`);
   ACT['kf-go'] = async t => { t.disabled = true;
-    try { const r = await call('wallet.backup'); sheetBody(`<p>Saved. The copy is here:</p><p class="mono" style="word-break:break-all">${esc(r.path || '')}</p><p>Move it somewhere safe, away from this PC. It opens with the password the wallet has now.</p><p class="err" id="kf-err" role="alert"></p><div class="btns">${r.can_show ? '<button class="btn go" type="button" data-act="kf-show">Show in folder</button>' : ''}<button class="btn" data-act="close">Done</button></div>`); }
+    try { const r = await call('wallet.backup'); sheetBody(`<p>Saved. The copy is here:</p><p class="mono" style="word-break:break-all">${esc(r.path || '')}</p><p>Move it somewhere safe, away from this wallet. It opens with the password the wallet has now.</p><p class="err" id="kf-err" role="alert"></p><div class="btns">${r.can_show ? '<button class="btn go" type="button" data-act="kf-show">Show in folder</button>' : ''}<button class="btn" data-act="close">Done</button></div>`); }
     catch (e) { const m = $('#kf-err'); if (m) m.textContent = e.message; t.disabled = false; } };
   /* opens the folder of the copy just saved (desktop only: a web page cannot, and its answer has no can_show) */
   ACT['kf-show'] = async () => { const m = $('#kf-err'); if (m) m.textContent = '';
     try { await call('wallet.show_copy'); } catch (e) { const x = $('#kf-err'); if (x) x.textContent = e.message; } };
   /* a new password for the key file on this PC (wallet.password). The fields are wiped when the sheet closes. */
-  ACT['pw-change'] = () => { const p = S.info.protected; openSheet(p ? 'Change password' : 'Add a password', `<form data-form="pw-change"><p>${p ? 'The new password seals the key file on this PC. Your address, your GOOSE and your 24 words stay the same.' : 'A password seals the key file on this PC, so nobody using it can send your GOOSE or read your words.'}</p>
+  ACT['pw-change'] = () => { const p = S.info.protected; openSheet(p ? 'Change password' : 'Add a password', `<form data-form="pw-change"><p>${p ? 'The new password seals the key file. Your address, your GOOSE and your 24 words stay the same.' : 'A password seals the key file on this PC, so nobody using it can send your GOOSE or read your words.'}</p>
     ${p ? '<label class="lab" for="pw-cur">Current password</label><input class="field" type="password" id="pw-cur" autocomplete="current-password">' : ''}
     <label class="lab" for="pw-new">New password</label><input class="field" type="password" id="pw-new" autocomplete="new-password">
     <p class="hint">At least ${PW_MIN} characters.</p><label class="lab" for="pw-new2">New password, again</label><input class="field" type="password" id="pw-new2" autocomplete="new-password">
@@ -2068,7 +2072,7 @@
       $('.sheet [data-act="msg-copy"]').focus(); }
     catch (e) { if (!f.isConnected) return; $('#m-err').textContent = 'Not signed: ' + dot(e && e.message); btn.disabled = inp.readOnly = false; btn.textContent = 'Sign'; } };
   ACT['msg-copy'] = t => { const p = $('#m-proof'); if (p) copyText(p.textContent, t); };
-  ACT['msg-check'] = () => openSheet('Check a signed message', `<form data-form="msg-check" novalidate><p>Paste a proof someone gave you. The wallet checks it on this PC. Nothing is sent anywhere.</p>
+  ACT['msg-check'] = () => openSheet('Check a signed message', `<form data-form="msg-check" novalidate><p>Paste a proof someone gave you. The wallet checks it right here. Nothing is sent anywhere.</p>
     <label class="lab" for="v-proof">Proof</label><textarea class="field proof-in" id="v-proof" rows="7" placeholder="-----BEGIN GOOSECOIN SIGNED MESSAGE-----" ${FIELD_OFF}></textarea>
     <p class="err" id="v-err" role="alert"></p><button class="btn go big" id="v-go" disabled>Check</button></form>`);
   IN['v-proof'] = t => { $('#v-go').disabled = !t.value.trim(); $('#v-err').textContent = ''; };
@@ -2179,7 +2183,7 @@
     const bar = $('#keybar'); if (!bar) return;
     const on = keyLost() && S.mode != null, was = bar.hidden;
     bar.hidden = !on; if (was === on) placeToasts();
-    swap(bar, !on ? '' : `<i class="up-g">${A.head(38)}</i><p>${S.info.key_file_gone ? '<b>Your key file is gone from this PC.</b> The wallet still holds your key, but only until it quits. Put the key file back now, and make sure you have your 24 words on paper.' : '<b>The key file on this PC is not the one this wallet opened.</b> It is damaged, or another file took its place. The wallet still holds your key, but only until it quits. Make sure you have your 24 words on paper, move that file away, then put yours back.'}</p>`
+    swap(bar, !on ? '' : `<i class="up-g">${A.head(38)}</i><p>${S.info.key_file_gone ? '<b>Your key file is gone from this PC.</b> The wallet still holds your key, but only until it quits. Put the key file back now, and make sure you have your 24 words on paper.' : '<b>The key file on this PC is not the one this wallet opened.</b> It is damaged, or another file took its place. The wallet still holds your key, but only until it quits. Make sure you have your 24 words on paper, move that file away, then put yours back. If you put this file there yourself, quit the wallet and open it again to use it.'}</p>`
       + (S.mode === 'app' ? '<button class="link" type="button" data-act="words">See my 24 words</button>' : '')
       + '<button class="btn sm ink" type="button" data-act="key-back">Put the key file back</button>');
   }
@@ -2194,7 +2198,7 @@
   }
   const unreadCard = s => !s || !s.unread ? '' : `<section class="card st-auto" aria-labelledby="su-h"><h2 class="st-h2" id="su-h">Look at these settings first</h2>
     <p style="margin:0"><b>The wallet could not read your settings, so everything on this page is as in a new wallet.</b> It connects to nothing and does not mine until you press the button here.</p>
-    <p style="margin:0">If you use a proxy, such as Tor, type it in again. Without it, the goose pool and other servers see the internet address of this PC. Look at the idle lock, start-up mining, the schedule, science and your own node below too.</p>
+    <p style="margin:0">If you use a proxy, such as Tor, type it in again. Without it, the goose pool and other servers see the internet address of this PC. Look at the idle lock, start-up mining, the schedule, science, its heat limit and your own node below too, and at “Allow a move” in the Science tab.</p>
     <form data-form="unread" style="display:grid;gap:12px;justify-items:start"><label class="lab" for="su-proxy">Proxy address (leave it empty for none)</label><input class="field mono" id="su-proxy" placeholder="socks5://host:port" autocomplete="off" autocapitalize="none" spellcheck="false" value="${esc(s.proxy)}">
     <p class="mut">Goose pool: ${s.pool_url ? monoS(s.pool_url) : 'none'}</p>
     <p class="err" id="su-err" role="alert"></p><button class="btn go big">Use these settings</button></form>
@@ -2258,12 +2262,12 @@
     const i = S.info, tag = `<p class="eyebrow">GOOSECOIN WALLET${testnet() ? ' · test network' : ''}</p>`;
     const restore = GATE.mode === 'restore', forgot = GATE.mode === 'forgot';
     const H = {
-      welcome: () => `${tag}<h1>A wallet for your GOOSE.</h1><p class="why">It lives in one small file on this PC. You hold the keys, and nobody else does.</p>
+      welcome: () => `${tag}<h1>A wallet for your GOOSE.</h1><p class="why">It lives in one small file. You hold the keys, and nobody else does.</p>
         <div class="card key gcard"><div class="choices"><button class="choice go" data-act="g-new"><b>Make a new wallet</b><span>You get 24 words to write down.</span></button><button class="choice" data-act="g-restore"><b>I have my 24 words</b><span>Bring back a wallet you already own.</span></button></div><div><button type="button" class="link" data-act="g-kfile">I have a key file copy</button></div></div>
         <div class="gate-lang">${langBtn()}</div>
         <p class="fine">${esc(i.version || '')} · ${esc(i.net || '')}</p>`,
-      rwords: () => `${tag}<h1>Type your 24 words</h1><p class="why">${forgot ? 'They bring back the wallet on this PC with a new password. Words for another wallet change nothing.' : 'In the order you wrote them, one after another.'}</p>
-        <form class="card key gcard" data-form="g-rwords"><label class="lab" for="g-rw">The 24 words</label><textarea class="field" id="g-rw" translate="no" rows="4" autocomplete="off" autocapitalize="none" spellcheck="false"></textarea>
+      rwords: () => `${tag}<h1>Type your 24 words</h1><p class="why">${forgot ? 'They bring back this wallet with a new password. Words for another wallet change nothing.' : 'In the order you wrote them, one after another.'}</p>
+        <form class="card key gcard" data-form="g-rwords"><label class="lab" for="g-rw">The 24 words</label><textarea class="field" id="g-rw" translate="no" rows="4" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></textarea>
         <p class="hint" id="g-rw-n" style="margin:0">0 of 24 words</p><p class="err" id="g-err" role="alert"></p>
         <div class="acts"><button type="button" class="link" data-act="g-back">Back</button><button class="btn go big">Continue</button></div>${steps(1, 2)}</form>`,
       kfile: () => `${tag}<h1>Open a key file copy</h1><p class="why">A copy you saved from your wallet. It opens with the password the wallet had when you saved it.</p>
@@ -2271,7 +2275,7 @@
         <label class="lab" for="g-kpw">Its password</label><input class="field" type="password" id="g-kpw" autocomplete="current-password">
         <p class="err" id="g-err" role="alert"></p>
         <div class="acts"><button type="button" class="link" data-act="g-back">Back</button><button class="btn go big" id="g-go">Open my wallet</button></div></form>`,
-      pass: () => `${tag}<h1>Lock it with a password</h1><p class="why">The password seals the key file on this PC. You type it each time you open the wallet. Use at least ${PW_MIN} characters.</p>
+      pass: () => `${tag}<h1>Lock it with a password</h1><p class="why">The password seals the key file. You type it each time you open the wallet. Use at least ${PW_MIN} characters.</p>
         <form class="card key gcard" data-form="g-pass">
         <div class="pair"><div><label class="lab" for="g-pw">Password</label><input class="field" type="password" id="g-pw" autocomplete="new-password"></div><div><label class="lab" for="g-pw2">Password, again</label><input class="field" type="password" id="g-pw2" autocomplete="new-password"></div></div>
         <details class="adv"><summary>Advanced</summary><div class="adv-in">
@@ -2282,19 +2286,19 @@
         <p class="err" id="g-err" role="alert"></p>
         <div class="acts"><button type="button" class="link" data-act="g-back">Back</button><button class="btn go big" id="g-go">${restore ? 'Bring my wallet back' : 'Make my wallet'}</button></div>
         <div><button type="button" class="link" data-act="g-skip">Go on without a password</button></div>
-        <div class="warn" id="g-skip-box" hidden><b>No password: anyone who can read this file can spend from it.</b><p>That is fine for a few test coins. It is not fine for anything you would miss.</p><div><button type="button" class="btn sm" data-act="g-skip-yes">I understand, use no password</button></div></div>
+        <div class="warn" id="g-skip-box" hidden><b>No password: anyone who can read this file can spend from it.</b><p>Set a password if you do not want to lose your GOOSE.</p><div><button type="button" class="btn sm" data-act="g-skip-yes">I understand, use no password</button></div></div>
         ${steps(restore ? 2 : 1, restore ? 2 : 3)}</form>`,
-      fpass: () => `${tag}<h1>Choose a new password</h1><p class="why">It seals the key file on this PC again. Your address and your GOOSE stay the same. Use at least ${PW_MIN} characters.</p>
+      fpass: () => `${tag}<h1>Choose a new password</h1><p class="why">It seals the key file again. Your address and your GOOSE stay the same. Use at least ${PW_MIN} characters.</p>
         <form class="card key gcard" data-form="g-fpass">
         <div class="pair"><div><label class="lab" for="g-pw">New password</label><input class="field" type="password" id="g-pw" autocomplete="new-password"></div><div><label class="lab" for="g-pw2">New password, again</label><input class="field" type="password" id="g-pw2" autocomplete="new-password"></div></div>
         ${i.passphrase ? '<label class="lab" for="g-pp">This wallet’s passphrase</label><input class="field" type="password" id="g-pp" autocomplete="off"><p class="hint">The words open this wallet only with it.</p>' : ''}
         <p class="err" id="g-err" role="alert"></p>
         <div class="acts"><button type="button" class="link" data-act="g-back">Back</button><button class="btn go big" id="g-go">Open my wallet</button></div>${steps(2, 2)}</form>`,
-      words: () => `${tag}<h1>Write these 24 words down</h1><p class="why">On paper, in this order. They are the only way back into this wallet if this PC is lost. This screen shows them once.</p>
+      words: () => `${tag}<h1>Write these 24 words down</h1><p class="why">On paper, in this order. They are the only way back into this wallet if the key file is lost. This screen shows them once.</p>
         <div class="card key gcard">${wordsOL(GATE.words)}${warnUL(GATE.warnings)}<div class="acts"><span></span><button class="btn go big" data-act="g-wrote">I wrote them down</button></div>${steps(2, 3)}</div>`,
       check: () => `${tag}<h1>Check two of them</h1><p class="why">Read them from your paper, not from memory.</p>
         <form class="card key gcard" data-form="g-check">
-        <div class="pair"><div><label class="lab" for="g-c1">Word ${GATE.ask[0] + 1}</label><input class="field mono" id="g-c1" translate="no" autocomplete="off" autocapitalize="none" spellcheck="false"></div><div><label class="lab" for="g-c2">Word ${GATE.ask[1] + 1}</label><input class="field mono" id="g-c2" translate="no" autocomplete="off" autocapitalize="none" spellcheck="false"></div></div>
+        <div class="pair"><div><label class="lab" for="g-c1">Word ${GATE.ask[0] + 1}</label><input class="field mono" id="g-c1" translate="no" ${FIELD_OFF}></div><div><label class="lab" for="g-c2">Word ${GATE.ask[1] + 1}</label><input class="field mono" id="g-c2" translate="no" ${FIELD_OFF}></div></div>
         <p class="err" id="g-err" role="alert"></p><div class="acts"><button type="button" class="link" data-act="g-again">Show the words again</button><button class="btn go big">Open my wallet</button></div>${steps(3, 3)}</form>`,
       restored: () => `${tag}<h1>Your wallet is back.</h1><p class="why">Before you go in, read this once.</p>
         <div class="card key gcard">${warnUL(GATE.warnings)}<div class="acts"><span></span><button class="btn go big" data-act="g-enter">Open my wallet</button></div></div>`,
@@ -2445,8 +2449,6 @@
       G.on('landed', l => { if (S.mode === 'app') onLanded(l); });
       G.on('refused', r => { if (S.mode === 'app') onRefused(r); });
       G.on('node', () => { if (S.mode === 'app') { pullChain(); pullMining(); if (S.tab === 'settings') pullSettings(); } });   // the own node stopped, or runs again
-      // the idle lock locked the wallet: back to the unlock screen, with a toast that says why
-      G.on('locked', async () => { if (S.mode !== 'app') return; try { S.info = await call('app.info'); } catch (e) {} route(); toast('The wallet is locked', `Locked after ${(S.settings && S.settings.idle_lock_minutes) || 15} minutes without use.`, 8000, 'calm', 'idle-locked'); });
     }
     // with the idle lock on, the person's own clicks and keys tell the wallet it is in use (at most twice a minute)
     let touchedAt = 0;
@@ -2463,6 +2465,7 @@
   function route() {
     const w = S.info.wallet;
     if (w === 'open') return enterApp();
+    while (TOASTS.length) dropToast(TOASTS[0]);   // they can hold amounts and addresses: none stays on the lock screen
     S.seen = null; S.items = []; S.bal = null; S.pend.clear(); S.moved = null; LK.err = LK.mvErr = ''; SES.earned = 0n; SES.paid = 0; S.pstats = null; S.pErr = ''; S.pAt = 0; S.sci = null; S.mining = null; S.thLock = 0; S.miningAt = 0;
     gate(w === 'locked' ? 'unlock' : 'welcome');
   }
@@ -2474,6 +2477,8 @@
     setInterval(() => { if (S.mode === 'gate' && $('#g-move')) call('app.info').then(i => { if (S.mode === 'gate' && S.info) { S.info.science_move = i.science_move || null; gateMove(); } }, () => {}); }, 30000);
     // the key file went or changed, or is back. With `quit`, the person asked to quit from the tray or by closing the window
     if (G && G.on) G.on('key_file', d => { keySet(d.gone, d.wrong); keyBar(); if (S.tab === 'settings') paintChecks(); if (d.quit && S.mode) ACT.quit(); });
+    // the wallet locked by itself: back to the unlock screen, with a toast that says why when it was the idle lock. A new wallet's 24 words on the setup screens go too
+    if (G && G.on) G.on('locked', async ev => { if (S.mode !== 'app' && !GATE.words) return; gateWipe(); try { S.info = await call('app.info'); } catch (e) {} route(); toast('The wallet is locked', ev && ev.why !== 'idle' ? '' : `Locked after ${(S.settings && S.settings.idle_lock_minutes) || 15} minutes without use.`, 8000, 'calm', 'idle-locked'); });
     // the first close to the tray: the window stays a few seconds, and the wallet says it is still running
     if (G && G.on) G.on('tray', () => { const st = S.settings || {}; toast('Still running in the tray', (st.idle_lock && S.info && S.info.protected ? `Science carries on. Mining stops when the wallet locks after ${st.idle_lock_minutes} minutes. ` : 'Mining and science carry on. ') + 'To stop everything, choose Quit from the goose icon’s menu.', 5000, 'calm', 'tray'); });
     if (!G || !G.call) { root.innerHTML = `<div class="gate"><div class="gate-wrap"><div class="gate-art">${A.gateArt()}</div><main class="gate-in"><h1>The wallet is not here.</h1><p class="why">These screens only work inside the GOOSECOIN WALLET app. To try them in a browser, open ui/dev/index.html.</p></main></div></div>`; return; }

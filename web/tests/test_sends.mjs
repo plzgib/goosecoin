@@ -15,7 +15,7 @@ const check = (cond, what) => { if (cond) ok++; else { bad++; console.error('FAI
 const SIG = 2420;
 const node = { height: 120, nonce: 5, balance: 5000000000n, takes: true, waiting: new Set(), blocks: new Map() };
 const asked = [];
-let meanwhile = null;   // something another tab does while the node answers a quote
+let meanwhile = null;   // something another tab does while the node answers a quote's question
 function answer(url, opts) {
   const u = new URL(url);
   asked.push(`${opts.method || 'GET'} ${u.pathname}`);
@@ -26,9 +26,11 @@ function answer(url, opts) {
     return {};
   }
   if (u.pathname === '/api/status') return { height: String(node.height), time: '1800000000', chain_id: NET.chainId };
-  if (u.pathname === '/api/account') return { balance: String(node.balance), nonce: String(node.nonce) };
-  if (u.pathname === '/api/quote') {
+  if (u.pathname === '/api/account') {
     if (meanwhile) meanwhile();
+    return { balance: String(node.balance), nonce: String(node.nonce) };
+  }
+  if (u.pathname === '/api/quote') {
     const amt = BigInt(u.searchParams.get('amount')), fee = BigInt(u.searchParams.get('fee'));
     const code = amt < 1n ? 'E_TX_AMOUNT' : fee < BigInt(NET.minFee) ? 'E_TX_FEE' : amt + fee > node.balance ? 'E_TX_FUNDS' : null;
     return code ? { enough: false, code } : { enough: true };
@@ -46,7 +48,8 @@ const kept = new Map(), timers = [];
 const put = (name, value) => Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
 put('window', globalThis); put('self', globalThis); put('top', globalThis);
 put('document', { documentElement: { classList: { add() {} } } });
-put('navigator', {});
+let turn = Promise.resolve();   // Web Locks: one holder at a time (the page sends nothing without them)
+put('navigator', { locks: { request: (name, fn) => { const p = turn.then(fn); turn = p.catch(() => {}); return p; } } });
 put('addEventListener', () => {});
 put('localStorage', { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => { kept.set(k, String(v)); } });
 put('fetch', async (url, opts) => new Response(JSON.stringify(answer(url, opts))));
@@ -88,6 +91,7 @@ node.takes = false;
 const first = (await send(1n)).id;
 check(first === idWith(1n, 5n), 'the first send takes the account\'s number');
 ahead += 11 * 60000;
+await tick();   // offered again
 await tick();
 check((await lines(first)).join() === 'refused (not_taken)', 'a send the node never showed is refused');
 node.takes = true;
@@ -217,6 +221,8 @@ const asks = async (fn) => { const from = asked.length; await fn(); return asked
 // refused by its number
 {
   const KEYFILE = `goose-web/${NET.net}/keyfile`, SENDS = `goose-web/${NET.net}/sends`;
+  // another wallet's lines are not in this one's Activity: here the list as the browser keeps it is read
+  const lines = async (id) => JSON.parse(kept.get(SENDS)).filter((x) => x.id === id).map((x) => x.status);
   const b = W.keysFromSecret(new Uint8Array(32).fill(10)), saved = kept.get(KEYFILE);
   const bId = (goose, nonce) => W.buildSend({ netId: NET.net, chainId: W.unhex(NET.chainId) }, b, to.addr, goose * 100000000n, 1000n, nonce).txid;
   const use = async (file, nonce) => {
@@ -260,7 +266,7 @@ const asks = async (fn) => { const from = asked.length; await fn(); return asked
   node.blocks.delete(last);
   node.waiting.add(last);
   await until(last, 'on its way');
-  check((await send(4n)).id === bId(4n, 11n), 'old lines: every send on its way counts, as before');
+  check((await send(4n)).id === bId(4n, 4n), 'old lines: a send on its way holds its own number (10), and the next send takes the lowest free one');
   await use(saved, 10);
 }
 
@@ -273,6 +279,7 @@ const asks = async (fn) => { const from = asked.length; await fn(); return asked
   node.takes = false;
   const lost = (await send(1n)).id;
   ahead += 11 * 60000;
+  await tick();   // offered again
   await tick();
   node.takes = true;
   check((await lines(lost)).join() === 'refused (not_taken)' && (await quote('1')).maybe_paid === null, 'refused, its number still free: nothing is asked');

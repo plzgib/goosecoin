@@ -486,7 +486,7 @@ impl Account {
         }
     }
 
-    /// As `client`, and it is the wallet's own: an account key is never handed to another program on its port.
+    /// As `client`, while the one this wallet started still runs: for an account key.
     fn own_client(&self, watch: &Arc<Mutex<Watch>>) -> Result<Boinc, String> {
         let rpc = self.client(watch)?;
         if !lock(watch).owns_client() {

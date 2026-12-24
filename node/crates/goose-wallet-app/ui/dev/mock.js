@@ -184,7 +184,7 @@
     }
     if (!s.want) return ['none', null, code, `Link your Kessler@Home account: ${code ? `put ${code} in your Kessler user name, in place of any old [goose:...] code, then enter your Kessler user ID here` : 'open your wallet to see the code for your Kessler user name'}.`];
     let n = `Put ${code || 'the code'} in your Kessler@Home user name, in place of any old [goose:...] code. The link can take up to about four and a half hours to show, and a new Kessler account has to finish its first task first.`;
-    n += " If this Kessler account pays another wallet now, that wallet cancels this move whenever it is open (running and unlocked) in the next 7 days, unless you first give it this wallet's address (Science, Allow a move), and after a cancel the next try waits 7 days.";
+    n += " If this Kessler account pays another wallet now, that wallet cancels this move whenever it is open (running and unlocked) in the next 7 days, unless you first give it this wallet's address (Science, Allow a move). If it cancels this move, a new try can start 7 days after this one.";
     if (!O.fetchers) n += ' The fetchers that confirm links are not running on this network yet, so the link waits.'; else if (s.heard) n += ` Last answer: ${s.heard}.`;
     return ['waiting for the code', String(s.want), code, n];
   }

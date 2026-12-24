@@ -318,6 +318,89 @@ fn a_damaged_or_swapped_file_counts_as_lost_too() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A `wallet.key` that was damaged before the wallet started is no wallet to open, and it is not "no wallet" either:
+/// the wallet says what is there and where, offers no setup, and leaves the file as it is.
+#[test]
+fn a_file_damaged_before_the_start_is_not_taken_for_no_wallet() {
+    for (way, bytes) in [("empty", Some("")), ("cut", Some("{\"file\": \"goose")), ("folder", None)] {
+        let dir = tmp(&format!("before-{way}"));
+        let file = dir.join("wallet.key");
+        std::fs::create_dir_all(&dir).unwrap();
+        match bytes {
+            Some(t) => std::fs::write(&file, t).unwrap(),
+            None => std::fs::create_dir(&file).unwrap(),
+        }
+        let b = mini(&dir);
+        let said = err(&info(&b));
+        assert!(said.contains("is damaged") && said.contains(&*dir.to_string_lossy()), "{way}: {said}");
+        // every language pack has its words, with the folder as `{*}`
+        let key = format!("    \"{}\": \"", said.replace(&*dir.to_string_lossy(), "{*}"));
+        for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/lang")).unwrap() {
+            let f = f.unwrap().path();
+            let pack = !matches!(f.file_name().and_then(|n| n.to_str()), Some("i18n.js" | "index.js"));
+            assert!(!pack || std::fs::read_to_string(&f).unwrap().contains(&key), "{}: no words for it", f.display());
+        }
+        err(&b.call("wallet.create", &json!({"password": null})));
+        assert_eq!(bytes.map(String::from), std::fs::read_to_string(&file).ok(), "{way}");
+        // moved away, there is no wallet: setup is offered as ever
+        let _ = std::fs::remove_file(&file).or_else(|_| std::fs::remove_dir(&file));
+        assert_eq!(info(&b)["wallet"], "none", "{way}");
+        end(b, &dir);
+    }
+}
+
+/// A key file that cannot be read (here a folder stands in its place) is not "no wallet": the unlock screen stays. One
+/// that another program holds for a moment is read a moment later.
+#[test]
+fn a_file_that_cannot_be_read_does_not_lead_to_the_set_up() {
+    let dir = tmp("unreadable");
+    let b = mini(&dir);
+    let made = b.call("wallet.create", &json!({"password": PW}));
+    b.close();
+    let b = mini(&dir);
+    let (file, away) = (dir.join("wallet.key"), dir.join("away.key"));
+    std::fs::rename(&file, &away).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let r = b.call("wallet.unlock", &json!({"password": PW}));
+    assert!(r["code"].is_null() && err(&r).starts_with("cannot read the key file: "), "{r}");
+    assert!(err(&info(&b)).contains("cannot be read"));
+    let back = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::fs::remove_dir(&file).and_then(|_| std::fs::rename(&away, &file)).unwrap();
+    });
+    // (between the two steps there is no file for a moment: asked again then)
+    let r = loop {
+        let r = b.call("wallet.unlock", &json!({"password": PW}));
+        if r["code"] != "no_wallet" {
+            break r;
+        }
+    };
+    assert_eq!(r["address"], made["address"], "{r}");
+    back.join().unwrap();
+    end(b, &dir);
+}
+
+/// While the wallet restarts into an update no send begins (`Backend::restart_hold`).
+#[test]
+fn no_send_begins_while_the_wallet_restarts() {
+    let dir = tmp("restart-hold");
+    let b = mini(&dir);
+    assert_eq!(b.call("wallet.create", &json!({"password": null}))["ok"], true);
+    let hold = b.restart_hold().expect("nothing is in the way of a restart");
+    let (b2, done) = (b.clone(), std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let d = done.clone();
+    let send = std::thread::spawn(move || {
+        b2.call("wallet.send", &json!({}));
+        d.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(!done.load(std::sync::atomic::Ordering::SeqCst), "the send waits");
+    drop(hold);
+    send.join().unwrap();
+    assert!(b.restart_safe());
+    end(b, &dir);
+}
+
 /// The screens (UI-CONTRACT.md): the notice, its two ways out, and the question before a quit.
 #[test]
 fn the_screens_say_it_and_offer_both_ways_out() {

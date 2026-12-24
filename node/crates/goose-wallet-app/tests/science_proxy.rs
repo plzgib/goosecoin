@@ -7,7 +7,7 @@ mod common;
 
 use common::{Fake, Kind};
 use goose_wallet_app::backend::{Backend, Config, Edition};
-use goose_wallet_app::science::tag;
+use goose_wallet_app::science::{tag, Watch};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
@@ -94,6 +94,25 @@ fn the_wallets_own_science_client_uses_the_wallets_proxy() {
     assert!(!b.call("science.status", &json!({}))["note"].as_str().unwrap().contains("proxy"));
     b.close();
     let _ = std::fs::remove_dir_all(&dir);
+
+    // a change while a sign-in or sign-out uses the client: it is left alone until that is over
+    let mut w = Watch::with_bundle(Some(f.bundle.clone()));
+    w.port = Some(31971);
+    w.hold_client();
+    let end = Instant::now() + Duration::from_secs(15);
+    while w.ensure_client().unwrap().is_none() {
+        assert!(Instant::now() < end, "the client did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let quits = f.calls("quit").len();
+    goose_wallet_app::proxy::set("http://127.0.0.1:18081").unwrap();
+    assert!(w.ensure_client().unwrap().is_some() && f.calls("quit").len() == quits, "{}", f.read("cmd.log"));
+    w.release_client();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    w.step(&mut false, true, false, true, 0, now, true, Some(false), 80);
+    assert_eq!(f.calls("quit").len(), quits + 1, "asked to leave once the job is over");
+    w.stop(&mut false);
+    goose_wallet_app::proxy::set("").unwrap();
 
     // a BOINC the person installed (driven through its own tool) keeps its own proxy: the Science screen says so
     use std::os::unix::fs::PermissionsExt;

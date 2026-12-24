@@ -26,7 +26,7 @@
 //!   or BOINC's own setting found at the first start, is left alone.
 //! - Quitting the wallet asks BOINC for GPU "never" until changed: science stops when the wallet stops and
 //!   stays stopped, and the next start reads "off" until the person turns science on. This holds for a BOINC
-//!   the person installed too, even if they never used science in the wallet (g's choice, 12-03): BOINC's GPU
+//!   the person installed too, even if they never used science in the wallet (the maintainer's choice, 12-03): BOINC's GPU
 //!   mode is the same for every project, so its GPU work stops until they turn science on in the wallet or
 //!   change it in BOINC Manager.
 //! - A wallet that ended without a quit (a crash, a kill, a power cut) could not send that "never". The next
@@ -1476,8 +1476,8 @@ impl Watch {
     }
 
     /// The BOINC to talk to, and with the bundled client the care that goes with it: Ok(None) when there is
-    /// nothing to talk to (yet), and `self.boinc` says why. The bundled client talked to is always the one this
-    /// wallet started (only it knows the wallet's password); nothing else on its port is ever driven.
+    /// nothing to talk to (yet), and `self.boinc` says why. The bundled client is talked to only while the one this
+    /// wallet started runs, with a password only that one was given.
     fn rpc(&mut self, w: Want) -> Result<Option<Boinc>, String> {
         let port = self.port;
         let Some(b) = self.bundle.clone() else {
@@ -1487,8 +1487,9 @@ impl Watch {
         self.client = "bundled";
         // The proxy in Settings changed: the client that uses the old one (or none) leaves, and the next one is started
         // with the new one (`Bundle::start`). BOINC can be told of a proxy while it runs, but not that there is none
-        // any more (its `select_proxy_info` keeps the last one), so it is started again for every change.
-        if self.proc.as_mut().is_some_and(|p| p.quit_asked.is_none() && p.proxy_changed() && p.running()) {
+        // any more (its `select_proxy_info` keeps the last one), so it is started again for every change: once a
+        // sign-in or sign-out that is using it is over.
+        if !self.setup_hold && self.proc.as_mut().is_some_and(|p| p.quit_asked.is_none() && p.proxy_changed() && p.running()) {
             if let Some(rpc) = self.own_rpc() {
                 self.end_client(&rpc);
             }
@@ -1621,8 +1622,7 @@ impl Watch {
         Ok(Some(rpc))
     }
 
-    /// The client that answers is the one this wallet started and still runs: only that one is ever given an
-    /// account key (it is the only one that knows the wallet's password).
+    /// The client this wallet started still runs.
     pub fn owns_client(&mut self) -> bool {
         self.proc.as_mut().is_some_and(|p| p.running())
     }

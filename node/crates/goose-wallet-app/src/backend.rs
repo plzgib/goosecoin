@@ -3,11 +3,11 @@
 //!
 //! - The Full wallet runs its own node in this process ([`crate::full`]) and asks it everything.
 //! - The Mini wallet has no node: it asks the goose pool's node, says "reported by the pool" next to
-//!   every balance (g's pick, 12-02), and mines for the pool with [`crate::light`].
+//!   every balance (the maintainer's pick, 12-02), and mines for the pool with [`crate::light`].
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -154,7 +154,7 @@ pub const TEST_NET_FETCHERS: [&str; 3] = [
     "https://fetcher-c.goose3.invalid",
 ];
 
-/// goosecoin-3's public services (g, 2026-12-04: names on plzgib.info, never a hosting provider's own
+/// goosecoin-3's public services (the maintainer, 2026-12-04: names on plzgib.info, never a hosting provider's own
 /// hostname). A wallet started on goosecoin-3 uses this goose pool unless the person set another, and
 /// these three fetchers for the Kessler link unless the person set others.
 pub const LAUNCH_POOL: &str = "https://pool.goose3.plzgib.info";
@@ -760,7 +760,7 @@ type R = Result<Value, String>;
 
 /// A lock that a panicked thread left behind is still usable: the wallet keeps answering (each
 /// guarded value is whole after every step that writes it).
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -855,9 +855,9 @@ fn next_nonce(sends: &[(u64, u64)], nonce: u64) -> u64 {
     sends.iter().filter_map(|(n, _)| n.checked_add(1)).max().unwrap_or(0).max(nonce)
 }
 
-/// `wallet.send` after a refused send that may have landed (`Backend::refused_may_land`).
-const MAYBE_PAID: &str = "The node refused an earlier send, but that send's number has been used since: it may have \
-     arrived after all. Check with the person you paid, or on another node, before you send again.";
+/// `wallet.send` beside a refused send that may land (`Backend::refused_may_land`).
+const MAYBE_PAID: &str = "The node refused an earlier send, but it may have arrived after all, or may still arrive. \
+     Check with the person you paid, or on another node, before you send again.";
 
 /// The tip block's time (seconds), from /api/status.
 fn tip_time(st: &serde_json::Map<String, Value>) -> Option<u64> {
@@ -1056,14 +1056,11 @@ impl Backend {
         let p = Arc::new(goose_wallet::params_for(&cfg.net, &cfg.test_params, cfg.genesis_time)?);
         let mut settings = Settings::load(&cfg.data);
         // The last run on this folder ended without a quit (a crash, a kill, a power cut): this start turns nothing
-        // on by itself (#158). Science that was on reads "off" until the person turns it on, as after a quit (a
-        // pause is left to run out, as always), and mining waits for the person too (`Settings::mining_waits`,
-        // saved below with the rest). A look (--check) is no start: it reads the mark and changes nothing.
+        // on by itself (#158). Mining waits for the person (`Settings::mining_waits`, saved below with the rest), and
+        // science reads "off" as after a quit (below). A look (--check) is no start: it reads the mark and changes
+        // nothing.
         let after_crash = save && settings.running;
         if after_crash {
-            if settings.gpu_on && settings.paused_until == 0 {
-                settings.gpu_on = false;
-            }
             settings.mining_waits = true;
         }
         if let Some(u) = &cfg.pool_url {
@@ -1127,6 +1124,11 @@ impl Backend {
         // person's own switch still says on (never a pause, never science that was off).
         // After a crash nothing carries on, whatever a note says.
         let note = take_restart_note(&cfg.data).filter(|_| !after_crash);
+        // Every other start (after a quit, a crash, or a restart that is long over) reads "off" until the person turns
+        // science on, whether or not BOINC took the last run's stop. A pause is left to run out, as always.
+        if save && note.is_none() && settings.paused_until == 0 {
+            settings.gpu_on = false;
+        }
         let science_again = note.is_some_and(|(_, sci)| sci) && settings.gpu_on && settings.paused_until == 0;
         let mining_again = note.is_some_and(|(m, _)| m) && !unread;
         let throttle = crate::throttle::Throttle::new(&cfg.data);
@@ -1522,16 +1524,9 @@ impl Backend {
             _ => return,
         };
         match self.refresh_mining(Tell::PoolMove) {
-            Ok(true) => {
-                goose_node::net::guard::log::info(to);
-                if self.light().is_some() {
-                    // light mode reads the chain from the pool mined for: the other node's balance is not a change
-                    // to report (as the light / own node switch)
-                    let mut i = lock(&self.inner);
-                    i.last = None;
-                    i.height = None;
-                }
-            }
+            // the other pool reads the same chain: what came in meanwhile is listed as ever (one that lags is waited
+            // for, `behind_last_look`)
+            Ok(true) => goose_node::net::guard::log::info(to),
             // mining stopped meanwhile (or the person chose another pool): nothing to move
             Ok(false) => lock(&self.inner).pool_switch = pool_switch::Switch::default(),
             Err(e) => {
@@ -1621,7 +1616,11 @@ impl Backend {
         if let Some(kept) = lock(&self.inner).key_kept.clone() {
             return Ok(kept);
         }
-        std::fs::read_to_string(&self.file).map(Zeroizing::new).map_err(|_| NO_WALLET.to_string())
+        let bytes = crate::store::read_patiently(&self.file).map(Zeroizing::new).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => NO_WALLET.to_string(),
+            _ => format!("cannot read the key file: {e}"),
+        })?;
+        std::str::from_utf8(&bytes).map(|t| Zeroizing::new(t.to_string())).map_err(|_| "this is not a key file".into())
     }
 
     /// How the key file on the disk compares with the one this run opened or wrote.
@@ -1715,6 +1714,15 @@ impl Backend {
         let moving = self.move_seen().map(|u| u.to_string());
         let open = lock(&self.inner).keys.is_some();
         let head = self.key_text().ok().and_then(|t| keyfile::read_head(&t).ok());
+        if head.is_none() && self.file.exists() {
+            // never "none": the screens would offer a new wallet where a key file already is
+            return Err(format!(
+                "The key file on this PC cannot be read or is damaged, or another file took its place. Nothing was changed. Move \
+                 wallet.key out of the folder {}, then try again: the wallet then takes your 24 words or a copy of \
+                 your key file.",
+                self.cfg.data.display()
+            ));
+        }
         let file = self.key_file_state();
         let wallet = match (open, &head) {
             (true, _) => "open",
@@ -2093,11 +2101,12 @@ impl Backend {
             .collect()
     }
 
-    /// A send of `me` was refused, and a send with the number `next` could be mined beside it: a refusal is only the
-    /// node's word, and its signed bytes are out. Its bytes are kept until the next send is made (`send`).
-    fn refused_may_land(&self, me: &goose_rules::hash::Addr, next: u64) -> bool {
-        let i = lock(&self.inner);
-        i.activity.items.iter().any(|x| x.may_land() && x.sent_by(me) && x.nonce.is_some_and(|n| n < next))
+    /// A send of `me` to `to` was refused, and a new one with the number `next` could be mined beside it, as their
+    /// numbers differ: a refusal is only the node's word, and its signed bytes are out. They are kept until a send to
+    /// `to` with a higher number is made (`send`).
+    fn refused_may_land(&self, me: &goose_rules::hash::Addr, next: u64, to: &str) -> bool {
+        let theirs = |x: &&Item| x.may_land() && x.sent_by(me) && x.other.as_deref() == Some(to);
+        lock(&self.inner).activity.items.iter().filter(theirs).any(|x| x.nonce.is_some_and(|n| n != next))
     }
 
     /// A signed message (node/docs/SIGNED-MESSAGES.md): proof that this wallet holds its address.
@@ -2222,13 +2231,14 @@ impl Backend {
         // the node quotes from the balance alone, and then refuses a send that the sends before it leave no
         // GOOSE for: say so here, before the person confirms it
         let mut maybe_paid = false;
-        if enough && (!sends.is_empty() || self.refused_may_land(&keys.addr, u64::MAX)) {
+        let to_text = addr::encode(&to);
+        if enough && (!sends.is_empty() || self.refused_may_land(&keys.addr, u64::MAX, &to_text)) {
             let acc = c.account(&keys.addr)?;
             if unpaid(&sends, acc.nonce).saturating_add(total) > acc.balance {
                 enough = false;
                 code = "E_TX_FUNDS".into();
             }
-            maybe_paid = self.refused_may_land(&keys.addr, next_nonce(&sends, acc.nonce));
+            maybe_paid = self.refused_may_land(&keys.addr, next_nonce(&sends, acc.nonce), &to_text);
         }
         let why = if enough { Value::Null } else { Value::from(refusal_words(&code)) };
         let fee_high = fee > self.p.min_fee.saturating_mul(FEE_HIGH_TIMES);
@@ -2262,6 +2272,8 @@ impl Backend {
         }
         let keys = self.keys()?;
         let c = self.client()?;
+        // before the account: a node that catches up in between then gives the newer number (`lower`, below)
+        let st = c.status()?;
         let acc = c.account(&keys.addr)?;
         // a send still open holds the next nonce: count it
         let nonce = {
@@ -2278,7 +2290,8 @@ impl Backend {
             }
             next_nonce(&waiting, acc.nonce)
         };
-        if self.refused_may_land(&keys.addr, nonce) && a.get("again_ok") != Some(&Value::Bool(true)) {
+        let to_text = addr::encode(&to);
+        if self.refused_may_land(&keys.addr, nonce, &to_text) && a.get("again_ok") != Some(&Value::Bool(true)) {
             return Err(format!("{MAYBE_PAID} Go back to confirm it."));
         }
         // the number is lower than the last look saw: a node that has not come as far as that look does not show a send of
@@ -2288,11 +2301,8 @@ impl Backend {
             let i = lock(&self.inner);
             i.activity.seen.as_ref().is_some_and(|s| s.addr == addr::encode(&keys.addr) && nonce < s.nonce)
         };
-        if lower {
-            let st = c.status()?;
-            if self.behind_last_look(&lock(&self.inner).activity, &keys.addr, &st) {
-                return Err(NODE_CATCHING_UP.into());
-            }
+        if lower && self.behind_last_look(&lock(&self.inner).activity, &keys.addr, &st) {
+            return Err(NODE_CATCHING_UP.into());
         }
         // this send's number is above the account's: sends of this wallet are still waiting before it
         let behind_earlier = nonce > acc.nonce;
@@ -2303,10 +2313,10 @@ impl Backend {
         {
             let mut i = lock(&self.inner);
             let was = i.activity.items.clone();
-            // the person was told of the refused sends before this one's number, and one with the same number cannot
-            // land beside this one: not asked about again
+            // the person was asked about the refused sends to the same address with a lower number: not again. One with
+            // this number cannot land beside this send, but it can beside the next one
             for x in i.activity.items.iter_mut().filter(|x| x.may_land() && x.sent_by(&keys.addr)) {
-                if x.nonce.is_some_and(|n| n <= nonce) {
+                if x.nonce.is_some_and(|n| n < nonce) && x.other.as_deref() == Some(to_text.as_str()) {
                     x.raw = None;
                 }
             }
@@ -2328,7 +2338,7 @@ impl Backend {
             if let Err(e) = i.activity.save(&self.cfg.data) {
                 // an error means it was not sent: the send must not stay "on its way" in memory, or the
                 // minute's re-offer would post it after the person was told it failed
-                i.activity.items = was;
+                i.activity.take_back(was, &id);
                 return Err(e);
             }
         }
@@ -2743,7 +2753,7 @@ impl Backend {
     /// are made for web pages too and carry fractions, which the node's own strict reader refuses, so the
     /// answer (at most 1 MiB) is read as plain JSON. None when the pool has no such page (404).
     fn pool_page(&self, path: &str) -> Result<Option<Value>, String> {
-        let url = lock(&self.inner).settings.pool_url.clone();
+        let url = self.mining_pool_url();
         if url.is_empty() {
             return Err("this wallet has no goose pool".into());
         }
@@ -2863,7 +2873,7 @@ impl Backend {
             let warn = desk::looks_secret(&text) || desk::looks_secret(&doing);
             return Ok(json!({"preview": report_preview(&text, os, &more), "warn": warn}));
         }
-        let url = lock(&self.inner).settings.pool_url.clone();
+        let url = self.mining_pool_url();
         if url.is_empty() {
             return Err("Reports go through your goose pool.".into());
         }
@@ -3842,7 +3852,7 @@ impl Backend {
         n.push_str(
             " If this Kessler account pays another wallet now, that wallet cancels this move whenever it is open \
              (running and unlocked) in the next 7 days, unless you first give it this wallet's address (Science, \
-             Allow a move), and after a cancel the next try waits 7 days.",
+             Allow a move). If it cancels this move, a new try can start 7 days after this one.",
         );
         if fetchers == 0 {
             n.push_str(" The fetchers that confirm links are not running on this network yet, so the link waits.");
@@ -4687,6 +4697,11 @@ impl Backend {
         lock(&self.inner).resent_at = 0;
     }
 
+    /// Mining is on the backup goose pool from now on, as after the main pool's minute of silence. For tests.
+    pub fn set_on_backup_pool(&self) {
+        lock(&self.inner).pool_switch.on_backup = true;
+    }
+
     /// Points the science look at another control port than BOINC's own. For tests: a test run must
     /// never change the GPU mode of a real BOINC on the PC that runs it.
     ///
@@ -4781,15 +4796,20 @@ impl Backend {
     /// The program may end and start again now: nothing the person has is lost by it, and nothing they left running
     /// would wait for them.
     pub fn restart_safe(&self) -> bool {
+        self.restart_hold().is_some()
+    }
+
+    /// [`Backend::restart_safe`] for the restart itself: while the answer is kept, no send can begin.
+    pub fn restart_hold(&self) -> Option<MutexGuard<'_, ()>> {
         if self.key_file_state() != KeyFile::Good {
-            return false; // a restart would drop the last copy of the key (or nobody can tell right now)
+            return None; // a restart would drop the last copy of the key (or nobody can tell right now)
         }
-        let Ok(_making_one) = self.sending.try_lock() else { return false };
+        let no_send = self.sending.try_lock().ok()?;
         let (sending, open) = {
             let i = lock(&self.inner);
             (i.activity.items.iter().any(|x| x.kind == "sent" && x.status.is_pending()), i.keys.is_some())
         };
-        restart_ok(true, sending, open && self.key_protected())
+        restart_ok(true, sending, open && self.key_protected()).then_some(no_send)
     }
 
     /// The program a restart starts: where the update was put.

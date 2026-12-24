@@ -8,8 +8,8 @@ self.onmessage = (e) => {
   try {
     const key = argon2id(pw, salt, { m, t, p, dkLen: 32 });
     self.postMessage({ key }, [key.buffer]);
-  } catch (err) {
-    self.postMessage({ error: String((err && err.message) || err) });
+  } catch {
+    self.postMessage({});   // no key: the memory was not there
   } finally {
     if (pw && pw.fill) pw.fill(0);
   }

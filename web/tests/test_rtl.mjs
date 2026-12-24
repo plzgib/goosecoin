@@ -25,7 +25,7 @@ function shown(text) {
   return body.data;
 }
 const ltr = (s) => `\u2066${s}\u2069`;
-for (const s of ['0.01 GOOSE', '1234.51 GOOSE', '1001.62345678 GOOSE', '0.00000001 GOOSE', '12345678 GOOSE', '12345678.12345678 GOOSE', '80 °C'])
+for (const s of ['0.01 GOOSE', '1234.51 GOOSE', '1001.62345678 GOOSE', '0.00000001 GOOSE', '12345678 GOOSE', '12345678.12345678 GOOSE', '80 °C', '570_', '/home/you/goose'])
   check(shown(s) === ltr(s), `"${s}" is set apart, left to right: ${JSON.stringify(shown(s))}`);
 // an address or an id is copied as it shows: no marks in it
 for (const s of ['goose1yw79tm58yzu496uyrkmyl6ypr2e5eet7z7cyncnmzjk5dhmczx4qtgwfcu', '62345678ab', 'a1b2c3d4e5f60718', '12345678 90abcdef'])

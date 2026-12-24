@@ -769,8 +769,8 @@ fn quitting_is_done_in_under_four_seconds_even_with_a_boinc_that_hangs() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// g's choice (D1, 12-03): quitting always stops BOINC's GPU work, for a person who used science in the wallet
-/// and for one who never touched it. The next start reads "off" and nothing gives the GPU back by itself.
+/// The maintainer's choice (D1, 12-03): quitting always stops BOINC's GPU work, for a person who used science in the
+/// wallet and for one who never touched it. The next start reads "off" and nothing gives the GPU back by itself.
 #[cfg(unix)]
 #[test]
 fn quitting_stops_boincs_gpu_whether_or_not_the_person_used_science() {
@@ -797,7 +797,46 @@ fn quitting_stops_boincs_gpu_whether_or_not_the_person_used_science() {
     }
 }
 
-/// g's choice (12-04, "Restart when idle"): after an update is in place the wallet restarts into it, and
+/// Issue 232: BOINC does not answer while the wallet quits, so the wallet's stop never reaches it. The next start
+/// reads "off" all the same and stops it then. A restart into an update comes back as it was: on, and BOINC untouched;
+/// one that is opened only long after (`late`: its note counts no more) reads "off" like any other start.
+#[cfg(unix)]
+#[test]
+fn a_quit_leaves_science_off_also_when_boinc_did_not_answer() {
+    for (restart, late) in [(false, false), (true, false), (true, true)] {
+        let dir = std::env::temp_dir().join(format!("goose-app-232-{restart}-{late}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let boinc = fake_boinc(&format!("232-{restart}-{late}"));
+        let b = mini_on(&dir, &boinc);
+        assert_eq!(b.call("science.set", &json!({"gpu": "on"}))["gpu"], "on");
+        b.set_science_boinccmd("/bin/false".into());
+        if restart {
+            b.close_for_restart();
+        } else {
+            b.close();
+        }
+        assert_eq!(boinc.perm(), "according to prefs", "the stop did not reach BOINC");
+        if late {
+            std::fs::remove_file(dir.join("restart.json")).unwrap();
+        }
+        let before = boinc.sets().len();
+        let b = mini_on(&dir, &boinc);
+        b.science_tick();
+        let s = b.call("science.status", &json!({}));
+        let after: Vec<String> = boinc.sets()[before..].to_vec();
+        if restart && !late {
+            assert_eq!((s["gpu"].as_str(), after.is_empty()), (Some("on"), true), "{s} {after:?}");
+        } else {
+            assert_eq!((s["gpu"].as_str(), boinc.perm().as_str()), (Some("off"), "never"), "{s}");
+            assert!(after.iter().all(|m| m != "auto"), "{after:?}");
+        }
+        b.close();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&boinc.dir);
+    }
+}
+
+/// The maintainer's choice (12-04, "Restart when idle"): after an update is in place the wallet restarts into it, and
 /// science carries on as it was. On before: the new start gives BOINC's GPU back. Off before: it stays off.
 /// A restart note that is not fresh (not this restart) leaves science stopped, as any quit does.
 #[cfg(unix)]
@@ -1439,6 +1478,8 @@ fn a_bug_report_goes_to_the_pool_with_the_text_the_version_and_the_system_only()
         // a pool from before `more`: the first try is refused over the key, the plain report goes
         (400, r#"{"ok":false,"error":"bad_request","detail":"keys"}"#),
         (200, r#"{"ok":true}"#),
+        // the desk could not deliver it: the wallet shows "Not sent" with these words, not "closed"
+        (502, r#"{"ok":false,"error":"not_sent","detail":"the report was not delivered, try again later"}"#),
     ]);
     let dir = std::env::temp_dir().join(format!("goose-app-report-{}", std::process::id()));
     let b = report_wallet(&dir, &url);
@@ -1525,6 +1566,7 @@ fn a_bug_report_goes_to_the_pool_with_the_text_the_version_and_the_system_only()
         );
         assert!(!g[7].1.to_string().contains(a["address"].as_str().unwrap()));
     }
+    assert_eq!(err("a report the desk cannot deliver"), "The goose pool did not take the report. Try again later.");
     // a bad Discord name or a long "doing" is refused in words before anything is sent; log false sends none
     let n = got.lock().unwrap().len();
     assert!(
