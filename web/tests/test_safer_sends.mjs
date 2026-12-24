@@ -134,8 +134,9 @@ try {
   { // number 0 was refused, number 1 is still on its way: the next send takes 0, the lowest free one, and with that
     // number it cannot land beside the refused send, so nobody is asked
     const t = await start();
-    const item = (n, more) => ({ id: `${n}`.repeat(64), from: t.address, nonce: `${n}`, amount: '100000000', fee: '1000000', other: to, time: now / 1000, height: null, seen: true, ...more });
+    const item = (n, more) => ({ id: `${n}`.repeat(64), from: t.address, nonce: `${n}`, amount: '100000000', fee: '1000000', other: to, time: now / 1000, height: null, ...more });
     data.set(KEY('sends'), JSON.stringify([item(0, { status: 'refused (not_taken)', refusedAt: 3, ask: true }), item(1, { status: 'on its way' })]));
+    node.waiting.set('1'.repeat(64), {});
     const s = await send(t);
     check(!s.error && node.posts.at(-1).nonce === 0n, `the next number is the lowest free one (${s.error || node.posts.at(-1).nonce})`);
   }
@@ -191,6 +192,30 @@ try {
     const again = await send(t, '2');
     node.mine(); node.offer(W.unhex(lost[0])); node.mine();
     check(/may have arrived/.test(again.error || '') && got() === 0n, `asked before a send below a refused one's number (${again.error || 'sent unasked'}; paid ${got()})`);
+  }
+  { // shown once, then no longer: the next send waits until the node shows it again, or it is refused and its number free
+    const t = await start();
+    await send(t);
+    const raw = node.posts[0].raw;
+    node.waiting.clear(); node.blind = true;
+    now += 30 * MIN;   // the computer slept: no look since
+    const next = await send(t), n = node.posts.filter((p) => p.nonce === 1n).length;
+    check(/not shown up/.test(next.error || '') && n === 0, `nothing goes out behind a send the node no longer shows (${next.error || 'sent unasked'}, ${n} signed, ${kept()})`);
+    node.blind = false; node.offer(raw);
+    await minutes(t, 1);
+    const then = await send(t, '2');
+    node.mine();
+    check(!then.error && got() === 3n, `shown again, the next one goes (${then.error || got()})`);
+  }
+  { // a refused send that may land keeps its line, and its question, however many sends come after it
+    const t = await start();
+    const item = (n, more) => ({ id: n.toString(16).padStart(64, '0'), from: t.address, nonce: `${n}`, amount: '100000000', fee: '1000000', time: now / 1000, height: 3, ...more });
+    data.set(KEY('sends'), JSON.stringify([item(0, { other: to, status: 'refused (not_taken)', height: null, refusedAt: 3, ask: true }),
+      ...Array.from({ length: 200 }, (_, i) => item(i + 1, { other: t.address, status: 'in block 3' }))]));
+    node.account(t.me).nonce = 201n;
+    await minutes(t, 1);
+    const s = await send(t);
+    check(/may have arrived/.test(s.error || ''), `asked about a refused send 200 sends ago (${s.error || 'sent unasked'})`);
   }
   { // at most 16 sends are on their way at once, and a number no account can have reached is not believed
     const t = await start();
@@ -452,7 +477,7 @@ try {
   { // another wallet used this browser before: its refused send does not hold this wallet's sends back
     const t = await start();
     node.account(t.me).nonce = 1n;
-    data.set(KEY('sends'), JSON.stringify([{ id: '3'.repeat(64), from: W.keysFromSecret(new Uint8Array(32).fill(5)).address, nonce: '0', amount: '100000000', fee: '1000000', other: to, time: now / 1000, height: null, seen: true, status: 'refused (not_taken)', refusedAt: 3, ask: true }]));
+    data.set(KEY('sends'), JSON.stringify([{ id: '3'.repeat(64), from: W.keysFromSecret(new Uint8Array(32).fill(5)).address, nonce: '0', amount: '100000000', fee: '1000000', other: to, time: now / 1000, height: null, status: 'refused (not_taken)', refusedAt: 3, ask: true }]));
     const s = await send(t);
     check(!s.error && node.posts.at(-1).nonce === 1n, `another wallet's refused send is not this wallet's doubt (${s.error || node.posts.at(-1).nonce})`);
   }
@@ -460,7 +485,7 @@ try {
     // asked about like any other, once
     const t = await start(), ask = () => t.call('wallet.quote', { to, amount: '1' }).then((q) => typeof q.maybe_paid);
     node.account(t.me).nonce = 1n;
-    data.set(KEY('sends'), JSON.stringify([{ id: '4'.repeat(64), nonce: '0', amount: '100000000', fee: '1000000', other: to, time: now / 1000, height: null, seen: true, status: 'refused (not_taken)', ask: true }]));
+    data.set(KEY('sends'), JSON.stringify([{ id: '4'.repeat(64), nonce: '0', amount: '100000000', fee: '1000000', other: to, time: now / 1000, height: null, status: 'refused (not_taken)', ask: true }]));
     const before = await ask(), s = await t.call('wallet.send', { to, amount: '1', again_ok: true });
     check(before === 'string' && !s.error && await ask() === 'object', `an old line that was refused is asked about too, once (${before}, ${s.error || 'sent'})`);
   }
@@ -550,7 +575,7 @@ try {
   }
   { // another wallet used this browser before: its sends are not this wallet's lines, and their landing is not told here
     const t = await start(), theirs = signed(toHex, 0n, 1n);
-    data.set(KEY('sends'), JSON.stringify([{ id: theirs.txid, from: other.address, raw: theirs.tx, nonce: '0', amount: `${COIN}`, fee: '1000000', other: to, time: now / 1000, height: null, seen: true, status: 'on its way' }]));
+    data.set(KEY('sends'), JSON.stringify([{ id: theirs.txid, from: other.address, raw: theirs.tx, nonce: '0', amount: `${COIN}`, fee: '1000000', other: to, time: now / 1000, height: null, status: 'on its way' }]));
     node.account(otherHex).balance = 100n * COIN;
     await minutes(t, 12);
     check(kept() === 'on its way' && node.posts.length === 0, `another wallet's send waits for that wallet: neither offered nor refused (${kept()})`);
