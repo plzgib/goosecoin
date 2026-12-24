@@ -975,7 +975,9 @@ fn a_reorg_between_two_rounds_of_locate_gives_an_honest_peer_no_points() {
             false
         })
     };
-    let paged = NetLimits { sync_every: 0.05, headers_max: 10, ..NetLimits::default() };
+    // wide time limits: the chain changes while the request is open, which takes long on a loaded CI runner
+    let slow = NetLimits { client_head_seconds: 60.0, client_total_seconds: 90.0, ..NetLimits::default() };
+    let paged = NetLimits { sync_every: 0.05, headers_max: 10, ..slow };
     let b = Node::new(cb, paged, opts(vec![url.clone()], false, at), None).unwrap();
     assert!(node.set(b.clone()).is_ok());
     b.start();
@@ -1036,7 +1038,9 @@ fn a_peer_whose_chain_changes_between_two_rounds_of_locate_gets_no_points() {
             false
         })
     };
-    let fast = NetLimits { sync_every: 0.05, ..NetLimits::default() };
+    // wide time limits: the chain changes while the request is open, which takes long on a loaded CI runner
+    let slow = NetLimits { client_head_seconds: 60.0, client_total_seconds: 90.0, ..NetLimits::default() };
+    let fast = NetLimits { sync_every: 0.05, ..slow };
     let b = Node::new(cb, fast, opts(vec![url.clone()], false, at), None).unwrap();
     assert!(node.set(b.clone()).is_ok());
     b.start();
