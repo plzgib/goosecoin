@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as W from '../src/wallet-core.js';
 import * as R from '../src/reads.js';
+import { blockMaker } from './blocks.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..', '..');
@@ -127,6 +128,69 @@ const limitsOf = (net) => ({ maxSplit: +net.params.MAX_SPLIT, maxTxs: +net.param
   const g = await node({ tip: 2, block: (q) => ({ id: 'x', block: '00' }) }).ex.blocks({ before: 1 });
   check(g.blocks.length === 1 && g.blocks[0].height === 0 && g.next_before === null, 'the list reaches the first block');
   for (const a of [{ count: 0 }, { count: 21 }, { count: 2.5 }, { before: 0 }, { before: 2 ** 60 }]) check((await run(() => node().ex.blocks(a))).startsWith('error'), 'chain.blocks refuses ' + JSON.stringify(a));
+}
+
+// ---- chain.address against a made-up node: a block's own bytes with other sends put in, and a header that names them
+{
+  const NET = 'goosecoin-3-addr-test', A = (n) => new Uint8Array(32).fill(n), g1 = (n) => W.encodeAddress(A(n));
+  const make = blockMaker(NET);
+  const COIN = 100000000;
+  const address = async (args, { blocks = {}, heights = Object.keys(blocks).map(Number).sort((a, b) => b - a), old = false, acc = {} } = {}) => {
+    const asked = [];
+    const ex = R.explorer({ net: NET, chainId: 'cd'.repeat(32), genesisTime: 7, show: (u) => W.showAmount(u, COIN), tip: async () => 100, get: async () => { throw new Error('no'); },
+      account: async (a) => ({ height: 100, balance: 5n * 100000000n, locked: 150000000n, sends: 4n, ...acc }),
+      getOrNone: async (p) => {
+        asked.push(p);
+        const q = new URLSearchParams(p.split('?')[1]);
+        if (p.startsWith('/api/history')) return old ? null : { heights: heights.map(String).filter((h) => !q.has('before') || +h < +q.get('before')).slice(0, 50) };
+        return blocks[q.get('height')] || null;
+      } });
+    try { return { asked, ...await ex.address(args) }; } catch (e) { return { asked, error: e.message }; }
+  };
+  const me = g1(2);
+  const r = await address({ addr: me }, { blocks: { 40: make(40, [[3, 2, COIN], [3, 4, 9 * COIN], [2, 4, 2 * COIN]]), 45: make(45, [[2, 3, 5 * COIN]]) } });
+  check(same(r.sends.map((t) => [t.height, t.from, t.to, t.amount_goose]), [[45, me, g1(3), '5'], [40, me, g1(4), '2'], [40, g1(3), me, '1']]), 'chain.address: its own sends only, newest first');
+  check(r.address === me && r.name === null && r.balance_goose === '5' && r.locked_goose === '1.5' && r.sends_made === 4 && r.height === 100 && r.history === true && r.next_before === null, 'chain.address: what it holds');
+  check(r.sends[0].time === 1700000045 && r.sends[0].confirmations === 2 && r.sends[0].fee_goose === '0.01' && /^[0-9a-f]{64}$/.test(r.sends[0].id), 'chain.address: each send in full');
+  // lies
+  const spliced = await address({ addr: me }, { blocks: { 40: make(40, [[3, 2, 100 * COIN]], [[3, 2, COIN]]) } });
+  check(/does not read/.test(spliced.error), 'chain.address: a block with other sends than its header names is refused');
+  check(/not the one asked for/.test((await address({ addr: me }, { heights: [40], blocks: { 40: make(41, [[3, 2, COIN]]) } })).error), 'chain.address: a block of another height is refused');
+  for (const heights of [[40, 40], [30, 40], [40, 0], ['x'], [-4]]) check(/history does not read/.test((await address({ addr: me }, { heights })).error), `chain.address refuses the list ${heights}`);
+  check((await address({ addr: me }, { heights: [40] })).sends.length === 0, 'a listed block that left the chain gives no send');
+  // pages: 25 blocks at most, or until 25 sends are there
+  const many = (n) => Object.fromEntries(Array.from({ length: 60 }, (_, i) => [i + 1, make(i + 1, Array(n).fill([3, 2, 1]))]));
+  const ones = many(1), p1 = await address({ addr: me }, { blocks: ones }), p2 = await address({ addr: me, before: p1.next_before }, { blocks: ones }), p3 = await address({ addr: me, before: p2.next_before }, { blocks: ones });
+  check(same([p1, p2, p3].map((p) => [p.sends.length, p.sends[0].height, p.next_before]), [[25, 60, 36], [25, 35, 11], [10, 10, null]]), 'chain.address: pages follow on');
+  check(p1.asked.length === 26 && /^\/api\/history\?addr=(02){32}$/.test(p1.asked[0]) && p2.asked[0].endsWith('&before=36'), 'chain.address: one list and 25 blocks asked');
+  const full = await address({ addr: me }, { blocks: many(20) });
+  check(full.sends.length === 40 && full.next_before === 59, 'chain.address: the block that fills the page ends it');
+  const bare = await address({ addr: me, before: 1 }, { blocks: ones });
+  check(bare.sends.length === 0 && bare.asked.length === 1 && bare.balance_goose === '5', 'before 1 is the balance alone: no block is read');
+  // a node from before 1.0.6; an address no one has used; the chain's own; not an address
+  const old = await address({ addr: me }, { old: true });
+  check(old.history === false && old.balance_goose === '5' && same(old.sends, []) && old.next_before === null, 'chain.address: an old node has no history, the balance shows');
+  const none = await address({ addr: me.toUpperCase() }, { acc: { balance: 0n, locked: 0n, sends: 0n } });
+  check(none.address === me && none.balance_goose === '0' && none.locked_goose === '0' && none.sends_made === 0 && same(none.sends, []) && none.history, 'chain.address: never used');
+  const own = (n) => { const a = new Uint8Array(32); a[31] = n; return W.encodeAddress(a); };
+  check(same(await Promise.all([0, 1, 2, 3].map(async (n) => (await address({ addr: own(n) })).name)), ['burn', 'pool', 'vault', null]), 'chain.address: the names of the chain\'s own addresses');
+  for (const [a, want] of [[{}, 'addr is missing'], [{ addr: '02'.repeat(32) }, 'starts with goose1'], [{ addr: me.slice(0, -1) + (me.endsWith('q') ? 'p' : 'q') }, 'typo'], [{ addr: me, before: 0 }, 'above 0'], [{ addr: me, before: 2.5 }, 'above 0']]) {
+    const e = await address(a); check((e.error || '').includes(want) && e.asked.length === 0, 'chain.address refuses ' + JSON.stringify(a));
+  }
+  // chain.stats, with the numbers of explorer.rs's own test: told only where they add up; the hash rate is from the newest block's header
+  const T = { mined: '7881415783460', next_reward: '218063185' }, DAY = { complete: true, mined: '7881415783460', burned_all: '2549302117906', circulating: '5332113665554', txs_today: '319', sent_today: '388959437144', fees_today: '319015922', burned_today: '31499676452' };
+  const tip = make(40, [], [], Uint8Array.of(1, ...A(0).subarray(1))), stats = async (raw = {}, day = DAY, b = tip) => { try { return await R.explorer({ net: NET, show: (u) => W.showAmount(u, COIN), status: async () => ({ height: 40, raw: { ...T, tip: tip.id, ...raw } }), get: async () => { if (!day) throw new Error('busy'); return day; }, getOrNone: async () => b }).stats(); } catch (e) { return { error: e.message }; } };
+  check(same(await stats(), { height: 40, hashrate: 8, mined_goose: '78814.1578346', max_goose: '10000000', next_reward_goose: '2.18063185', burned_goose: '25493.02117906', today: { complete: true, sends: 319, sent_goose: '3889.59437144', fees_goose: '3.19015922', burned_goose: '314.99676452' } }), 'chain.stats: ' + JSON.stringify(await stats()));
+  for (const o of [{ circulating: '5332113665555' }, { burned_all: '9999999999999' }, { txs_today: 319 }, { sent_today: '-1' }]) { const s = await stats({}, { ...DAY, ...o }); check(s.today === null && s.burned_goose === null && s.mined_goose === '78814.1578346', 'chain.stats: a day that does not add up is not told: ' + JSON.stringify(o)); }
+  check((await stats({}, null)).today === null && (await stats({}, DAY, null)).hashrate === null, 'chain.stats: a node that is still counting; a newest block that left the chain');
+  for (const o of [{ mined: '7881415783461000' }, { next_reward: '218063186' }, { next_reward: 'x' }]) check((await stats(o)).error === "the node's totals don't add up", 'chain.stats refuses ' + JSON.stringify(o));
+  check(/not the one asked for/.test((await stats({}, DAY, make(41, []))).error), 'chain.stats: another block than the newest');
+  // a block's page: how the miners' part is shared; a send's page: its place
+  const b40 = make(40, [[3, 2, 1], [3, 4, 2]]), ex = R.explorer({ net: NET, chainId: 'cd'.repeat(32), genesisTime: 7, show: (u) => W.showAmount(u, COIN), get: async () => ({ status: 'mined', block: b40.id, confirmations: '1' }), getOrNone: async () => b40 });
+  const d = await ex.block({ height: 40 });
+  check(same(d.split, [{ address: g1(5), weight: 3 }, { address: g1(6), weight: 1 }]), 'chain.block: the split');
+  const t = await ex.tx({ id: d.txs[1].id });
+  check(t.place === 2 && t.tx_count === 2, 'chain.tx: its place in the block');
 }
 
 // ---- signed messages: the desktop's fixed proof (secret 1, the 32 random bytes zero) comes out byte for byte
@@ -276,6 +340,45 @@ const extras = (p, mine = null) => R.poolStats({ pool: p }, mine);
   check(team.history.length === 60 && team.history[59].day === 20069 && team.gap_ahead === 40 && team.created === null && team.first.rank === 37, 'team history and numbers');
   check(team.ladder.length === 30 && team.ladder[0].name === 'TopTeam' && team.ladder[29].us === true, 'the ladder: 30 at most, names cleaned');
   check(same(R.poolTeam({ ready: true, ladder: [{ rank: 0 }, { rank: 3, name: 7, us: 'yes' }] }).ladder, [{ rank: 3, name: null, credit: 0, recent_credit: 0, us: false }]), 'a hostile ladder');
+}
+
+// ---- explorer.read: what may be asked of an explorer server, and what of its answer comes through (its own answers, cut short)
+{
+  const REAL = JSON.parse(readFileSync(join(HERE, 'vectors', 'explorer.json'), 'utf8')), A = REAL.address.addr, asked = [];
+  const read = async (args, o, status = 200) => { try { return await R.explorerRead(args, async (path) => { asked.push(path); return { status, o }; }); } catch (e) { return 'error: ' + e.message; } };
+  const q = { address: { addr: A }, 'address-receiver': { addr: REAL['address-receiver'].addr }, 'address-vault': { addr: REAL['address-vault'].addr }, history: { addr: A }, 'history-science': { addr: A, kind: 'science' }, 'history-mined': { addr: A, kind: 'mined', before: '37641060352' },
+    'history-vault': { addr: REAL['address-vault'].addr }, 'days-address': { addr: A }, 'block-split': { height: 36000 }, 'block-payout': { height: 34560 }, blocks: { before: 36001 } };
+  const { ok: _, ...overview } = REAL.overview;
+  check(same(Object.entries(await read({ what: 'overview' }, REAL.overview)).sort(), Object.entries(overview).sort()), 'the overview, whole');
+  for (const [k, o] of Object.entries(REAL)) {
+    const v = await read({ what: k.split('-')[0], ...q[k] }, o), list = Object.keys(o).find((x) => Array.isArray(o[x]));
+    check(typeof v === 'object' && (!list || (v[list].length === o[list].length && v[list].every((r, i) => same(Object.entries(r).sort(), Object.entries(o[list][i]).sort())))), 'a real answer comes through: ' + k + ' ' + (v.slice ? v : ''));
+  }
+  check(asked.includes('/api/explorer/overview') && asked.includes('/api/explorer/block?height=36000') && asked.includes(`/api/explorer/history?addr=${A}&kind=mined&before=37641060352`), 'the paths asked');
+  // refused before anything is asked
+  asked.length = 0;
+  for (const [a, says] of [[{ what: '../status' }, 'what is one of'], [{}, 'what is one of'], [{ what: 'constructor' }, 'what is one of'], [{ what: 'top', addr: A }, 'takes no addr'], [{ what: 'address' }, 'addr is missing'], [{ what: 'block' }, 'height is missing'],
+    [{ what: 'address', addr: 'goose1x&kind=in' }, 'typo'], [{ what: 'address', addr: '02'.repeat(32) }, 'starts with goose1'], [{ what: 'history', addr: A, kind: 'pool' }, 'kind is one of'], [{ what: 'sends', before: '5&x=1' }, 'whole number'], [{ what: 'sends', before: -1 }, 'whole number'], [{ what: 'block', height: 1.5 }, 'whole number']])
+    check((await read(a, {})).includes?.(says), `refused: ${JSON.stringify(a)}`);
+  check(asked.length === 0, 'and nothing was asked');
+  // no such server, down, not ready
+  check(same(await read({ what: 'top' }, { error: 'not_found' }, 404), { off: true }) && (await read({ what: 'block', height: 9 }, null, 404)) === 'error: the explorer server has no such block', 'a node that keeps no index reads off');
+  for (const [status, error, says] of [[503, 'not_ready', 'still reading the chain'], [503, 'explorer_stopped', 'its own check of the numbers failed'], [400, 'bad_request', 'this page of the list is too old: open its first page'], [429, '<b>', 'busy'], [502, undefined, 'busy']]) check((await read({ what: 'top' }, error && { error }, status)).includes(says), `${status} ${error}`);
+  // one wrong value and the whole answer is refused; what nobody asked for is left behind
+  const first = (o) => Object.values(o).find(Array.isArray)?.[0] || o;
+  for (const [k, o] of Object.entries(REAL)) for (const f of Object.keys(first(o)).filter((f) => f !== 'ok')) for (const evil of ['<img src=x>', -1, null, undefined, {}]) {
+    if (evil === null && ['name', 'first', 'last', 'first_from'].includes(f)) continue;
+    if (evil === undefined && (k.startsWith('history') || k.startsWith('days'))) continue;
+    const bent = structuredClone(o); if (evil === undefined) delete first(bent)[f]; else first(bent)[f] = evil;
+    const v = await read({ what: k.split('-')[0], ...q[k] }, bent); if (!/does not read/.test(v)) check(false, `${k}.${f} = ${JSON.stringify(evil)} came through`);
+  }
+  for (const addr of [' ' + A, A + '\n', A.toUpperCase(), '02'.repeat(32)]) check(/does not read/.test(await read({ what: 'top' }, { ...REAL.top, top: [{ ...REAL.top.top[0], addr }] })), 'an address in another form: ' + JSON.stringify(addr));
+  check(!JSON.stringify(await read({ what: 'overview' }, { ...REAL.overview, html: '<b>' })).includes('<'), 'an unknown field is left behind');
+  for (const o of [null, {}, { ...REAL.top, top: 5 }, { ...REAL.top, top: Array(1025).fill(REAL.top.top[0]) }]) check(/does not read/.test(await read({ what: 'top' }, o)), 'no list, or too long a one');
+  check(/does not read/.test(await read({ what: 'address', addr: REAL['address-receiver'].addr }, REAL.address)) && /does not read/.test(await read({ what: 'block', height: 5 }, REAL['block-split'])), 'an answer about something else');
+  // the desktop has the same table
+  const rust = readFileSync(join(ROOT, 'node', 'crates', 'goose-wallet-app', 'src', 'explorer.rs'), 'utf8');
+  for (const c of R.EXPLORER_CALLS) check(rust.includes(`"${c.join('|')}"`), 'explorer.rs has the line of ' + c[0]);
 }
 
 console.log(`web wallet reads: ${ok} checks passed, ${bad} failed`);

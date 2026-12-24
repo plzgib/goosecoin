@@ -239,6 +239,8 @@ fn mini_and_full_wallets_mine_and_send() {
         assert!(w.call("chain.block", &json!({"height": 99_999_999}))["error"].as_str().unwrap().contains("No such block"));
         assert_eq!(ok(w.call("chain.tx", &json!({"id": "0".repeat(64)})))["status"], "unknown");
         assert!(w.call("chain.tx", &json!({"id": "nope"}))["ok"] == Value::Bool(false));
+        let s = ok(w.call("chain.stats", &json!({})));
+        assert!(s["hashrate"].is_u64() && s["mined_goose"] != "0" && s["today"]["complete"] == json!(true) && s["burned_goose"].is_string(), "{s}");
     }
 
     // a send from the Mini wallet to the Full wallet; the typo check first
