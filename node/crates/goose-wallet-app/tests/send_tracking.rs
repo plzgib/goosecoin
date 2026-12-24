@@ -1489,7 +1489,7 @@ fn block_sends(p: &Params, height: u64, sends: &[(u8, u8, u64)]) -> String {
     let send = |&(from, to, amount): &(u8, u8, u64)| {
         Tx::Send(Send { from: at(from), to: at(to), amount, fee: p.min_fee, nonce: 1, pk: None, sig: vec![0; SIG_LEN] })
     };
-    block_of(p, height, Body::new(vec![], vec![], sends.iter().map(send).collect()))
+    block_of(p, height, [9; 32], Body::new(vec![], vec![], sends.iter().map(send).collect()))
 }
 
 #[test]
