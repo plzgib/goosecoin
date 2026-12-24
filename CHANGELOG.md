@@ -14,13 +14,13 @@ Faucet
 Mining and science
 - Without a password on the wallet, mining goes on by itself after an update.
 - New switch: open and mine by itself each time the wallet starts, also after a power cut if it had run for 10 minutes. It is off at
-  first, and never works with a password.
+  first, and never works with a password. The wallet does not add itself to your start-up apps.
 - Blocks you find alone say "mined" in Activity.
 - Mining comes back sooner after a silent backup pool or a clock that was set back.
 - Slowing science down can no longer leave it stopped after a crash.
 
 Wallet
-- The Explorer has a page for every address.
+- The Explorer has a page for every address. Its list of sends needs a node of version 1.0.6 or later; the balance always shows.
 - The words in the pictures are in all ten languages.
 - A new key file survives a power cut on Linux and Mac.
 - The Linux wallet closes cleanly when it is stopped with a signal, and draws round shapes on Arch and openSUSE.
