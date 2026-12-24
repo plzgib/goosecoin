@@ -17,7 +17,6 @@ Mining and science
   first, and never works with a password.
 - Blocks you find alone say "mined" in Activity.
 - Mining comes back sooner after a silent backup pool or a clock that was set back.
-- The Windows wallet mines with the fast build of RandomX.
 - Slowing science down can no longer leave it stopped after a crash.
 
 Wallet
@@ -29,6 +28,7 @@ Wallet
 
 Node and tools
 - `goosewallet send --nonce N` sends only as the account's next payment, so a payout can be tried again without paying twice.
+- Windows builds of RandomX always have its speed settings on.
 - Pool statistics and waiting sends cost a node less work.
 - An explorer server with the history of every address.
 - More test vectors for the mainnet rules, and mainnet refuses a clock offset.
