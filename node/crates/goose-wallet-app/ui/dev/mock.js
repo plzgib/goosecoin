@@ -257,7 +257,7 @@
   if (O.update === 'off') upOff(); else setTimeout(() => { if (!upd.last) upLook(); }, 1500);   // the first look, a little after start
   function upSwitch(name, withdrawn) { clearTimeout(upd.timer); O.update = name; O.withdrawn = !!withdrawn; Object.assign(upd, { busy: false, done: false, last: 0 }); if (name === 'off') { upOff(); emit('update', upStatus()); } else upLook(); }
   /* ---- mock faucet state machine (matches Rust faucet.rs IPC contract) ---- */
-  const FAUCET_A = fakeAddr(77);
+  const FAUCET_A = fakeAddr(77), masked = a => a.slice(0, 12) + '…' + a.slice(-6);
   const F_TIERS = [
     { egg_type: 'white', chance_pct: 52.0, pct_label: '52%', range: '0.01 – 0.14 GOOSE', min_goose: '0.01', max_goose: '0.14', mult: 1.12 },
     { egg_type: 'brown', chance_pct: 28.0, pct_label: '28%', range: '0.15 – 0.30 GOOSE', min_goose: '0.15', max_goose: '0.30', mult: 1.26 },
@@ -300,6 +300,7 @@
     koUntil: 0,
     padBroken: false,
   };
+  for (const r of fst.recent) r.address_masked = masked(r.address_masked);
   if (O.faucet === 'grace') {
     const h = 'i_mock_grace1';
     fst.invoices.set(h, { handle: h, quantity: 1, amountBase: 1000420n, amountGoose: '0.0100042', expiresAt: now() - 20, inGrace: true, paidTx: null, settled: false });
@@ -641,7 +642,7 @@
       fst.usedCents = Math.min(fst.capCents, fst.usedCents + rd.amountCents);
       fst.stats.total_claims++; if (rd.egg.egg_type === 'golden') fst.stats.golden_claims++;
       fst.stats.total_cents += rd.amountCents;
-      fst.recent.unshift({ address_masked: st.address || others[0], egg_type: rd.egg.egg_type, amount_goose: amtStr, txid, ts: now() });
+      fst.recent.unshift({ address_masked: masked(st.address || others[0]), egg_type: rd.egg.egg_type, amount_goose: amtStr, txid, ts: now() });
       fst.recent = fst.recent.slice(0, 25);
       fst.launchesUsed = 0; fst.koUntil = 0; fst.padBroken = false;
       fst.cooldownUntil = now() + 1200; fst.cooldownReason = 'claim';

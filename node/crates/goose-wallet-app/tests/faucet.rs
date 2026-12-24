@@ -248,7 +248,7 @@ fn faucet_round_lifecycle_cookie_isolation_and_real_ordinary_send_anti_censorshi
                 "cooldown": { "active": false, "retry_after_secs": 0, "reason": null, "until_ts": 0 },
                 "pending_verification": false,
                 "stats": { "total_claims": 12, "golden_claims": 1, "total_bites": 3, "total_goose_sent": "4.20", "daily_goose_sent": "1.00", "daily_cap_goose": "50.00" },
-                "recent_claims": [{ "address_masked": "goose1abcd…xyz", "egg_type": "golden", "amount_goose": "1.00", "txid": "a".repeat(64), "ts": 1_800_000_000 }],
+                "recent_claims": [{ "address_masked": "goose1abcd…wxyz", "egg_type": "golden", "amount_goose": "1.00", "txid": "a".repeat(64), "ts": 1_800_000_000 }],
                 "odds": [{ "egg_type": "white", "chance_pct": 52.0, "pct_label": "52%", "range": "0.01 – 0.14 GOOSE" }],
                 "daily_pool": { "cap_goose": "50.00", "used_goose": "1.00", "remaining_goose": "49.00", "remaining_pct": 98.0, "reset_ts": 1_800_086_400, "secs_until_reset": 3600, "pacing_status": "normal" },
                 "donation": { "address": mis_bg, "is_demo_placeholder": false },

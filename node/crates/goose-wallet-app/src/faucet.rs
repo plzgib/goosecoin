@@ -2984,18 +2984,25 @@ fn sanitize_txid(v: Option<&Value>, live: bool) -> Value {
     Value::Null
 }
 
+/// "goose1", 4 to 8 characters, "…" and 4 to 8 characters; anything else shows as "goose1…".
 fn sanitize_masked_address(v: Option<&Value>) -> String {
-    let s = v.and_then(Value::as_str).unwrap_or("");
-    let cleaned: String = s
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '…' || *c == '.')
-        .take(64)
-        .collect();
-    if cleaned.starts_with("goose1") {
-        cleaned
-    } else {
-        "goose1…".to_string()
-    }
+    let part = |p: &str| (4..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    v.and_then(Value::as_str)
+        .filter(|s| s.strip_prefix("goose1").and_then(|r| r.split_once('…')).is_some_and(|(a, b)| part(a) && part(b)))
+        .unwrap_or("goose1…")
+        .to_string()
+}
+
+/// "0.01 – 0.14 GOOSE" or "1.00 GOOSE", as the odds table writes a range.
+fn is_goose_range(s: &str) -> bool {
+    let number = |n: &str| {
+        let (whole, part) = n.split_once('.').unwrap_or((n, "0"));
+        [whole, part].iter().all(|d| (1..=8).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_digit()))
+    };
+    s.strip_suffix(" GOOSE").is_some_and(|r| match r.split_once(" – ") {
+        Some((lo, hi)) => number(lo) && number(hi),
+        None => number(r),
+    })
 }
 
 fn clamp_ts_u64(v: Option<&Value>, hi: u64) -> u64 {
@@ -3094,13 +3101,8 @@ fn sanitize_odds(v: Option<&Value>, coin: u64) -> Value {
         let range = m
             .get("range")
             .and_then(Value::as_str)
-            .map(|s| {
-                s.chars()
-                    .filter(|c| c.is_ascii_alphanumeric() || matches!(*c, ' ' | '.' | '-' | '–'))
-                    .take(40)
-                    .collect::<String>()
-            })
-            .filter(|s| !s.is_empty())
+            .filter(|s| is_goose_range(s))
+            .map(str::to_string)
             .unwrap_or_else(|| match (&min_goose, &max_goose) {
                 (Some(lo), Some(hi)) if lo == hi => format!("{hi} GOOSE"),
                 (Some(lo), Some(hi)) => format!("{lo} – {hi} GOOSE"),
@@ -4294,6 +4296,30 @@ mod tests {
         assert!(lock(&f.state).pending_fire_key.is_some());
 
         let _ = srv.join();
+    }
+
+    #[test]
+    fn odds_ranges_and_masked_addresses_keep_only_the_shapes_the_faucet_uses() {
+        let coin = 100_000_000;
+        let range = |r: &str| {
+            let odds = json!([{ "egg_type": "white", "chance_pct": 52.0, "range": r, "min_goose": "0.01", "max_goose": "0.14" }]);
+            sanitize_odds(Some(&odds), coin)[0]["range"].as_str().unwrap().to_string()
+        };
+        assert_eq!(range("0.02 – 0.20 GOOSE"), "0.02 – 0.20 GOOSE");
+        assert_eq!(range("1.00 GOOSE"), "1.00 GOOSE");
+        assert_eq!(range("1 GOOSE"), "1 GOOSE");
+        for other in ["some words", "0.02 – 0.20", "0.02 - 0.20 GOOSE", "1. GOOSE", ".5 GOOSE", "1 – 2 – 3 GOOSE", "about 5 GOOSE", " GOOSE", ""] {
+            assert_eq!(range(other), "0.01 – 0.14 GOOSE", "{other:?}: the amounts beside it are shown instead");
+        }
+
+        let masked = |a: &str| sanitize_masked_address(Some(&json!(a)));
+        for good in ["goose1abcd…wxyz", "goose1abcd2345…6789wxyz"] {
+            assert_eq!(masked(good), good);
+        }
+        for other in ["goose1abc…wxyz", "goose1abcd…xyz", "goose1abcd23456…wxyz", "goose1abcd...wxyz", "goose1ABCD…wxyz", "goose1abcd…wxyz…abcd", "goose1abcd", "abcd…wxyz", ""] {
+            assert_eq!(masked(other), "goose1…", "{other:?}");
+        }
+        assert_eq!(sanitize_masked_address(None), "goose1…");
     }
 
     #[test]
