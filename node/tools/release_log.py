@@ -644,7 +644,7 @@ def cmd_append(a):
     entries, lines, key = read_log(a.log, a.root)
     raw = open(a.line, "rb").read()
     if a.entry_sha256 is not None and sha256(raw) != a.entry_sha256:
-        raise Bad("the new entry is not the one that was checked: run the workflow again")
+        raise Bad("the new entry is not the one that was checked: run all jobs again")
     new = raw.decode("utf-8")
     if new.count("\n") != 1 or not new.endswith("\n"):
         raise Bad("the new entry must be exactly one line")
