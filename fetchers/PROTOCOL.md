@@ -315,7 +315,7 @@ it first proposes or checks for it, a fetcher logs `{"ev": "abuse", "export_time
 - `first_links_low_credit`: of those, how many have a total below 1,000 credit (1,000,000 milli);
 - `moves_waiting`: users with a waiting move in the state after `B`;
 - `top_senders`: the 5 senders that handed in records for the most distinct user IDs since the last
-  export, as `[[sender, user_ids], ...]`.
+  export, as `[[sender, user_ids], ...]`. The count stops at 1,000 user IDs of a sender, and at 1,000 senders.
 
 ## 9. Tests
 

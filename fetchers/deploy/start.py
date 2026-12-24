@@ -20,6 +20,8 @@ come from the service's variables:
   SNAPSHOT_URLS  space-separated goosenodes a finished snapshot goes to (default: NODE_URL)
   PEERS          space-separated "number=https://host" of the other two fetchers, numbers as for POSITION
   KESSLER        default https://kesslerathome.org (its public statistics files)
+  DATA_DIR       where the fetcher keeps the records wallets handed in (default /tmp/fetcher, which a new deploy
+                 empties: give the service a volume and name its folder here, or wallets must send them again)
   PORT           where wallets and the other fetchers reach it (Railway sets it)
   CLIENT_IP_HEADER  the header Railway's proxy puts the caller's address in (default X-Real-IP). Each address
                  may hold only a few of the fetcher's places at once (fetchers/PROTOCOL.md 3a), so it must be
@@ -100,6 +102,9 @@ for x in env.get("PEERS", "").split():
     k, v = x.split("=", 1)
     peers[k] = v.rstrip("/")
 data = os.path.join(env.get("DATA_DIR", "/tmp/fetcher"), which)
+if "DATA_DIR" not in env:
+    print("DATA_DIR is not set: the held records are in %s, and a new deploy starts without them" % data,
+          file=sys.stderr, flush=True)
 now = time.time()
 conf = {
     "position": pos,

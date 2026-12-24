@@ -1,4 +1,5 @@
 """HTTP helpers: one-way sends, GETs, the clock."""
+import collections
 import json
 import threading
 
@@ -57,22 +58,23 @@ def get_json(url, timeout=8):
 
 
 class Sender:
-    """One-way POSTs on worker threads: nothing waits for an answer. A message to an oracle (post_peer) that did
-    not get in is sent again a few times; resend() is called now and then for that."""
+    """One-way POSTs on worker threads: nothing waits for an answer. Each target has threads of its own, so one that
+    does not answer holds up only its own messages. A message to an oracle (post_peer) that did not get in is sent
+    again a few times; resend() is called now and then for that."""
 
     def __init__(self, own_position, workers=8):
         self.pos = own_position
-        self.pool = ThreadPoolExecutor(max_workers=workers)
+        self.pools = collections.defaultdict(lambda: ThreadPoolExecutor(max_workers=workers))
         self.again = wire.Resend()
 
     def post(self, url, obj, timeout=10, headers=None):
         data = json.dumps(obj).encode()
         hdr = {"Content-Type": "application/json", "X-Goose-From": str(self.pos)}
         hdr.update(headers or {})
-        self.pool.submit(request, "POST", url, data, hdr, timeout)
+        self.pools[url].submit(request, "POST", url, data, hdr, timeout)
 
     def post_peer(self, m):
-        self.pool.submit(self._deliver, self.again.add(m))
+        self.pools[m.address].submit(self._deliver, self.again.add(m))
 
     def _deliver(self, m, timeout=10):
         end = time.monotonic() + timeout
@@ -88,4 +90,4 @@ class Sender:
 
     def resend(self):
         for m in self.again.due():
-            self.pool.submit(self._deliver, m)
+            self.pools[m.address].submit(self._deliver, m)

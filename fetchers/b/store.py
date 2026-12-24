@@ -9,6 +9,7 @@ import time
 
 from goose3 import records
 
+from .. import wire
 from . import build, files
 
 
@@ -138,7 +139,7 @@ class Store:
             return ("refused", "layout: %s" % (e,))
         o_uid = rec.obj.user_id
         if not recheck and not sender.startswith("oracle:"):
-            self.senders[1][sender].add(o_uid)
+            wire.note_uid(self.senders[1], sender, o_uid)
         with o.lk:
             if self._known(rec):
                 return ("known", "already held or set aside")

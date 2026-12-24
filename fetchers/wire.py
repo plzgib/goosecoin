@@ -70,6 +70,10 @@ REFUSED = (429, 502, 503)                # no place, now: the message was not ta
 RESEND_WAITS = (0.5, 1, 2, 4, 8, 8)      # seconds before each new try of a refused message, then it is given up
 RESEND_KEEP = 300                        # with so many waiting, a refused message of passed-on records is not kept
 
+KEPT_SENDERS = KEPT_UIDS = 1000          # senders, and user IDs of each, counted for the abuse report
+KEPT_SIGS = 64                           # cores with a signature of one oracle
+KEPT_FINISHED = 64                       # finished snapshots
+
 ORACLE_ROUTES = ("/oracle/proposal", "/oracle/answer", "/oracle/signature", "/oracle/snapshot",
                  "/oracle/records")
 
@@ -252,6 +256,30 @@ class Resend:
         """Seconds until due() has something, or None when nothing waits."""
         with self.lock:
             return max(0.0, self.waiting[0][0] - time.monotonic()) if self.waiting else None
+
+
+# ------------------------------------------------------------------------------- what stays in memory
+
+def note_uid(seen, sender, uid):
+    """Counts a user ID for its sender in the abuse report (PROTOCOL.md 8); seen is a defaultdict(set)."""
+    if (sender in seen or len(seen) < KEPT_SENDERS) and len(seen[sender]) < KEPT_UIDS:
+        seen[sender].add(uid)
+
+
+def keep_newest(d, n):
+    """Drops the oldest entries of a dict until n are left."""
+    for k in list(d)[:-n]:
+        del d[k]
+
+
+def keep_sig(sigs, core, pk, sig):
+    """Adds a signature to sigs, core -> {oracle key: signature}. Each oracle has its own KEPT_SIGS places, so the
+    signatures of one never push out another's."""
+    sigs[core] = {**sigs.pop(core, {}), pk: sig}               # the newest comes last
+    for c in [c for c, by in sigs.items() if pk in by][:-KEPT_SIGS]:
+        del sigs[c][pk]
+        if not sigs[c]:
+            del sigs[c]
 
 
 # ------------------------------------------------------------------------------- the oracle list in force

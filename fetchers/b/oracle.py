@@ -578,6 +578,7 @@ class Oracle:
             self.copies[owner] = cp
             self.log("copy", role="signer", export_time=E, t=t, proposer=owner, records=rs.count())
         cp.props[p.h] = p
+        wire.keep_newest(cp.props, self.PENDING_PER_PROPOSER)
         cp.newest = p
         self._work(cp, p, now)
         return True
@@ -727,11 +728,7 @@ class Oracle:
         self._add_sig(core, keys[pos], sig)
 
     def _add_sig(self, core, pk, sig):
-        self.sigs.setdefault(core, {})[pk] = sig
-        if len(self.sigs) > 64:
-            for c in list(self.sigs)[:-32]:
-                if c not in self.finished:
-                    del self.sigs[c]
+        wire.keep_sig(self.sigs, core, pk, sig)
         self._try_finish(core)
 
     def _try_finish(self, core):
@@ -748,6 +745,7 @@ class Oracle:
                 return
             fin = Fin(sn, core)
             self.finished[core] = fin
+            wire.keep_newest(self.finished, wire.KEPT_FINISHED)
             self.log("finished", export_time=sn.export_time, core_sha3=build.sha3(core).hex(),
                      signers=sn.signers, confirms=len(sn.confirms), entries=len(sn.entries))
             self._hand_in(fin, first=True)
@@ -756,7 +754,7 @@ class Oracle:
         raw = bytes.fromhex(msg["hex"])
         r = _Reader(raw)
         sn = _frame_snapshot(r)
-        if r.pos != r.end:
+        if r.pos != r.end or sn.export_time <= self.chain.tip_state().sci.last_export:
             return
         k, keys = self.chain.oracles()
         if sn.signers >> len(keys) or bin(sn.signers).count("1") < k:
@@ -770,6 +768,7 @@ class Oracle:
         fin.sent_tip = self.tip
         fin.peers_sent = True
         self.finished[sn.core] = fin
+        wire.keep_newest(self.finished, wire.KEPT_FINISHED)
         self.log("finished", export_time=sn.export_time, core_sha3=build.sha3(sn.core).hex(),
                  signers=sn.signers, confirms=len(sn.confirms), entries=len(sn.entries), received=True)
 

@@ -316,7 +316,7 @@ class Fetcher:
         return any(f.E == E and self.passes(f.snap) for f in self.fin.values())
 
     def add_sig(self, core, pk, sig):
-        self.sigs.setdefault(core, {})[pk] = sig
+        wire.keep_sig(self.sigs, core, pk, sig)
         self.try_finish(core)
 
     def try_finish(self, core):
@@ -332,6 +332,7 @@ class Fetcher:
         assert snap.core == core
         f = Finished(snap, core, True)
         self.fin[core] = f
+        wire.keep_newest(self.fin, wire.KEPT_FINISHED)
         self.ev("finished", export_time=E, core_sha3=self.sha3(core), signers=snap.signers,
                 confirms=len(confirms), entries=len(entries))
         self.hand_in(f)
@@ -361,9 +362,12 @@ class Fetcher:
             f = Finished(snap, snap.core, False)
             f.handed = self.chain.tip
             self.fin[snap.core] = f
+            wire.keep_newest(self.fin, wire.KEPT_FINISHED)
 
     def on_signature(self, body):
         core, pos, sig = bytes.fromhex(body["core"]), int(body["position"]), bytes.fromhex(body["sig"])
+        if snapbuild.parse_core(core)[0] <= self.chain.last_export():
+            return
         _, keys = self.oracle_set()
         if 0 <= pos < len(keys) and crypto.verify(keys[pos], self.params.CHAIN_ID + core, self.params.CTX_SNAP, sig):
             self.add_sig(core, keys[pos], sig)

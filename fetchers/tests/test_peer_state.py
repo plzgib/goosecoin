@@ -1,6 +1,9 @@
 """What a peer message may change: a proposal is kept only once its proposer's signature checks and only
 when the proposer sent it, an answer counts only for a core the proposer sent, and a finished snapshot
 is kept only when its signatures check."""
+import asyncio
+import collections
+import threading
 import types
 
 import pytest
@@ -228,13 +231,12 @@ def test_a_keeps_only_a_snapshot_whose_signatures_check(tmp_path):
 def test_a_finished_list_has_a_cap(tmp_path):
     from fetchers.a.fetcher import Fetcher
     f = Fetcher(conf(tmp_path, position=0))
-    for i in range(f.FINISHED_KEEP + 20):
+    for i in range(wire.KEPT_FINISHED + 20):
         f.on_snapshot({"hex": snapshot_raw(core(file_hash=i.to_bytes(32, "big")), [1, 2]).hex()}, 1)
-    assert len(f.finished) == f.FINISHED_KEEP == len(f.finished_cores)
+    assert len(f.finished) == wire.KEPT_FINISHED == len(f.finished_cores)
 
 
 def test_c_hands_a_snapshot_to_the_node(monkeypatch):
-    import asyncio
     from fetchers.c import core as CC
     sent = []
 
@@ -257,3 +259,126 @@ def test_c_hands_a_snapshot_to_the_node(monkeypatch):
 
     asyncio.run(go())
     assert sent == [("http://node/snapshot", {"X-Goose-From": "1"})]
+
+
+# ------------------------------------------------------------------------------- what stays in memory
+
+def test_a_senders_user_ids_are_counted_up_to_a_fixed_size(monkeypatch):
+    monkeypatch.setattr(wire, "KEPT_UIDS", 3)
+    monkeypatch.setattr(wire, "KEPT_SENDERS", 2)
+    seen = collections.defaultdict(set)
+    for sender in "abc":
+        for uid in (1, 1, 2, 3, 4):
+            wire.note_uid(seen, sender, uid)
+    assert seen == {"a": {1, 2, 3}, "b": {1, 2, 3}}
+
+
+@pytest.mark.parametrize("which", ["a", "b", "c"])
+def test_the_stores_count_that_way(monkeypatch, which):
+    """Every store hands a record's user ID to the capped count, once its layout is right."""
+    from goose3.chain import Wallet
+    from goose3.records import sign_keep
+    monkeypatch.setattr(wire, "KEPT_UIDS", 3)
+    owner = Wallet.from_int(5001)
+    ctx = types.SimpleNamespace(
+        params=PARAMS, conf={"data_dir": "/nowhere"}, knobs={"per_sender_queue": 4, "made_ahead": 12},
+        lk=threading.RLock(), chain=types.SimpleNamespace(tip=0, tip_state=lambda: None), newest_users=lambda: None,
+        pub=lambda: types.SimpleNamespace(tip=0), event=lambda *a, **kw: None, ev=lambda *a, **kw: None)
+    # good records, made too far above the tip
+    raws = [sign_keep(PARAMS, uid, owner.addr, 40, owner.pk, owner.sk).encode() for uid in range(1, 6)]
+    if which == "a":
+        from fetchers.a.store import Store
+        st = Store(ctx)
+        for raw in raws:
+            st.submit("keep", raw, "192.0.2.1")
+        seen = st.sender_uids
+    elif which == "b":
+        from fetchers.b.store import Store
+        st = Store(ctx, "/nowhere/records.json")
+        for raw in raws:
+            st.process("keep", raw, "192.0.2.1")
+        seen = st.senders[1]
+    else:
+        from fetchers.c.store import Store
+        st = Store(ctx)
+
+        async def go():
+            for raw in raws:
+                await st.submit("keep", raw, "192.0.2.1")
+        asyncio.run(go())
+        seen = st.sender_uids
+    assert seen == {"192.0.2.1": {1, 2, 3}}
+
+
+def sig_of(c, j):
+    return crypto.sign(KEYS[j][1], PARAMS.CHAIN_ID + c, PARAMS.CTX_SNAP)
+
+
+def made(tmp_path, which):
+    """(fetcher, its take-a-signature, its finished snapshots as cores)."""
+    if which == "a":
+        from fetchers.a.fetcher import Fetcher
+        f = Fetcher(conf(tmp_path, position=0))
+        return f, lambda body, frm: f.on_signature(body, frm), lambda: [x["core"] for x in f.finished]
+    if which == "b":
+        from fetchers.b.oracle import Oracle
+        f = Oracle(conf(tmp_path, position=0))
+        return f, lambda body, frm: f._on_signature(body), lambda: list(f.finished)
+    from fetchers.c.core import Fetcher
+    f = Fetcher(conf(tmp_path, position=0))
+    f.spawn = lambda coro: coro.close()
+    return f, lambda body, frm: f.on_signature(body), lambda: list(f.fin)
+
+
+@pytest.mark.parametrize("which", ["a", "b", "c"])
+def test_one_oracles_signatures_have_their_own_places(tmp_path, monkeypatch, which):
+    """However many cores one oracle signs, only its newest stay, and the core another one signed still finishes."""
+    monkeypatch.setattr(wire, "KEPT_SIGS", 5)
+    f, take, finished = made(tmp_path, which)
+    real = core()
+    take({"core": real.hex(), "position": 1, "sig": sig_of(real, 1).hex()}, 1)
+    for i in range(80):                                          # over the 64 that B kept in all
+        c = core(file_hash=i.to_bytes(32, "big"))
+        take({"core": c.hex(), "position": 2, "sig": sig_of(c, 2).hex()}, 2)
+    assert len(f.sigs) == 6 and real in f.sigs and c in f.sigs
+    take({"core": real.hex(), "position": 2, "sig": sig_of(real, 2).hex()}, 2)
+    assert finished() == [real]
+
+
+def test_c_keeps_no_signature_of_something_that_is_no_core(tmp_path):
+    f, take, _ = made(tmp_path, "c")
+    with pytest.raises(ValueError):                              # the message is refused
+        take({"core": "ab" * 40, "position": 1, "sig": sig_of(b"\xab" * 40, 1).hex()}, 1)
+    assert f.sigs == {}
+
+
+@pytest.mark.parametrize("which", ["b", "c"])
+def test_finished_snapshots_have_a_cap(tmp_path, monkeypatch, which):
+    monkeypatch.setattr(wire, "KEPT_FINISHED", 3)
+    f, take, finished = made(tmp_path, which)
+    cores = [core(file_hash=i.to_bytes(32, "big")) for i in range(5)]
+    for c in cores:
+        for j in (1, 2):
+            take({"core": c.hex(), "position": j, "sig": sig_of(c, j).hex()}, j)
+    assert finished() == cores[2:]
+
+
+def test_b_takes_no_snapshot_of_an_export_the_chain_has_passed(tmp_path):
+    f, _, finished = made(tmp_path, "b")
+    body = {"hex": snapshot_raw(core(), [1, 2]).hex()}
+    sci = f.chain.tip_state().sci
+    before, sci.last_export = sci.last_export, E
+    f._on_snapshot(body)
+    assert finished() == []
+    sci.last_export = before
+    f._on_snapshot(body)
+    assert finished() == [core()]
+
+
+def test_b_a_copy_keeps_the_newest_proposals_only(tmp_path):
+    s = SignerB(tmp_path)
+    s.file_ready()
+    msgs = [proposal(core(base=240 + 120 * i), KEYS[1][1], t=1) for i in range(s.f.PENDING_PER_PROPOSER + 5)]
+    for m in msgs:
+        s.take(m, 1)
+    assert s.waiting() == {m["core"] for m in msgs[5:]} == {p.core.hex() for p in s.copy(1).props.values()}

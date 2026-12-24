@@ -474,8 +474,7 @@ class Fetcher:
         self.add_sig(core, keys[pos], sig)
 
     def add_sig(self, core, pk, sig):
-        d = self.sigs.setdefault(core, {})
-        d[pk] = sig
+        wire.keep_sig(self.sigs, core, pk, sig)
         self.try_finish(core)
 
     def try_finish(self, core):
@@ -542,12 +541,10 @@ class Fetcher:
                               "handed_tip": 0, "raw": raw, "signers": len(poss)})
         self.prune_finished()
 
-    FINISHED_KEEP = 64
-
     def prune_finished(self):
-        """Finished snapshots of exports the chain has passed are dropped, and at most FINISHED_KEEP stay."""
+        """Finished snapshots of exports the chain has passed are dropped, and at most KEPT_FINISHED stay."""
         done = self.chain.pub.state.sci.last_export
-        keep = [f for f in self.finished if f["E"] > done][-self.FINISHED_KEEP:]
+        keep = [f for f in self.finished if f["E"] > done][-wire.KEPT_FINISHED:]
         if len(keep) != len(self.finished):
             self.finished = keep
             self.finished_cores = {f["core"] for f in keep}

@@ -11,6 +11,7 @@ import traceback
 from goose3.errors import CodecError
 from goose3.state import ZERO32
 
+from .. import wire
 from .recs import better, get_rec
 from .xmlread import shows_code
 
@@ -105,7 +106,7 @@ class Store:
             self._finish(fut, None, rtype, 0, sender, "refused", "layout: %s" % e)
             return fut
         if source == "wallet":
-            self.sender_uids[sender].add(rec.uid)
+            wire.note_uid(self.sender_uids, sender, rec.uid)
         cur = self.held[rtype].get(rec.uid)
         asd = self.aside[rtype].get(rec.uid)
         if (cur is not None and cur.h == rec.h) or (

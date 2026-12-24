@@ -7,6 +7,7 @@ import threading
 
 from goose3.state import ZERO32
 
+from .. import wire
 from . import core as C
 from . import recs
 from .recs import Rec
@@ -172,7 +173,7 @@ class Store:
             return self._out(kind, 0, sender, "refused", "layout", None)
         if not sender.startswith("oracle:"):
             with self.lock:
-                self.sender_uids[sender].add(rec.uid)
+                wire.note_uid(self.sender_uids, sender, rec.uid)
         with self.lock:
             if self._known(rec):
                 return self._out(kind, rec.uid, sender, "known", "", None)

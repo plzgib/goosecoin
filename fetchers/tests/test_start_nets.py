@@ -83,6 +83,15 @@ def test_the_proxys_header_can_be_turned_off(tmp_path):
     assert wire.per_address_cap(d) == wire.MAX_PER_ADDRESS
 
 
+def test_a_start_without_a_data_folder_says_where_the_records_are():
+    program = ("import os, runpy, sys; os.environ.pop('DATA_DIR', None); "
+               "os.makedirs = lambda *a, **kw: sys.exit('the test ends here'); "
+               "runpy.run_path(%r, run_name='__main__')" % START)
+    e = dict(os.environ, NET_ID="goosecoin-main-rehearsal", POSITION="1", NODE_URL="http://127.0.0.1:1")
+    said = subprocess.run([sys.executable, "-c", program], env=e, capture_output=True, text=True, timeout=30).stderr
+    assert "DATA_DIR is not set: the held records are in /tmp/fetcher/a" in said and "the test ends here" in said
+
+
 MAINNET = dict(NET_ID="goosecoin-main", GENESIS_TIME="")
 
 

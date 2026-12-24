@@ -257,6 +257,22 @@ def _sender(which, url, ends):
     return (lambda path, obj: loop.call_soon_threadsafe(f.send_to, 1, path, obj)), f
 
 
+def test_b_a_peer_that_does_not_answer_holds_up_only_its_own_messages():
+    ends, peer = [], _Peer(None, 0)
+    with socket.create_server(("127.0.0.1", 0)) as silent:          # takes connections and says nothing
+        _, f = _sender("b", peer.url, ends)
+        f.seat = wire.Seat(PKS, 0, {1: "http://127.0.0.1:%d" % silent.getsockname()[1], 2: peer.url})
+        for _ in range(20):                                         # more than its threads
+            f.send_peer(1, "/oracle/records", {"records": []})
+        f.send_peer(2, "/oracle/records", {"records": []})
+        try:
+            assert _wait(lambda: peer.took, 5)
+        finally:
+            peer.srv.shutdown()
+            for end in ends:
+                end()
+
+
 def _wait(what, seconds=8):
     end = time.monotonic() + seconds
     while not what() and time.monotonic() < end:
