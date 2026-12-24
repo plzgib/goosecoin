@@ -15,6 +15,6 @@ One page: what each folder is. Rules are in [CLAUDE.md](CLAUDE.md); the chain ru
 | `.claude/` | Claude Code settings and the repo-flow skill. |
 
 The web wallet's page, its tests and its releases are in [goosecoin-web-wallet](https://github.com/plzgib/goosecoin-web-wallet), which uses
-this repository at one fixed commit. A change to it goes there, not here.
+this repository at one fixed commit. A change to the page goes there, not here.
 
 Live services deploy from `main`; which paths redeploy which service is set in the hosting settings, not in this repo.
