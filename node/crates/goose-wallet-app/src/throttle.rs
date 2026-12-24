@@ -226,6 +226,7 @@ impl<F: Freezer> Worker<F> {
                 return;
             }
             let Some(root) = root.filter(|_| pct < 100) else {
+                self.failed.store(false, Ordering::SeqCst); // nothing to hold back: the next round tells anew
                 self.wait(self.period * 10, pct, root);
                 continue;
             };
@@ -752,6 +753,9 @@ mod tests {
         t.set(30, Some(1));
         std::thread::sleep(Duration::from_millis(200));
         assert!(!t.working(), "a freeze that did not work: the dial changes nothing");
+        t.set(100, Some(1));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(t.working() == LIVE, "at 100 there is nothing to freeze, so nothing that does not work");
         t.release();
         // one program gone between the look and the freeze, the other frozen: no failure; and a failed round heals
         let f = Fake {

@@ -1381,6 +1381,24 @@ fn each_send_received_is_its_own_line_with_its_sender_and_block() {
 }
 
 #[test]
+fn a_send_whose_block_is_replaced_while_the_blocks_are_read_counts_once() {
+    let r = rig_n("receipts-reorg", false);
+    let me = r.w.call("app.info", &json!({}))["address"].as_str().unwrap().to_string();
+    let me = goose_wallet::addr::decode(&me).unwrap();
+    // block 5001 is read, then replaced: the same send is in block 5002 of the new chain
+    for h in [5001, 5002] {
+        r.pool.blocks.lock().unwrap().insert(h, block_with(&r.p, h, me, &[(2, 100)]));
+        r.block();
+    }
+    r.pool.balance.fetch_add(100 + 50, Ordering::SeqCst); // and 50 more from elsewhere (a goose pool)
+    r.w.tick();
+    let a = r.w.call("wallet.activity", &json!({}));
+    let line = |x: &Value| (x["amount_goose"].as_str().unwrap().to_string(), x["height"].as_u64(), x["other"].is_string());
+    let got: Vec<_> = a["items"].as_array().unwrap().iter().map(line).collect();
+    assert_eq!(got, [("0.0000005".to_string(), Some(5002), false), ("0.000001".to_string(), Some(5002), true)], "{a}");
+}
+
+#[test]
 fn a_block_whose_sends_are_not_the_ones_its_header_names_gives_no_sender() {
     let r = rig("receipts-spliced");
     let me = r.w.call("app.info", &json!({}))["address"].as_str().unwrap().to_string();

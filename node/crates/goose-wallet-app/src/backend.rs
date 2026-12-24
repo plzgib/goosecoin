@@ -4767,6 +4767,7 @@ impl Backend {
         type Due = Vec<(String, String, Option<u64>)>;
         let (due, open, behind): (Due, Vec<u64>, bool) = {
             let mut i = lock(&self.inner);
+            i.resent_at = i.resent_at.min(now()); // the clock was set back: the wait does not grow by it
             if now() < i.resent_at + RESEND_SECONDS {
                 return;
             }
