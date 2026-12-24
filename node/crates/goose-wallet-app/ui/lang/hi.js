@@ -1431,7 +1431,7 @@ GOOSE_I18N.pack('hi', {
     "a wallet with a password never opens by itself": "पासवर्ड वाला वॉलेट कभी अपने आप नहीं खुलता",
     "Open and mine by itself each time the wallet starts": "वॉलेट हर बार शुरू होने पर अपने आप खुले और माइनिंग करे",
     "This wallet has a password, so it never opens by itself.": "इस वॉलेट में पासवर्ड है, इसलिए यह कभी अपने आप नहीं खुलता।",
-    "After a power cut too. The wallet does not add itself to your PC’s start-up apps: do that yourself. GPU science stays off until you turn it on.": "बिजली जाने के बाद भी। वॉलेट खुद को आपके पीसी के स्टार्ट-अप ऐप में नहीं जोड़ता: यह आप खुद करें। GPU साइंस तब तक बंद रहता है जब तक आप उसे चालू न करें।",
+    "After a power cut too, if the wallet ran for # minutes before it. The wallet does not add itself to your PC’s start-up apps: do that yourself. GPU science stays off until you turn it on.": "बिजली जाने के बाद भी, अगर उससे पहले वॉलेट {1} मिनट चला हो। वॉलेट खुद को आपके पीसी के स्टार्ट-अप ऐप में नहीं जोड़ता: यह आप खुद करें। GPU साइंस तब तक बंद रहता है जब तक आप उसे चालू न करें।",
     "The wallet opens and mines by itself each time it starts.": "वॉलेट हर बार शुरू होने पर अपने आप खुलता है और माइनिंग करता है।",
     "Start with a new folder": "नए फ़ोल्डर से शुरू करें",
     "Start with the wallet": "वॉलेट के साथ शुरू करें",

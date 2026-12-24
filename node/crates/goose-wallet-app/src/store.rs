@@ -103,8 +103,6 @@ pub struct Settings {
     pub mining_waits: bool,
     /// This run opened the wallet and mined with nobody there, and has not lasted 10 minutes yet (`Backend::ran_for`).
     pub on_trial: bool,
-    /// The wallet was locked and not opened since: the next start leaves it locked, whatever `open_alone` says.
-    pub locked: bool,
     /// Not kept in the file: why settings.json could not be read at this start. The values here are then a new
     /// wallet's, not the person's: nothing is written over the file, the wallet stays offline and does not mine, until
     /// the person has looked at them (`take_over`).
@@ -173,7 +171,7 @@ fn parse_settings(t: &[u8]) -> Option<Value> {
         && kind(&["proxy", "pool_url", "language", "allow_move_to"], Value::is_string)
         && kind(&["start_mining", "idle_lock", "keep_in_tray", "own_node", "solo", "gpu_on"], Value::is_boolean)
         && kind(&["pause_on_battery", "on_trial", "science_held", "schedule_on", "mining_toasts"], Value::is_boolean)
-        && kind(&["tray_hint_seen", "classic_mining", "running", "mining_waits", "open_alone", "locked"], Value::is_boolean)
+        && kind(&["tray_hint_seen", "classic_mining", "running", "mining_waits", "open_alone"], Value::is_boolean)
         && kind(&["threads", "paused_until", "temp_limit_c", "gpu_pct", "sci_user"], Value::is_u64)
         && kind(&["schedule_done"], Value::is_i64)
         && kind(&["fetchers", "schedule"], Value::is_array);
@@ -270,7 +268,6 @@ impl Settings {
             running: v.get("running").and_then(Value::as_bool).unwrap_or(false),
             mining_waits: v.get("mining_waits").and_then(Value::as_bool).unwrap_or(false),
             on_trial: v.get("on_trial").and_then(Value::as_bool).unwrap_or(false),
-            locked: v.get("locked").and_then(Value::as_bool).unwrap_or(false),
             unread,
         }
     }
@@ -323,7 +320,7 @@ impl Settings {
                     "allow_move_to": self.allow_move_to, "schedule_on": self.schedule_on,
                     "schedule": crate::schedule::to_json(&self.schedule), "schedule_done": self.schedule_done,
                     "running": self.running, "mining_waits": self.mining_waits, "open_alone": self.open_alone,
-                    "on_trial": self.on_trial, "locked": self.locked}),
+                    "on_trial": self.on_trial}),
         )
     }
 }
@@ -901,11 +898,11 @@ mod tests {
         assert!(!Settings::load(&dir).open_alone, "no settings file");
         std::fs::write(dir.join("settings.json"), r#"{"threads": 2, "start_mining": true}"#).unwrap();
         let mut s = Settings::load(&dir);
-        assert!(s.start_mining && !s.open_alone && !s.on_trial && !s.locked, "a file from an earlier version");
-        (s.open_alone, s.on_trial, s.locked) = (true, true, true);
+        assert!(s.start_mining && !s.open_alone && !s.on_trial, "a file from an earlier version");
+        (s.open_alone, s.on_trial) = (true, true);
         s.save(&dir).unwrap();
         let s = Settings::load(&dir);
-        assert!(s.open_alone && s.on_trial && s.locked);
+        assert!(s.open_alone && s.on_trial);
         for not_true in ["1", r#""true""#, "null"] {
             std::fs::write(dir.join("settings.json"), format!(r#"{{"open_alone": {not_true}}}"#)).unwrap();
             assert!(!Settings::load(&dir).open_alone, "{not_true}");

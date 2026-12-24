@@ -1411,6 +1411,51 @@ fn an_update_during_rest_does_not_lose_the_mining_that_rests() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The switch is on, the person stops mining, and an update restarts the wallet: it opens, mining stays off as they left
+/// it, and the end of a Rest gives nothing back. The next ordinary start mines again, as the switch says.
+#[test]
+fn after_an_update_mining_that_the_person_stopped_stays_off_with_the_switch_on() {
+    for rest in [false, true] {
+        let (dir, b) = new_wallet(&format!("stopped-{rest}"), None, full);
+        assert_eq!(b.call("settings.set", &json!({"open_alone": true}))["open_alone"], true);
+        assert_eq!(b.call("mining.set", &json!({"on": true, "threads": 1}))["on"], true);
+        assert_eq!(b.call("mining.set", &json!({"on": false}))["on"], false);
+        let rows = json!([{"days": 127, "at": 0, "level": "rest"}]);
+        assert_eq!(b.call("settings.set", &json!({"schedule_on": rest, "schedule": rows}))["ok"], true);
+        b.close_for_restart();
+        drop(b);
+        let b = full(&dir);
+        b.tick();
+        assert_eq!(seen(&b), (json!("open"), json!(false)), "Rest: {rest}");
+        assert_eq!(b.call("settings.set", &json!({"schedule_on": false}))["ok"], true);
+        assert_eq!(mining_on(&b), json!(false), "Rest: {rest}, once it ended");
+        quit(b);
+        let b = full(&dir);
+        assert_eq!(seen(&b), opens_and_mines(), "Rest: {rest}, the next start");
+        quit(b);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// While the schedule's Rest holds mining nothing mines, so a crash then is not taken for mining that crashes the wallet:
+/// the next start opens by itself all the same.
+#[test]
+fn a_crash_while_mining_rests_does_not_make_the_next_start_wait() {
+    let (dir, mut b) = new_wallet("rest-crash", None, full);
+    let rows = json!([{"days": 127, "at": 0, "level": "rest"}]);
+    let s = b.call("settings.set", &json!({"open_alone": true, "schedule_on": true, "schedule": rows}));
+    assert_eq!(s["schedule_now"], "rest", "{s}");
+    for start in 1..=2 {
+        crash(b);
+        b = full(&dir);
+        b.tick();
+        assert_eq!(seen(&b), (json!("open"), json!(false)), "start {start}");
+        assert_eq!(b.call("settings.get", &json!({}))["mining_waits"], false, "start {start}");
+    }
+    quit(b);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// "Open and mine by itself each time the wallet starts": off by default. Turned on, it turns the start setting on
 /// too, and a wallet without a password opens and mines at every start, after a crash or a power cut as well (mining does not wait
 /// then). GPU science stays off after the crash all the same. A look (--check) opens nothing.
@@ -1551,33 +1596,6 @@ fn a_wallet_with_a_password_never_opens_by_itself() {
     assert_eq!(b.call("settings.get", &json!({}))["open_alone"], false, "the switch came back with the password gone");
     quit(b);
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// A wallet that was locked and not opened again stays locked at the next start, whatever the switch says: after a quit
-/// and after a power cut. Once the person has opened it, the switch counts again.
-#[test]
-fn a_wallet_that_was_locked_does_not_open_by_itself() {
-    for cut in [false, true] {
-        let (dir, b) = new_wallet(&format!("locked-first-{cut}"), None, full);
-        assert_eq!(b.call("settings.set", &json!({"open_alone": true}))["open_alone"], true);
-        assert_eq!(b.call("wallet.lock", &json!({}))["ok"], true);
-        let end = if cut { crash } else { quit };
-        end(b);
-        for _ in 0..2 {
-            let b = full(&dir);
-            b.tick();
-            assert_eq!(seen(&b), stays_locked(), "cut: {cut}");
-            end(b);
-        }
-        let b = full(&dir);
-        assert_eq!(b.call("wallet.unlock", &json!({"password": null}))["ok"], true);
-        assert_eq!(seen(&b), opens_and_mines(), "cut: {cut}");
-        end(b);
-        let b = full(&dir);
-        assert_eq!(seen(&b), opens_and_mines(), "cut: {cut}");
-        b.close();
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }
 
 #[test]

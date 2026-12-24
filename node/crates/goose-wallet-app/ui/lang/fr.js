@@ -1431,7 +1431,7 @@ GOOSE_I18N.pack('fr', {
     "a wallet with a password never opens by itself": "un portefeuille avec mot de passe ne s’ouvre jamais tout seul",
     "Open and mine by itself each time the wallet starts": "Ouvrir et miner tout seul à chaque démarrage du portefeuille",
     "This wallet has a password, so it never opens by itself.": "Ce portefeuille a un mot de passe, il ne s’ouvre donc jamais tout seul.",
-    "After a power cut too. The wallet does not add itself to your PC’s start-up apps: do that yourself. GPU science stays off until you turn it on.": "Après une coupure de courant aussi. Le portefeuille ne s’ajoute pas aux applications de démarrage de votre PC : faites-le vous-même. La science GPU reste désactivée jusqu’à ce que vous l’activiez.",
+    "After a power cut too, if the wallet ran for # minutes before it. The wallet does not add itself to your PC’s start-up apps: do that yourself. GPU science stays off until you turn it on.": "Après une coupure de courant aussi, si le portefeuille tournait depuis {1} minutes. Le portefeuille ne s’ajoute pas aux applications de démarrage de votre PC : faites-le vous-même. La science GPU reste désactivée jusqu’à ce que vous l’activiez.",
     "The wallet opens and mines by itself each time it starts.": "Le portefeuille s’ouvre et mine tout seul à chaque démarrage.",
     "Start with a new folder": "Démarrer avec un nouveau dossier",
     "Start with the wallet": "Démarrer avec le portefeuille",

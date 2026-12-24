@@ -1166,7 +1166,9 @@ impl Backend {
         }
         let science_again = note.is_some_and(|(_, sci)| sci) && settings.gpu_on && settings.paused_until == 0;
         let mining_again = note.is_some_and(|(m, _)| m) && !unread;
-        let opens = save && (mining_again || settings.open_alone && !settings.mining_waits && !settings.locked);
+        let opens = save && (mining_again || settings.open_alone && !settings.mining_waits);
+        // mining was off as an update's restart began: it stays off, whatever the settings say
+        let mines = note.is_none_or(|(m, _)| m);
         let throttle = crate::throttle::Throttle::new(&cfg.data);
         let b = Arc::new(Backend {
             started: std::time::Instant::now(),
@@ -1228,11 +1230,11 @@ impl Backend {
             // failed above has not set it. A mark that cannot be written only means a crash is not noticed.
             let mut i = lock(&b.inner);
             i.settings.running = true;
-            i.settings.on_trial = opens;
+            i.settings.on_trial = false; // `open_by_itself` sets it, when it mines
             let _ = i.settings.save(&b.cfg.data);
         }
         if opens {
-            b.open_by_itself();
+            b.open_by_itself(mines);
         }
         Ok(b)
     }
@@ -1942,13 +1944,24 @@ impl Backend {
     }
 
     /// Opens the wallet at the start with nobody there (`open_from` decides when), here and not on the screens, so that it
-    /// works with the window hidden too. No password is given: a key file that has one stays shut.
-    fn open_by_itself(&self) {
+    /// works with the window hidden too. No password is given: a key file that has one stays shut. `mines`: the start setting
+    /// counts.
+    fn open_by_itself(&self, mines: bool) {
         let _one = lock(&self.file_lock);
         let Ok(text) = self.key_text() else { return };
         let Ok((_, keys)) = keyfile::open(&text, None) else { return };
-        if !self.take_keys(Arc::new(keys), text) {
+        if !self.take_keys(Arc::new(keys), text, mines) {
             return;
+        }
+        {
+            // kept before mining starts, for the start after a crash to find. When it cannot be kept (a full disk) mining
+            // waits for the person: if mining crashes the wallet, it would do so at every start
+            let mut i = lock(&self.inner);
+            i.settings.on_trial = true;
+            if i.settings.save(&self.cfg.data).is_err() {
+                i.settings.on_trial = false;
+                return;
+            }
         }
         if self.mode() == "pool" {
             // the ticks sign in, until the pool answers (`signin_due`): a PC that just started may have no network yet, and
@@ -1961,13 +1974,13 @@ impl Backend {
 
     /// The person opened the wallet, from the key file text `text`: mining starts if the setting says so.
     fn opened(&self, keys: Arc<Keys>, text: Zeroizing<String>) {
-        if self.take_keys(keys, text) {
+        if self.take_keys(keys, text, true) {
             let _ = self.apply_mining(true, None);
         }
     }
 
-    /// The wallet is open from here. Whether mining starts with it now.
-    fn take_keys(&self, keys: Arc<Keys>, text: Zeroizing<String>) -> bool {
+    /// The wallet is open from here. Whether mining starts with it now; `by_setting`: the start setting counts.
+    fn take_keys(&self, keys: Arc<Keys>, text: Zeroizing<String>, by_setting: bool) -> bool {
         let start = {
             let mut i = lock(&self.inner);
             i.keys = Some(keys);
@@ -1975,11 +1988,8 @@ impl Backend {
             self.last_touch.store(now(), Ordering::SeqCst);
             i.last = None;
             i.signin_until = 0;
-            if std::mem::take(&mut i.settings.locked) {
-                let _ = i.settings.save(&self.cfg.data);
-            }
             // after a crash the setting waits for the person's next own instruction (#158)
-            i.settings.start_mining && !i.settings.mining_waits
+            by_setting && i.settings.start_mining && !i.settings.mining_waits
         };
         self.password_ends_open_alone();
         // a restart into an update with mining on: mining carries on
@@ -2013,8 +2023,6 @@ impl Backend {
             if !stopped {
                 goose_node::net::guard::log::warn("the wallet locked, but mining did not take the stop");
             }
-            i.settings.locked = true;
-            let _ = i.settings.save(&self.cfg.data);
         }
         Ok(json!({}))
     }

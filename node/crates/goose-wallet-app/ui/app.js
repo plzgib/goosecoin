@@ -1494,7 +1494,7 @@
             <section class="st-blk" aria-labelledby="st-fx-h"><h3 id="st-fx-h">Start-up</h3>
               ${sw('st-start', 'Start mining when the wallet opens', s.start_mining)}
               ${sw('st-alone', 'Open and mine by itself each time the wallet starts', s.open_alone)}
-              <p class="mut">${i.protected ? 'This wallet has a password, so it never opens by itself.' : 'After a power cut too. The wallet does not add itself to your PC’s start-up apps: do that yourself. GPU science stays off until you turn it on.'}</p>
+              <p class="mut">${i.protected ? 'This wallet has a password, so it never opens by itself.' : 'After a power cut too, if the wallet ran for 10 minutes before it. The wallet does not add itself to your PC’s start-up apps: do that yourself. GPU science stays off until you turn it on.'}</p>
               ${sw('st-mtoast', 'Show a message for each payout from mining or the goose pool', s.mining_toasts)}
               ${sw('st-tray', 'Keep running in the tray when I close the window', s.keep_in_tray !== false)}
               ${sw('st-classic', 'Classic mining, as in 1.0.0. Try it if mining got slower after an update.', s.classic_mining)}
