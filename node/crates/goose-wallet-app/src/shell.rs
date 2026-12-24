@@ -304,6 +304,12 @@ fn cannot_start(why: &str, person: bool) -> i32 {
 }
 
 pub fn main() -> i32 {
+    // WebKitGTK 2.52 and later can draw round shapes in the pictures as diamonds; without multisampling they are round
+    // (#159). Set before any thread starts; a person's own choice stays.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WEBKIT_SKIA_MSAA_SAMPLE_COUNT").is_none() {
+        std::env::set_var("WEBKIT_SKIA_MSAA_SAMPLE_COUNT", "0");
+    }
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let (mut cfg, start, faucet_override) = match parse(&argv) {
         Ok(x) => x,
@@ -395,7 +401,7 @@ fn stop_science_on_signal(backend: &Arc<Backend>) {
     let _ = std::thread::Builder::new().name("ending".into()).spawn(move || loop {
         if crate::ending::asked() {
             b.close();
-            std::process::exit(143);
+            crate::ending::end_now(143);
         }
         std::thread::sleep(Duration::from_millis(100));
     });
