@@ -150,8 +150,38 @@ Read-only, and open to anyone who can reach the node, except where it says "loca
 - A wallet builds and signs its own transactions (01 §7) and sends the bytes. The node
   holds no private key and has no call that signs or spends.
 - JSON views of blocks and transactions for people (the explorer's pages, the history of
-  an address) are a separate set of calls, written with the explorer (work package 1.5).
-  They are made from the bytes and never turned back into bytes (01 §10).
+  an address) are a separate set of calls, below. They are made from the bytes and never
+  turned back into bytes (01 §10).
+
+### The explorer (`/api/explorer/`, Rust node only)
+
+Only on a node started with `--explorer`; any other answers 404 `not_found`. The node then keeps
+an index of its best chain in a file of its own, `<data>/explorer.sqlite3`. It replays each block with the
+chain's rules, writes what every address got and sent, and checks on every block that these lines add up to
+what the address's balance did (and every 1,000 blocks and on payout days that the state has the root of the
+header). If they do not, or a file cannot be read, every call here answers 503 `explorer_stopped`, the log says
+why once, and the node goes on. The file can be deleted at any time while the node is stopped; it is made again
+from the first block.
+Before the index has written anything the answer is 503 `not_ready`; while it catches up, `height` says how
+far it is.
+
+Addresses are `goose1` text both ways, numbers are decimal strings, amounts are base units, a day is the UTC day
+by its first second. A sum can be more than 64 bits hold (a coin can be sent many times). Every answer has `ok`
+and `height`. Lists come newest first (days: oldest first), 25 a page; `next` is the `before` of the next page, or
+null, and only to be passed back. A name the call does not have, or a missing one, is `bad_request`.
+
+| call | answer |
+|---|---|
+| `overview` | `id`, `time`, `tip` (the node's height), `mined`, `burned`, `circulating` (mined minus burned), `max_supply`, `next_reward`, `holders` (addresses with a balance or locked coins), `addresses` (ever seen), `sends`, `sent`, `fees`, `fees_burned`, `fees_to_pool`. `holders` and `addresses` leave out the goose pool, the vault and the burn address |
+| `address?addr=` | `addr`, `name` (`pool`, `vault`, `burn`, `dev` where the network has a dev share, or null), `balance`, `locked_pool`, `locked_vault` (what is still to come out of each), `sends_out`, `sends_in`, `sent` (without fees), `received`, `fees`, `mined`, `blocks_mined`, `science_pool`, `science_vault` (granted so far), `unlocked` (come out of both so far), `first`, `last` (`{height, time}` of the first and the newest block with a line, or null), `first_from`: `{kind: "send", addr, id}`, `{kind: "mined"}`, `{kind: "science"}` or null |
+| `history?addr=&kind=&before=` | `lines`: list of `{kind, height, time, amount}`. `kind` is `all` (or left out), `in`, `out`, `mined` or `science` (`pool`, `vault` and `unlocked` lines). `in` and `out` lines have `id`, `from`, `to`, `fee` (an `out` amount is without it). `pool` and `vault` are science grants, which start locked. `mined` is a line for each block in the newest 7 days; an older day is one line with `day` and `blocks`. `unlocked` is one line a day with `day`. The chain's own addresses also have `reward`, `fees` (their parts of rewards and fees) and `paid` (what went out to people), one line a day. The `height` of a day's line is the last block of that day that touched the address. While pages are read the day under way goes on: its lines change and move up on the first page only. The pages after it keep the 7 days of the first page; a `before` so old that these rows are gone (a day's blocks or more) is `bad_request`. For every address `in + mined + unlocked + reward + fees - out - out's fees - paid` is the balance |
+| `days` | `days`: at most the newest 400, a day with no block is absent: `{day, blocks, sends, sent, fees, burned, mined, science, new, active, hashes}`: `burned` counts fees and sends to the burn address, `science` what was granted, `new` addresses first seen, `active` addresses that sent or received, `hashes` the sum of the blocks' work |
+| `days?addr=` | the same of one address, days with a change only: `{day, balance (at its end), received, sent, fees, mined, unlocked}` |
+| `blocks?before=` | `blocks`: `{height, id, time, miner, pool (true: a split block), paid (how many miners), sends, size, reward, fees}` |
+| `block?height=` | `id`, `reward`, `miners`: every one paid, `{addr, amount}`, `to_pool`, `to_vault`, `fees`, `fees_burned`, `fees_to_pool`, `granted_pool`, `granted_vault` (not 0 on a payout day only); `height` is the block's own. No such block: 404 |
+| `sends?before=` | `sends`: `{id, height, time, from, to, amount, fee}` |
+| `top` | `top`: the 100 addresses with the most, locked coins counted: `{addr, name, balance, locked, share}`, `share` the percent of `circulating` with 4 decimals. The burn address is left out |
+| `waiting`, `waiting?addr=` | `sends`: at most 100 sends that wait in this node, highest fee first: `{id, from, to, amount, fee}` |
 
 ## 4. Pool mode (`/pool/`), 07 §6
 
@@ -411,14 +441,13 @@ points, no points for a late head or body, and an idle time of 30 seconds howeve
 ## 7. Words for `error`
 
 `bad_request`, `bad_hex`, `too_large`, `not_found`, `not_allowed`, `too_many`, `busy`,
-`not_ready`, `other_chain`, `no_session`, `old_job`, `duplicate`, `low_share`.
+`not_ready`, `other_chain`, `no_session`, `old_job`, `duplicate`, `low_share`, `explorer_stopped`.
 
 ## Open points
 
 - A side of a fork whose first 3,000 headers hold less work than the node's tip while
   the whole of it holds more (see §2).
 - Whether `GET /p2p/blocks` should also be offered packed (the bytes, not hex).
-- The explorer's calls and the history of an address (work package 1.5).
 - What the bridge guardian needs beyond `/api/account`, `/api/block` and `/p2p/blocks`.
 - Whether the pool's window of 512 shares and the share of 1/64 stay as on goosecoin-2
   (they are what members are paid by today).

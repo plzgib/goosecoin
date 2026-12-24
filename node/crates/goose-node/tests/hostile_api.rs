@@ -185,6 +185,7 @@ fn a_page_may_read_every_answer_under_api_and_pool_and_none_under_local() {
         (400, get(port, "/api/history", "h")),
         (400, post("/api/status", "{}")),
         (404, get(port, "/api/nothing", "h")),
+        (404, get(port, "/api/explorer/overview", "h")), // this node is no explorer server
         (404, get(port, "/pool/stats", "h")), // this node is no pool
         (404, post("/pool/hello", "{}")),
     ] {

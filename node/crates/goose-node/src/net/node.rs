@@ -152,6 +152,8 @@ pub struct Node {
     pub team: crate::mine::team::TeamStats,
     /// The team's per-worker science speed, for `GET /pool/science` (off until `science.watch`).
     pub science: crate::mine::science::ScienceStats,
+    /// `--explorer`: the index of the chain and its answers (net/explorer.rs)
+    pub explorer: std::sync::OnceLock<Arc<super::explorer::Explorer>>,
 }
 
 impl Node {
@@ -336,6 +338,7 @@ impl Node {
             pool_stats_busy: Mutex::new(()),
             team: Default::default(),
             science: Default::default(),
+            explorer: Default::default(),
             params,
             lim,
         });
@@ -369,6 +372,9 @@ impl Node {
         if let Some(s) = &self.sync {
             s.start(self);
         }
+        if let Some(e) = self.explorer.get() {
+            e.start(self);
+        }
         log::info(&format!(
             "node started: {} on {}:{}{}",
             self.params.net_id,
@@ -388,6 +394,9 @@ impl Node {
             s.stop();
         }
         self.server.stop();
+        if let Some(e) = self.explorer.get() {
+            e.join(); // before the core, which is to be the last to close the store
+        }
         self.jobs.stop();
         if let Some(h) = self.core_thread.lock().unwrap().take() {
             let _ = h.join();

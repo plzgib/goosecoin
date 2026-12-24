@@ -4,7 +4,6 @@
 //! screens later) calls these and nothing else; nothing here opens a port or talks to anything but
 //! the node it is given.
 
-pub mod addr;
 pub mod keyfile;
 pub mod keys;
 pub mod link;
@@ -13,6 +12,8 @@ pub mod node;
 pub mod send;
 pub mod signin;
 pub mod words;
+
+pub use goose_node::addr;
 
 use goose_rules::params::Params;
 
