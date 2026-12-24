@@ -34,7 +34,7 @@ const GOOSE_FAUCET = (() => {
   let PX = null;
   let ST = null;
   let PENDING_CLAIM = { address: '', round: null };
-  let CONFIRM_WATCHES = { address: '', rounds: new Set() };
+  let CONFIRM_WATCHES = { address: '', rounds: new Map() };
   const RECENT_ROCKET_TXIDS = new Set();
 
   function rememberRocketTx(txid) {
@@ -648,16 +648,16 @@ const GOOSE_FAUCET = (() => {
       scheduleClaimCheck(500);
     }
     if (CONFIRM_WATCHES.address === addr) {
-      for (const rnd of CONFIRM_WATCHES.rounds) startConfirmWatch(st, rnd);
+      for (const [rnd, claim] of CONFIRM_WATCHES.rounds) startConfirmWatch(st, rnd, claim);
     } else if (CONFIRM_WATCHES.address && CONFIRM_WATCHES.address !== addr) {
-      CONFIRM_WATCHES = { address: '', rounds: new Set() };
+      CONFIRM_WATCHES = { address: '', rounds: new Map() };
     }
     pullStatus(true);
   }
 
   function onSessionReset() {
     PENDING_CLAIM = { address: '', round: null };
-    CONFIRM_WATCHES = { address: '', rounds: new Set() };
+    CONFIRM_WATCHES = { address: '', rounds: new Map() };
     RECENT_ROCKET_TXIDS.clear();
     if (ST && ST.alive) {
       ST.alive = false;
@@ -969,7 +969,7 @@ const GOOSE_FAUCET = (() => {
       ov.hidden = false;
       const rsn = a.cooldown.reason;
       const chipCls = rsn === 'claim' ? 'm' : (rsn === 'verifying' ? 'y' : 'c');
-      const chipTxt = rsn === 'claim' ? 'Egg claimed' : (rsn === 'verifying' ? 'Verifying payout' : 'Goose alert');
+      const chipTxt = rsn === 'claim' ? 'Cooldown' : (rsn === 'verifying' ? 'Verifying payout' : 'Goose alert');
       const titleTxt = rsn === 'claim'
         ? (a.cooldown.title || CLAIM_COOLDOWN_TITLES[0])
         : (rsn === 'verifying' ? 'Checking last payout' : 'The goose caught you!');
@@ -993,7 +993,7 @@ const GOOSE_FAUCET = (() => {
         pad.hidden = false;
         pad.className = 'gf-overlay-status-pad ' + (rsn === 'claim' ? 'tone-mint' : (rsn === 'verifying' ? 'tone-yolk' : 'tone-clay'));
         setText($('#gf-ov-st-head'), rsn === 'claim'
-          ? (titleTxt === 'Nest is refilling' ? 'EGG SECURED · COOLDOWN' : 'NEST REFILLING')
+          ? 'NEST REFILLING'
           : (rsn === 'verifying' ? 'VERIFYING PAYOUT' : 'CHOMPED BY THE GOOSE'));
         setText($('#gf-ov-st-sub'), 'Come back when the timer hits 00:00');
       }
@@ -2786,19 +2786,30 @@ const GOOSE_FAUCET = (() => {
     }
   }
 
-  function startConfirmWatch(st, round) {
+  // The wallet's own look at a payout: in a block of its node or pool, to this address, with this amount.
+  async function seenOnChain(claim) {
+    const tx = await PX.call('chain.tx', { id: claim.txid });
+    return tx.status === 'mined' && tx.to === currentAddress() && tx.amount_goose === claim.amount_goose;
+  }
+
+  // `claim` ({txid, amount_goose}): a payout the faucet calls confirmed; from then on only the chain is asked.
+  function startConfirmWatch(st, round, claim = null) {
     if (!isAliveState(st) || !round) return;
     const map = ensureConfirmWatches(st);
     if (map[round] && map[round].active) {
       // Already watching (scheduled or in-flight) — never create overlapping polls or reset backoff!
+      if (claim) {
+        map[round].claim = claim;
+        CONFIRM_WATCHES.rounds.set(round, claim);
+      }
       return;
     }
     const addr = currentAddress();
     if (CONFIRM_WATCHES.address !== addr) {
-      CONFIRM_WATCHES = { address: addr, rounds: new Set() };
+      CONFIRM_WATCHES = { address: addr, rounds: new Map() };
     }
-    CONFIRM_WATCHES.rounds.add(round);
-    const entry = { round, timer: null, inFlight: false, active: true, polls: 0 };
+    CONFIRM_WATCHES.rounds.set(round, claim);
+    const entry = { round, claim, timer: null, inFlight: false, active: true, polls: 0 };
     map[round] = entry;
     const poll = async () => {
       entry.timer = null;
@@ -2806,7 +2817,7 @@ const GOOSE_FAUCET = (() => {
       entry.inFlight = true;
       entry.polls += 1;
       try {
-        const res = await PX.call('faucet.attempt.check', { round });
+        const res = entry.claim ? null : await PX.call('faucet.attempt.check', { round });
         if (!isAliveState(st) || !entry.active || map[round] !== entry) return;
         if (res && res.storage_warning) {
           if (st.status) st.status.storage_warning = true;
@@ -2814,6 +2825,15 @@ const GOOSE_FAUCET = (() => {
           renderAll();
         }
         if (res && res.outcome === 'claim' && res.confirmed === true) {
+          if (res.claim.mode === 'demo') {
+            stopConfirmWatch(st, round, true);
+            return;
+          }
+          entry.claim = res.claim;
+          CONFIRM_WATCHES.rounds.set(round, res.claim);
+        }
+        if (entry.claim && await seenOnChain(entry.claim)) {
+          if (!isAliveState(st) || !entry.active || map[round] !== entry) return;
           stopConfirmWatch(st, round, true);
           PX.toast('Payout confirmed on-chain', 'Your egg reward has landed in a Goosecoin block.', 4200, '');
           PX.pullWallet();
@@ -2833,7 +2853,7 @@ const GOOSE_FAUCET = (() => {
         }
       } catch (err) {
         const msg = String((err && err.message) || err || '').toLowerCase();
-        if (msg.includes('unknown or expired round')) {
+        if (!entry.claim && msg.includes('unknown or expired round')) {
           stopConfirmWatch(st, round, true);
           return;
         }
@@ -2854,8 +2874,6 @@ const GOOSE_FAUCET = (() => {
     const a = st.app;
     const roundRef = claimRound || a.attemptToken || PENDING_CLAIM.round || null;
     const isDemo = Boolean(r && r.mode === 'demo');
-    const isConfirmed = isDemo || Boolean(r && r.confirmed === true);
-    const watchRound = !isConfirmed ? roundRef : null;
     const tier = TIER_MAP[r.egg_type] || TIERS[0];
     st.mutationSeq += 1;
     a.attemptToken = null;
@@ -2866,7 +2884,7 @@ const GOOSE_FAUCET = (() => {
     a.pendingVerification = false;
     a.verifyingClaim = false;
     a.alertness = 0;
-    if (watchRound) startConfirmWatch(st, watchRound);
+    if (!isDemo) startConfirmWatch(st, roundRef, r.confirmed === true ? r : null);
     else if (roundRef) stopConfirmWatch(st, roundRef, true);
     if (r && r.storage_warning) {
       if (st.status) st.status.storage_warning = true;
@@ -2902,27 +2920,24 @@ const GOOSE_FAUCET = (() => {
 
     const myAddr = currentAddress();
     const txid = r.txid || '';
-    const sheetTitle = isConfirmed ? 'Egg Claimed!' : 'Payout Broadcast';
-    const amtHtml = isConfirmed
+    const amtHtml = isDemo
       ? `+${PX.esc(r.amount_goose || '0')} <small>GOOSE</small>`
       : `${PX.esc(r.amount_goose || '0')} <small>GOOSE · pending</small>`;
-    PX.openSheet(sheetTitle, `<div class="gf-reward" data-tier="${PX.esc(tier.id)}">
+    PX.openSheet('Nice Grab!', `<div class="gf-reward" data-tier="${PX.esc(tier.id)}">
       <div class="gf-chip ${tier.chipCls}">${PX.esc(tier.rarity)} Egg</div>
       <div class="gf-rw-egg">${eggSvg(tier.id, 66)}</div>
       <h2 class="gf-rw-title">${PX.esc(tier.label)}!</h2>
       <div class="gf-rw-amt" translate="no">${amtHtml}</div>
       <p class="sub center">${isDemo
         ? 'Simulated payout (dev preview).'
-        : (!isConfirmed
-          ? 'Broadcast to the network — waiting for on-chain confirmation (check Activity once it lands in a block).'
-          : 'Confirmed on-chain — check Activity for the receipt.')}</p>
+        : 'The faucet has sent it. Your wallet is waiting to see it in a block; Activity lists it then.'}</p>
       <div class="gf-rw-box">
         <span class="eyebrow">Recipient</span>
         <div class="mono gf-rw-mono" translate="no">${PX.esc(myAddr)}</div>
         ${txid ? `<span class="eyebrow" style="margin-top:8px;display:block">Transaction ID</span>
           <div class="gf-rw-tx"><span class="mono gf-rw-mono" translate="no">${PX.esc(txid)}</span><button type="button" class="btn sm" id="gf-copy-tx">Copy</button></div>` : ''}
       </div>
-      <div class="gf-rw-foot"><button type="button" class="btn go big" data-act="close" data-focus>Nice Grab!</button></div>
+      <div class="gf-rw-foot"><button type="button" class="btn go big" data-act="close" data-focus>Done</button></div>
     </div>`);
     const cp = PX.$('#gf-copy-tx');
     if (cp && txid) cp.addEventListener('click', () => PX.copyText(txid, cp));

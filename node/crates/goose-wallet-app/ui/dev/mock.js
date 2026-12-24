@@ -748,6 +748,8 @@
     // a send is "mined" when its id is one of a made-up block's sends, "waiting" when the id ends in ee, else "unknown"
     'chain.tx': a => { if (!/^[0-9a-f]{64}$/i.test(String(a.id || ''))) throw err('An id is 64 letters and digits (0 to 9, a to f).');
       const id = a.id.toLowerCase(), h = parseInt(id.slice(0, 8), 16), i = parseInt(id.slice(63), 16), b = Number.isInteger(h) && h >= 1 && h <= st.height ? mockBlock(h) : null;
+      const got = st.items.find(x => x.id === id && x.other === FAUCET_A && x.kind === 'received');   // a payout of the made-up faucet
+      if (got) return { id, kind: 'send', from: got.other, to: st.address, amount_goose: got.amount_goose, fee_goose: '0.01', height: got.height, block: hexOf(got.height), status: 'mined', time: got.time, confirmations: st.height - got.height + 1, place: 1, tx_count: 1 };
       if (!b || i >= b.tx_count || mockTx(h, i).id !== id) return { id, status: id.endsWith('ee') ? 'waiting' : 'unknown' };
       return Object.assign(mockTx(h, i), { status: 'mined', time: b.time, confirmations: st.height - h + 1, place: i + 1, tx_count: b.tx_count }); },
     // an address: the made-up people and this wallet have sends (those of the made-up blocks), any other was never used
