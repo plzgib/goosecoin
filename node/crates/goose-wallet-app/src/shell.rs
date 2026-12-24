@@ -288,11 +288,11 @@ fn cannot_start(why: &str, person: bool) -> i32 {
 }
 
 pub fn main() -> i32 {
-    // WebKitGTK 2.52 and later draw the pictures with "dynamic MSAA", where round shapes can come out as diamonds
-    // (#159). Older ones do not know the name. Set before any thread starts; a person's own choice stays.
+    // WebKitGTK 2.52 and later can draw round shapes in the pictures as diamonds; without multisampling they are round
+    // (#159). Set before any thread starts; a person's own choice stays.
     #[cfg(target_os = "linux")]
-    if std::env::var_os("WEBKIT_SKIA_ENABLE_DYNAMIC_MSAA").is_none() {
-        std::env::set_var("WEBKIT_SKIA_ENABLE_DYNAMIC_MSAA", "0");
+    if std::env::var_os("WEBKIT_SKIA_MSAA_SAMPLE_COUNT").is_none() {
+        std::env::set_var("WEBKIT_SKIA_MSAA_SAMPLE_COUNT", "0");
     }
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let (mut cfg, start) = match parse(&argv) {
