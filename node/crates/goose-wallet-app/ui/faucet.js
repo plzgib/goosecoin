@@ -325,7 +325,6 @@ const GOOSE_FAUCET = (() => {
       checkBusy: false,
       prepBusy: false,
       claimCheckErrors: 0,
-      claimCheckActivePolls: 0,
       lastStatusAt: 0,
       mutationSeq: 0,
       lastFrontHtml: '',
@@ -2579,42 +2578,45 @@ const GOOSE_FAUCET = (() => {
     const isKoClaim = Boolean(a.koOccurredThisAttempt || a.goose.koLeft > 0.05 || a.goose.koWakeLeft > 0.05 || hasActivePaidKoFor(st));
     PENDING_CLAIM = { address: currentAddress(), round };
     st.claimCheckErrors = 0;
-    st.claimCheckActivePolls = 0;
     updateMeterUI();
     syncOverlayAndHud();
     renderRocketCard();
     requestSceneRender(st);
-    try {
-      // Match the official website: in live mode during a KO easy win, wait out any short
-      // remainder of minRoundtripMs inside "Verifying..." so a fast KO return succeeds cleanly.
-      if (isKoClaim && a.mode === 'live' && Number.isFinite(st.sens.minRoundtripMs)) {
-        const elapsedMs = performance.now() - a.sneakStartMs;
-        const needMs = Math.max(0, st.sens.minRoundtripMs + 80 - elapsedMs);
-        if (needMs > 0 && needMs < 2500) {
-          await new Promise(resolve => setTimeout(resolve, needMs));
-          if (!isAliveState(st) || a.attemptGen !== gen || a.phase !== 'grabbed') {
-            if (PENDING_CLAIM.round === round) PENDING_CLAIM = { address: '', round: null };
-            return;
-          }
-          const SC = GOOSE_FAUCET_SCENE;
-          const padPt = a.trajNormalized[a.trajNormalized.length - 1];
-          const finalT = Math.max(
-            Math.round(performance.now() - a.sneakStartMs),
-            Math.round(st.sens.minRoundtripMs) + 50,
-            padPt ? padPt.t + 1 : 0
-          );
-          a.trajNormalized.push({
-            x: padPt ? padPt.x : Number((clamp(hx, 0, SC.LOGICAL_W) / SC.LOGICAL_W).toFixed(4)),
-            y: padPt ? padPt.y : Number((clamp(Math.min(SC.LOGICAL_H, hy), 0, SC.LOGICAL_H) / SC.LOGICAL_H).toFixed(4)),
-            t: finalT,
-          });
+    // Match the official website: in live mode during a KO easy win, wait out any short
+    // remainder of minRoundtripMs inside "Verifying..." so a fast KO return succeeds cleanly.
+    if (isKoClaim && a.mode === 'live' && Number.isFinite(st.sens.minRoundtripMs)) {
+      const elapsedMs = performance.now() - a.sneakStartMs;
+      const needMs = Math.max(0, st.sens.minRoundtripMs + 80 - elapsedMs);
+      if (needMs > 0 && needMs < 2500) {
+        await new Promise(resolve => setTimeout(resolve, needMs));
+        if (!isAliveState(st) || a.attemptGen !== gen || a.phase !== 'grabbed') {
+          if (PENDING_CLAIM.round === round) PENDING_CLAIM = { address: '', round: null };
+          return;
         }
+        const SC = GOOSE_FAUCET_SCENE;
+        const padPt = a.trajNormalized[a.trajNormalized.length - 1];
+        const finalT = Math.max(
+          Math.round(performance.now() - a.sneakStartMs),
+          Math.round(st.sens.minRoundtripMs) + 50,
+          padPt ? padPt.t + 1 : 0
+        );
+        a.trajNormalized.push({
+          x: padPt ? padPt.x : Number((clamp(hx, 0, SC.LOGICAL_W) / SC.LOGICAL_W).toFixed(4)),
+          y: padPt ? padPt.y : Number((clamp(Math.min(SC.LOGICAL_H, hy), 0, SC.LOGICAL_H) / SC.LOGICAL_H).toFixed(4)),
+          t: finalT,
+        });
       }
-      const r = await PX.call('faucet.attempt.claim', {
-        round,
-        trajectory: compactTrajectory(a.trajNormalized, 1100),
-        goose_ko: isKoClaim,
-      });
+    }
+    const claim = { round, trajectory: compactTrajectory(a.trajNormalized, 1100), goose_ko: isKoClaim };
+    PENDING_CLAIM = { address: currentAddress(), round, claim };
+    submitClaim(st, claim);
+  }
+
+  async function submitClaim(st, claim) {
+    const a = st.app, gen = a.attemptGen, round = claim.round;
+    a.verifyingClaim = true;
+    try {
+      const r = await PX.call('faucet.attempt.claim', claim);
       const isPending = r.outcome === 'pending' || Boolean(r.pending_verification);
       if (!isPending && PENDING_CLAIM.round === round) {
         PENDING_CLAIM = { address: '', round: null };
@@ -2622,7 +2624,8 @@ const GOOSE_FAUCET = (() => {
       if (!isAliveState(st) || a.attemptGen !== gen) return;
       a.verifyingClaim = false;
       if (r.outcome === 'bite' || r.bitten) {
-        triggerBiteVisuals(hx, hy, false);
+        a.pendingVerification = false;
+        triggerBiteVisuals(a.hand.x, a.hand.y, false);
         applyBiteMeta(st, r);
         return;
       }
@@ -2686,7 +2689,7 @@ const GOOSE_FAUCET = (() => {
 
   async function pollClaimOnce() {
     const st = ST;
-    if (!isAliveState(st) || !st.app.attemptToken) return;
+    if (!isAliveState(st) || !st.app.attemptToken || st.app.verifyingClaim) return;
     const round = st.app.attemptToken;
     try {
       const r = await PX.call('faucet.attempt.check', { round });
@@ -2694,7 +2697,7 @@ const GOOSE_FAUCET = (() => {
       if (terminal && PENDING_CLAIM.round === round) {
         PENDING_CLAIM = { address: '', round: null };
       }
-      if (!isAliveState(st) || st.app.attemptToken !== round) return;
+      if (!isAliveState(st) || st.app.attemptToken !== round || st.app.verifyingClaim) return;
       st.claimCheckErrors = 0;
       if (r.outcome === 'claim' && r.claim) {
         finishClaim(st, Object.assign({}, r, r.claim), round);
@@ -2735,22 +2738,24 @@ const GOOSE_FAUCET = (() => {
         return;
       }
       if (r.outcome === 'active') {
-        st.claimCheckActivePolls += 1;
-        if (st.claimCheckActivePolls >= 15) {
-          if (PENDING_CLAIM.round === round) PENDING_CLAIM = { address: '', round: null };
-          st.mutationSeq += 1;
-          st.app.attemptToken = null;
-          st.app.heldEggType = null;
-          st.app.pendingVerification = false;
-          st.app.verifyingClaim = false;
-          st.app.phase = isTimerLocked(st.app) ? 'locked' : 'ready';
-          PX.toast('Claim did not complete', 'Check your wallet balance or start a fresh sneak.', 5500, 'calm');
-          renderAll();
-          pullStatus(false);
+        // The faucet has no claim for this round: the same claim goes once more, then it stops.
+        const claim = PENDING_CLAIM.round === round && PENDING_CLAIM.claim;
+        if (claim) {
+          PENDING_CLAIM.claim = null;
+          clearTimeout(st.claimTimer);
+          submitClaim(st, claim);
           return;
         }
-      } else {
-        st.claimCheckActivePolls = 0;
+        if (PENDING_CLAIM.round === round) PENDING_CLAIM = { address: '', round: null };
+        st.mutationSeq += 1;
+        st.app.attemptToken = null;
+        st.app.heldEggType = null;
+        st.app.pendingVerification = false;
+        st.app.phase = isTimerLocked(st.app) ? 'locked' : 'ready';
+        PX.toast('Claim did not complete', 'Check your wallet balance or start a fresh sneak.', 5500, 'calm');
+        renderAll();
+        pullStatus(false);
+        return;
       }
       scheduleClaimCheck(4500);
     } catch (_) {

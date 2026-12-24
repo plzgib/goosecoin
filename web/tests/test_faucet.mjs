@@ -52,6 +52,19 @@ async function game(answers = {}, settings = { faucet_seen: true }) {
   await g.show(); check(asked() === 2, 'the tab opened again waits for the running look');
   give(); await g.p.settle(5); check(asked() === 3, 'and then asks for itself');
 }
+{ // the faucet has no claim for the round: the same claim goes once more, then it stops
+  const lost = () => { throw new Error('The faucet took too long to answer. Try again in a moment.'); };
+  const g = await game({ 'faucet.attempt.claim': lost, 'faucet.attempt.check': { outcome: 'active', claim: null } }), sent = () => g.asked('faucet.attempt.claim');
+  await g.grab(); await g.pass(2500);
+  check(sent().length === 2 && JSON.stringify(sent()[0]) === JSON.stringify(sent()[1]) && sent()[0].trajectory.length > 10, 'the same claim, once more');
+  await g.pass(2500);
+  check(sent().length === 2 && g.toasts.some((t) => t.startsWith('Claim did not complete')), 'then it stops, and says so');
+  const n = g.calls.length; await g.pass(2500); await g.pass(4500); check(g.calls.length === n, 'nothing more is asked about it');
+
+  const h = await game({ 'faucet.attempt.claim': lost, 'faucet.attempt.check': { outcome: 'active', claim: null } });
+  await h.grab(); h.say['faucet.attempt.claim'] = { outcome: 'claim', confirmed: false, ...EGG }; await h.pass(2500);
+  check(h.sheets.length === 1 && h.asked('faucet.attempt.claim').length === 2, 'a second claim that arrives pays the egg');
+}
 { // a payout is called confirmed once the wallet's own node or pool has it in a block, to this address, with this amount
   const told = (g) => g.toasts.some((t) => t.includes('Payout confirmed on-chain'));
   for (const confirmed of [true, false]) {
