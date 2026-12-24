@@ -266,15 +266,21 @@ pub fn write_new(path: &Path, text: &str) -> Result<(), String> {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(taken()),
         Err(_) if path.exists() => Err(taken()),
-        Err(_) => {
-            return std::fs::rename(&tmp, path).map_err(|e| {
-                let _ = std::fs::remove_file(&tmp);
-                format!("cannot write the key file: {e}")
-            })
-        }
+        Err(_) => std::fs::rename(&tmp, path).map_err(|e| format!("cannot write the key file: {e}")),
     };
     let _ = std::fs::remove_file(&tmp);
+    sync_folder(path);
     r
+}
+
+/// Flushes the folder that holds `path` to the disk (Windows has no such call), so a power cut cannot take back the
+/// name a key file just got. A folder that cannot be flushed is no error: the key file in it is whole and stays, and
+/// an error would say that there is none.
+fn sync_folder(path: &Path) {
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    if cfg!(unix) {
+        let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+    }
 }
 
 /// Renames `tmp` over `path`. Windows refuses that ("Access is denied", or a sharing violation) while another program
@@ -308,11 +314,7 @@ pub fn replace(path: &Path, text: &str) -> Result<(), String> {
         let _ = std::fs::remove_file(&tmp);
         format!("cannot write the key file: {e}")
     })?;
-    // the rename itself reaches the disk, so a power cut cannot bring the old file back
-    #[cfg(unix)]
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
-    }
+    sync_folder(path); // so a power cut cannot bring the old file back
     Ok(())
 }
 

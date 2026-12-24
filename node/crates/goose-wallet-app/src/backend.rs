@@ -363,9 +363,6 @@ struct Link {
 /// Linking by itself is tried again this often while it has not worked (Kessler@Home down, say).
 const AUTO_LINK_SECONDS: u64 = 30 * 60;
 
-/// How many blocks after finding one the wallet still takes an unexplained rise in balance for its reward.
-const MINED_WAIT_BLOCKS: u64 = 100;
-
 struct Inner {
     /// The schedule's change that last acted or was seen in this run (local minutes, `schedule::began`).
     schedule_run: i64,
@@ -394,9 +391,6 @@ struct Inner {
     /// The built-in pool's backup (`pool_switch`): mining is on it while the main pool is silent.
     pool_switch: pool_switch::Switch,
     resent_at: u64,
-    solo_seen: u64,   // blocks this node's own mining had found at the last tick
-    mined_owed: u64,  // blocks found alone whose reward has not shown as a "Mined" line yet
-    mined_owed_at: u64, // the chain height when the last one was found
 }
 
 /// Sends on their way at once: a node keeps at most 16 waiting per sender (07 §4).
@@ -1193,9 +1187,6 @@ impl Backend {
                 pool_name: None,
                 pool_switch: pool_switch::Switch::default(),
                 resent_at: now(),
-                solo_seen: 0,
-                mined_owed: 0,
-                mined_owed_at: 0,
                 schedule_run: 0,
                 rest_stopped: false,
                 schedule_retry: 0,
@@ -1460,7 +1451,6 @@ impl Backend {
                     t.renew &= t.stopped;
                 }
                 goose_node::net::guard::log::info("the wallet's own node was started again");
-                lock(&self.inner).solo_seen = 0; // its count of blocks found alone starts again
                 let _ = self.refresh_mining(Tell::Engine);
             }
             Err(t) => {
@@ -1553,7 +1543,7 @@ impl Backend {
         let quiet = if ours { self.pool_quiet() } else { 0 };
         let mut step = lock(&self.inner).pool_switch.look(now(), ours, quiet);
         if step == Step::Ask {
-            // the main pool's own page, once every few minutes and only while mining runs on the backup
+            // the main pool's own page, a minute or more apart and only while mining runs on the backup
             let back = pool_answers(MAIN_POOL, &self.p);
             step = lock(&self.inner).pool_switch.asked(now(), back);
         }
@@ -4502,6 +4492,11 @@ impl Backend {
             asks.extend(rechecks.iter().cloned());
             (asks, inb, consumed)
         };
+        let eyes = tracker::Eyes {
+            client: &c,
+            local: full.as_ref().map(|f| &f.node),
+            p: &self.p,
+        };
         let mut moves = tracker::Moves::default();
         // a look that left something undecided: nothing it found is used, and the balance it is measured
         // from stays
@@ -4517,11 +4512,6 @@ impl Backend {
                         nonce: acc.nonce,
                     };
                     if lock(&self.looks).due(&key) {
-                        let eyes = tracker::Eyes {
-                            client: &c,
-                            local: full.as_ref().map(|f| &f.node),
-                            p: &self.p,
-                        };
                         let looked = {
                             let sched = lock(&self.looks);
                             eyes.look(&asks, h, &|id| consumed.contains(id) && sched.scan_ok(id))
@@ -4545,25 +4535,21 @@ impl Backend {
                 }
             }
         }
-        // the sends to this wallet in the blocks since the last look, each with its sender (outside the lock:
-        // the node is asked). Empty when nothing changed, or when the blocks could not all be read
+        // the sends to this wallet in the blocks since the last look, each with its sender, and whether it mined one of
+        // these blocks alone (outside the lock: the node is asked). None when nothing changed, or when the blocks could
+        // not all be read
         let since = {
             let i = lock(&self.inner);
             let looked = i.drips.as_ref().map(|d| d.height);
             i.last.filter(|l| l.0 != acc.balance || l.1 != acc.nonce).and(looked)
         };
-        let looked_receipts = match (undecided, since, height) {
-            (false, Some(a), Some(b)) => income::receipts(&c, &self.p, &keys.addr, a, b),
+        let (receipts, mined) = match (undecided, since, height) {
+            (false, Some(a), Some(b)) => income::receipts(&eyes, &keys.addr, a, b),
             _ => None,
-        };
-        // only a look that read every block can say that what is left over is a block reward and not a send
-        let receipts_known = looked_receipts.is_some();
-        let receipts = looked_receipts.unwrap_or_default();
+        }
+        .unwrap_or_default();
         let landed = std::mem::take(&mut moves.landed);
         let moved = moves.changed;
-        let solo_found = full
-            .as_ref()
-            .and_then(|f| f.status().get("solo").and_then(|s| s.get("blocks")).and_then(Value::as_u64));
         let changed;
         let mut seen_changed = false;
         {
@@ -4575,23 +4561,6 @@ impl Backend {
                 i = lock(&self.inner);
             }
             let nonce_was = i.last.map(|l| l.1);
-            // blocks this wallet's own node found since the last tick (the count starts again when mining does)
-            match solo_found {
-                Some(n) => {
-                    let fresh = if n >= i.solo_seen { n - i.solo_seen } else { n };
-                    if fresh > 0 {
-                        i.mined_owed += fresh;
-                        i.mined_owed_at = height.unwrap_or(0);
-                    }
-                    i.solo_seen = n;
-                }
-                None => i.solo_seen = 0, // mining stopped: the node's count starts again with it
-            }
-            // a block reward shows within a few blocks; a block that was replaced never pays, and must not
-            // turn a later send into "mined"
-            if i.mined_owed > 0 && height.is_some_and(|h| h > i.mined_owed_at + MINED_WAIT_BLOCKS) {
-                i.mined_owed = 0;
-            }
             if !undecided {
                 // a send that was taken as paid when the account's number passed it, and whose number is free
                 // again (its block was replaced): the balance it paid for came back, and that is not a receipt
@@ -4657,13 +4626,8 @@ impl Backend {
                     if pool.saturating_add(vault) > came {
                         (pool, vault) = (0, 0); // the answers do not add up: one line, as it is
                     }
-                    // the rest, after blocks this wallet's own node found: the block rewards, listed as mined
-                    let rest = if receipts_known && i.mined_owed > 0 && came - pool - vault > 0 {
-                        i.mined_owed = 0;
-                        "mined"
-                    } else {
-                        "received"
-                    };
+                    // the rest, with a block this wallet mined alone among those read: the block rewards
+                    let rest = if mined { "mined" } else { "received" };
                     for (kind, amount) in [("pool", pool), ("vault", vault), (rest, came - pool - vault)] {
                         if amount == 0 {
                             continue;
@@ -5720,6 +5684,50 @@ mod own_node_tests {
         b.tick();
         assert!(b.full().is_some());
         done(&b, &dir);
+    }
+
+    /// The wallet did not look while its own node took 150 blocks that it mined alone: more than the node answers at
+    /// once over the wire (60, then 30 a second), and still each of them is read.
+    #[test]
+    fn the_rewards_of_a_long_gap_on_the_own_node_are_mined() {
+        let dir = std::env::temp_dir().join(format!("goose-app-long-gap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        // every hash meets this target: no nonce is looked for
+        let any = U512::pow2(256).sub(&U512::from_u64(1)).to_decimal();
+        let b = Backend::open(Config {
+            edition: Some(Edition::Full),
+            data: dir.clone(),
+            net: "goosecoin-3-test".into(),
+            test_params: vec![format!("START_TARGET={any}"), format!("POW_LIMIT={any}")],
+            genesis_time: Some(now as i128 - 7200),
+            peers: vec!["http://127.0.0.1:9".into()],
+            pool_url: Some("http://127.0.0.1:9".into()),
+            allow_private_peers: true,
+        })
+        .unwrap();
+        b.set_science_port(9);
+        let made = b.call("wallet.create", &json!({"password": null, "passphrase": null}));
+        let me = goose_wallet::addr::decode(made["address"].as_str().unwrap()).unwrap();
+        b.tick();
+        let mined = b.full().unwrap().node.job(Class::Control, 120.0, move |c| {
+            for _ in 0..150 {
+                let t = c.template(me, &[], c.tip.time + 30, 0)?;
+                let block = [t.header.unwrap(), vec![0; 8], t.body.unwrap()].concat();
+                c.offer_block(&None, &block, now)?;
+            }
+            Ok(c.tip.height)
+        });
+        let t = Instant::now();
+        while chain(&b)["height"] != 150 && t.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        b.tick();
+        let a = b.call("wallet.activity", &json!({}));
+        done(&b, &dir);
+        assert_eq!(mined.unwrap(), 150);
+        let has = |kind: &str| a["items"].as_array().unwrap().iter().any(|x| x["kind"] == kind);
+        assert!(has("mined") && !has("received"), "{a}");
     }
 
     /// Five blocks for the test chain of `p`, made by another core in `dir`.

@@ -20,6 +20,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use goose_node::net::jobs::Class;
 use goose_node::net::node::{Node, TxStatus};
 use goose_rules::params::Params;
 use goose_wallet::node::NodeClient;
@@ -152,6 +153,19 @@ fn num(o: &serde_json::Map<String, Value>, k: &str) -> Option<u64> {
 }
 
 impl Eyes<'_> {
+    /// The block at this height of the best chain. None also when it could not be read.
+    pub fn block_at(&self, height: u64) -> Option<Vec<u8>> {
+        match self.local {
+            Some(n) => n
+                .run(Class::Reads, move |c| match c.id_at(height)? {
+                    Some(id) => c.block(&id),
+                    None => Ok(None),
+                })
+                .ok()?,
+            None => self.client.block_at(height).ok()?,
+        }
+    }
+
     /// Where one id is, by the node's own lookup.
     pub fn ask(&self, id: &str, tip: u64) -> Result<Answer, Fail> {
         let Some(raw) = id_bytes(id) else {
