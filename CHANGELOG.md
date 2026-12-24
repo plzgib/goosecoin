@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.0.7 (2026-12-24)
+
+A plain update: no chain rule changes. Wallets install it by themselves about a day after they first see it in the release log, or right
+away with "Update now".
+
+Faucet
+- A new tab with a game, Grab a Goose Egg, by SidGrip: sneak past the goose and win a little GOOSE. Rockets can be bought, and the faucet
+  can be fed.
+- The game runs on SidGrip's own server. Nothing is sent there before you press Play; after that it gets your wallet address and network
+  address. Every payment still goes through the wallet's own Send form.
+
+Mining and science
+- Without a password on the wallet, mining goes on by itself after an update.
+- New switch: open and mine by itself each time the wallet starts, also after a power cut. It is off at first, and never works with a
+  password.
+- Blocks you find say "mined", also when they were found while the wallet was closed.
+- Mining comes back sooner after a silent backup pool or a clock that was set back.
+- The Windows wallet mines with the fast build of RandomX.
+- Science stays safely paused when its note cannot be saved.
+
+Wallet
+- The Explorer has address pages, charts and the top addresses.
+- The words in the pictures are in all ten languages.
+- A new key file survives a power cut on Linux and Mac.
+- The Linux wallet closes cleanly when it is stopped with a signal.
+- A payment in a block that was replaced shows once.
+
+Node and tools
+- `goosewallet send --nonce N` sends only as the account's next payment, so a payout can be tried again without paying twice.
+- An explorer server with the history of every address.
+- More test vectors for the mainnet rules, and mainnet refuses a clock offset.
+- The three fetchers take a user list of at most 8 MB.
+
 ## 1.0.6 (2026-12-24)
 
 A plain update: no chain rule changes. Wallets install it by themselves about a day after they first see it in the release log, or right
