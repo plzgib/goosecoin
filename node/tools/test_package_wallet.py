@@ -162,6 +162,8 @@ def main():
         with zipfile.ZipFile(os.path.join(d, "a", "goosecoin-wallet-3.0.3-windows-x86_64.zip")) as z:
             assert [i.filename for i in z.infolist()] == ["README.txt", "goosecoin-wallet.exe", "install.cmd"]
             assert b"BOINC" not in z.read("README.txt")
+            cmd = z.read("install.cmd")                 # Windows line ends, whatever the package was made on
+            assert cmd.count(b"\n") == cmd.count(b"\r\n") > 0
         # a folder of stand-ins is refused, whatever it holds
         fake = os.path.join(d, "fake")
         os.makedirs(fake)

@@ -17,10 +17,22 @@ just below, at, and one and two above the edge, so both the gains and the tidy-u
   not of 2,880: nothing is paid and nothing is tidied there.
 
 Locked payouts drip with D = 2,880 (03 §4.3): presence counts of 0, 1, 3 and all 2,880 blocks, and entries just
-inside and just outside the day."""
+inside and just outside the day.
+
+Two more networks (issue 30, points 2 and 3):
+
+- main-values-long: every number of goosecoin-main (ASERT too), from 10 below the eighth payout day to 4 past the
+  ninth: 2,894 blocks, with the end of a vault hold, a whole vault drip and its last part, two payout days and two of
+  the 24 parts of the first payout.
+- main-values-rounding: a reward that loses a third with every block, down to 0, and a send with another fee in each
+  block, so that DEV_SHARE 0 is rounded at every size."""
 from . import nets as N
+from . import prim
+from .eco import Eco
+from .fmt import n, target_hex
 from .scn import Scn
-from goose3.params import POOL, VAULT
+from goose3.chain import make_snapshot
+from goose3.params import HASHED_U64, MAX, POOL, VAULT
 
 D = 2_880
 WINDOW_DAYS = 7
@@ -36,10 +48,10 @@ def ceil_div(a, b):
     return -(-a // b)
 
 
-def main_params(h0):
+def main_params(h0, **over):
     from goose3.params import params_for_test, get_params
     kw = dict(N.SHORT)
-    kw.update(MAIN)
+    kw.update(MAIN, **over)
     # the values above are goosecoin-main's (its rehearsal network has a shorter payout day and vault, so the
     # reference is goosecoin-main itself at a sample first time and seed)
     ref = get_params("goosecoin-main", genesis_time=1_797_177_600, launch_seed=b"\x01" * 32)
@@ -118,9 +130,98 @@ OFF = ("main-values-off-day", 4, f"as main-values, the first block 10 below heig
                                  "2,880, so no payout and no tidy-up there; the pile stays (255, 0, 0)")
 
 
+def long_net():
+    """Light accounts, so that nothing but the crossings is in the way."""
+    H0 = PAYOUT - 10
+    p, o = main_params(H0, ASERT_HALF_LIFE=3_600, START_TARGET=MAX >> 6, POW_LIMIT=MAX >> 4)
+    from goose3.params import get_params
+    ref = get_params("goosecoin-main")
+    assert all(getattr(p, k) == getattr(ref, k) for k in HASHED_U64 + ("DEV_SHARE", "ASERT_HALF_LIFE"))
+    edge = PAYOUT - 1 - p.WINDOW_BLOCKS
+    W = [N.wallet(i) for i in range(5)]
+    a = {POOL: N.acc(balance=50_000_000_007), VAULT: N.acc(balance=80_000_000_011),
+         W[0].addr: N.acc(balance=10**9),
+         # the hold ends at H0 + 5, the last of the 2,880 parts is paid at H0 + 2,884, both between the two payout days
+         W[1].addr: N.acc(held=[(12_345_678_901, H0 + 5)]),
+         # nearly drained: its last part is paid at H0 + 7; and one of less than a unit a block
+         W[2].addr: N.acc(balance=1, held=[(7_000_000_003, H0 + 8 - 2_880), (2_879, H0 + 1_000)])}
+    users = [N.mkuser(i + 1, W[i + 1].addr, since=100, elig=9_000_000 * (i + 1),
+                      booked=[(edge, 1_000_000), (edge + 1_000 * (i + 1), 2_000_000), (H0 - 10, 9_000_000 * (i + 1))],
+                      milli=9_000_000 * (i + 1), team=p.SCI_TEAM, at=H0 - 10) for i in range(4)]
+    return N.Net("main-values-long", p, N.first_state(p, o, a, users, H0), o,
+                 "every number of goosecoin-main (06 §1) on goosecoin-3-test, with the test keys and test proof of work; the "
+                 "first block 10 below the payout day at 23,040; one vault tranche whose hold ends 5 blocks in", W)
+
+
+def long_walk(w, net):
+    E = Eco(w, net, "main-values-long-walk", 0, "2,894 blocks: a vault hold ends, its 2,880 parts drip to the last, two "
+            "payout days (23,040 and 25,920) and two parts of the first payout's pile (03 §4.3, §4.8, 08 §6, §6.1)")
+    p, W, H0 = net.p, net.wallets, net.p.GENESIS_HEIGHT
+    split = [(x.addr, i + 1) for i, x in enumerate(W[1:4])]
+    while E.h < PAYOUT + D + 4:
+        h, kw = E.h + 1, {}
+        if h % 16 == 0:
+            kw["split"] = split                                         # presence for the drip of 03 §4.3
+        if h == PAYOUT + 700:                                           # the second payout day has other gains
+            kw["snapshots"] = [make_snapshot(p, E.chain.headers.tip_time, h - 1, [], [(1, 60_000_000, p.SCI_TEAM)], (0, 2), E.keys)]
+        if h == PAYOUT + 2_000:                                         # money that came out of the vault is spent
+            kw["txs"] = [W[1].send(p, W[0].addr, E.state.get(W[1].addr).balance - p.MIN_FEE, p.MIN_FEE, nonce=0)]
+        # fast blocks, then slow ones, so that ASERT moves the target both ways
+        E.step(time=E.chain.headers.tip_time + (22 + h % 5 if h < PAYOUT + D // 2 else 33 + h % 7), **kw)
+    E.need(payout_days=2, pile_taken=1, pile_part_paid=1, held_release_block=3, held_last_drip=2, pool_payouts=2,
+           vault_set_asides=2, snapshot_raise=1, sends=1)
+    assert E.state.sci.pile[0] == p.SPREAD_DAYS - 2 and H0 + 5 + p.VAULT_DRIP_BLOCKS - 1 < PAYOUT + D
+    E.finish()
+
+
+FEES = tuple(range(1, 21)) + (33, 99, 101, 1_000_000, 1_000_001, 1_000_003, 1_000_009, 123_456_789, 10**12 + 7, 10**12 + 9)
+
+
+def rounding_net():
+    p, o = main_params(100, EMISSION_K=3, MIN_FEE=1)
+    W = [N.wallet(i) for i in range(4)]
+    a = {W[0].addr: N.acc(balance=p.MAX_SUPPLY - 10**9)}
+    return N.Net("main-values-rounding", p, N.first_state(p, o, a, (), 100), o,
+                 "main-values with EMISSION_K 3 and MIN_FEE 1, 10 GOOSE below MAX_SUPPLY, an otherwise empty state", W)
+
+
+def rounding_walk(w, net):
+    E = Eco(w, net, "main-values-rounding-walk", 0, "03 §3.1, §4.1 with DEV_SHARE 0: the reward is a third of what is left, so it "
+            "runs from 333,333,333 to 0, and a send in each of the first blocks has another fee; the dev wallet is never paid")
+    p, W = net.p, net.wallets
+    fees, rewards = list(FEES), []
+    while not rewards or rewards[-1]:
+        rewards.append((p.MAX_SUPPLY - E.state.mined) // p.EMISSION_K)
+        txs = [W[0].send(p, W[1].addr, 1, fees[0], nonce=len(FEES) - len(fees))] if fees else []
+        fees = fees[1:]
+        E.step(split=[(x.addr, 2**i) for i, x in enumerate(W[1:])] if len(rewards) % 2 else (), txs=txs)
+    assert not fees and {r % 10 for r in rewards} == set(range(10)), "a fee or a last digit of the reward is missing"
+    assert not E.state.get(p.DEV_ADDR).balance
+    E.need(sends=len(FEES), reward_zero=1, reward_miners_get_0=1, reward_miners_and_pool_get_0=1, dust_to_vault=5)
+    E.finish()
+
+
+def later_first_height(w, ctx, p):
+    """Issue 37: ASERT counts its anchor from the first block, here at height 23,030."""
+    a, t0 = p.asert_anchor_height, p.GENESIS_TIME
+    rows = lambda *hs: [[n(h), n(t0 + 30 * (h - p.GENESIS_HEIGHT) + (3_600 if h > a else 0)), target_hex(p.START_TARGET)] for h in hs]  # noqa: E731
+    o = prim.Out(w, ctx)
+    for label, note, h, blocks in (
+            ("the-anchor", "block 242 from the first one, at height 23,272, takes the average rule", a, rows(*range(a - 61, a))),
+            ("after-the-anchor", "ASERT, 100 blocks after the anchor and 3,600 s late: twice the anchor's target", a + 101, rows(a, a + 100))):
+        o.vec("prim/target.jsonl", "next_target/main-values-long/" + label, "next_target",
+              {"net": "main-values-long", "height": n(h), "blocks": blocks}, "04 §2 with a first height of 23,030: " + note)
+
+
 def gen(w, ctx, nets):
     import json
     A = "main"
+    for net, walk in ((long_net(), long_walk), (rounding_net(), rounding_walk)):
+        w.text(f"nets/{net.name}.json", json.dumps(net.obj, sort_keys=True, indent=1) + "\n")
+        nets[net.name] = net
+        ctx.objs[net.name] = net.obj
+        walk(w, net)
+    later_first_height(w, ctx, nets["main-values-long"].p)
     for name, gains, note, day in [n + (PAYOUT,) for n in NETS] + [OFF + (OFF_DAY,)]:
         net = main_net(name, gains, note, day)
         w.text(f"nets/{name}.json", json.dumps(net.obj, sort_keys=True, indent=1) + "\n")

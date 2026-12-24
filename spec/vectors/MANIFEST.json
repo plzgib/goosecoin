@@ -25,8 +25,8 @@
    "vectors": "26"
   },
   "cases/main.jsonl": {
-   "sha256": "8ee2cdeb61ca238df1327d6a03724e7c950c4a632ba1defc186ddabe63c0d08c",
-   "vectors": "44"
+   "sha256": "7f288639c3f4e4763941edc8af28f9523f226b5fd91d1bcf50892aa6a33fa7c3",
+   "vectors": "50"
   },
   "cases/members.jsonl": {
    "sha256": "a15554765eaf65bd18370566aec1e62e2ce55675d1f15072b6879a61a51e619c",
@@ -37,8 +37,8 @@
    "vectors": "72"
   },
   "cases/offer.jsonl": {
-   "sha256": "968b948288b3fbd7bc3a6faad5a641ddb7c5c11b73c5026acef41097b2afa7e3",
-   "vectors": "154"
+   "sha256": "794bccc426ab8d00c7373ce1d69d81caa5a786bb8e83b1feae5a78df68f2f05f",
+   "vectors": "162"
   },
   "cases/order.jsonl": {
    "sha256": "0115cbf2567b27b699de5d9ccb6c501ee086cbb32986ec3557320ac722676927",
@@ -136,6 +136,10 @@
    "sha256": "795fb36b22b81a32f3a4387736d29c17363471c424148ee4cc78fb90252f0b9b",
    "vectors": "1"
   },
+  "chains/goosecoin-main-first.jsonl": {
+   "sha256": "e462f38af31be0c0dbd92b4b8bf3090292a05e84166637d1c397fc6dc8053d28",
+   "vectors": "1"
+  },
   "chains/hole-admin.jsonl": {
    "sha256": "1f2f3efd8c406dffde8cb240106ec95ba3921307d35e1001cc7b6b4abbc65e4a",
    "vectors": "1"
@@ -184,8 +188,20 @@
    "sha256": "aa3f6f782afe1fdbb83959bb77055f405c98097c803121e2fe67d3ce1ef13b71",
    "vectors": "1"
   },
+  "chains/main-own-keys-first.jsonl": {
+   "sha256": "3dab95f9ea263f6ad3c6164ebd9321617f25a9ffcb93a11f19aa0cf0d207bbcf",
+   "vectors": "1"
+  },
+  "chains/main-values-long-walk.jsonl": {
+   "sha256": "e22da6da2c54f5f6838064fb7d5900c41c5a6242075418c7e86e3b0149d2b9d7",
+   "vectors": "1"
+  },
   "chains/main-values-off-day-walk.jsonl": {
    "sha256": "159168d2ac5d61dde3393fc954be6f367bb0c424a7eb16b583da7fd86633a922",
+   "vectors": "1"
+  },
+  "chains/main-values-rounding-walk.jsonl": {
+   "sha256": "0cac1adb67a3d339ff5696a240a4a22f22367d44b209261315074e38f9a289f4",
    "vectors": "1"
   },
   "chains/main-values-three-walk.jsonl": {
@@ -380,6 +396,10 @@
    "sha256": "16f30646a0114622a4b8da11fba70393853b7c1a5a07dc3499eab6a77387e851",
    "vectors": "0"
   },
+  "nets/goosecoin-main.json": {
+   "sha256": "614eefb032baeeba95b954d86da8a1aa3234bc557babe53cfa269b2bae86367b",
+   "vectors": "0"
+  },
   "nets/hole-admin.json": {
    "sha256": "5af8fd625670377a7b3f0c0fd585be42b8e9ec7f030826368487bef52eadeaab",
    "vectors": "0"
@@ -416,12 +436,24 @@
    "sha256": "7b3b3cd717c9137ff7db7f7b3f4d065bbd83af0960cfa68d4c41c1359173232f",
    "vectors": "0"
   },
+  "nets/main-own-keys.json": {
+   "sha256": "fd6cca328956dcbcf7dcacc5a8546dd37654c68bcfe8fd899df56929d05b3eb5",
+   "vectors": "0"
+  },
   "nets/main-rehearsal.json": {
    "sha256": "ff8e4f4c15dfd061e032bb0f06d48e5a99de3e192df14811754860e8b19657fc",
    "vectors": "0"
   },
+  "nets/main-values-long.json": {
+   "sha256": "ad7e2c52e35baaefa8ae259371bb8ab2392178dfa8f4f7fc424be87c3fc0e329",
+   "vectors": "0"
+  },
   "nets/main-values-off-day.json": {
    "sha256": "94d8f8aa066350896ddb6590fa1716566ba3bfe3db1fe6e18a4308c8d864b741",
+   "vectors": "0"
+  },
+  "nets/main-values-rounding.json": {
+   "sha256": "bc7f8b420b471bd4dfc68b364698b2fc83473dcf688ef230c832d370738a8cd7",
    "vectors": "0"
   },
   "nets/main-values-three.json": {
@@ -505,8 +537,8 @@
    "vectors": "11"
   },
   "prim/layout.jsonl": {
-   "sha256": "8016b6ee17d9db4439d00bdd6a1039406fc9e6ee99d189d3ab15d18a1926a7bf",
-   "vectors": "63"
+   "sha256": "27d2d3123f996592b33a0c76a8840d7aa11c071d6055e8cd8fc70c63ea1acdf8",
+   "vectors": "64"
   },
   "prim/leaf.jsonl": {
    "sha256": "05ffb697d151713ec0bfdee1b39daf6ce05a0eb3c839b4ab85d0e43d8bbf9a56",
@@ -517,12 +549,12 @@
    "vectors": "58"
   },
   "prim/net-bad.jsonl": {
-   "sha256": "4a2d88ab97b0d8017788af43e01f57e465548300ffe768c79246af6bce7f4b98",
-   "vectors": "227"
+   "sha256": "9f08885b0b4fbd2de12110c725fb8d0e76e9a162a276badb7f9309188b74a558",
+   "vectors": "243"
   },
   "prim/nets.jsonl": {
-   "sha256": "1efc574aa9ee109561d7412e863889e56229c89746b5b6c87b1d63a8b38bbe3c",
-   "vectors": "21"
+   "sha256": "53c9c2d9aabc4008faca6de143127b0db2ca2f7d69897d2da07077e77b8777e1",
+   "vectors": "23"
   },
   "prim/pow-randomx.jsonl": {
    "sha256": "23a48a65db85e05c1001c32c51d0e2b0476deb762c23031c173de5bedd3606d2",
@@ -533,16 +565,16 @@
    "vectors": "30"
   },
   "prim/records.jsonl": {
-   "sha256": "a942d2700bf693392c2b5d0aae63784824e35217545318c22a6dc99e953cb3d2",
-   "vectors": "34"
+   "sha256": "b53a2d25e5eaaff1a68a998889cb9f09d5c5e0d4e3f852156020318455003b22",
+   "vectors": "38"
   },
   "prim/statefile.jsonl": {
    "sha256": "ac2092008b9d7d6f4bff3f31da676f3f53b8d18f35328312b5bffa1131ec43cd",
    "vectors": "209"
   },
   "prim/target.jsonl": {
-   "sha256": "92f92aec5379a2a8555f531a609c7b2f9da04c8cf1d0465ea3f301daa9d73a22",
-   "vectors": "88"
+   "sha256": "91e1f54c3f981c2a478b62de3c086379641b67106c8dcb1f0f35611bfdd3cd38",
+   "vectors": "94"
   },
   "prim/user.jsonl": {
    "sha256": "66e4263cd7a100cdce086b020c5357ae646965f8aa8dd6aa59963e4fff3ca280",
@@ -561,7 +593,7 @@
   "E_BODY_ROOT": "25",
   "E_BODY_SIZE": "16",
   "E_CANON": "221",
-  "E_HEIGHT": "28",
+  "E_HEIGHT": "29",
   "E_MINER": "26",
   "E_NEW_MEMBERS": "22",
   "E_PARENT": "15",
@@ -575,8 +607,8 @@
   "E_SNAP_USER": "14",
   "E_SPLIT": "25",
   "E_STATE_ROOT": "185",
-  "E_TARGET": "35",
-  "E_TIME": "58",
+  "E_TARGET": "37",
+  "E_TIME": "59",
   "E_TX_ADDR": "23",
   "E_TX_AMOUNT": "27",
   "E_TX_FEE": "18",
@@ -593,5 +625,5 @@
   "14",
   "15"
  ],
- "total": "3424"
+ "total": "3471"
 }

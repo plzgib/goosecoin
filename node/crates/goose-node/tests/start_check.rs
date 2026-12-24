@@ -315,6 +315,22 @@ fn goosecoin_main_starts_only_once_pinned_and_its_rehearsal_takes_a_first_time()
 }
 
 #[test]
+fn goosecoin_main_refuses_a_clock_offset() {
+    let d = data();
+    for offset in ["60", "-60"] {
+        let args = ["--net", "goosecoin-main", "--data", &d, "--clock-offset", offset];
+        let (code, _, err) = goosenode(&[&args[..], &["--chain-id"]].concat());
+        assert_eq!(code, 1, "{offset}: {err}");
+        assert!(err.contains("--clock-offset is for test networks"), "{err}");
+    }
+    // 0 is no offset, and the rehearsal may still have one
+    for (net, offset) in [("goosecoin-main", "0"), ("goosecoin-main-rehearsal", "60")] {
+        let id = chain_id(&["--net", net, "--data", &d, "--clock-offset", offset]);
+        assert_eq!(id, pinned_id(net));
+    }
+}
+
+#[test]
 fn the_main_networks_have_their_own_port() {
     use goose_node::net::peers::{default_port, MAIN_PORT, TEST_PORT};
     assert_eq!((TEST_PORT, MAIN_PORT), (8470, 8475));

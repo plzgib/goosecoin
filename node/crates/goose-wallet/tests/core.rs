@@ -228,6 +228,31 @@ fn a_key_file_is_sealed_again_only_for_its_own_key() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A folder that lets files in but cannot be opened, so not flushed either: the key file in it is made and sealed again
+/// all the same, and nothing else is left there.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_flushed_keeps_its_key_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("goose3-unread-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mode = |m: u32| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
+    let f = dir.join("wallet.key");
+    let k = Keys::from_secret(&secret(7));
+    let new = keyfile::seal(&k, "goosecoin-3-test", Some(b"new")).unwrap();
+    mode(0o300);
+    let made = keyfile::write_new(&f, &keyfile::seal(&k, "goosecoin-3-test", Some(b"old")).unwrap());
+    let again = keyfile::write_new(&f, "another");
+    let sealed = keyfile::replace(&f, &new);
+    mode(0o700);
+    assert_eq!((made, sealed), (Ok(()), Ok(())));
+    assert!(again.unwrap_err().contains("never overwritten"));
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), new);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no side file is left behind");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Windows refuses a rename over a file that another program has open without sharing its deletion, as a virus scan
 /// does for a moment: that is waited out. One that never lets go ends in words, with the old key file as it was.
 #[cfg(windows)]
