@@ -824,6 +824,28 @@ fn the_stats_call_answers_the_miners_numbers_to_a_web_page() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+#[test]
+fn those_who_ask_for_the_stats_during_a_read_get_its_answer() {
+    let d = dir("one-stats-read");
+    let n = pool_node(&d, NetLimits::default());
+    let reading = n.pool_stats_busy.lock().unwrap();
+    let asked: Vec<_> = (0..4)
+        .map(|_| {
+            let n = n.clone();
+            std::thread::spawn(move || goose_node::net::mining::pool_stats(&n).map(|(_, v)| v).ok())
+        })
+        .collect();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(asked.iter().all(|t| !t.is_finished()), "they wait for the read that runs");
+    n.mining().pool.as_mut().unwrap().stats_cache = Some((n.clock.now(), json!("the read's answer")));
+    drop(reading);
+    for t in asked {
+        assert_eq!(t.join().unwrap(), Some(json!("the read's answer")));
+    }
+    n.stop();
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 // ---------------------------------------------------------------- the report desk
 
 use goose_node::net::desk::{Desk, Sender};

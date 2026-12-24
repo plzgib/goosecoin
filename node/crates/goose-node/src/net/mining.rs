@@ -679,6 +679,7 @@ fn pool_call<T: Send + 'static>(
 /// far, "week" the last 7 days with today. Each miner's `hashrate` is an estimate from its shares of the last
 /// minutes (the pool's own span), so the listed ones need not add up to `pool.hashrate`. Uptime is the share of that time in which shares came in.
 pub fn pool_stats(n: &Arc<Node>) -> W<(u16, Value)> {
+    let _one = n.pool_stats_busy.lock().unwrap_or_else(|e| e.into_inner());
     let now = n.clock.now();
     // under the lock only what is in memory; the scans of the file run on a connection of their own
     let (st, reader, name) = {
@@ -699,7 +700,7 @@ pub fn pool_stats(n: &Arc<Node>) -> W<(u16, Value)> {
         .map_err(|e| Refused::new("busy", format!("the pool cannot read its numbers now: {}", e.0), 503))?;
     let v = stats_json(now, &name, &st, &s);
     if let Some(pool) = n.mining().pool.as_mut() {
-        pool.stats_cache = Some((now, v.clone()));
+        pool.stats_cache = Some((n.clock.now(), v.clone())); // from now, so that a slow read is kept as long
     }
     Ok((200, v))
 }

@@ -146,6 +146,8 @@ pub struct Node {
     pub stats_cache: Mutex<Option<(u64, Value)>>,
     /// Held while one `GET /api/stats` scan runs, so that a flood starts one scan, not many.
     pub stats_busy: Mutex<()>,
+    /// Held while one `GET /pool/stats` is answered: those who ask meanwhile wait, and find its answer kept.
+    pub pool_stats_busy: Mutex<()>,
     /// Kessler@Home team 79's standing, for `GET /pool/team` (off until `team.watch`).
     pub team: crate::mine::team::TeamStats,
     /// The team's per-worker science speed, for `GET /pool/science` (off until `science.watch`).
@@ -331,6 +333,7 @@ impl Node {
             desk: RwLock::new(Arc::new(super::desk::Desk::closed())),
             stats_cache: Mutex::new(None),
             stats_busy: Mutex::new(()),
+            pool_stats_busy: Mutex::new(()),
             team: Default::default(),
             science: Default::default(),
             params,
