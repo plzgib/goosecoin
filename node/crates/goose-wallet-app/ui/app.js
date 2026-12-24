@@ -196,7 +196,7 @@
   /* ---------- pulling data ---------- */
   // what comes from the wallet is made into plain numbers once, here, before any screen uses it
   const tidyMining = m => Object.assign({}, m, { on: !!m.on, threads: int(m.threads), max_threads: Math.max(1, int(m.max_threads)), hashrate: Number(m.hashrate) || 0, shares: int(m.shares), blocks: int(m.blocks), state: String(m.state || '') });
-  const tidySettings = s => Object.assign({}, s, { threads: int(s.threads), max_threads: Math.max(1, int(s.max_threads)), proxy: String(s.proxy || ''), start_mining: !!s.start_mining, mining_toasts: !!s.mining_toasts, idle_lock: !!s.idle_lock, idle_lock_minutes: Math.max(1, int(s.idle_lock_minutes) || 15), keep_in_tray: s.keep_in_tray !== false, own_node: !!s.own_node, classic_mining: !!s.classic_mining, unread: typeof s.unread === 'string' ? s.unread.slice(0, 300) : '' });
+  const tidySettings = s => Object.assign({}, s, { threads: int(s.threads), max_threads: Math.max(1, int(s.max_threads)), proxy: String(s.proxy || ''), start_mining: !!s.start_mining, open_alone: !!s.open_alone, mining_toasts: !!s.mining_toasts, idle_lock: !!s.idle_lock, idle_lock_minutes: Math.max(1, int(s.idle_lock_minutes) || 15), keep_in_tray: s.keep_in_tray !== false, own_node: !!s.own_node, classic_mining: !!s.classic_mining, unread: typeof s.unread === 'string' ? s.unread.slice(0, 300) : '' });
   const tidyScience = s => Object.assign({}, s, { temp_limit_c: int(s.temp_limit_c) || 80, gpu_pct: Math.max(30, Math.min(100, int(s.gpu_pct) || 100)), team: s.team == null ? 79 : int(s.team), paused_until: s.paused_until == null ? null : int(s.paused_until),
     temp_c: s.temp_c == null || !Number.isFinite(Number(s.temp_c)) ? null : Math.round(Number(s.temp_c)), boinc: String(s.boinc == null ? 'connected' : s.boinc).slice(0, 90), stop_unsure: s.stop_unsure === true,
     link: LINKS.includes(s.link) ? s.link : s.linked ? 'linked' : 'none', user: s.user == null || s.user === '' ? null : String(s.user).slice(0, 20),
@@ -803,6 +803,7 @@
     put('n-you', live && !alone && ph > 0 ? Math.min(100, m.hashrate / ph * 100).toFixed(1) + '%' : '–'); put('n-you-d', alone ? 'not used: mining alone' : !live ? 'while this PC mines' : ph > 0 ? 'of the pool\'s speed' : 'asking the goose pool…');
     minePool(); mineTape();
   }
+  const alonePick = s => s.open_alone && !!S.info && !S.info.protected;   // settings.get open_alone does nothing while the wallet has a password
   // the hero's caption and the controls band: the big Start / Stop (mining.set, as the bar's switch), start with the wallet, where it mines
   function mineCtl(m, live, alone) {
     const hero = $('#mv-hero'); if (!hero) return;
@@ -814,7 +815,7 @@
     put('mv-st', !m ? '…' : live ? 'On, mining now' : m.on ? 'On, waiting' : 'Off');
     put('mv-sts', !m ? 'Asking the miner…' : m.on ? `${m.threads} of ${m.max_threads} CPU threads. The bar below has the same switch.` : 'The bar below has the same switch.');
     const s = S.settings, sw = $('#mv-start'); sw.disabled = !s; if (s) sw.checked = !!s.start_mining;
-    put('mv-starts', !s ? '' : s.start_mining && !s.mining_waits ? 'Mining starts by itself when the wallet opens.' : 'When the wallet opens, mining waits for you.');
+    put('mv-starts', !s ? '' : alonePick(s) && !s.mining_waits ? 'The wallet opens and mines by itself each time it starts.' : s.start_mining && !s.mining_waits ? 'Mining starts by itself when the wallet opens.' : 'When the wallet opens, mining waits for you.');
     const url = s ? s.pool_url || '' : '', solo = alone || (!!s && !url), own = !!S.info && !mini(), u = $('[data-b="mv-url"]');
     put('mv-where', !s && !m ? '…' : solo ? 'Solo, on its own' : 'Goose pool'); u.hidden = solo || !url; put('mv-url', url.replace(/^https?:\/\//, '').replace(/\/$/, ''));
     put('mv-wheres', !S.info ? '' : own ? 'Change it, or mine solo, in the' : 'Light mode always mines for a goose pool. See the');
@@ -1714,6 +1715,8 @@
           <div class="st-cols">
             <section class="st-blk" aria-labelledby="st-fx-h"><h3 id="st-fx-h">Start-up</h3>
               ${sw('st-start', 'Start mining when the wallet opens', s.start_mining)}
+              ${sw('st-alone', 'Open and mine by itself when this PC restarts', alonePick(s))}
+              <p class="mut">${i.protected ? 'This wallet has a password, so it never opens by itself.' : 'After a power cut too. The wallet does not add itself to your PC’s start-up apps: do that yourself. GPU science stays off until you turn it on.'}</p>
               ${sw('st-mtoast', 'Show a message for each payout from mining or the goose pool', s.mining_toasts)}
               ${sw('st-tray', 'Keep running in the tray when I close the window', s.keep_in_tray !== false)}
               ${sw('st-classic', 'Classic mining, as in 1.0.0. Try it if mining got slower after an update.', s.classic_mining)}
@@ -1857,7 +1860,7 @@
     paintChecks(); schPaint(); swap($('#st-unread'), unreadCard(s));
     if (sc) { setupPaint(sc); sxSheetPaint(); }
     if (!s) return;
-    $('#st-start').checked = !!s.start_mining; $('#st-mtoast').checked = !!s.mining_toasts; $('#st-tray').checked = s.keep_in_tray !== false; $('#st-classic').checked = !!s.classic_mining; const idl = $('#st-idle'); if (idl) idl.checked = !!s.idle_lock;
+    $('#st-start').checked = !!s.start_mining; const al = $('#st-alone'); al.checked = alonePick(s); al.disabled = !S.info || S.info.protected; $('#st-mtoast').checked = !!s.mining_toasts; $('#st-tray').checked = s.keep_in_tray !== false; $('#st-classic').checked = !!s.classic_mining; const idl = $('#st-idle'); if (idl) idl.checked = !!s.idle_lock;
     const px = $('#st-proxy'); if (document.activeElement !== px) px.value = s.proxy || '';
     // whose BOINC it is decides: the wallet gives its proxy to the client it runs itself, and never touches one the person installed
     put('st-px-sci', !sc || sc.client === 'none' ? '' : sc.client === 'installed' ? 'GPU science does not use it: it runs in the BOINC you installed, which has a proxy setting of its own.' : 'GPU science uses it too. The science client starts again when you change it.');
@@ -1964,6 +1967,7 @@
     toast(how === 'light' ? 'Light mode is on' : 'Your own node is running', how === 'light' ? 'The goose pool reports your balance.' : how === 'renew' ? 'It downloads the chain again. The old folder is kept: ' + NODE.kept : 'It catches up with the chain by itself.', how === 'renew' ? 15000 : 6000, 'calm');
   };
   CH['st-start'] = t => setSet({ start_mining: t.checked });
+  CH['st-alone'] = t => setSet({ open_alone: t.checked });
   CH['st-mtoast'] = t => setSet({ mining_toasts: t.checked });
   CH['st-idle'] = t => setSet({ idle_lock: t.checked });
   CH['st-tray'] = t => setSet({ keep_in_tray: t.checked });
