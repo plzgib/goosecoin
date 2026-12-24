@@ -14,6 +14,6 @@ node/crates/goose-update/tests/vectors/** -text
 node/crates/goose-node/tests/data/** text eol=lf
 # build.cmd is a batch file: CRLF on every checkout
 build.cmd text eol=crlf
-# The web wallet's page is checked by SHA-256 (SHA256SUMS): a build on Windows must give the same bytes
+# The pages built from this code are checked by SHA-256 (SHA256SUMS): a build on Windows must give the same bytes
 web/** text=auto eol=lf
 node/crates/goose-wallet-app/ui/** text=auto eol=lf

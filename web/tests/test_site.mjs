@@ -30,7 +30,7 @@ build(out); build(join(tmp, 'again'));
 const made = files(out);
 check(made.join() === files(join(tmp, 'again')).join() && made.every((f) => read(f) === read(f, join(tmp, 'again'))), 'two builds are the same');
 check(read('SHA256SUMS') === made.filter((f) => f !== 'SHA256SUMS' && f !== '.goose-web-build').map((f) => `${createHash('sha256').update(readFileSync(join(out, f))).digest('hex')}  ${f}\n`).join(''), 'every file and its SHA-256');
-check(/--explorer needs --out/.test(spawnSync('python3', [join(HERE, '..', 'build.py'), '--explorer'], { encoding: 'utf8' }).stderr), 'never built where the wallet goes');
+check(/--explorer needs --out/.test(spawnSync('python3', [join(HERE, '..', 'build.py'), '--explorer'], { encoding: 'utf8' }).stderr), 'the folder is named, never guessed');
 check(!made.some((f) => /wallet-core|goose-web\.js|app\.js|argon2|bip39|lang/.test(f)), 'no wallet in it: ' + made);
 check(/^commit +([0-9a-f]{40}|unknown)/m.test(read('BUILT.txt')) && read('BUILT.txt').includes(`python3 web/build.py --explorer --node ${NODE} --explorer-server ${SERVER} --out`), 'the note says how it was built');
 const rules = read('screens.css').replace(/@media[^{]*\{/g, '').match(/[^{}]+(?=\{)/g).flatMap((s) => s.split(/,(?![^(]*\))/)).map((s) => s.trim());

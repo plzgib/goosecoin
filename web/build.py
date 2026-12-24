@@ -1,24 +1,16 @@
 #!/usr/bin/env python3
-"""Builds the web wallet into one folder of static files (web/dist by default), ready to put on a web host.
+"""Builds the website's explorer page: the Explorer's screens alone, no wallet.
 
-    python3 web/build.py                      goosecoin-main, through the goose pool's node
-    python3 web/build.py --net rehearsal --chain-id HEX --genesis-time T --node http://127.0.0.1:18475 --out /tmp/w   a test build
-
-A rehearsal started with its own first block time T has its own CHAIN_ID: `goosenode --net goosecoin-main-rehearsal
---genesis-time T --chain-id` prints it.
-
-    python3 web/build.py --explorer --out FOLDER   the website's explorer page: the Explorer's screens alone, no wallet
+    python3 web/build.py --explorer --out FOLDER
 
 That folder has the scripts and the style sheet (its rules all inside .goose-ex) that a page of another site loads; see
-"The website's explorer page" in web/README.md.
+"The website's explorer page" in web/README.md. The vendored JavaScript is checked against web/vendor/VENDOR.json first.
+Python 3 only; no npm, no network.
 
-It copies the desktop wallet's screens (node/crates/goose-wallet-app/ui, without dev/), adds the browser window.goose
-(web/src), the vendored JavaScript (checked against web/vendor/VENDOR.json first) and an index.html with the strict
-Content-Security-Policy of web/vercel.json: scripts only from the page's own site (plus the hash of its import map),
-connections only to the one node. Python 3 only; no npm, no network.
+The web wallet is built in its own repository, https://github.com/plzgib/goosecoin-web-wallet, from the screens and the
+code here.
 """
 import argparse
-import base64
 import hashlib
 import json
 import posixpath
@@ -33,15 +25,14 @@ ROOT = WEB.parent
 UI = ROOT / "node" / "crates" / "goose-wallet-app" / "ui"
 CARGO = ROOT / "node" / "crates" / "goose-wallet-app" / "Cargo.toml"
 
-# The networks a web wallet can be built for: name, CHAIN_ID (the same pins as web/tests/vectors/wallet.jsonl), the
+# The networks a page can be built for: name, CHAIN_ID (the same pins as web/tests/vectors/wallet.jsonl), the
 # default node and GENESIS_TIME (goose-rules pinned.rs and params.rs; the Explorer shows it as the first block's time).
-# MIN_FEE is the same on both (goose-rules); the page uses it, never a node's word, for the fee.
+# MIN_FEE is the same on both (goose-rules). goosecoin-main's node is the one the website has always read.
 NETS = {
-    "main": ("goosecoin-main", "d573647720d59a061d9f9df3838f85980bce5f563dc4509a3df0f4a0d9afe810", "https://pool.plzgib.info", 1796864400),
+    "main": ("goosecoin-main", "d573647720d59a061d9f9df3838f85980bce5f563dc4509a3df0f4a0d9afe810", "https://seeds.plzgib.info", 1796864400),
     "rehearsal": ("goosecoin-main-rehearsal", "ffa5e089fd9ed2f3818943fc48015f22c2d789f9b7c879b13584417104e3dc2e", None, 1800000000),
 }
 MIN_FEE = 1_000_000
-EXPLORER_NODE = "https://seeds.plzgib.info"   # the node the website has always read
 MARK = ".goose-web-build"   # in every folder this script builds: only such a folder (or an empty one) is replaced
 
 
@@ -63,7 +54,6 @@ def check_vendor():
             got = hashlib.sha256((WEB / "vendor" / pkg / name).read_bytes()).hexdigest()
             if got != want:
                 die(f"vendor/{pkg}/{name} does not match VENDOR.json")
-    return v["packages"]
 
 
 def app_css(css, names):
@@ -125,13 +115,17 @@ def build_explorer(out, scripts, args):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--net", choices=sorted(NETS), default="main")
-    ap.add_argument("--node", help="the node the page talks to (default: the goose pool's, for main)")
+    ap.add_argument("--node", help="the node the page talks to (default: the website's seed, for main)")
     ap.add_argument("--chain-id", help="the rehearsal's CHAIN_ID, when it has its own first block time")
     ap.add_argument("--genesis-time", type=int, help="that first block time (with --chain-id)")
-    ap.add_argument("--explorer", action="store_true", help="the website's explorer page in place of the wallet")
-    ap.add_argument("--explorer-server", default="", help="for that page: a node run as goosenode --explorer, for totals and charts (default: none)")
-    ap.add_argument("--out", help="the folder to build (default: web/dist; --explorer needs one named)")
+    ap.add_argument("--explorer", action="store_true", help="always given: the web wallet is built in its own repository")
+    ap.add_argument("--explorer-server", default="", help="a node run as goosenode --explorer, for totals and charts (default: none)")
+    ap.add_argument("--out", help="the folder to build")
     a = ap.parse_args()
+    if not a.explorer:
+        die("this builds the website's explorer page: add --explorer. The web wallet is built in https://github.com/plzgib/goosecoin-web-wallet")
+    if not a.out:
+        die("--explorer needs --out FOLDER")
     net, chain_id, default_node, genesis_time = NETS[a.net]
     if a.chain_id or a.genesis_time is not None:
         if a.net != "rehearsal" or not re.fullmatch(r"[0-9a-f]{64}", a.chain_id or "") or a.genesis_time is None:
@@ -139,28 +133,12 @@ def main():
         if not 0 < a.genesis_time < 2**32:
             die("--genesis-time is a UNIX time in seconds")
         chain_id, genesis_time = a.chain_id, a.genesis_time
-    if a.explorer and a.net == "main":
-        default_node = EXPLORER_NODE
-    if a.explorer and not a.out:
-        die("--explorer needs --out FOLDER: web/dist is the web wallet's")
-    if a.explorer_server and not a.explorer:
-        die("--explorer-server goes with --explorer: the web wallet asks its one node only")
     node = node_origin(a.node or default_node or die(f"--node is needed for {a.net}"))
-    server = {"explorer": a.explorer_server and node_origin(a.explorer_server)} if a.explorer else {}
+    server = a.explorer_server and node_origin(a.explorer_server)
     version = re.search(r'^version\s*=\s*"([^"]+)"', CARGO.read_text(), re.M).group(1)
-    packages = check_vendor()
-    importmap = json.dumps(json.loads((WEB / "vendor" / "importmap.json").read_text()), separators=(",", ":"))
-    digest = base64.b64encode(hashlib.sha256(importmap.encode()).digest()).decode()
-    # The policy is written once, in web/vercel.json, as the host sends it. The page's own tag is the same policy for
-    # this build's node, without frame-ancestors (only a header can set that).
-    main_node = NETS["main"][2]
-    header = next(h["value"] for h in json.loads((WEB / "vercel.json").read_text())["headers"][0]["headers"] if h["key"] == "Content-Security-Policy")
-    rules = {d.split()[0]: d.split()[1:] for d in header.split("; ")}
-    if f"'sha256-{digest}'" not in rules.get("script-src", ()) or main_node not in rules.get("connect-src", ()):
-        die(f"web/vercel.json's Content-Security-Policy needs script-src 'self' 'sha256-{digest}' and connect-src {main_node}")
-    csp = "; ".join(d for d in header.replace(main_node, node).split("; ") if not d.startswith("frame-ancestors"))
+    check_vendor()
 
-    final = Path(a.out or WEB / "dist").resolve()
+    final = Path(a.out).resolve()
     if any(final == p or final in p.parents for p in (ROOT, WEB, UI, Path.cwd().resolve())):
         die(f"{final} holds the source or this folder: choose another --out")
     if final.exists() and (not final.is_dir() or (any(final.iterdir()) and not (final / MARK).is_file())):
@@ -175,52 +153,18 @@ def main():
     (out / MARK).write_bytes(b"built by web/build.py\n")   # bytes, here and below: the same files on Windows (no CRLF)
     (out / "net.js").write_bytes((
         "// Written by web/build.py: the one network and node this page is for.\n"
-        f"export default {json.dumps({'net': net, 'chainId': chain_id, 'node': node, 'minFee': str(MIN_FEE), 'genesisTime': genesis_time, 'version': version, **server})};\n"
+        f"export default {json.dumps({'net': net, 'chainId': chain_id, 'node': node, 'minFee': str(MIN_FEE), 'genesisTime': genesis_time, 'version': version, 'explorer': server})};\n"
     ).encode())
-    page = (UI / "index.html").read_text("utf-8")
-    scripts = re.findall(r'<script src="([^"]+)"></script>', page)
-
-    def finish(what):
-        # every file of the page and its SHA-256, as sha256sum writes them: `sha256sum -c SHA256SUMS` in the folder checks a copy
-        names = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file() and p.name != MARK)
-        (out / "SHA256SUMS").write_bytes("".join(f"{hashlib.sha256((out / n).read_bytes()).hexdigest()}  {n}\n" for n in names).encode())
-        if final.exists():
-            shutil.rmtree(final)
-        out.rename(final)
-        print(f"built {net} {what} {version} for {node} in {final}")
-
-    if a.explorer:
-        flags = [("--explorer", True), ("--net", a.net != "main" and a.net), ("--chain-id", a.chain_id), ("--genesis-time", a.genesis_time), ("--node", node), ("--explorer-server", a.explorer_server)]
-        build_explorer(out, scripts, "".join(k + (" " if v is True else f" {v} ") for k, v in flags if v))
-        return finish("explorer page")
-
-    shutil.copytree(UI, out, ignore=shutil.ignore_patterns("dev", "vercel.json"), dirs_exist_ok=True)
-    for pkg, info in packages.items():
-        (out / "vendor" / pkg).mkdir(parents=True, exist_ok=True)
-        for name in info["files"]:
-            dst = out / "vendor" / pkg / name
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(WEB / "vendor" / pkg / name, dst)
-    for name in ("wallet-core.js", "core.js", "message.js", "reads.js", "node.js", "goose-web.js", "kdf-worker.js", "web.css"):
-        shutil.copyfile(WEB / "src" / name, out / name)
-    if "app.js" not in scripts:
-        die("ui/index.html has no app.js script")
-    # the scripts run in order once the page is read: goose-web.js (a module) first, so window.goose is there for app.js
-    body = "\n".join(
-        [f'<script type="importmap">{importmap}</script>', '<script type="module" src="goose-web.js"></script>']
-        + [f'<script defer src="{s}"></script>' for s in scripts]
-    )
-    page = re.sub(r'(?:<script src="[^"]+"></script>\n?)+', body + "\n", page, count=1)
-    head = (
-        f'<meta http-equiv="Content-Security-Policy" content="{csp}">\n'
-        '<meta name="referrer" content="no-referrer">\n'
-    )
-    page = page.replace('<meta charset="utf-8">\n', '<meta charset="utf-8">\n' + head, 1)
-    page = page.replace('<link rel="stylesheet" href="app.css">', '<link rel="stylesheet" href="app.css">\n<link rel="stylesheet" href="web.css">', 1)
-    if "web.css" not in page or "Content-Security-Policy" not in page:
-        die("ui/index.html is not in the shape this script knows")
-    (out / "index.html").write_bytes(page.encode())
-    finish("web wallet")
+    scripts = re.findall(r'<script src="([^"]+)"></script>', (UI / "index.html").read_text("utf-8"))
+    flags = [("--explorer", True), ("--net", a.net != "main" and a.net), ("--chain-id", a.chain_id), ("--genesis-time", a.genesis_time), ("--node", node), ("--explorer-server", a.explorer_server)]
+    build_explorer(out, scripts, "".join(k + (" " if v is True else f" {v} ") for k, v in flags if v))
+    # every file of the page and its SHA-256, as sha256sum writes them: `sha256sum -c SHA256SUMS` in the folder checks a copy
+    names = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file() and p.name != MARK)
+    (out / "SHA256SUMS").write_bytes("".join(f"{hashlib.sha256((out / n).read_bytes()).hexdigest()}  {n}\n" for n in names).encode())
+    if final.exists():
+        shutil.rmtree(final)
+    out.rename(final)
+    print(f"built {a.net} explorer page {version} for {node} in {final}")
 
 
 if __name__ == "__main__":
