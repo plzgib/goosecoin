@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.0.6 (2026-12-24)
+
+A plain update: no chain rule changes. Wallets install it by themselves about a day after they first see it in the release log, or right
+away with "Update now". A wallet that restarts itself into an update mines again once it is opened.
+
+Sending
+- Both wallets ask before a payment to somebody whose earlier payment was refused but may still arrive, whatever else was sent
+  in between.
+- A send that cannot be saved takes back only itself: the rest of the activity list stays as it was.
+
+Wallet
+- Every message has words in all ten languages, the warnings that came with 1.0.5 included.
+- GPU science stays off after a quit, also when BOINC did not answer.
+- A key file that is damaged or cannot be read at the start says so, instead of looking like no wallet.
+- On the backup pool, the pool pages show the backup pool's numbers.
+- Quit and open again at once works, and a start that fails says why.
+- Recovery words leave no copy in the computer's memory once they are shown or typed.
+
+Web wallet
+- Activity shows the coins that arrived, also after a reload and those from other devices.
+- Sends and locking are stricter, and a phone that has only a comma can type an amount.
+- Every build lists its files, and `web/check_live.py` compares a page on the internet with that list.
+
+Node and pool
+- Pools and payments are steadier, and a winning block is kept when new work arrives.
+- "Paid today" counts the whole day, and a bug report counts as sent only when it arrived.
+- A web page can read a public node's answers and the blocks of an address.
+
+Fetchers and releases
+- The fetchers use a limited amount of memory, and one slow neighbour no longer holds up the others.
+- Uninstalling takes everything the installer made, and says so when the wallet is still open.
+
+Thanks to SidGrip, whose pull requests #205, #207, #210, #212 and #247 are in here in part.
+
 ## 1.0.5 (2026-12-23)
 
 A plain update: no chain rule changes. Wallets install it by themselves about a day after they first see it in the release log, or right
