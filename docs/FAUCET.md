@@ -71,7 +71,7 @@ without a faucet shows no Faucet tab. To assign or change one:
    - `goosecoin-3-test` -> `TEST_FAUCET` (applies only with empty `--test-param` and standard `TEST_NET_GENESIS` `1_796_216_400`; custom test chains stay unconfigured unless overridden)
    - All other networks remain unconfigured (`None`).
 
-6. Update the unconfigured-pin assertions in `node/crates/goose-wallet-app/src/faucet.rs`
+6. Update the assertions on the built-in faucets in `node/crates/goose-wallet-app/src/faucet.rs`
    (`only_mainnet_has_a_faucet`) and
    `node/crates/goose-wallet-app/tests/faucet.rs`
    (`unconfigured_networks_have_no_pins_make_no_requests_and_expose_desktop_capability`) for the

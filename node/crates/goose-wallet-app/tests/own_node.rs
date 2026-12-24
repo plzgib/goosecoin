@@ -221,6 +221,32 @@ fn settings_that_cannot_be_saved_do_not_keep_the_wallet_from_opening() {
     done(&b, &d);
 }
 
+/// A wallet that opens by itself keeps a mark first, so that a crash soon after is noticed. When the mark cannot be saved
+/// it opens and does not mine: mining that crashes the wallet would do so again at every start.
+#[test]
+fn a_wallet_that_cannot_save_its_mark_opens_by_itself_but_does_not_mine() {
+    let d = dir("no-mark");
+    own_node_wallet(&d, POOL);
+    let light = || {
+        let b = Backend::open(cfg(&d, Some(Edition::Mini), Some(POOL))).expect("the wallet opens");
+        b.set_science_port(9);
+        b
+    };
+    let seen = |b: &Backend| (ok(b, "app.info", json!({}))["wallet"].clone(), ok(b, "mining.status", json!({}))["on"].clone());
+    let b = light();
+    ok(&b, "settings.set", json!({"open_alone": true}));
+    b.stop_engines(); // no quit: a crash
+    drop(b);
+    let held = no_new_settings(&d);
+    let b = light();
+    assert_eq!(seen(&b), (json!("open"), json!(false)), "nothing would tell the next start of a crash");
+    b.stop_engines();
+    drop((b, held));
+    let b = light();
+    assert_eq!(seen(&b), (json!("open"), json!(true)), "the settings can be saved again");
+    done(&b, &d);
+}
+
 /// `--check` is there to find out: it fails with the reason.
 #[test]
 fn a_look_with_check_still_reports_a_node_that_cannot_start() {

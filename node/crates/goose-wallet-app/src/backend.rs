@@ -243,7 +243,7 @@ pub struct Backend {
     /// The person just turned science on or resumed it (`science.set`), and no look has taken that in yet: a look
     /// on the science thread in between must not read the wallet's earlier stop as still standing.
     science_resume: AtomicBool,
-    /// This start is a restart into an update and mining was on: it starts again when the wallet opens.
+    /// This start is a restart into an update and mining was on: it starts again as the wallet opens.
     restart_mining: AtomicBool,
     /// What the screens were last told about the key file (a `KeyFile`; the `key_file` event): said once each way.
     key_file_said: AtomicU8,
@@ -278,7 +278,8 @@ struct Again {
 
 /// The pauses, in seconds; the last one repeats.
 const AGAIN_AFTER: [u64; 5] = [10, 30, 60, 120, 300];
-/// A node started again is well once it has run this long: its trouble leaves the screen and the pauses start over.
+/// A node started again is well once it has run this long: its trouble leaves the screen and the pauses start over. So is
+/// a wallet that opened and mined by itself (`Settings::on_trial`).
 const WELL_AFTER: Duration = Duration::from_secs(600);
 
 impl Again {
@@ -1128,9 +1129,10 @@ impl Backend {
         // The last run on this folder ended without a quit (a crash, a kill, a power cut): this start turns nothing
         // on by itself (#158). Mining waits for the person (`Settings::mining_waits`, saved below with the rest), and
         // science reads "off" as after a quit (below). A look (--check) is no start: it reads the mark and changes
-        // nothing.
+        // nothing. Mining does not wait where the person's own switch says to go on with nobody there (`open_alone`),
+        // unless the last run did just that and ended soon after: mining itself may be what crashes the wallet.
         let after_crash = save && settings.running;
-        if after_crash {
+        if after_crash && (!settings.open_alone || settings.on_trial) {
             settings.mining_waits = true;
         }
         if let Some(u) = &cfg.pool_url {
@@ -1201,6 +1203,9 @@ impl Backend {
         }
         let science_again = note.is_some_and(|(_, sci)| sci) && settings.gpu_on && settings.paused_until == 0;
         let mining_again = note.is_some_and(|(m, _)| m) && !unread;
+        let opens = save && (mining_again || settings.open_alone && !settings.mining_waits);
+        // mining was off as an update's restart began: it stays off, whatever the settings say
+        let mines = note.is_none_or(|(m, _)| m);
         let throttle = crate::throttle::Throttle::new(&cfg.data);
         let b = Arc::new(Backend {
             started: std::time::Instant::now(),
@@ -1260,7 +1265,11 @@ impl Backend {
             // failed above has not set it. A mark that cannot be written only means a crash is not noticed.
             let mut i = lock(&b.inner);
             i.settings.running = true;
+            i.settings.on_trial = false; // `open_by_itself` sets it, when it mines
             let _ = i.settings.save(&b.cfg.data);
+        }
+        if opens {
+            b.open_by_itself(mines);
         }
         Ok(b)
     }
@@ -1988,6 +1997,7 @@ impl Backend {
         let sealed = self.seal_checked(&keys, &head.net, Some(new.as_bytes()))?;
         self.write_sealed(&sealed)?;
         lock(&self.inner).key_kept = Some(sealed);
+        self.password_ends_open_alone();
         self.remove_old_leftover(&head.addr);
         Ok(json!({"protected": true}))
     }
@@ -2028,8 +2038,49 @@ impl Backend {
         Ok(json!({"address": address}))
     }
 
-    /// A wallet just opened, from the key file text `text`: mining starts if the setting says so.
+    /// Opens the wallet at the start with nobody there (`open_from` decides when), here and not on the screens, so that it
+    /// works with the window hidden too. No password is given: a key file that has one stays shut. `mines`: the start setting
+    /// counts.
+    fn open_by_itself(&self, mines: bool) {
+        let _one = lock(&self.file_lock);
+        let Ok(text) = self.key_text() else { return };
+        let Ok((_, keys)) = keyfile::open(&text, None) else { return };
+        if !self.take_keys(Arc::new(keys), text, mines) {
+            return;
+        }
+        // kept before mining starts, for the start after a crash to find. When it cannot be kept (a full disk) mining
+        // waits for the person: if mining crashes the wallet, it would do so at every start. Another program can hold the
+        // file for a moment, so it is tried for a second
+        lock(&self.inner).settings.on_trial = true;
+        let kept = (0..10).any(|_| {
+            let kept = lock(&self.inner).settings.save(&self.cfg.data).is_ok();
+            if !kept {
+                std::thread::sleep(Duration::from_millis(100)); // the lock is free meanwhile
+            }
+            kept
+        });
+        if !kept {
+            lock(&self.inner).settings.on_trial = false;
+            return;
+        }
+        if self.mode() == "pool" {
+            // the ticks sign in, until the pool answers (`signin_due`): a PC that just started may have no network yet, and
+            // the window does not wait for it
+            lock(&self.inner).mining_on = true;
+        } else {
+            let _ = self.apply_mining(true, None);
+        }
+    }
+
+    /// The person opened the wallet, from the key file text `text`: mining starts if the setting says so.
     fn opened(&self, keys: Arc<Keys>, text: Zeroizing<String>) {
+        if self.take_keys(keys, text, true) {
+            let _ = self.apply_mining(true, None);
+        }
+    }
+
+    /// The wallet is open from here. Whether mining starts with it now; `by_setting`: the start setting counts.
+    fn take_keys(&self, keys: Arc<Keys>, text: Zeroizing<String>, by_setting: bool) -> bool {
         let addr_str = keys.address();
         let start = {
             let mut i = lock(&self.inner);
@@ -2069,15 +2120,26 @@ impl Backend {
                 .collect();
             self.faucet.on_open(&addr_str, &recovered, &refused_invoices);
             // after a crash the setting waits for the person's next own instruction (#158)
-            i.settings.start_mining && !i.settings.mining_waits
+            by_setting && i.settings.start_mining && !i.settings.mining_waits
         };
+        self.password_ends_open_alone();
         // a restart into an update with mining on: mining carries on
         let start = start | self.restart_mining.swap(false, Ordering::SeqCst) | self.science_needs_cpu();
         if start && matches!(self.schedule_now(), Some((crate::schedule::Level::Rest, _))) {
             // the schedule's Rest is in force: mining waits, and is given back when Rest ends
             lock(&self.inner).rest_stopped = true;
-        } else if start {
-            let _ = self.apply_mining(true, None);
+            return false;
+        }
+        start
+    }
+
+    /// A wallet with a password never opens by itself, and does not begin to once the password is gone again.
+    fn password_ends_open_alone(&self) {
+        if self.key_protected() {
+            let mut i = lock(&self.inner);
+            if std::mem::take(&mut i.settings.open_alone) {
+                let _ = i.settings.save(&self.cfg.data);
+            }
         }
     }
 
@@ -3326,7 +3388,7 @@ impl Backend {
         let s = &i.settings;
         Ok(
             json!({"threads": s.threads, "max_threads": max_threads(), "proxy": s.proxy, "pool_url": s.pool_url,
-                  "start_mining": s.start_mining, "mining_waits": s.mining_waits, "mining_toasts": s.mining_toasts, "idle_lock": s.idle_lock,
+                  "start_mining": s.start_mining, "open_alone": s.open_alone, "mining_waits": s.mining_waits, "mining_toasts": s.mining_toasts, "idle_lock": s.idle_lock,
                   "idle_lock_minutes": IDLE_LOCK_SECONDS / 60, "keep_in_tray": s.keep_in_tray, "faucet_seen": s.faucet_seen, "language": s.language, "own_node": s.own_node, "node_trouble": trouble, "classic_mining": s.classic_mining,
                   "unread": s.unread,
                   "schedule_on": s.schedule_on, "schedule": crate::schedule::to_json(&s.schedule),
@@ -3510,6 +3572,10 @@ impl Backend {
                 .transpose()
         };
         let start_mining = flag("start_mining")?;
+        let open_alone = flag("open_alone")?;
+        if open_alone == Some(true) && self.key_text().and_then(|t| keyfile::read_head(&t))?.protected {
+            return Err("a wallet with a password never opens by itself".into());
+        }
         let mining_toasts = flag("mining_toasts")?;
         let idle_lock = flag("idle_lock")?;
         let keep_in_tray = flag("keep_in_tray")?;
@@ -3568,6 +3634,15 @@ impl Backend {
             i.settings.start_mining = s;
             if s {
                 i.settings.mining_waits = false; // switched on by the person after a crash: it counts again (#158)
+            } else {
+                i.settings.open_alone = false; // it opens by itself only to mine
+            }
+        }
+        if let Some(o) = open_alone {
+            let mut i = lock(&self.inner);
+            i.settings.open_alone = o;
+            if o {
+                (i.settings.start_mining, i.settings.mining_waits) = (true, false);
             }
         }
         if let Some(s) = mining_toasts {
@@ -4552,6 +4627,16 @@ impl Backend {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.tick_once()));
     }
 
+    /// This run has lasted `t`: once that is long enough, a crash or a power cut from here on is not taken for mining that
+    /// crashes the wallet, and the next start opens by itself again (`Settings::on_trial`). One save in each such run.
+    pub fn ran_for(&self, t: Duration) {
+        let mut i = lock(&self.inner);
+        if i.settings.on_trial && t >= WELL_AFTER {
+            i.settings.on_trial = false;
+            let _ = i.settings.save(&self.cfg.data);
+        }
+    }
+
     fn tick_once(&self) {
         // GPU science is looked after on a thread of its own (`start_science`): a slow tick never holds it
         if self.science_in_tick.load(Ordering::SeqCst) {
@@ -4559,6 +4644,7 @@ impl Backend {
         }
         // updates work while the wallet is locked: they never touch the keys
         self.update.tick(self.started.elapsed());
+        self.ran_for(self.started.elapsed());
         if self.update.take_changed() {
             self.event("update", self.update.status());
         }
@@ -5209,13 +5295,16 @@ impl Backend {
         self.update.put_back_after_failed_start()
     }
 
-    /// Quits for a restart into an update: notes whether mining and science were on (`restart.json`, read by
-    /// the next start), then quits as [`Backend::close`] does, science stopped first. Science is noted as on only
-    /// when this quit is what stopped it: a stop the person made in BOINC Manager stays theirs (#213).
+    /// Quits for a restart into an update: notes whether mining and science were on (`restart.json`, read by the next
+    /// start: a wallet that was mining and has no password opens there and mines on), then quits as [`Backend::close`]
+    /// does, science stopped first. Science is noted as on only when this quit is what stopped it: a stop the person made
+    /// in BOINC Manager stays theirs (#213).
     pub fn close_for_restart(&self) {
         let (mining, science) = {
             let i = lock(&self.inner);
-            (i.mining_on, i.settings.gpu_on && i.settings.paused_until == 0)
+            // mining that the schedule's Rest stopped is given back after the restart too
+            let mining = i.keys.is_some() && (i.mining_on || i.rest_stopped);
+            (mining, i.settings.gpu_on && i.settings.paused_until == 0)
         };
         let stopped_it = self.shut(false);
         let note = json!({"time": now(), "mining": mining, "science": science && stopped_it});

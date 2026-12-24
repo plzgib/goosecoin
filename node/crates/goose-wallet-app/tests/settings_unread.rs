@@ -118,6 +118,27 @@ fn a_damaged_file_is_not_written_over_and_starts_no_mining() {
     assert_eq!((same, mining, e.contains("offline")), (true, json!(false), true), "{e}");
 }
 
+/// Nobody knows what the person had chosen: a wallet without a password does not open by itself either, not by the switch
+/// that was on and not after an update.
+#[test]
+fn a_damaged_file_opens_no_wallet_by_itself() {
+    let _turn = turn();
+    let dir = tmp("alone");
+    let b = open(&dir);
+    assert_eq!(b.call("wallet.create", &json!({"password": null}))["ok"], true);
+    assert_eq!(b.call("settings.set", &json!({"open_alone": true}))["open_alone"], true);
+    b.close();
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    std::fs::write(dir.join("restart.json"), json!({"time": t, "mining": true, "science": false}).to_string()).unwrap();
+    std::fs::write(dir.join("settings.json"), "{").unwrap();
+    let b = open(&dir);
+    let (wallet, on) = (b.call("app.info", &json!({}))["wallet"].clone(), b.call("mining.status", &json!({}))["on"].clone());
+    b.close();
+    client::set_proxy(None);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((wallet, on), (json!("locked"), json!(false)));
+}
+
 #[test]
 fn a_damaged_file_stays_and_the_wallet_waits_offline_for_the_person() {
     let _turn = turn();
