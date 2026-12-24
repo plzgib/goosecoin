@@ -113,15 +113,18 @@ fn too_short() -> String {
 }
 
 struct Input {
-    lines: std::io::Lines<std::io::StdinLock<'static>>,
+    stdin: std::io::StdinLock<'static>,
 }
 
 impl Input {
     fn line(&mut self, what: &str) -> Result<Zeroizing<String>, String> {
-        match self.lines.next() {
-            Some(Ok(l)) => Ok(Zeroizing::new(l.trim_end_matches(['\r', '\n']).to_string())),
-            _ => Err(format!("{what} was expected on stdin")),
+        let mut l = Zeroizing::new(String::new());
+        if !self.stdin.read_line(&mut l).is_ok_and(|n| n > 0) {
+            return Err(format!("{what} was expected on stdin"));
         }
+        let end = l.trim_end_matches(['\r', '\n']).len();
+        l.truncate(end);
+        Ok(l)
     }
 
     fn password(&mut self) -> Result<Zeroizing<String>, String> {
@@ -168,7 +171,7 @@ fn run(a: Args) -> Result<Value, String> {
     }
     let file = a.file.clone().ok_or(format!("--file is required\n{USAGE}"))?;
     let mut inp = Input {
-        lines: std::io::stdin().lock().lines(),
+        stdin: std::io::stdin().lock(),
     };
     let cmd = a.rest.first().map(String::as_str).ok_or(USAGE.to_string())?;
     let create = |keys: Keys, inp: &mut Input| -> Result<Value, String> {

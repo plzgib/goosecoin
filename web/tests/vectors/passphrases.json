@@ -1,0 +1,30 @@
+{
+ "words_bytes": "0707070707070707070707070707070707070707070707070707070707070707",
+ "passphrases": [
+  {"passphrase": "x", "secret": "b68516a1ffd5c181bd7719dac560a84c5e75cf1fe0280a50ea5fde87793ce702", "addr": "goose1nl3adz5gqklxa0fs4gxp9paysq5u3uvylflcfval6zg3709vwllqw9v9fl"},
+  {"passphrase": " ", "secret": "962bbf87cda1c5b44a277206393bc99078365cc12cf97fc271f454a4c1768d73", "addr": "goose1fxzldmhefyddpqu3wkhz2j0fqsj2csxkwwmqg0ur2utndrf86qesf5jzh4"},
+  {"passphrase": "pp", "secret": "0068ff0b531c611ab82306d1676674a47b2cb46468a2d57e61a3365686398c1f", "addr": "goose19j9srqd98l4lu5rwgrczsz3vx5v5u3c3cppdxes3mx53vhm543jqn6qw0k"},
+  {"passphrase": "123", "secret": "c599dbd451cff8538506a9f524d0240ba1569db950ad045a57feed81790190bf", "addr": "goose1p7f6ar6a6z6zw2xdt960mfcqqtsyqg0p3dfhevgnefetc3ang2hq3h498h"},
+  {"passphrase": "1234", "secret": "d4b111aa421329934fa2484ed7a4f5beb77bfff96afa8b6b1e07b2e0e95cdec0", "addr": "goose1tdk8pnq2lt45q6s2aj8ltek672y5vvtvaqajnhp5xjqctq3eql5slqeqw0"},
+  {"passphrase": "12345", "secret": "6a68d28051b6bcb29001fa61c9d1300ca863d792df0bce57da3cd179ab3d0352", "addr": "goose1g4rhd0sfl5tqzpn0gzvae4882823ypcd0nw0fwclkjkyzg6xe65sm74c20"},
+  {"passphrase": "TREZOR", "secret": "a83f881e47bd274d61ab054b4c7c40308409c254d4cf5103529bedd7c347f307", "addr": "goose1j0e0ygsq764z3ct2m5zgepyr70ngl026c2vt2kr2ktgt6jpn5sqstxhlt8"},
+  {"passphrase": "g\u00fcnther", "secret": "f3120e0dd0bcf2deee4062ba75765bacf2b80df8fc54742cb999f9917f6d40eb", "addr": "goose1wfssuyccz94l9rmn5gn4slmtg795gptnjardpahjfp0ah00csj2sarfz6c"},
+  {"passphrase": "gu\u0308nther", "secret": "f3120e0dd0bcf2deee4062ba75765bacf2b80df8fc54742cb999f9917f6d40eb", "addr": "goose1wfssuyccz94l9rmn5gn4slmtg795gptnjardpahjfp0ah00csj2sarfz6c"},
+  {"passphrase": "12345678", "secret": "2ebaa393bccda827d91c45a4beea33bbc1e2d58f7c14a8282b46d4624d1ef5c6", "addr": "goose1fhz6uwpy0eh5gmeeve2z3uzyarkmrjjwelc2yp86t70gm2vnqfjqyj2fmd"},
+  {"passphrase": "123456789", "secret": "caa4db77811175bd88e9bc13729fccdd9ca517374882509a6858503336ae03c0", "addr": "goose1f2wjsmy45pa9mwe2zmmgjhrtux9p0rttu7dz0jls4shwnktv75csqeshrk"},
+  {"passphrase": "\ufb01sh", "secret": "6b69e1dc704b319c1fd9ad37c55fad0d5bbb4744a526cf2e7a6669b63c9a12a6", "addr": "goose18cel0ts5p0czyptajwwrmq3s6qg0zx8hmpk8f04e836ncr9kufms4ypav0"},
+  {"passphrase": "fish", "secret": "6b69e1dc704b319c1fd9ad37c55fad0d5bbb4744a526cf2e7a6669b63c9a12a6", "addr": "goose18cel0ts5p0czyptajwwrmq3s6qg0zx8hmpk8f04e836ncr9kufms4ypav0"},
+  {"passphrase": " a ", "secret": "a7c756866b6d5c901250378aec2088fe2efd9be98379a8fb6d0427ee233a8687", "addr": "goose1yf6468t9smdptsqlc2n3d7u348vmgx4hy65gvyhh8ps9x3ulctxswyx7s7"},
+  {"passphrase": "trezor", "secret": "a89f2a7f284586911498a916799d9b9430f0c0735a89c8d181c9d1c4481ac10d", "addr": "goose1d0v8245ppu9gvhztqxtfe2znvq2fpxunz04pgr6g8z574eeddnkqh90s3z"},
+  {"passphrase": "TREZOR ", "secret": "3a88950b6754ab89aa05a4a331dee504f9881b1ce0ba7d269b5578dbc9a9fe4a", "addr": "goose13gjfwk5cpm72m8vqml9d9qm8m0zscjtgjmrt0ap74mrkrve4jraq87v3un"},
+  {"passphrase": "\ttab\t", "secret": "9442f49e587086e052035f9636a08815f6dd607cef6c54b6698836546752b6ab", "addr": "goose19xtjyzmyj5ku63r49fr8vqh732n2kygdxsyu4hccagwg5g98y2mq2xqx6c"},
+  {"passphrase": "line\r\n", "secret": "5a3b850241a6dc84fbf4714a888f78d608a431ea7641e742fb3579b2e85b5b87", "addr": "goose12ftj7klwk5r4kfuqqtx0l0ta40gqxr4epdc3v0ldc5d8nfxyn6kqk5fs4n"},
+  {"passphrase": "a\u3000b", "secret": "3fba9076a64bc0162c848e0e1eff0f9f9e6f0475c8304fd2e00098d8b3660e36", "addr": "goose1tyrnzsw3r87y8fwcdek4nxpl02t3nmuf6v9kelyllna04ts0zx3qha4f6x"},
+  {"passphrase": "\ufeffx", "secret": "8490a179747c5498de2c49022a6b3387af83d33da4554a6d810afc05d947c090", "addr": "goose1gk7sdnvau253zfdck68625nqeeq9es65wl8lra0emhv6xhlxe0dqfhm3ue"},
+  {"passphrase": "\u0130\u03a3\u017f", "secret": "76a4521d37edb4cc7f139345bfa822a33123633adfb17989ecdf310c4a63ba8a", "addr": "goose123xe8rqrn2e5v65knps50mnjleendy4m62k24jlmn6krqmelpg9q6v5dhy"},
+  {"passphrase": "\ud83e\udebf\u200d", "secret": "3fd220d8db256ebe76c74963f2f0939d7d80658655831923d242e9cc9050cf7a", "addr": "goose13gppcf7mzefg0vupkfx0apml2fcmg5xenhgmfde0wyqqu8negtpsujayq8"},
+  {"passphrase": "\ud55c\uae00", "secret": "f9a513cc4ea5e40b00ab34e5f7fded3c1a33c22fa0cb29013689cf7c7e36c6db", "addr": "goose137u5qwuudw6q50xav9x7x0r3yc0d0suy384fkt6s6pm5d2lxp0vqgw5kud"},
+  {"passphrase": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "secret": "3ba6f795541c2e0b60d8b1af8dd958a4acd75e807a8af36978157ec197405660", "addr": "goose1rj76g7phkd2trtfvap7hgqvv2pm6ewf2jsewhqpw507y7cz6le3s29wa0l"}
+ ],
+ "keyfile": {"password": "short", "addr": "goose1nl3adz5gqklxa0fs4gxp9paysq5u3uvylflcfval6zg3709vwllqw9v9fl", "file": "{\n  \"file\": \"goosecoin-3 key\",\n  \"version\": 1,\n  \"net\": \"goosecoin-3-test\",\n  \"addr\": \"goose1nl3adz5gqklxa0fs4gxp9paysq5u3uvylflcfval6zg3709vwllqw9v9fl\",\n  \"protected\": true,\n  \"kdf\": {\n    \"name\": \"argon2id\",\n    \"m_kib\": 65536,\n    \"t\": 3,\n    \"p\": 1,\n    \"salt\": \"59bc9d4aee2f772819021d1adc7f6a73\"\n  },\n  \"cipher\": \"xchacha20poly1305\",\n  \"nonce\": \"08cb6f75262e831e20d005ed4a5c7ffeaf3ec33c99f5b57a\",\n  \"sealed\": \"b44a543ee8b8f57db972eb2e610a83cad250e323cf3d438391192d48533eaee037cbf44934a08ea618ca0c24e109895f0bf259b38fd8e2303ccf43e90101cfa9bd656bee7ffb7b13216d172cf7868a9f\",\n  \"passphrase\": true\n}\n"}
+}

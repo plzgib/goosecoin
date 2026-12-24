@@ -2,6 +2,7 @@
 //! Mirrors `chain3/goose3/crypto.py`.
 
 use goose_ffi::mldsa44;
+use sha3::{Digest, Sha3_256};
 
 pub use goose_ffi::mldsa44::SecretKey;
 
@@ -11,10 +12,7 @@ pub const SIG_BYTES: usize = mldsa44::SIGNATURE_BYTES;
 
 /// 01 §4: xi = SHA3-256("goosecoin|mldsa44|" || secret); (pk, sk) = ML-DSA.KeyGen_internal(xi).
 pub fn wallet_keys(secret: &[u8; 32]) -> (Vec<u8>, SecretKey) {
-    let mut seed_in = Vec::with_capacity(18 + 32);
-    seed_in.extend_from_slice(b"goosecoin|mldsa44|");
-    seed_in.extend_from_slice(secret);
-    let xi = crate::hash::sha3(&seed_in);
+    let xi = Sha3_256::new().chain_update(b"goosecoin|mldsa44|").chain_update(secret).finalize().into();
     let (pk, sk) = mldsa44::keypair_from_seed(&xi);
     (pk.0.to_vec(), sk)
 }

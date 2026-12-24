@@ -87,6 +87,11 @@ fn recovery_words() {
     // two words swapped: the 8-bit checksum misses 1 swap in 256, so a fixed key (not a random one)
     let fixed: [u8; 32] = std::array::from_fn(|i| i as u8 + 1);
     let w = words::to_words(&fixed);
+    // any blanks, line ends and capitals between and in the words (U+212A is a capital "k" too)
+    let odd = w.replace('k', "\u{212a}").to_uppercase();
+    for gap in ["\t", "\r\n", " \n ", "\u{85}", "\u{a0}", "\u{2028}", "\u{3000}"] {
+        assert_eq!(*words::from_words(&format!("{gap}{}{gap}", odd.replace(' ', gap))).unwrap(), fixed, "{gap:?}");
+    }
     let mut v: Vec<&str> = w.split(' ').collect();
     assert!(words::from_words(&v[..23].join(" ")).unwrap_err().contains("24 words"));
     v.swap(0, 1);
@@ -134,6 +139,24 @@ fn a_passphrase() {
     }
     let plain = keyfile::seal(&Keys::from_secret(&secret(3)), "goosecoin-3-test", Some(b"x")).unwrap();
     assert!(!plain.contains("passphrase") && !keyfile::read_head(&plain).unwrap().passphrase);
+}
+
+/// Passphrases as 1.0.5 takes them, the short and the odd ones too: each still gives the same key, and so does a key
+/// file sealed with a password shorter than a new one may be. The web wallet checks the same file.
+#[test]
+fn every_older_passphrase_still_gives_the_same_key() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../web/tests/vectors/passphrases.json");
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let bytes: [u8; 32] = goose_rules::codec::from_hex(v["words_bytes"].as_str().unwrap()).unwrap().try_into().unwrap();
+    for c in v["passphrases"].as_array().unwrap() {
+        let k = Keys::from_words(&bytes, c["passphrase"].as_str()).unwrap();
+        assert_eq!(goose_rules::codec::to_hex(k.secret()), c["secret"], "{c}");
+        assert_eq!(k.address(), c["addr"].as_str().unwrap(), "{c}");
+    }
+    let f = &v["keyfile"];
+    let (_, k) = keyfile::open(f["file"].as_str().unwrap(), f["password"].as_str().map(str::as_bytes)).unwrap();
+    assert_eq!(k.address(), f["addr"].as_str().unwrap());
+    assert!(k.has_passphrase() && *words::from_words(&k.words()).unwrap() == bytes);
 }
 
 #[test]

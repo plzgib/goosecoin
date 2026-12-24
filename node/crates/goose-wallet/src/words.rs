@@ -7,6 +7,8 @@
 //! NFKD), then SHA3-256("goosecoin|bip39-seed|" || seed). The words alone then open nothing, and a
 //! forgotten passphrase cannot be recovered by anyone.
 
+use std::fmt::Write;
+
 use bip39::{Language, Mnemonic};
 use sha3::{Digest, Sha3_256};
 use zeroize::Zeroizing;
@@ -14,6 +16,10 @@ use zeroize::Zeroizing;
 pub const SEED_TAG: &[u8] = b"goosecoin|bip39-seed|";
 /// A passphrase is text a person types: at most this many bytes.
 pub const PASSPHRASE_MAX: usize = 256;
+
+/// Room for 24 words of at most 8 letters and their blanks: a string that has to grow leaves copies of the words in
+/// memory.
+const WORDS_ROOM: usize = 24 * 9;
 
 /// The wallet secret made from the words' 32 bytes and a BIP-39 passphrase (not empty).
 pub fn secret_with_passphrase(words: &[u8; 32], passphrase: &str) -> Result<Zeroizing<[u8; 32]>, String> {
@@ -40,18 +46,16 @@ pub fn passphrase_ok(passphrase: &str) -> Result<(), String> {
 
 pub fn to_words(secret: &[u8; 32]) -> Zeroizing<String> {
     let m = Mnemonic::from_entropy_in(Language::English, secret).expect("32 bytes are 24 words");
-    Zeroizing::new(m.to_string())
+    let mut text = Zeroizing::new(String::with_capacity(WORDS_ROOM));
+    write!(text, "{m}").expect("a string takes any text");
+    text
 }
 
 /// The 32 bytes of 24 words (spaces, case and extra blanks do not matter). An error says what is wrong.
 pub fn from_words(text: &str) -> Result<Zeroizing<[u8; 32]>, String> {
-    let norm = Zeroizing::new(
-        text.split_whitespace()
-            .map(str::to_lowercase)
-            .collect::<Vec<_>>()
-            .join(" "),
-    );
-    let n = norm.split(' ').filter(|w| !w.is_empty()).count();
+    let mut norm = Zeroizing::new(String::with_capacity(2 * text.len()));   // a small letter can be longer than its capital
+    norm.extend(text.chars().flat_map(char::to_lowercase));
+    let n = norm.split_whitespace().count();
     if n != 24 {
         return Err(format!("24 words are needed, not {n}"));
     }
