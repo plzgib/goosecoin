@@ -166,8 +166,14 @@ fn lock_folder(dir: &Path) -> Result<File, String> {
         .read(true)
         .open(dir.join("node.lock"))
         .map_err(|e| format!("cannot open the node's folder: {e}"))?;
-    if f.try_lock().is_err() {
-        return Err("another wallet or node is using this folder; close it first".into());
+    // a program that the wallet is starting at this moment holds a copy of the lock until it runs (Linux and Mac), also
+    // of one just let go: so half a second's patience
+    let end = std::time::Instant::now() + Duration::from_millis(500);
+    while f.try_lock().is_err() {
+        if std::time::Instant::now() >= end {
+            return Err("another wallet or node is using this folder; close it first".into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
     Ok(f)
 }
@@ -282,6 +288,21 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn a_folder_let_go_a_moment_late_is_taken_and_one_in_use_is_not() {
+        let d = std::env::temp_dir().join(format!("goose-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let held = lock_folder(&d).unwrap();
+        assert!(lock_folder(&d).is_err());
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(held);
+        });
+        assert!(lock_folder(&d).is_ok());
+        t.join().unwrap();
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

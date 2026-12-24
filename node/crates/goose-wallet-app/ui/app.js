@@ -861,6 +861,8 @@
   const sciHeld = s => !!s && s.gpu === 'paused' && !s.paused_until;
   // off, or paused by the person: the wallet reads no temperature then (#187), so "not readable" would be wrong
   const sciCold = s => !!s && s.temp_c == null && (s.gpu === 'off' || (s.gpu === 'paused' && !!s.paused_until));
+  // `gpu_pct_live` false, whatever the reason: a client the wallet does not run, a system or a disk that does not let it
+  const DIAL_KEPT = 'The wallet keeps this, but cannot apply it now. It can only slow the science client it runs itself, and must save a small note on the disk first. Science runs at full speed.';
   const unsure = (s, words) => s && s.note && (s.stop_unsure || sciHeld(s)) ? s.note : words;
   const CHECK = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.4 5 8.8l4.6-5.6"/></svg>';
   const teamWords = s => `The GOOSECOIN team (team ${s.team})`;
@@ -1003,7 +1005,7 @@
     const gr = $('#sx-gp'), none = s.client === 'none';
     if (document.activeElement !== gr || Date.now() - RB.gAt > 2500) gr.value = s.gpu_pct; paintRng(gr); put('sx-gpk', `${+gr.value}%`); gr.setAttribute('aria-valuetext', `${+gr.value} percent of the time`);
     gr.disabled = none; $$('[data-act="gp-dn"],[data-act="gp-up"]').forEach(x => { x.disabled = none; });
-    put('sx-gpn', none ? 'No BOINC was found on this PC, so there is nothing to turn up or down.' : s.gpu_pct_live === false ? 'Kept, but only the wallet\'s own science client on Windows applies it. Science runs at full speed here.' : 'How much of the time the GPU task runs. 100 is all of it. Never turns science on.');
+    put('sx-gpn', none ? 'No BOINC was found on this PC, so there is nothing to turn up or down.' : s.gpu_pct_live === false ? DIAL_KEPT : 'How much of the time the GPU task runs. 100 is all of it. Never turns science on.');
     put('held', S.bal ? fmt(bal.held_goose) : '…'); put('held-d', 'GOOSE, released after its hold' + (src() ? ' · ' + src() : ''));
     put('drip', S.bal ? fmt(bal.dripping_goose) : '–'); put('drip-d', 'GOOSE, a little more every block');
     // the switch, the pause, battery and heat
@@ -1543,7 +1545,7 @@
   function workText(v) {
     const s = S.sci; if (!s) return 'Asking the wallet…';
     if (s.client === 'none') return 'No BOINC was found on this PC, so there is no GPU science to turn up or down.';
-    if (s.gpu_pct_live === false) return `The wallet keeps the dial at ${v}%, but it can only apply it to the science client it runs itself, on Windows. Science runs at full speed here.`;
+    if (s.gpu_pct_live === false) return DIAL_KEPT;
     const how = v >= 100 ? 'Kessler runs all the time.' : `Kessler runs ${v}% of the time, with short pauses: cooler and quieter, and science credit comes slower.`;
     return how + (s.gpu === 'on' ? '' : ` Science is ${s.gpu === 'paused' ? 'paused' : 'off'} now, and this dial never turns it on.`);
   }
@@ -2199,7 +2201,7 @@
     $('[data-act="sci-pause"]', sg).hidden = !held;
     const sl = $('.rb-sl', sg), g = $('#rb-gpu'); sl.hidden = !son || none; sg.classList.toggle('has-sl', !sl.hidden); sg.classList.toggle('sl', !sl.hidden && (st === 'run' || s.boinc === 'connected'));
     if (s) { if (document.activeElement !== g || Date.now() - RB.gAt > 2500) g.value = s.gpu_pct; rbFill(g); put('rb-sk', `${+g.value}%`); g.setAttribute('aria-valuetext', `${+g.value} percent of the time`);
-      sl.title = s.gpu_pct_live === false ? 'The wallet keeps this, but can only apply it to the science client it runs itself, on Windows.' : ''; }
+      sl.title = s.gpu_pct_live === false ? DIAL_KEPT : ''; }
     // Kessler: while no Kessler user pays this wallet, say so once, small. It opens the Science tab, where the link is made.
     $('.rb-pill', bar).hidden = !s || none || !!s.linked || !(son || held) || S.tab === 'science';
   }
