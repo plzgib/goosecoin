@@ -2990,13 +2990,26 @@ fn sanitize_txid(v: Option<&Value>, live: bool) -> Value {
     Value::Null
 }
 
-/// "goose1", 4 to 8 characters, "…" and 4 to 8 characters; anything else shows as "goose1…".
-fn sanitize_masked_address(v: Option<&Value>) -> String {
+/// Valid canonical 64-character `goose1...` address, or "goose1" + 4..=8 chars + "…" (or "...") + 4..=8 chars.
+fn sanitize_payout_address(v: Option<&Value>) -> Option<String> {
+    let s = v.and_then(Value::as_str)?;
+    if addr::decode(s).is_some_and(|raw| !is_reserved(&raw) && addr::encode(&raw) == s) {
+        return Some(s.to_string());
+    }
     let part = |p: &str| (4..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
-    v.and_then(Value::as_str)
-        .filter(|s| s.strip_prefix("goose1").and_then(|r| r.split_once('…')).is_some_and(|(a, b)| part(a) && part(b)))
-        .unwrap_or("goose1…")
-        .to_string()
+    let (a, b) = s
+        .strip_prefix("goose1")
+        .and_then(|r| r.split_once('…').or_else(|| r.split_once("...")))?;
+    if part(a) && part(b) {
+        Some(format!("goose1{a}…{b}"))
+    } else {
+        None
+    }
+}
+
+/// Canonical `goose1...` address or masked `goose1xxxx…yyyy`; anything else shows as "goose1…".
+fn sanitize_masked_address(v: Option<&Value>) -> String {
+    sanitize_payout_address(v).unwrap_or_else(|| "goose1…".into())
 }
 
 /// "0.01 – 0.14 GOOSE" or "1.00 GOOSE", as the odds table writes a range.
@@ -3069,8 +3082,12 @@ fn sanitize_recent(v: Option<&Value>, coin: u64) -> Value {
         let Some(m) = item.as_object() else { continue };
         let Some(egg_type) = clean_egg_type(m.get("egg_type")) else { continue };
         let Some(amount_goose) = sanitize_goose_text(m.get("amount_goose"), coin) else { continue };
+        let address_masked = [m.get("address_full"), m.get("address"), m.get("address_masked")]
+            .into_iter()
+            .find_map(sanitize_payout_address)
+            .unwrap_or_else(|| "goose1…".into());
         out.push(json!({
-            "address_masked": sanitize_masked_address(m.get("address").or_else(|| m.get("address_masked"))),
+            "address_masked": address_masked,
             "egg_type": egg_type,
             "amount_goose": amount_goose,
             "txid": sanitize_txid(m.get("txid"), false),
@@ -4348,10 +4365,12 @@ mod tests {
         }
 
         let masked = |a: &str| sanitize_masked_address(Some(&json!(a)));
-        for good in ["goose1abcd…wxyz", "goose1abcd2345…6789wxyz"] {
+        let valid_full = test_addr(7);
+        for good in ["goose1abcd…wxyz", "goose1abcd2345…6789wxyz", valid_full.as_str()] {
             assert_eq!(masked(good), good);
         }
-        for other in ["goose1abc…wxyz", "goose1abcd…xyz", "goose1abcd23456…wxyz", "goose1abcd...wxyz", "goose1ABCD…wxyz", "goose1abcd…wxyz…abcd", "goose1abcd", "abcd…wxyz", ""] {
+        assert_eq!(masked("goose1abcd...wxyz"), "goose1abcd…wxyz");
+        for other in ["goose1abc…wxyz", "goose1abcd…xyz", "goose1abcd23456…wxyz", "goose1abcd..wxyz", "goose1abcd....wxyz", "goose1ABCD…wxyz", "goose1abcd…wxyz…abcd", "goose1abcd", "abcd…wxyz", ""] {
             assert_eq!(masked(other), "goose1…", "{other:?}");
         }
         assert_eq!(sanitize_masked_address(None), "goose1…");
@@ -5836,5 +5855,70 @@ mod tests {
         );
 
         let _ = srv.join();
+    }
+
+    #[test]
+    fn sanitize_masked_address_accepts_full_unicode_and_ascii_ellipsis() {
+        let valid_full = test_addr(7);
+        assert_eq!(sanitize_masked_address(Some(&json!(valid_full))), valid_full);
+
+        // Unicode ellipsis passes unchanged across valid 4..=8 character bounds.
+        assert_eq!(sanitize_masked_address(Some(&json!("goose1abcd…wxyz"))), "goose1abcd…wxyz");
+        assert_eq!(sanitize_masked_address(Some(&json!("goose1jmme6j…3w8vu2"))), "goose1jmme6j…3w8vu2");
+        assert_eq!(sanitize_masked_address(Some(&json!("goose1abcdefgh…12345678"))), "goose1abcdefgh…12345678");
+
+        // ASCII three-dot ellipsis normalizes to Unicode ellipsis.
+        assert_eq!(sanitize_masked_address(Some(&json!("goose1abcd...wxyz"))), "goose1abcd…wxyz");
+        assert_eq!(sanitize_masked_address(Some(&json!("goose1jmme6j...3w8vu2"))), "goose1jmme6j…3w8vu2");
+        assert_eq!(sanitize_masked_address(Some(&json!("goose1abcdefgh...12345678"))), "goose1abcdefgh…12345678");
+
+        // Reserved burn address, uppercase, tampered checksum, wrong dot counts, wrong lengths, or injected inputs fall back safely.
+        let burn = addr::encode(&[0u8; 32]);
+        let mut tampered = valid_full.clone();
+        let last = tampered.pop().unwrap();
+        tampered.push(if last == 'q' { 'p' } else { 'q' });
+        for bad in [
+            json!(""),
+            json!(null),
+            json!(12345),
+            json!(burn),
+            json!(valid_full.to_uppercase()),
+            json!(tampered),
+            json!("goose1…"),
+            json!("goose1..."),
+            json!("goose1jmme6j..3w8vu2"),
+            json!("goose1jmme6j....3w8vu2"),
+            json!("goose1jmme6j…...3w8vu2"),
+            json!("goose1jmme6j...…3w8vu2"),
+            json!("goose1jmme6j...3w8vu2...abcd"),
+            json!("goose1abc...3w8vu2"),
+            json!("goose1jmme6j...3w8"),
+            json!("goose1abcdefghi...3w8vu2"),
+            json!("goose1jmme6j...123456789"),
+            json!("goose1JMME6J...3w8vu2"),
+            json!("other1jmme6j...3w8vu2"),
+            json!("goose1<img...3w8vu2"),
+            json!("goose1jmme6j\u{202e}...3w8vu2"),
+        ] {
+            assert_eq!(
+                sanitize_masked_address(Some(&bad)),
+                "goose1…",
+                "unexpected acceptance for {bad}"
+            );
+        }
+        assert_eq!(sanitize_masked_address(None), "goose1…");
+
+        // sanitize_recent prefers valid address_full, falls back cleanly when address_full is invalid, and normalizes ASCII "...".
+        let cleaned = sanitize_recent(
+            Some(&json!([
+                { "address_full": valid_full, "address_masked": "goose1abcd…wxyz", "egg_type": "white", "amount_goose": "0.14", "txid": "a".repeat(64), "ts": 1_800_000_000 },
+                { "address_full": "bad-address", "address_masked": "goose1abcd…wxyz", "egg_type": "white", "amount_goose": "0.02", "txid": "b".repeat(64), "ts": 1_799_999_900 },
+                { "address_masked": "goose1jmme6j...3w8vu2", "egg_type": "white", "amount_goose": "0.06", "txid": "c".repeat(64), "ts": 1_799_999_800 }
+            ])),
+            100_000_000,
+        );
+        assert_eq!(cleaned[0]["address_masked"], valid_full);
+        assert_eq!(cleaned[1]["address_masked"], "goose1abcd…wxyz");
+        assert_eq!(cleaned[2]["address_masked"], "goose1jmme6j…3w8vu2");
     }
 }
