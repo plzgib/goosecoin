@@ -642,7 +642,9 @@ impl Node {
         let v = self.view();
         let va = v.alarms.iter().find(|a| a.kind == "version");
         self.mining_status(d);
-        d.insert("peers".into(), Value::Array(self.peers.snapshot_list()));
+        let (peers_list, peers_counts) = self.peers.snapshot_with_counts();
+        d.insert("peers".into(), Value::Array(peers_list));
+        d.insert("net".into(), self.server.net_stats(self.lim.conn_max, peers_counts));
         if let Some(me) = self.advertise.get() {
             d.insert("advertise".into(), self.listing_status(me));
         }

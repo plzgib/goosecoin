@@ -12,10 +12,10 @@
 //! computed from what is left of the stage, so a client that sends one byte every few seconds is cut
 //! off when the stage is over. No lock is held while a socket is read or written.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -211,6 +211,226 @@ mod libc_errno {
 /// Slots kept for addresses that hold no connection yet (of CONN_MAX).
 const RESERVED_SLOTS: usize = 16;
 
+/// Rolling window over which distinct inbound client addresses are counted for `/local/status`.
+pub const INBOUND_WINDOW_SECS: u64 = 300;
+
+/// Upper bound on distinct addresses kept per inbound surface (`/p2p/`, `/api/`, `/pool/`).
+const INBOUND_MAX_ADDRS: usize = 16_384;
+
+/// Maximum expired entries pruned during a single `record()` call so no request holds the lock
+/// across a full table sweep after a quiet period; `count()` prunes all expired entries.
+const PRUNE_BATCH: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Surface {
+    P2p,
+    Api,
+    Pool,
+}
+
+impl Surface {
+    fn of(path: &str) -> Option<Self> {
+        if path.starts_with("/p2p/") {
+            Some(Self::P2p)
+        } else if path.starts_with("/api/") {
+            Some(Self::Api)
+        } else if path.starts_with("/pool/") {
+            Some(Self::Pool)
+        } else {
+            None
+        }
+    }
+}
+
+/// Normalizes an address for inbound counting: IPv4 exact (including IPv4-mapped IPv6), IPv6 /64.
+fn addr_key(addr: &str) -> Option<IpAddr> {
+    addr.parse::<IpAddr>().ok().map(slot_of)
+}
+
+/// Bounded rolling set of distinct normalized addresses seen within a monotonic time window.
+/// `record` has expected amortized O(log cap) work (pruning at most `PRUNE_BATCH` expired entries
+/// plus at most one LRU eviction per call; `HashMap` resizing is amortized); `count` prunes all
+/// expired entries (clearing in one pass if every entry is stale) for an exact snapshot.
+struct RecentAddrs {
+    cap: usize,
+    next_seq: u64,
+    by_addr: HashMap<IpAddr, (f64, u64)>,
+    by_seq: BTreeMap<u64, IpAddr>,
+}
+
+impl RecentAddrs {
+    fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            next_seq: 0,
+            by_addr: HashMap::new(),
+            by_seq: BTreeMap::new(),
+        }
+    }
+
+    fn prune(&mut self, now: f64, window: f64, max_steps: usize) {
+        if max_steps == usize::MAX {
+            // timestamps are monotonic in seq order (read under this surface's lock), so if the
+            // newest entry has expired every entry in the table has expired
+            if let Some((_, &newest)) = self.by_seq.last_key_value() {
+                if self.by_addr.get(&newest).is_none_or(|&(ts, _)| now - ts > window) {
+                    self.by_addr.clear();
+                    self.by_seq.clear();
+                    return;
+                }
+            }
+        }
+        let mut removed = 0;
+        while removed < max_steps {
+            let Some((&seq, &addr)) = self.by_seq.first_key_value() else {
+                break;
+            };
+            let expired = self.by_addr.get(&addr).is_none_or(|&(ts, _)| now - ts > window);
+            if !expired {
+                break;
+            }
+            if let Some(k) = self.by_seq.remove(&seq) {
+                self.by_addr.remove(&k);
+            }
+            removed += 1;
+        }
+    }
+
+    fn record(&mut self, key: IpAddr, now: f64, window: f64) {
+        if self.cap == 0 {
+            return;
+        }
+        self.prune(now, window, PRUNE_BATCH);
+        self.next_seq = self.next_seq.wrapping_add(1);
+        let seq = self.next_seq;
+        if let Some((ts, old_seq)) = self.by_addr.get_mut(&key) {
+            let prev = *old_seq;
+            *ts = now;
+            *old_seq = seq;
+            self.by_seq.remove(&prev);
+            self.by_seq.insert(seq, key);
+            return;
+        }
+        while self.by_addr.len() >= self.cap {
+            let Some((_, old_k)) = self.by_seq.pop_first() else { break };
+            self.by_addr.remove(&old_k);
+        }
+        self.by_addr.insert(key, (now, seq));
+        self.by_seq.insert(seq, key);
+    }
+
+    fn count(&mut self, now: f64, window: f64) -> usize {
+        self.prune(now, window, usize::MAX);
+        self.by_addr.len()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct NetSnapshot {
+    p2p: usize,
+    api: usize,
+    pool: usize,
+    refused_too_many: u64,
+    refused_busy: u64,
+    refused_banned: u64,
+}
+
+/// Counts-only network metrics exposed on `/local/status`.
+/// Each inbound surface has its own mutex so pruning one surface never delays another.
+struct NetMetrics {
+    cap: usize,
+    t0: Instant,
+    p2p: Mutex<RecentAddrs>,
+    api: Mutex<RecentAddrs>,
+    pool: Mutex<RecentAddrs>,
+    refused_too_many: AtomicU64,
+    refused_busy: AtomicU64,
+    refused_banned: AtomicU64,
+}
+
+impl NetMetrics {
+    fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            t0: Instant::now(),
+            p2p: Mutex::new(RecentAddrs::new(cap)),
+            api: Mutex::new(RecentAddrs::new(cap)),
+            pool: Mutex::new(RecentAddrs::new(cap)),
+            refused_too_many: AtomicU64::new(0),
+            refused_busy: AtomicU64::new(0),
+            refused_banned: AtomicU64::new(0),
+        }
+    }
+
+    fn mono(&self) -> f64 {
+        self.t0.elapsed().as_secs_f64()
+    }
+
+    fn table(&self, surface: Surface) -> &Mutex<RecentAddrs> {
+        match surface {
+            Surface::P2p => &self.p2p,
+            Surface::Api => &self.api,
+            Surface::Pool => &self.pool,
+        }
+    }
+
+    fn inc_too_many(&self) {
+        self.refused_too_many.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn inc_busy(&self) {
+        self.refused_busy.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn inc_banned(&self) {
+        self.refused_banned.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn record_surface(&self, path: &str, addr: &str, now_override: Option<f64>) {
+        let Some(surface) = Surface::of(path) else { return };
+        let Some(key) = addr_key(addr) else { return };
+        let mut g = self.table(surface).lock().unwrap_or_else(|e| e.into_inner());
+        // read mono() while holding the surface lock so seq order stays monotonic with timestamps
+        let now = now_override.unwrap_or_else(|| self.mono());
+        g.record(key, now, INBOUND_WINDOW_SECS as f64);
+    }
+
+    fn record_inbound(&self, path: &str, addr: &str) {
+        self.record_surface(path, addr, None);
+    }
+
+    #[cfg(test)]
+    fn record_inbound_at(&self, path: &str, addr: &str, now: f64) {
+        self.record_surface(path, addr, Some(now));
+    }
+
+    fn surface_count(&self, surface: Surface, now_override: Option<f64>) -> usize {
+        let mut g = self.table(surface).lock().unwrap_or_else(|e| e.into_inner());
+        let now = now_override.unwrap_or_else(|| self.mono());
+        g.count(now, INBOUND_WINDOW_SECS as f64)
+    }
+
+    fn snapshot_with(&self, now_override: Option<f64>) -> NetSnapshot {
+        NetSnapshot {
+            p2p: self.surface_count(Surface::P2p, now_override),
+            api: self.surface_count(Surface::Api, now_override),
+            pool: self.surface_count(Surface::Pool, now_override),
+            refused_too_many: self.refused_too_many.load(Ordering::Relaxed),
+            refused_busy: self.refused_busy.load(Ordering::Relaxed),
+            refused_banned: self.refused_banned.load(Ordering::Relaxed),
+        }
+    }
+
+    #[cfg(test)]
+    fn snapshot_at(&self, now: f64) -> NetSnapshot {
+        self.snapshot_with(Some(now))
+    }
+
+    fn snapshot(&self) -> NetSnapshot {
+        self.snapshot_with(None)
+    }
+}
+
 /// Where a connection is in a request; all but `Busy` can be closed to make room.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -346,6 +566,17 @@ impl Conns {
     fn release(&mut self, id: u64) {
         self.slots.remove(&id);
     }
+
+    /// Current open connections and distinct address owners holding them.
+    fn counts(&self) -> (usize, usize) {
+        let mut addrs = HashSet::with_capacity(self.slots.len());
+        for s in self.slots.values() {
+            if let Some(o) = s.owner {
+                addrs.insert(o);
+            }
+        }
+        (self.slots.len(), addrs.len())
+    }
 }
 
 /// The slots kept for addresses that hold none.
@@ -373,6 +604,7 @@ pub struct Server {
     /// private-range addresses already named in the "is this your proxy?" hint (at most 32)
     hinted: Mutex<Vec<IpAddr>>,
     conns: Arc<Mutex<Conns>>,
+    metrics: NetMetrics,
     pub answers: Budget,
     stopping: AtomicBool,
     listener: Mutex<Option<TcpListener>>,
@@ -422,6 +654,7 @@ impl Server {
             proxies,
             hinted: Mutex::new(Vec::new()),
             conns: Arc::new(Mutex::new(Conns::default())),
+            metrics: NetMetrics::new(node_lim.table_addrs.min(INBOUND_MAX_ADDRS)),
             answers: Budget {
                 total: node_lim.answer_budget,
                 per_addr: node_lim.answer_per_addr,
@@ -443,6 +676,33 @@ impl Server {
     /// Connections open now.
     pub fn open_conns(&self) -> usize {
         self.conns().slots.len()
+    }
+
+    /// Open connections and distinct address owners holding them now.
+    pub(crate) fn conn_counts(&self) -> (usize, usize) {
+        self.conns().counts()
+    }
+
+    /// Counts-only network metrics for `/local/status` (no visitor addresses are returned).
+    pub fn net_stats(&self, max_conns: usize, (peers_active, peers_known, peers_proven): (usize, usize, usize)) -> Value {
+        let (open_conns, open_addrs) = self.conn_counts();
+        let s = self.metrics.snapshot();
+        json!({
+            "open_conns": open_conns,
+            "max_conns": max_conns,
+            "open_addrs": open_addrs,
+            "inbound_window_secs": INBOUND_WINDOW_SECS,
+            "inbound_max_addrs": self.metrics.cap,
+            "inbound_p2p": s.p2p,
+            "inbound_api": s.api,
+            "inbound_pool": s.pool,
+            "peers_active": peers_active,
+            "peers_known": peers_known,
+            "peers_proven": peers_proven,
+            "refused_too_many": s.refused_too_many,
+            "refused_busy": s.refused_busy,
+            "refused_banned": s.refused_banned,
+        })
     }
 
     /// How long a connection may wait for its first byte, `base` seconds when the table is half empty,
@@ -505,15 +765,12 @@ fn accept(node: &Arc<Node>, mut s: TcpStream) {
     let srv = &node.server;
     let lim = &node.lim;
     let Ok(peer) = s.peer_addr() else { return };
-    let ip = peer.ip();
-    let ip = match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(ip),
-        v4 => v4,
-    };
+    let ip = peer.ip().to_canonical();
     let slot = slot_of(ip);
     let _ = s.set_nodelay(true);
     let proxied = srv.is_proxy(&ip);
     if !proxied && node.guard.is_banned(&ip.to_string()) {
+        srv.metrics.inc_banned();
         let _ = s.set_write_timeout(Some(Duration::from_secs(1)));
         let _ = s.write_all(&answer_bytes(403, &error_obj("not_allowed", "refused"), false, false));
         return;
@@ -521,6 +778,7 @@ fn accept(node: &Arc<Node>, mut s: TcpStream) {
     // a named proxy's connections are counted per visitor, once the request names it
     let Ok(held) = s.try_clone() else { return };
     let Some(id) = srv.conns().admit((!proxied).then_some(slot), held, Instant::now(), lim) else {
+        srv.metrics.inc_busy();
         let _ = s.set_write_timeout(Some(Duration::from_secs(1)));
         let _ = s.write_all(&answer_bytes(503, &error_obj("busy", "too many connections"), false, false));
         return;
@@ -719,37 +977,68 @@ fn serve(node: &Arc<Node>, mut s: TcpStream, ip: IpAddr, id: u64) {
             }
             req.body = buf.drain(..need).collect();
         }
+        enum ResponseKind {
+            Ok,
+            TooMany,
+            Busy,
+            OtherErr,
+        }
         let route = &srv.routes[route_i];
-        let data = match (route.handler)(node, &req) {
-            Ok((st, obj)) => answer_bytes(st, &obj, keep, cors),
-            Err(e) => answer_bytes(e.status, &error_obj(e.error, &e.detail), keep, cors),
+        let (kind, data) = match (route.handler)(node, &req) {
+            Ok((st, obj)) => (
+                if (200..300).contains(&st) { ResponseKind::Ok } else { ResponseKind::OtherErr },
+                answer_bytes(st, &obj, keep, cors),
+            ),
+            Err(e) => {
+                let kind = if e.status == 429 {
+                    ResponseKind::TooMany
+                } else if e.status == 503 && e.error == "busy" {
+                    ResponseKind::Busy
+                } else {
+                    ResponseKind::OtherErr
+                };
+                (kind, answer_bytes(e.status, &error_obj(e.error, &e.detail), keep, cors))
+            }
         };
         let (held, n) = (req.held.take(), data.len());
-        let (data, taken) = if n <= held {
+        let (kind, data, taken) = if n <= held {
             srv.answers.give(&req.addr, held - n);
-            (data, n)
+            (kind, data, n)
         } else if srv.answers.take(&req.addr, n - held) {
-            (data, n)
+            (kind, data, n)
         } else {
+            drop(data);
             srv.answers.give(&req.addr, held);
             (
+                ResponseKind::Busy,
                 answer_bytes(503, &error_obj("busy", "too many answers waiting"), keep, cors),
                 0,
             )
         };
-        let ok = write_answer(&mut s, &lim, &data, keep);
+        match kind {
+            ResponseKind::TooMany => srv.metrics.inc_too_many(),
+            ResponseKind::Busy => srv.metrics.inc_busy(),
+            ResponseKind::Ok | ResponseKind::OtherErr => {}
+        }
+        let written = write_bytes(&mut s, &lim, &data);
+        drop(data);
         if taken > 0 {
             srv.answers.give(&req.addr, taken);
         }
-        if !ok || !keep {
+        if written && matches!(kind, ResponseKind::Ok) {
+            srv.metrics.record_inbound(&req.path, &req.addr);
+        }
+        if written && !keep {
+            linger(&mut s);
+        }
+        if !written || !keep {
             return;
         }
     }
 }
 
-/// Writes an answer with WRITE_SECONDS; without `keep` the connection lingers for a moment so the
-/// client can read the answer. False if the connection is finished with.
-fn write_answer(s: &mut TcpStream, lim: &super::limits::NetLimits, data: &[u8], keep: bool) -> bool {
+/// Writes `data` within `WRITE_SECONDS`. Returns true only when every byte was written.
+fn write_bytes(s: &mut TcpStream, lim: &super::limits::NetLimits, data: &[u8]) -> bool {
     let deadline = Instant::now() + Duration::from_secs_f64(lim.write_seconds);
     let mut off = 0;
     while off < data.len() {
@@ -765,22 +1054,37 @@ fn write_answer(s: &mut TcpStream, lim: &super::limits::NetLimits, data: &[u8], 
             Err(_) => return false,
         }
     }
-    if !keep {
-        let _ = s.shutdown(Shutdown::Write);
-        let end = Instant::now() + Duration::from_secs(2);
-        let mut left = 1_500_000usize;
-        let mut chunk = [0u8; 65536];
-        while left > 0 {
-            let t = end.saturating_duration_since(Instant::now());
-            if t.is_zero() {
-                break;
-            }
-            let _ = s.set_read_timeout(Some(t));
-            match s.read(&mut chunk) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => left = left.saturating_sub(n),
-            }
+    true
+}
+
+/// After a `Connection: close` answer, shut down the write half and linger briefly so the client
+/// can read the answer cleanly.
+fn linger(s: &mut TcpStream) {
+    let _ = s.shutdown(Shutdown::Write);
+    let end = Instant::now() + Duration::from_secs(2);
+    let mut left = 1_500_000usize;
+    let mut chunk = [0u8; 65536];
+    while left > 0 {
+        let t = end.saturating_duration_since(Instant::now());
+        if t.is_zero() {
+            break;
         }
+        let _ = s.set_read_timeout(Some(t));
+        match s.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => left = left.saturating_sub(n),
+        }
+    }
+}
+
+/// Writes an answer with WRITE_SECONDS; without `keep` the connection lingers for a moment so the
+/// client can read the answer. False if the connection is finished with.
+fn write_answer(s: &mut TcpStream, lim: &super::limits::NetLimits, data: &[u8], keep: bool) -> bool {
+    if !write_bytes(s, lim, data) {
+        return false;
+    }
+    if !keep {
+        linger(s);
         return false;
     }
     true
@@ -894,11 +1198,13 @@ fn admit(node: &Arc<Node>, req: &mut Request, id: u64) -> Result<(usize, usize),
                 owner = a;
             }
             if !srv.conns().claim(id, slot_of(owner), &node.lim) {
+                srv.metrics.inc_busy();
                 return Err(Refused::new("busy", "too many connections", 503));
             }
         }
     }
     if node.guard.is_banned(&req.addr) {
+        srv.metrics.inc_banned();
         return Err(Refused::new("not_allowed", "this address is refused for a time", 403));
     }
     let kind = if req.path.starts_with("/pool/") {
@@ -909,6 +1215,7 @@ fn admit(node: &Arc<Node>, req: &mut Request, id: u64) -> Result<(usize, usize),
         Kind::Read
     };
     if !node.guard.allow(&req.addr, kind) {
+        srv.metrics.inc_too_many();
         return Err(Refused::new("too_many", "slow down", 429));
     }
     let Some(i) = srv.routes.iter().position(|r| r.method == req.method && r.path == req.path) else {
@@ -1273,6 +1580,147 @@ mod conns_tests {
         assert_eq!(t.slots.len(), 13);
         // a connection of another owner that would join them is held to the reserve
         assert!(!t.claim(ids[5], ip("203.0.113.1"), &lim));
+    }
+
+    #[test]
+    fn counts_tracks_open_slots_and_distinct_owners() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let lim = NetLimits::default();
+        let mut t = Conns::default();
+        let t0 = Instant::now();
+        let mut ends = Vec::new();
+        assert_eq!(t.counts(), (0, 0));
+
+        // two sockets from one address: 2 open_conns, 1 open_addrs
+        let (s1, c1) = pair(&l);
+        let (s2, c2) = pair(&l);
+        ends.extend([c1, c2]);
+        let id1 = t.admit(Some(ip("203.0.113.1")), s1, t0, &lim).unwrap();
+        let id2 = t.admit(Some(ip("203.0.113.1")), s2, t0, &lim).unwrap();
+        assert_eq!(t.counts(), (2, 1));
+
+        // an unclaimed proxy socket counts as an open connection but not an owner yet
+        let (s3, c3) = pair(&l);
+        ends.push(c3);
+        let id3 = t.admit(None, s3, t0, &lim).unwrap();
+        assert_eq!(t.counts(), (3, 1));
+
+        // claiming it for a new visitor raises open_addrs
+        assert!(t.claim(id3, slot_of(ip("2001:db8:1:2::99")), &lim));
+        assert_eq!(t.counts(), (3, 2));
+
+        // another address in the same IPv6 /64 shares that owner
+        let (s4, c4) = pair(&l);
+        ends.push(c4);
+        let id4 = t.admit(Some(slot_of(ip("2001:db8:1:2::1"))), s4, t0, &lim).unwrap();
+        assert_eq!(t.counts(), (4, 2));
+
+        // IPv4-mapped IPv6 maps to the same owner as plain IPv4
+        assert_eq!(slot_of(ip("::ffff:203.0.113.1")), ip("203.0.113.1"));
+
+        for id in [id1, id2, id3, id4] {
+            t.release(id);
+        }
+        assert_eq!(t.counts(), (0, 0));
+    }
+}
+
+#[cfg(test)]
+mod net_metrics_tests {
+    use super::*;
+
+    fn snap(p2p: usize, api: usize, pool: usize) -> NetSnapshot {
+        NetSnapshot {
+            p2p,
+            api,
+            pool,
+            refused_too_many: 0,
+            refused_busy: 0,
+            refused_banned: 0,
+        }
+    }
+
+    #[test]
+    fn inbound_window_expires_stale_addresses_and_refresh_keeps_active() {
+        let m = NetMetrics::new(64);
+        m.record_inbound_at("/p2p/info", "198.51.100.1", 0.0);
+        m.record_inbound_at("/p2p/headers", "198.51.100.2", 100.0);
+        m.record_inbound_at("/api/status", "203.0.113.10", 50.0);
+        m.record_inbound_at("/pool/stats", "203.0.113.20", 200.0);
+        // /local/ calls never inflate inbound counts
+        m.record_inbound_at("/local/status", "127.0.0.1", 200.0);
+        assert_eq!(m.snapshot_at(200.0), snap(2, 1, 1));
+
+        // refresh 198.51.100.1 at t=250 so it outlives the original t=0 mark
+        m.record_inbound_at("/p2p/peers", "198.51.100.1", 250.0);
+        // exact boundary for t=50 api entry (350.0 - 50.0 == 300.0) stays alive
+        assert_eq!(m.snapshot_at(350.0), snap(2, 1, 1));
+        // just past t=50 + 300: api entry expires, both p2p entries stay
+        assert_eq!(m.snapshot_at(350.1), snap(2, 0, 1));
+        // just past t=100 + 300: 198.51.100.2 expires, refreshed 198.51.100.1 stays
+        assert_eq!(m.snapshot_at(400.1), snap(1, 0, 1));
+        // past t=250 + 300: all expired (exercises full-clear fast path)
+        assert_eq!(m.snapshot_at(550.1), snap(0, 0, 0));
+    }
+
+    #[test]
+    fn inbound_collapses_ipv6_slash64_and_ipv4_mapped_ipv6() {
+        let m = NetMetrics::new(64);
+        m.record_inbound_at("/api/status", "2001:db8:1:2::1", 1.0);
+        m.record_inbound_at("/api/status", "2001:db8:1:2::cafe", 2.0);
+        m.record_inbound_at("/api/status", "2001:db8:1:3::1", 3.0);
+        m.record_inbound_at("/p2p/info", "203.0.113.5", 4.0);
+        m.record_inbound_at("/p2p/info", "::ffff:203.0.113.5", 5.0);
+        assert_eq!(m.snapshot_at(10.0), snap(1, 2, 0));
+    }
+
+    #[test]
+    fn inbound_table_is_strictly_bounded_and_evicts_lru() {
+        let m = NetMetrics::new(3);
+        m.record_inbound_at("/api/status", "198.51.100.1", 1.0); // A
+        m.record_inbound_at("/api/status", "198.51.100.2", 2.0); // B
+        m.record_inbound_at("/api/status", "198.51.100.3", 3.0); // C
+        // refresh A so B becomes least-recently-seen
+        m.record_inbound_at("/api/status", "198.51.100.1", 4.0); // A refreshed
+        // inserting D must evict B, keeping C (3.0), A (4.0), D (5.0)
+        m.record_inbound_at("/api/status", "198.51.100.4", 5.0); // D
+        assert_eq!(m.snapshot_at(10.0).api, 3);
+        // past B's expiry (302.0) but before C's (303.0): still 3 because B was evicted
+        assert_eq!(m.snapshot_at(302.5).api, 3);
+        // past C's expiry (303.0): drops to 2 (A and D)
+        assert_eq!(m.snapshot_at(303.5).api, 2);
+        // past A's expiry (304.0): drops to 1 (D)
+        assert_eq!(m.snapshot_at(304.5).api, 1);
+        // past D's expiry (305.0): drops to 0
+        assert_eq!(m.snapshot_at(305.5).api, 0);
+
+        // zero cap never panics or stores entries
+        let z = NetMetrics::new(0);
+        z.record_inbound_at("/api/status", "198.51.100.1", 1.0);
+        assert_eq!(z.snapshot_at(1.0), snap(0, 0, 0));
+    }
+
+    #[test]
+    fn record_prunes_in_bounded_batches_and_snapshot_returns_exact_count() {
+        let m = NetMetrics::new(256);
+        for i in 1..=150u16 {
+            m.record_inbound_at("/p2p/info", &format!("198.51.100.{i}"), 1.0);
+        }
+        // after the 300s window expires, one record() removes at most PRUNE_BATCH stale entries
+        // rather than sweeping the whole table, while snapshot_at() still reports the exact count (1)
+        m.record_inbound_at("/p2p/info", "203.0.113.1", 400.0);
+        {
+            let g = m.p2p.lock().unwrap();
+            assert_eq!(g.by_addr.len(), 150 - PRUNE_BATCH + 1);
+            assert_eq!(g.by_seq.len(), g.by_addr.len());
+        }
+        assert_eq!(m.snapshot_at(400.0).p2p, 1);
+        // once the remaining entry also expires, the all-expired fast path clears both maps
+        assert_eq!(m.snapshot_at(800.0).p2p, 0);
+        {
+            let g = m.p2p.lock().unwrap();
+            assert!(g.by_addr.is_empty() && g.by_seq.is_empty());
+        }
     }
 }
 

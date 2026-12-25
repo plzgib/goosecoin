@@ -901,6 +901,44 @@ impl Peers {
         g.active.len()
     }
 
+    fn counts_locked(g: &Inner, now: f64) -> (usize, usize, usize) {
+        let active = g.active.iter().filter(|u| g.known.contains_key(*u)).count();
+        let known = g.known.len();
+        let proven = g
+            .known
+            .values()
+            .filter(|p| {
+                !p.other_chain
+                    && (p.announced.is_none() || p.vouched)
+                    && p.last_ok.is_some_and(|ok| now - ok <= DAY)
+            })
+            .count();
+        (active, known, proven)
+    }
+
+    /// Snapshot of asked peers and `(active, known, proven)` counts from one lock acquisition so
+    /// `/local/status` never reports a `peers` list whose length disagrees with `net.peers_active`.
+    pub fn snapshot_with_counts(&self) -> (Vec<Value>, (usize, usize, usize)) {
+        let g = self.g.lock().unwrap();
+        let mono = self.mono();
+        let now = (self.now_fn)(self.offset);
+        let list = g
+            .active
+            .iter()
+            .filter_map(|u| g.known.get(u))
+            .map(|p| {
+                json!({
+                    "address": p.url,
+                    "ok": p.fails == 0 && p.last_ok.is_some(),
+                    "height": p.info.as_ref().map(|i| i.0.clone()),
+                    "seen": p.last_ok.map(|t| now - (mono - t) as i64),
+                })
+            })
+            .collect();
+        let counts = Self::counts_locked(&g, mono);
+        (list, counts)
+    }
+
     /// Does any asked peer state both more work than `work` and a height of at least `height`? Each peer's word is
     /// looked at by itself: the one that states the most work may state a low height. It counts only from peers that
     /// answered within `fresh` seconds, were not told gone since, and are not resting on an unbacked claim (one that
@@ -918,21 +956,7 @@ impl Peers {
     }
 
     pub fn snapshot_list(&self) -> Vec<Value> {
-        let g = self.g.lock().unwrap();
-        let mono = self.mono();
-        let now = (self.now_fn)(self.offset);
-        g.active
-            .iter()
-            .filter_map(|u| g.known.get(u))
-            .map(|p| {
-                json!({
-                    "address": p.url,
-                    "ok": p.fails == 0 && p.last_ok.is_some(),
-                    "height": p.info.as_ref().map(|i| i.0.clone()),
-                    "seen": p.last_ok.map(|t| now - (mono - t) as i64),
-                })
-            })
-            .collect()
+        self.snapshot_with_counts().0
     }
 
     /// At most PEERS_ANSWER_MAX addresses of public nodes this node reached itself in the last day, in a
