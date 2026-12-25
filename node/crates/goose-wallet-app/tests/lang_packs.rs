@@ -256,6 +256,26 @@ fn every_pack_has_the_installed_update_sentences() {
     }
 }
 
+/// The active science workers: what the Pool and the Science tab say of them has its words in every pack, a number as
+/// `#` (`{*}` where a comma follows it: the engine reads "100," as one number).
+#[test]
+fn every_pack_has_the_active_worker_sentences() {
+    let ui = [include_str!("../ui/base.js"), include_str!("../ui/pool.js"), APP].concat();
+    for (said, key) in [
+        ("Active workers, last 3 days", "Active workers, last # days"),
+        (" of the fastest ${num(W.all.length)}", "# of the fastest #"),
+        ("'active workers, recent average'", "active workers, recent average"),
+        ("`active, of the fastest ${P.x.num(W.all.length)}, recent average`", "active, of the fastest {*}, recent average"),
+        ("No active workers are listed for the last 3 days.", "No active workers are listed for the last # days."),
+        ("Last seen on the team under your Kessler name:", "Last seen on the team under your Kessler name:"),
+    ] {
+        assert!(ui.contains(said), "the screens no longer say: {said}");
+        for (code, text) in packs() {
+            assert!(text.contains(&format!("    \"{key}\": \"")), "{code}: no words for {key:?}");
+        }
+    }
+}
+
 #[test]
 fn signed_messages_and_proofs_are_never_translated() {
     // A proof is copied and checked byte for byte, and a signed message must show what was signed, so the engine skips

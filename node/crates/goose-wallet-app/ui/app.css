@@ -1161,7 +1161,7 @@ body[data-tab=science] .top{position:sticky;top:0;z-index:5;box-shadow:8px 0 0 v
    by a fill alone gets an edge or a system colour: cards and buttons an edge, the tab on show and the main button
    the highlight colour, and switches, sliders and meters are drawn in system colours. The art keeps its own. ---- */
 /* ---- the Pool tab (pool.js): one scene across the stage with the two headline panels on it, then two columns of
-   cards whose rows line up (mining left, science right; on a phone mining first). Everything is under .poolview. ---- */
+   cards (mining left, science right; on a phone mining first). Everything is under .poolview. ---- */
 .poolview{display:flex;flex-direction:column;gap:12px;--pad:44px}
 .poolview .psc{position:relative;height:320px;margin:0 calc(-1 * var(--pad));overflow:hidden;box-shadow:0 6px 0 var(--line)}
 /* a window wide enough that the page stops at its 1760 px (as every tab does): the scene is a card, not a band */
@@ -1181,7 +1181,7 @@ body[data-tab=science] .top{position:sticky;top:0;z-index:5;box-shadow:8px 0 0 v
 .poolview .wfh{margin:0;font:800 20px/1.2 var(--display);padding:4px 2px 2px;border-bottom:3px solid var(--clay)} .poolview .wfh.sci{border-color:var(--mint-d)}
 .poolview .wfh small{font:500 12.5px var(--sans);color:var(--mute);margin-inline-start:6px}
 .poolview .card{padding:12px 14px;border-radius:18px;overflow:hidden}
-.poolview .h1{min-height:150px} .poolview .h2{min-height:168px} .poolview .h3{min-height:132px} .poolview .h4{min-height:112px} .poolview .h5{height:300px;display:flex;flex-direction:column}
+.poolview .h1{min-height:150px} .poolview .h2{min-height:168px} .poolview .h3{min-height:132px} .poolview .h4{min-height:112px} .poolview .h5{height:300px;display:flex;flex-direction:column} .poolview .h5.fill{height:auto;max-height:600px}
 .poolview .k{font:500 11px var(--mono);letter-spacing:.03em;color:var(--mute);display:flex;gap:6px;align-items:center}
 .poolview .tap{margin-inline-start:auto;color:var(--faint)}
 .poolview .soon{font:600 9.5px var(--mono);letter-spacing:.04em;background:var(--yolk);color:var(--ink);border-radius:6px;padding:2px 6px;white-space:nowrap}
@@ -1211,20 +1211,21 @@ body[data-tab=science] .top{position:sticky;top:0;z-index:5;box-shadow:8px 0 0 v
 .poolview .fig.wide{height:116px;margin-top:6px} .poolview .fig.none p{margin:14px 0 0}
 .poolview .lr.bl{grid-template-columns:62px 18px minmax(0,1fr) 54px 74px;cursor:default} .poolview .lr.bl:hover{background:none} .poolview .lr.bl.me{background:#F7E4B4} .poolview .hg{font-weight:700;text-align:start}
 .poolview .ef{border-radius:8px;padding:2px 0;text-align:center;font-weight:600} .poolview .ef.lk{background:#CDEBE2;color:var(--mint-t)} .poolview .ef.mid{background:#F7E4B4} .poolview .ef.hot{background:#F6C9B3;color:var(--clay-t)}
-.poolview .bls{margin-top:6px} .poolview .bnote{color:var(--faint);margin-top:6px}
+.poolview .k.cap,.poolview .sc.cap .k{text-transform:uppercase} .poolview .sc.wide{grid-column:span 2} .poolview #pGpu>.sd{margin-top:6px} .poolview .gn+.strip,.poolview #pTeam+.strip{margin-top:10px;padding-top:6px;border-top:2px solid var(--line)} .poolview .bls{margin-top:6px} .poolview .bnote{color:var(--faint);margin-top:6px}
 .plink{color:inherit;text-decoration:none} .plink:hover{background:var(--line-d)}
 .poolview .gn .sd:first-of-type{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .poolview .gn{display:flex;flex-direction:column;gap:4px;margin-top:6px} .poolview .gn b{font:700 15px var(--display);display:block} .poolview .gn .pm{height:10px}
 .tri3{display:grid;grid-template-columns:repeat(3,1fr);gap:6px} .tri3 div{background:var(--paper);border-radius:10px;padding:6px 8px}
 .tri3 span{display:block;font:500 10.5px var(--mono);color:var(--mute)} .tri3 b{font:700 17px var(--display)}
 @media (min-width:761px) and (max-width:1060px){.poolview{--pad:32px} .poolview .pbig{font-size:36px} .poolview .pst{min-width:180px} .poolview .sv{font-size:16px} .poolview .sc{padding-inline:8px}}
+@media (min-width:761px){.poolview #pSciStrip{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media (max-width:760px){
   .poolview{--pad:max(16px,env(safe-area-inset-left,0px))}
   .poolview .psc{height:400px} .poolview .pst{top:10px;min-width:0;max-width:none;width:calc(50% - var(--pad) - 6px);padding:8px 12px}
   .poolview .pbig{font-size:28px} .poolview .pbig small{font-size:12px;margin-inline-start:3px} .poolview .pt{font-size:11.5px} .poolview .ps{display:none}
   .poolview .ptoast{top:auto;bottom:16px;white-space:normal;width:86%;text-align:center}
   .poolview .two{grid-template-columns:1fr}
-  .poolview .h1,.poolview .h2,.poolview .h3,.poolview .h4,.poolview .h5{height:auto;min-height:0}
+  .poolview .h1,.poolview .h2,.poolview .h3,.poolview .h4,.poolview .h5{height:auto;min-height:0} .poolview .h5.fill{max-height:none} .poolview #pSciStrip .sc:last-child{grid-column:span 2}
   .poolview .strip{grid-template-columns:1fr 1fr} .poolview .sc:nth-child(odd){border-inline-start:0;padding-inline-start:2px} .poolview .sc:nth-child(even){border-inline-start:2px solid var(--line);padding-inline-start:12px} .poolview .sc:nth-child(n+3){border-top:2px solid var(--line);padding-top:8px}
   .poolview .tm{grid-template-columns:1fr} .poolview .legend{grid-template-columns:auto 1fr auto}
   .poolview .lst{max-height:340px} .poolview .lr{min-height:40px}

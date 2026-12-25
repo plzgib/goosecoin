@@ -4,6 +4,8 @@
    &gpu=on|off|paused &mining=off &battery=0|1 &linked=0|1 &mstate=<a mining state> &fast=1 (a block every 6 s) &slow=1 &bar=0
    &report=closed|many (report.send: the pool's desk is closed, or busy; with &mode=alone, in Full, it is refused: no goose pool)
    &pool=old (the Pool tab: an older pool that sends no history, luck or payout numbers; boxes show dashes)
+   &gpus=0|missing|none|err (the team's GPUs: not read yet, an older pool, nobody on the team, no answer), many (143 on the team, the
+   list holds the fastest 100), idle (nobody seen in the last 3 days), mineold (with &kessler=in: this wallet's own worker, goose-fan, last seen 8 days ago)
    &fee=high (every quote comes back with fee_high) &refuse=1 (the chain refuses the next send) &pending=16 (16 sends
    already on their way, so the next one is refused with words) &tip=<seconds> (age of the tip block at load).
    From the console: gooseMock.lock() and gooseMock.forget() make the next wallet command answer with the code
@@ -457,9 +459,15 @@
       return { ready: true, team: 79, rank: me.rank, rank_recent: 1, teams: 85, credit: me.credit, recent_credit: me.recent_credit, gap_ahead: next ? next.credit - me.credit : null, created: 1795981784, updated: now() - 1260, first: history[0], history, ladder: q.get('board') === 'none' ? undefined : lad }; },
     // the GPUs on team 79, in the shape of pool.science (sorted by credit an hour). &gpus=0: the pool has not read them yet
     'pool.science': () => { const gq = q.get('gpus'); if (gq === '0') return { ready: false }; if (gq === 'missing') return { ready: false, missing: true }; if (gq === 'none') return { ok: true, team: 79, ready: true, time: now(), updated: now(), count: 0, workers: [] }; if (gq === 'err') throw err('the goose pool did not answer'); const d0 = Math.floor(now() / 86400) * 86400,
-        // name: the public Kessler@Home name (link code already taken out by the pool), null when none; f: days since the pool first saw it on the team
-        w = [['NVIDIA GeForce RTX 4090', 1284000.4, 41200000, 0, 'honk_cruncher', 3], ['NVIDIA GeForce RTX 4070 Ti SUPER', 912300, 18800000, 0, 'Ñandú <b>über</b> 鹅 the longest name', 0], ['AMD Radeon RX 7900 XTX', 640250.7, 9210000, 1, null, 1], ['NVIDIA GeForce RTX 3060', 218400, 12400000, 0, 'night owl 4', 2], ['NVIDIA GeForce GTX 1660 SUPER', 96.4, 3120000, 3, 'kessler_fan_42', 365], [null, 41.9, 880000, null, 'NoCardName', null], ['Intel Arc A770', 12.3, 140000, 6, null, null]].map(([gpu, h, credit, d, name, f]) => ({ name, gpu, credit: Math.round(credit), credit_hour: h, last_seen: d == null ? null : d0 - d * 86400, first_seen: f == null ? null : d0 - f * 86400 }));
-      return { ok: true, team: 79, ready: true, time: now(), updated: now() - 1260, count: 143, workers: w }; },
+        // [gpu, credit an hour, credit, d, name, f]. name: the public Kessler@Home name (link code already taken out by the pool), null when none; d: days since it was last seen
+        // (null: not known); f: days since the pool first saw it on the team. The earliest f is on a worker seen months ago. goose-fan is this PC with &kessler=in
+        list = [['NVIDIA GeForce RTX 4090', 1284000.4, 41200000, 0, 'honk_cruncher', 3], ['NVIDIA GeForce RTX 4070 Ti SUPER', 912300, 18800000, 0, 'Ñandú <b>über</b> 鹅 the longest name', 0], ['NVIDIA GeForce RTX 4080', 820400, 22600000, 4, 'four_days_ago', 90], ['AMD Radeon RX 7900 XTX', 640250.7, 9210000, 1, null, 1],
+          ['NVIDIA GeForce RTX 4070', 402100, 6350000, gq === 'mineold' ? 8 : 0, 'goose-fan', 20], ['NVIDIA GeForce RTX 3060', 218400, 12400000, 2, 'night owl 4', 2], ['NVIDIA GeForce GTX 1660 SUPER', 96.4, 3120000, 3, 'kessler_fan_42', 365], [null, 41.9, 880000, null, 'NoCardName', null], ['Intel Arc A770', 12.3, 140000, 6, null, null], ['NVIDIA GeForce GTX 1080', 0, 5400000, 200, 'months_ago', 400]],
+        // &gpus=many: 143 on the team, so the list holds only the fastest 100, 62 of them seen in the last 3 days
+        many = Array.from({ length: 100 }, (_, i) => ['NVIDIA GeForce RTX 30' + (50 + i % 5 * 10), Math.round(9e6 * 0.93 ** i) / 10, 90000 * (100 - i), i < 93 && i % 3 < 2 ? i % 4 : 4 + i, 'worker ' + (i + 1), i < 93 && i % 3 < 2 ? 5 + i : 104]),
+        // &gpus=idle: nobody was seen in the last 3 days (goose-fan too). &gpus=mineold: goose-fan was last seen 8 days ago
+        w = (gq === 'many' ? many : gq === 'idle' ? list.map(r => [...r.slice(0, 3), r[3] == null ? null : r[3] + 4, r[4], r[5] == null ? null : r[5] + 4]) : list).map(([gpu, h, credit, d, name, f]) => ({ name, gpu, credit: Math.round(credit), credit_hour: h, last_seen: d == null ? null : d0 - d * 86400, first_seen: f == null ? null : d0 - f * 86400 }));
+      return { ok: true, team: 79, ready: true, time: now(), updated: now() - 1260, count: gq === 'many' ? 143 : w.length, workers: w }; },
     'faucet.status': () => {
       faucetNeedConfigured();
       const mismatch = O.faucet === 'mismatch';

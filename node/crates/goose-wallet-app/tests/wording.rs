@@ -96,6 +96,21 @@ fn science_workers_show_their_kessler_name_as_text() {
 }
 
 #[test]
+fn both_lists_of_science_workers_show_the_active_ones_by_one_rule() {
+    // seen today or in the 3 UTC days before; the heading counts the workers shown, never everyone the pool counts
+    const BASE: &str = include_str!("../ui/base.js");
+    const POOL: &str = include_str!("../ui/pool.js");
+    assert!(BASE.contains("const ACTIVE_DAYS = 3;") && BASE.contains("days(w) <= ACTIVE_DAYS"));
+    assert!(APP.contains("const W = gpuTeam(g), w = W.active;") && APP.contains("gpuHead(W)"));
+    assert!(POOL.contains("const W = x.gpuTeam(G)") && POOL.contains("x.gpuHead(W)"));
+    // the pool's first day of records is read from every worker it lists, before anyone is hidden
+    assert!(APP.contains("const t0 = Math.min(...W.all.map(") && POOL.contains("const firstDay = W => Math.min(...W.all.map("));
+    for (name, text) in [("app.js", APP), ("pool.js", POOL)] {
+        assert!(!text.contains("last_seen / 86400"), "{name} counts the days by itself");
+    }
+}
+
+#[test]
 fn the_rail_tag_says_node_only_and_home_offers_a_waiting_update() {
     // the maintainer, 12-12: no LIGHT tag; a wallet that runs its own node says NODE
     assert!(APP.contains("const edLabel = () => mini() ? '' : 'NODE'"));
