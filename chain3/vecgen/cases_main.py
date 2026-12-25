@@ -1,7 +1,7 @@
 """goosecoin-main's four values (06 §1) on vector networks: a payout day of 2,880 blocks, a 7-day credit window
 (20,160 blocks), at least 3 science accounts with gains for a payout, and no dev share (DEV_SHARE 0: the reward
-is split 20% miners, 30% goose pool, the rest to the vault, and a fee 70% goose pool, 30% burned; one send with
-a fee in each walk, and the dev wallet is never paid). The networks are variants of
+is split 20% miners, 30% goose pool, the rest to the vault, and a fee 70% goose pool, 30% burned; the dev wallet is
+never paid, and every walk except main-values-spread-end includes a send with a fee). The networks are variants of
 goosecoin-3-test with those four values (06 §1 "Variants for tests"): the NET_ID, the keys and the proof of work
 differ from goosecoin-main, the rules that read the four values are the same.
 
@@ -19,11 +19,13 @@ just below, at, and one and two above the edge, so both the gains and the tidy-u
 Locked payouts drip with D = 2,880 (03 §4.3): presence counts of 0, 1, 3 and all 2,880 blocks, and entries just
 inside and just outside the day.
 
-Two more networks (issue 30, points 2 and 3):
+Three more networks (issue 30, points 2 and 3):
 
 - main-values-long: every number of goosecoin-main (ASERT too), from 10 below the eighth payout day to 4 past the
   ninth: 2,894 blocks, with the end of a vault hold, a whole vault drip and its last part, two payout days and two of
   the 24 parts of the first payout.
+- main-values-spread-end: every number of goosecoin-main, from 3 below the 24th spread day (height 89,280) with
+  pile.days = 1 to 3 past it, so the final part of the 24-day first-payout spread pays out and pile.days reaches 0.
 - main-values-rounding: a reward that loses a third with every block, down to 0, and a send with another fee in each
   block, so that DEV_SHARE 0 is rounded at every size."""
 from . import nets as N
@@ -174,6 +176,43 @@ def long_walk(w, net):
     E.finish()
 
 
+SPREAD_END_DAY = PAYOUT + 23 * D
+
+
+def spread_end_net():
+    """Starts 3 blocks before the 24th spread day with pile.days = 1 (final day of the 24-day spread)."""
+    H0 = SPREAD_END_DAY - 3
+    p, o = main_params(H0, ASERT_HALF_LIFE=3_600, START_TARGET=MAX >> 6, POW_LIMIT=MAX >> 4)
+    from goose3.params import get_params
+    ref = get_params("goosecoin-main")
+    assert all(getattr(p, k) == getattr(ref, k) for k in HASHED_U64 + ("DEV_SHARE", "ASERT_HALF_LIFE"))
+    edge = SPREAD_END_DAY - 1 - p.WINDOW_BLOCKS
+    W = [N.wallet(i) for i in range(5)]
+    pile = (1, 24_000_000_007, 48_000_000_011)
+    a = {POOL: N.acc(balance=30_000_000_007), VAULT: N.acc(balance=60_000_000_011),
+         W[0].addr: N.acc(balance=10**9)}
+    users = [N.mkuser(i + 1, W[i + 1].addr, since=100, elig=9_000_000 * (i + 1),
+                      booked=[(edge, 1_000_000), (edge + 1_000 * (i + 1), 2_000_000), (H0 - 10, 9_000_000 * (i + 1))],
+                      milli=9_000_000 * (i + 1), team=p.SCI_TEAM, at=H0 - 10) for i in range(4)]
+    return N.Net("main-values-spread-end", p, N.first_state(p, o, a, users, H0, pile=pile), o,
+                 "every number of goosecoin-main (06 §1) on goosecoin-3-test, with the test keys and test proof of work; "
+                 "the first block 3 below the 24th spread day (89,280) with pile.days = 1", W)
+
+
+def spread_end_walk(w, net):
+    E = Eco(w, net, "main-values-spread-end-walk", 0, "6 blocks across the 24th/final day of the first-payout spread at "
+            "D = 2,880 (89,280): pile.days 1 -> 0, paying the final spread allocation from the pool and vault (08 §6.1, 03 §4.3, §4.8)")
+    p, W = net.p, net.wallets
+    split = [(x.addr, i + 1) for i, x in enumerate(W[1:4])]
+    while E.h < SPREAD_END_DAY + 3:
+        h = E.h + 1
+        E.step(split=split if h % 2 else ())
+    E.need(payout_days=1, pile_part_paid=1, pile_last_part=1, pool_payouts=1, vault_set_asides=1)
+    assert E.state.sci.pile == (0, 24_000_000_007, 48_000_000_011)
+    assert not E.state.get(p.DEV_ADDR).balance
+    E.finish()
+
+
 FEES = tuple(range(1, 21)) + (33, 99, 101, 1_000_000, 1_000_001, 1_000_003, 1_000_009, 123_456_789, 10**12 + 7, 10**12 + 9)
 
 
@@ -216,7 +255,7 @@ def later_first_height(w, ctx, p):
 def gen(w, ctx, nets):
     import json
     A = "main"
-    for net, walk in ((long_net(), long_walk), (rounding_net(), rounding_walk)):
+    for net, walk in ((long_net(), long_walk), (spread_end_net(), spread_end_walk), (rounding_net(), rounding_walk)):
         w.text(f"nets/{net.name}.json", json.dumps(net.obj, sort_keys=True, indent=1) + "\n")
         nets[net.name] = net
         ctx.objs[net.name] = net.obj

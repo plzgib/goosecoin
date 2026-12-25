@@ -599,6 +599,23 @@ def pow_randomx(o, rng, nets):
             o.vec(path, f"pow-randomx/{i}/{nm}", "pow",
                   {"net": "rehearsal", "header": hx(hdr), "target": target_hex(tg), "height": n(height)},
                   f"04 §1: RandomX v1.2.1 light mode, key = H(\"randomx-key\", u64(height // EPOCH_BLOCKS)), height {height}")
+    # Mainnet RandomX work vectors (NET_ID goosecoin-main, issue 30 point 4) with a dedicated RNG stream so the
+    # rehearsal vectors above keep their exact bytes.
+    mrng = random.Random(20261207)
+    M = nets["goosecoin-main"].p
+    EM = M.EPOCH_BLOCKS
+    for i, height in enumerate((1, EM - 1, EM, EM + 1, 2 * EM)):
+        hdr = codec.Header(1, height, mrng.randbytes(32), M.GENESIS_TIME + height * M.BLOCK_TIME,
+                           (MAX >> 4).to_bytes(32, "big"), mrng.randbytes(32), mrng.randbytes(32),
+                           mrng.randbytes(32), i, mrng.randrange(1 << 32)).encode()
+        got = ops.SIMPLE["pow"](o.ctx, {"net": "goosecoin-main", "header": hx(hdr), "target": target_hex(MAX), "height": n(height)})
+        hv = int.from_bytes(bytes.fromhex(got["pow_hash"]), "big")
+        for nm, tg in (("equal-to-target", hv), ("one-below", hv - 1)):
+            if tg < 1:
+                continue
+            o.vec(path, f"pow-randomx/goosecoin-main/{i}/{nm}", "pow",
+                  {"net": "goosecoin-main", "header": hx(hdr), "target": target_hex(tg), "height": n(height)},
+                  f"04 §1: RandomX v1.2.1 light mode under NET_ID goosecoin-main, key = H(\"randomx-key\", u64(height // EPOCH_BLOCKS)), height {height}")
 
 
 # ---------------------------------------------------------------- 06
