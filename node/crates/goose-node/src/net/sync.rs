@@ -78,6 +78,8 @@ struct Alarms {
 #[derive(Default)]
 struct Held {
     seconds: f64,
+    /// cumulative time paused while header offers were being checked since the last reset (capped at `claim_seconds` in all)
+    checking_seconds: f64,
     /// when it was last counted (`mono`)
     at: f64,
 }
@@ -171,15 +173,37 @@ impl Sync {
         self.held.lock().unwrap().seconds > self.lim.claim_seconds
     }
 
-    /// Counts the time since the last call if a peer states a chain well ahead (`ahead`), but not while
-    /// headers are checked: that is this node's own time. At most a second a call (a computer that slept).
-    /// Returns true when the time has just run out.
+    /// Resets the claim-hold budget after a peer backs its claim with `BEHIND_BLOCKS` of valid
+    /// headers or blocks in one poll. Keeps `at` monotonic so an out-of-order sample cannot rewind
+    /// the accounting clock.
+    fn reset_held(&self, mono: f64) {
+        let mut h = self.held.lock().unwrap();
+        h.seconds = 0.0;
+        h.checking_seconds = 0.0;
+        h.at = h.at.max(mono);
+    }
+
+    /// Counts the time since the last call if a peer states a chain well ahead (`ahead`). Time spent
+    /// checking offered headers is paused up to `claim_seconds` in all since the last reset (this node's
+    /// own work, capped so slow or invalid header offers cannot freeze the budget forever). Each sampled
+    /// interval is clamped to at most a second (a computer that slept), with a monotonic timestamp so
+    /// out-of-order samples cannot rewind the clock. Returns true when the time has just run out.
     fn count_held(&self, mono: f64, ahead: bool) -> bool {
         let mut h = self.held.lock().unwrap();
         let dt = (mono - h.at).clamp(0.0, 1.0);
-        h.at = mono;
-        if !ahead || self.checking.load(Ordering::SeqCst) > 0 || h.seconds > self.lim.claim_seconds {
+        h.at = h.at.max(mono);
+        if !ahead || h.seconds > self.lim.claim_seconds {
             return false;
+        }
+        if self.checking.load(Ordering::SeqCst) > 0 && h.checking_seconds < self.lim.claim_seconds {
+            let pause = (self.lim.claim_seconds - h.checking_seconds).min(dt);
+            h.checking_seconds += pause;
+            let rest = dt - pause;
+            if rest <= 0.0 {
+                return false;
+            }
+            h.seconds += rest;
+            return h.seconds > self.lim.claim_seconds;
         }
         h.seconds += dt;
         h.seconds > self.lim.claim_seconds
@@ -733,7 +757,9 @@ fn poll(n: &Arc<Node>, url: &str) -> S<()> {
 }
 
 /// The peer gave new headers or new blocks. BEHIND_BLOCKS of either in one poll back what it states: a peer
-/// that only passes on the block just found elsewhere must not be able to hold the node back with it.
+/// that only passes on the block just found elsewhere must not be able to hold the node back with it. A peer
+/// with real proof of work (BEHIND_BLOCKS of valid headers or blocks in one poll) can reset the claim budget;
+/// that is expected because showing that much valid work is costly.
 fn gave(n: &Arc<Node>, url: &str, headers: u64, blocks: u64) {
     let backed = n.peers.with(url, |p| {
         p.gave.0 += headers;
@@ -745,7 +771,7 @@ fn gave(n: &Arc<Node>, url: &str, headers: u64, blocks: u64) {
         backed
     });
     if let (Some(true), Some(s)) = (backed, &n.sync) {
-        s.held.lock().unwrap().seconds = 0.0;
+        s.reset_held(n.clock.mono());
     }
 }
 
@@ -1296,5 +1322,79 @@ mod tests {
             assert_eq!(next_to_push(&mut pushed, &ids, &theirs), ids[67..131], "the next round goes on from there");
             assert!(pushed.len() <= 8193);
         }
+    }
+
+    #[test]
+    fn checking_pause_is_capped_at_claim_seconds_and_resets_when_backed() {
+        let lim = NetLimits { claim_seconds: 2.0, ..NetLimits::default() };
+        let s = Sync::new(&lim);
+        assert!(!s.count_held(10.0, false));
+        s.checking.store(1, Ordering::SeqCst);
+
+        // First 2.0s while checking are paused and do not charge `seconds`.
+        assert!(!s.count_held(11.0, true));
+        assert!(!s.count_held(11.8, true));
+        assert_eq!(s.held.lock().unwrap().seconds, 0.0);
+
+        // Boundary call splits 0.2s into checking pause and spills 0.8s into `seconds`.
+        assert!(!s.count_held(12.8, true));
+        assert!((s.held.lock().unwrap().checking_seconds - 2.0).abs() < 1e-9);
+        assert!((s.held.lock().unwrap().seconds - 0.8).abs() < 1e-9);
+
+        // Remaining checking calls keep charging until the budget is spent (> 2.0s).
+        assert!(!s.count_held(13.8, true));
+        // Exact equality (seconds == claim_seconds) stays unspent until a further positive tick.
+        assert!(!s.count_held(14.0, true));
+        assert!(!s.claims_spent());
+        assert!(s.count_held(14.1, true));
+        assert!(s.claims_spent());
+
+        // Backing work resets both `seconds` and `checking_seconds`; checking on/off/on accumulates cumulatively.
+        s.reset_held(15.0);
+        assert!(!s.claims_spent());
+        assert_eq!(s.held.lock().unwrap().checking_seconds, 0.0);
+        assert!(!s.count_held(16.0, true));
+        assert_eq!(s.held.lock().unwrap().seconds, 0.0);
+        assert!((s.held.lock().unwrap().checking_seconds - 1.0).abs() < 1e-9);
+        s.checking.store(0, Ordering::SeqCst);
+        assert!(!s.count_held(16.5, true));
+        assert!((s.held.lock().unwrap().seconds - 0.5).abs() < 1e-9);
+        s.checking.store(1, Ordering::SeqCst);
+        assert!(!s.count_held(17.5, true));
+        assert!((s.held.lock().unwrap().checking_seconds - 2.0).abs() < 1e-9);
+        assert!((s.held.lock().unwrap().seconds - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn out_of_order_timestamps_never_rewind_claim_clock() {
+        // Fresh Held::default() clamps even a large first positive sample to at most 1.0s.
+        let lim = NetLimits { claim_seconds: 1.5, ..NetLimits::default() };
+        let fresh = Sync::new(&lim);
+        assert!(!fresh.count_held(50.0, true));
+        assert!((fresh.held.lock().unwrap().seconds - 1.0).abs() < 1e-9);
+
+        let s = Sync::new(&lim);
+        assert!(!s.count_held(10.0, false));
+        assert!(!s.count_held(11.0, true));
+        // An out-of-order older sample charges 0 and does not move `at` backward.
+        assert!(!s.count_held(9.0, true));
+        assert!((s.held.lock().unwrap().seconds - 1.0).abs() < 1e-9);
+        assert!(!s.count_held(11.2, true));
+        assert!((s.held.lock().unwrap().seconds - 1.2).abs() < 1e-9);
+
+        // Large jump clamps dt to 1.0s and spends the budget.
+        assert!(s.count_held(100.0, true));
+        assert!(s.claims_spent());
+
+        // Delayed sample arriving right after reset_held(150.0) must not rewind `at` to 149.8.
+        s.reset_held(150.0);
+        assert!(!s.count_held(149.8, true));
+        assert!(!s.count_held(150.2, true));
+        assert!((s.held.lock().unwrap().seconds - 0.2).abs() < 1e-9);
+
+        // Passing an older timestamp directly to reset_held also preserves the monotonic maximum.
+        s.reset_held(140.0);
+        assert!(!s.count_held(150.5, true));
+        assert!((s.held.lock().unwrap().seconds - 0.3).abs() < 1e-9);
     }
 }
