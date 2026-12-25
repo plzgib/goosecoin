@@ -9,6 +9,7 @@ use goose_rules::codec::{self, Body, Tx};
 use goose_rules::params::Params;
 use serde_json::{Map, Value};
 
+use crate::store::Seen;
 use crate::tracker::{Eyes, DEEP};
 
 /// The most blocks read at one look at a pool (one request each; a node allows 60 at once, and the look asks other
@@ -31,6 +32,39 @@ pub struct Look {
     pub sends: Vec<Receipt>,
     pub payout: u64,
     pub mined: u64,
+    pub linked: bool,
+}
+
+pub fn base_units(amount: i128) -> u64 {
+    amount.clamp(0, i128::from(u64::MAX)) as u64
+}
+
+impl Look {
+    /// What remains after named sends and drips, once the listed money is accounted for.
+    pub fn after_drips(&self, rest: i128, again: u64, seen: &mut Seen) -> (u64, u64, u64) {
+        let take = |from: &mut u64, limit: u64| {
+            let n = (*from).min(limit);
+            *from -= n;
+            n
+        };
+        let owed_before = seen.owed;
+        let back = take(&mut seen.owed, again.min(base_units(rest)));
+        let rest = rest - i128::from(back);
+        let payout = self.payout.min(base_units(rest));
+        let mined = self.mined.min(base_units(rest - i128::from(payout)));
+        let mut received = rest - i128::from(payout) - i128::from(mined);
+        if self.linked {
+            received -= received.min(i128::from(again - back));
+        }
+        let payout = payout - take(&mut seen.owed, payout);
+        let mined = mined - take(&mut seen.owed, mined);
+        if seen.owed == 0 && owed_before > 0 {
+            seen.owed_mined = 0;
+        }
+        let lost_payout = take(&mut seen.doubt, payout);
+        let lost_mined = take(&mut seen.doubt, mined);
+        (payout - lost_payout, mined - lost_mined, base_units(received + i128::from(lost_payout) + i128::from(lost_mined)))
+    }
 }
 
 /// The sends to `me` above `after` up to `upto`, oldest first, and what the blocks there paid for mining.
@@ -80,7 +114,8 @@ fn read_receipts(
             }
         }
     }
-    if parent != tip || paying.is_empty() {
+    out.linked = tip.is_some() && parent == tip;
+    if !out.linked || paying.is_empty() {
         return Some(out);
     }
     let Some(mut rewards) = Rewards::new(p) else { return Some(out) };
@@ -188,21 +223,27 @@ impl Snapshot {
         Snapshot { height: h, vesting, held: tranches(account) }
     }
 
-    /// What the drips paid into the balance from this snapshot to a later one, as `(goose pool, science vault)`.
-    pub fn paid_until(&self, later: &Snapshot, vault_drip: u64) -> (u64, u64) {
-        if later.height <= self.height {
-            return (0, 0);
+    /// What the drips paid, and whether any earlier pool tranche was taken as fully paid.
+    pub fn paid_until(&self, later: &Snapshot, vault_drip: u64) -> (u64, u64, bool) {
+        if later.height < self.height {
+            return (0, 0, false);
         }
         // the chain keeps the tranches in order: it drops the paid-out ones and adds new ones at the end
-        let (mut pool, mut j) = (0u64, 0);
+        let (mut pool, mut j, mut went) = (0u64, 0, false);
         for &(orig, left) in &self.vesting {
             match later.vesting.get(j) {
                 Some(&(o, l)) if o == orig && l <= left => {
                     pool = pool.saturating_add(left - l);
                     j += 1;
                 }
-                _ => pool = pool.saturating_add(left),
+                _ => {
+                    pool = pool.saturating_add(left);
+                    went = true;
+                }
             }
+        }
+        if later.height == self.height {
+            return (0, 0, went);
         }
         for &(orig, left) in later.vesting.iter().skip(j) {
             pool = pool.saturating_add(orig.saturating_sub(left));
@@ -219,7 +260,7 @@ impl Snapshot {
                     .saturating_sub(vault_paid(gross, release, self.height, vault_drip))
             })
             .fold(0u64, u64::saturating_add);
-        (pool, vault)
+        (pool, vault, went)
     }
 }
 
@@ -295,6 +336,7 @@ mod tests {
         let read = |prev, tip| read_receipts(&p, &me, after..after + 1, prev, tip, |_| Some(block.clone())).unwrap();
         let reward = step_a(&p, &p.genesis_state().unwrap(), after + 1).reward;
         let linked = read(Some(prev.as_str()), Some(tip.as_str()));
+        assert!(linked.linked);
         assert_eq!(linked.payout, miners_part(reward, p.dev_share) * 3 / 7);
         assert!(linked.payout > 0);
         assert_eq!(linked.mined, 0);
@@ -303,8 +345,10 @@ mod tests {
             (Some(prev.as_str()), Some(wrong.as_str())),
             (None, Some(tip.as_str())),
             (Some(prev.as_str()), None),
+            (None, None),
         ] {
             let unlinked = read(prev, tip);
+            assert!(!unlinked.linked);
             assert_eq!((unlinked.payout, unlinked.mined), (0, 0));
             assert_eq!(unlinked.sends.len(), 1);
             assert_eq!(unlinked.sends[0].amount, 70);
@@ -350,12 +394,12 @@ mod tests {
         // Vault: (8, 10) pays its two last parts, (40, 100) waits.
         let a = snap(11, &[(5, 2), (100, 50)], &[(8, 10), (40, 100)]);
         let b = snap(13, &[(100, 47), (9, 8)], &[(40, 100)]);
-        assert_eq!(a.paid_until(&b, 4), (2 + 3 + 1, 4));
+        assert_eq!(a.paid_until(&b, 4), (2 + 3 + 1, 4, true));
         // a long way on: a tranche made and released since the last look counts what it has paid
         let c = snap(21, &[], &[(40, 100)]);
         let d = snap(102, &[], &[(40, 100), (12, 101)]);
-        assert_eq!(c.paid_until(&d, 4), (0, 30 + 6));
-        assert_eq!(b.paid_until(&a, 4), (0, 0), "an earlier block pays nothing");
+        assert_eq!(c.paid_until(&d, 4), (0, 30 + 6, false));
+        assert_eq!(b.paid_until(&a, 4), (0, 0, false), "an earlier block pays nothing");
     }
 
     #[test]

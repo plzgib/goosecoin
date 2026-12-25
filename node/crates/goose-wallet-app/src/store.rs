@@ -9,6 +9,8 @@ use serde_json::{json, Value};
 use crate::tracker::Status;
 
 pub const ACTIVITY_MAX: usize = 200;
+/// How many blocks to wait for money taken back by a replaced block to return.
+pub const OWED_BLOCKS: u64 = 100;
 /// The signed bytes kept for sends in a block (so that a reorganisation can offer them again) or refused take at most
 /// this much of activity.json: the oldest are let go first, so the file stays well under what is read back.
 const RAW_KEPT_MAX: usize = 400_000;
@@ -369,13 +371,30 @@ impl Item {
 
 /// The balance and number this wallet last saw for its address, kept with Activity so that the first look
 /// after a start can tell what came in while the wallet was closed.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Seen {
     pub addr: String,
     pub balance: u64,
     pub nonce: u64,
     /// The chain height of that look: a node that is behind never replaces a later look.
     pub height: u64,
+    /// Money already listed that a replaced block took back.
+    pub owed: u64,
+    /// The height when the amount owed last grew.
+    pub owed_at: u64,
+    /// How much of the debt could be from mining listed within the reorg limit.
+    pub owed_mined: u64,
+    /// How much uncertain mining income to list as received.
+    pub doubt: u64,
+}
+
+impl Seen {
+    /// Remember what a replaced block took back and how much may have come from mining.
+    pub fn owe(&mut self, amount: u64, height: u64, mined_near: u64) {
+        self.owed = self.owed.saturating_add(amount);
+        self.owed_at = height;
+        self.owed_mined = self.owed_mined.max(self.owed.min(mined_near));
+    }
 }
 
 #[derive(Default)]
@@ -452,7 +471,11 @@ fn read_activity(path: &Path) -> Read {
     let bad = list.len() - items.len();
     let seen = v.get("seen").and_then(|x| {
         let n = |k: &str| x.get(k).and_then(Value::as_str).and_then(|t| t.parse::<u64>().ok());
-        Some(Seen { addr: x.get("addr")?.as_str()?.to_string(), balance: n("balance")?, nonce: n("nonce")?, height: n("height").unwrap_or(0) })
+        Some(Seen {
+            addr: x.get("addr")?.as_str()?.to_string(), balance: n("balance")?, nonce: n("nonce")?, height: n("height").unwrap_or(0),
+            owed: n("owed").unwrap_or(0), owed_at: n("owed_at").unwrap_or(0),
+            owed_mined: n("owed_mined").unwrap_or(0), doubt: n("doubt").unwrap_or(0),
+        })
     });
     Read::Items(items, seen, bad)
 }
@@ -560,6 +583,15 @@ fn key(i: &Item) -> (String, Option<String>, u64, Option<u64>, u64) {
 }
 
 impl Activity {
+    /// Mining and mining splits already listed up to `blocks` blocks back from `at`.
+    pub fn mined_near(&self, at: u64, blocks: u64) -> u64 {
+        let range = at.saturating_sub(blocks)..=at;
+        self.items.iter()
+            .filter(|x| matches!(x.kind.as_str(), "payout" | "mined") && x.height.is_some_and(|h| range.contains(&h)))
+            .map(|x| x.amount)
+            .fold(0, u64::saturating_add)
+    }
+
     /// Never refuses: a damaged file is copied aside first (and a new list starts, or the readable lines are
     /// kept), a file that cannot be read is left alone, and either way the Activity tab says what happened.
     /// (The safety gap was found by SidGrip, community PR #74.)
@@ -740,7 +772,7 @@ impl Activity {
 
     /// Lines from another copy of the list (`theirs`, older) joined with these: one line each, these first where
     /// both have it, in time order. The newer last look wins.
-    fn merge(&mut self, theirs: Vec<Item>, seen: Option<Seen>) {
+    fn merge(&mut self, theirs: Vec<Item>, mut seen: Option<Seen>) {
         let mine = std::mem::take(&mut self.items);
         let have: std::collections::HashSet<_> = mine.iter().map(key).collect();
         let mut all: Vec<Item> = theirs.into_iter().filter(|i| !have.contains(&key(i))).collect();
@@ -750,7 +782,15 @@ impl Activity {
             self.push(i);
         }
         if seen.as_ref().map(|s| s.height) > self.seen.as_ref().map(|s| s.height) {
-            self.seen = seen;
+            std::mem::swap(&mut self.seen, &mut seen);
+        }
+        if let (Some(kept), Some(other)) = (&mut self.seen, seen) {
+            if kept.addr == other.addr {
+                if other.owed > kept.owed {
+                    (kept.owed, kept.owed_at, kept.owed_mined) = (other.owed, other.owed_at, other.owed_mined);
+                }
+                kept.doubt = kept.doubt.max(other.doubt);
+            }
         }
     }
 
@@ -772,7 +812,8 @@ impl Activity {
             })
             .collect();
         let seen = self.seen.as_ref().map(|s| {
-            json!({"addr": s.addr, "balance": s.balance.to_string(), "nonce": s.nonce.to_string(), "height": s.height.to_string()})
+            json!({"addr": s.addr, "balance": s.balance.to_string(), "nonce": s.nonce.to_string(), "height": s.height.to_string(),
+                   "owed": s.owed.to_string(), "owed_at": s.owed_at.to_string(), "owed_mined": s.owed_mined.to_string(), "doubt": s.doubt.to_string()})
         });
         json!({"items": items, "seen": seen})
     }
@@ -969,9 +1010,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(Activity::load(&dir).seen, None);
-        let mut a = Activity { seen: Some(Seen { addr: "goose1x".into(), balance: 7, nonce: 2, height: 9 }), ..Activity::default() };
+        let seen = Seen { addr: "goose1x".into(), balance: 7, nonce: 2, height: 9, owed: 5, owed_at: 8, owed_mined: 3, doubt: 1 };
+        let mut a = Activity { seen: Some(seen.clone()), ..Activity::default() };
         a.save(&dir).unwrap();
         assert_eq!(Activity::load(&dir).seen, a.seen);
+        std::fs::write(dir.join("activity.json"), r#"{"items":[],"seen":{"addr":"goose1x","balance":"7","nonce":"2","height":"9","owed":"-1","owed_mined":3}}"#).unwrap();
+        assert_eq!(Activity::load(&dir).seen, Some(Seen { owed: 0, owed_at: 0, owed_mined: 0, doubt: 0, ..seen.clone() }));
+        let newer = Seen { balance: 6, height: 10, owed: 2, owed_at: 10, owed_mined: 1, doubt: 4, ..seen.clone() };
+        for (mine, other) in [(seen.clone(), newer.clone()), (newer.clone(), seen)] {
+            a.seen = Some(mine);
+            a.merge(vec![], Some(other));
+            assert_eq!(a.seen, Some(Seen { owed: 5, owed_at: 8, owed_mined: 3, ..newer.clone() }));
+        }
         // an activity file from before this existed loads with nothing seen
         std::fs::write(dir.join("activity.json"), r#"{"items": []}"#).unwrap();
         assert_eq!(Activity::load(&dir).seen, None);
