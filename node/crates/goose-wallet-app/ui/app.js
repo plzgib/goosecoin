@@ -101,7 +101,7 @@
   const V = Object.create(null), WIRE = Object.create(null);   // no inherited names: a tab is only what is listed here
   const testnet = () => !!S.info && /test|rehearsal/.test(S.info.net || '');
   const pills = (more = '') => `<div class="status">${more}<span class="pill" id="pill-chain"><i></i><span data-b="chain">Block …</span></span><span class="pill hide-ph" id="pill-src" style="--d:var(--clay)" hidden><i></i><span data-b="peers"></span></span></div>`;
-  const head = (title, lede, more = '', end = '') => `<header class="top"><h1 class="title">${title}</h1><p class="lede">${lede}</p>${pills(more)}${end}</header>`;
+  const head = (title, lede, more = '', end = '') => `<header class="top"><h1 class="title">${title}</h1>${bugBtn('fab')}<p class="lede">${lede}</p>${pills(more)}${end}</header>`;
 
   /* ---------- language (issue #115): lang/i18n.js swaps the words; the choice is the `language` setting ---------- */
   const I18N = window.GOOSE_I18N;
@@ -114,7 +114,7 @@
   const linkBtn = (k, label, cls = 'btn sm') => link(k) ? `<button class="${cls}" data-act="link" data-link="${k}" title="Opens in your browser">${label}</button>` : '';
 
   // the bug button (issue #200): on every tab, in a corner. On a wide window it sits at the foot of the rail; on a
-  // phone it floats in the top right corner, beside the tab's name. Both open the same report sheet, which names this tab.
+  // phone it sits beside the tab's name. Both open the same report sheet, which names this tab.
   const bugBtn = w => `<button class="bug-${w}" type="button" data-act="report" data-from="tab" title="Report a bug" aria-label="Report a bug"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">${A.ICON.bug}</svg><span>Report</span></button>`;
   function shell() {
     document.body.classList.add('in-app');
@@ -123,7 +123,10 @@
     root.innerHTML = `<div class="app"><nav class="rail" id="rail" aria-label="Tabs"><div class="mark">${A.mark(46)}</div>${nav}
       <div class="rail-foot">${bugBtn('rail')}${testnet() ? '<span class="rtag">TESTNET</span>' : ''}<span class="rtag" data-b="edition"${edLabel() ? '' : ' hidden'}>${edLabel()}</span></div></nav>
       <main class="stage" id="stage"></main></div>
-      <nav class="tabbar" id="tabbar" aria-label="Tabs">${nav}</nav>${bugBtn('fab')}`;
+      <nav class="tabbar" id="tabbar" aria-label="Tabs">${nav}</nav>`;
+  }
+  function revealActiveTab() {
+    if (mq.matches) requestAnimationFrame(() => $('#tabbar .nav.on')?.scrollIntoView({block:'nearest',inline:'nearest'}));
   }
   function show() {
     if (S.mode !== 'app') return;
@@ -136,6 +139,7 @@
     if (WIRE[id]) WIRE[id](came);
     paintChain(); upBar(); keyBar(); setBar(); placeToasts(); rbPaint();
     $$('[data-tab]').forEach(a => { const on = a.dataset.tab === id; a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+    revealActiveTab();
     if (came) { st.scrollTop = 0; st.classList.remove('in'); void st.offsetWidth; st.classList.add('in'); }
     if (mq.matches) scrollTo(0, 0);
   }
@@ -2324,7 +2328,13 @@
     const old = $('#runbar'); if (old) old.remove();
     $('.app').insertAdjacentHTML('beforeend', rbHTML());
     if (rbRO) rbRO.disconnect();
-    rbRO = new ResizeObserver(() => { document.body.style.setProperty('--rb', rbH() + 'px'); document.body.style.setProperty('--tb', tbH() + 'px'); if (S.tab === 'mine' && mq.matches && $('#raid')) mineLayout(); }); rbRO.observe($('#runbar')); rbRO.observe($('#tabbar'));
+    rbRO = new ResizeObserver(entries => {
+      document.body.style.setProperty('--rb', rbH() + 'px');
+      document.body.style.setProperty('--tb', tbH() + 'px');
+      if (entries.some(entry => entry.target.id === 'tabbar')) revealActiveTab();
+      if (S.tab === 'mine' && mq.matches && $('#raid')) mineLayout();
+    });
+    rbRO.observe($('#runbar')); rbRO.observe($('#tabbar'));
     rbPaint();
   }
 
