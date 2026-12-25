@@ -63,6 +63,8 @@ struct Pool {
     asked: Arc<AtomicU64>,
     /// Another chain's block at the same height: the tip's id changes.
     tip_id: Arc<AtomicU64>,
+    /// The tip's block id when the test links blocks itself.
+    tip_text: Arc<Mutex<Option<String>>>,
     /// How old the tip is, in seconds (a node that is syncing has an old one).
     tip_age: Arc<AtomicU64>,
     /// The next lookups: the first `skip` are answered, then `lose` are lost (503).
@@ -130,6 +132,7 @@ fn pool(p: &Params) -> Pool {
         post: Arc::new(Mutex::new(json!({"ok": true, "status": "known"}))),
         asked: Arc::new(AtomicU64::new(0)),
         tip_id: Arc::new(AtomicU64::new(1)),
+        tip_text: Arc::new(Mutex::new(None)),
         tip_age: Arc::new(AtomicU64::new(0)),
         skip: Arc::new(AtomicU64::new(0)),
         lose: Arc::new(AtomicU64::new(0)),
@@ -156,6 +159,7 @@ fn pool(p: &Params) -> Pool {
     let (blocks, history) = (f.blocks.clone(), f.history.clone());
     let meanwhile = f.meanwhile.clone();
     let tip_age = f.tip_age.clone();
+    let tip_text = f.tip_text.clone();
     let (tx_for, asked_ids) = (f.tx_for.clone(), f.asked_ids.clone());
     let (tip_id, skip, lose, posts, blocks_asked) = (
         f.tip_id.clone(),
@@ -173,6 +177,7 @@ fn pool(p: &Params) -> Pool {
             let (blocks, history) = (blocks.clone(), history.clone());
             let meanwhile = meanwhile.clone();
             let tip_age = tip_age.clone();
+            let tip_text = tip_text.clone();
             let params = params.clone();
             let (tx_for, asked_ids) = (tx_for.clone(), asked_ids.clone());
             let (tip_id, skip, lose, posts, blocks_asked) = (
@@ -195,12 +200,13 @@ fn pool(p: &Params) -> Pool {
                 let Some((m, t, body)) = read_request(&s) else { return };
                 let tip = height.load(Ordering::SeqCst);
                 if t.starts_with("/api/status") {
+                    let id = tip_text.lock().unwrap().clone().unwrap_or_else(|| format!("{:064x}", tip_id.load(Ordering::SeqCst)));
                     answer(
                         s,
                         200,
                         &json!({"ok": true, "chain_id": chain, "height": tip.to_string(),
                                 "time": (now() - tip_age.load(Ordering::SeqCst)).to_string(),
-                                "tip": format!("{:064x}", tip_id.load(Ordering::SeqCst))}),
+                                "tip": id}),
                     );
                 } else if t.starts_with("/api/account") {
                     let mut a = json!({"ok": true, "balance": balance.load(Ordering::SeqCst).to_string(), "nonce": nonce.load(Ordering::SeqCst).to_string()});
@@ -326,11 +332,16 @@ fn rig(name: &str) -> Rig {
 
 /// The same, with or without that first send.
 fn rig_n(name: &str, first_send: bool) -> Rig {
+    rig_at(name, first_send, 5000)
+}
+
+fn rig_at(name: &str, first_send: bool, height: u64) -> Rig {
     let tmp = std::env::temp_dir().join(format!("goose-track-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let genesis = now() as i128 - 120;
     let p = Arc::new(goose_wallet::params_for(NET, &tp(), Some(genesis)).unwrap());
     let pool = pool(&p);
+    pool.height.store(height, Ordering::SeqCst);
     let w = open(&tmp.join("w"), genesis, &pool.url);
     ok(w.call("wallet.create", &json!({"password": null, "passphrase": null})));
     w.tick(); // the balance it measures changes from
@@ -1321,16 +1332,16 @@ fn block_with(p: &Params, height: u64, to: [u8; 32], sends: &[(u8, u64)]) -> Str
             })
         })
         .collect();
-    block_of(p, height, [9; 32], Body::new(vec![], vec![], txs))
+    block_of(p, height, [0; 32], [9; 32], Body::new(vec![], vec![], txs))
 }
 
 /// A block at `height` holding this body, its header naming `miner` and that body.
-fn block_of(p: &Params, height: u64, miner: [u8; 32], body: goose_rules::codec::Body) -> String {
+fn block_of(p: &Params, height: u64, prev: [u8; 32], miner: [u8; 32], body: goose_rules::codec::Body) -> String {
     use goose_rules::codec::Header;
     let head = Header {
         version: 1,
         height,
-        prev: [0; 32],
+        prev,
         time: now(),
         target: [255; 32],
         miner,
@@ -1418,7 +1429,7 @@ fn a_block_whose_sends_are_not_the_ones_its_header_names_gives_no_sender() {
 }
 
 #[test]
-fn the_reward_of_a_block_mined_alone_is_mined_and_a_send_in_it_or_a_pools_split_is_received() {
+fn income_from_unlinked_blocks_is_received_with_a_sender_for_the_send() {
     use goose_rules::codec::Body;
     let r = rig_n("mined-alone", false);
     let me = r.w.call("app.info", &json!({}))["address"].as_str().unwrap().to_string();
@@ -1426,7 +1437,7 @@ fn the_reward_of_a_block_mined_alone_is_mined_and_a_send_in_it_or_a_pools_split_
     let sent = goose_rules::codec::from_hex(&block_with(&r.p, 5001, me, &[(2, 100)])).unwrap();
     let txs = goose_rules::block::decode_block(&r.p, &sent).unwrap().1.txs;
     let look = |height: u64, body: Body, pays: u64| {
-        r.pool.blocks.lock().unwrap().insert(height, block_of(&r.p, height, me, body));
+        r.pool.blocks.lock().unwrap().insert(height, block_of(&r.p, height, [0; 32], me, body));
         r.pool.balance.fetch_add(pays, Ordering::SeqCst);
         r.block();
         r.w.tick();
@@ -1439,8 +1450,104 @@ fn the_reward_of_a_block_mined_alone_is_mined_and_a_send_in_it_or_a_pools_split_
         (text("kind"), text("amount_goose"), x["other"].is_string())
     };
     let got: Vec<_> = a["items"].as_array().unwrap().iter().map(line).collect();
-    let want = [("received", "0.0000007", false), ("mined", "0.0000005", false), ("received", "0.000001", true)];
+    let want = [("received", "0.0000007", false), ("received", "0.0000005", false), ("received", "0.000001", true)];
     assert_eq!(got, want.map(|(k, v, o)| (k.to_string(), v.to_string(), o)), "{a}");
+}
+
+#[test]
+fn a_pool_block_after_a_replaced_tip_does_not_explain_the_balance_change() {
+    use goose_rules::codec::{self, Body};
+    let r = rig_at("payout-replaced-tip", false, 101);
+    let a = ok(r.w.call("app.info", &json!({})));
+    let me = goose_wallet::addr::decode(a["address"].as_str().unwrap()).unwrap();
+    let id = |b: &str| {
+        let raw = codec::from_hex(b).unwrap();
+        codec::block_id(&r.p, &raw[..r.p.header_len()])
+    };
+    // The balance the wallet starts from already includes the old block's 50.
+    let old = block_with(&r.p, 101, me, &[(2, 50)]);
+    *r.pool.tip_text.lock().unwrap() = Some(codec::to_hex(&id(&old)));
+    r.pool.blocks.lock().unwrap().insert(101, old);
+    r.w.tick(); // the account is the same, but the tip is remembered all the same
+
+    let replaced = block_with(&r.p, 101, me, &[(2, 70)]);
+    let next = block_of(&r.p, 102, id(&replaced), [9; 32], Body::new(vec![(me, 1)], vec![], vec![]));
+    *r.pool.tip_text.lock().unwrap() = Some(codec::to_hex(&id(&next)));
+    r.pool.blocks.lock().unwrap().extend([(101, replaced), (102, next)]);
+    r.pool.balance.fetch_add(70 + 50 - 50, Ordering::SeqCst);
+    r.block();
+    r.w.tick();
+
+    let a = ok(r.w.call("wallet.activity", &json!({})));
+    let lines = a["items"].as_array().unwrap();
+    assert_eq!(lines.len(), 1, "{a}");
+    assert_eq!(lines[0]["kind"], "received", "{a}");
+    assert_eq!(lines[0]["amount_goose"], "0.0000007", "{a}");
+    assert!(lines[0]["other"].is_null(), "{a}");
+}
+
+#[test]
+fn a_linked_payout_is_listed_after_the_drips_when_they_fit() {
+    use goose_rules::block::{miners_part, step_a};
+    use goose_rules::codec::{self, Body};
+    let r = rig_at("payout-and-drips", false, 101);
+    let a = ok(r.w.call("app.info", &json!({})));
+    let me = goose_wallet::addr::decode(a["address"].as_str().unwrap()).unwrap();
+    let mut other = me;
+    other[0] ^= 1; // The split requires two distinct addresses.
+    let split = || {
+        let mut entries = vec![(me, 1), (other, 3)];
+        entries.sort();
+        Body::new(entries, vec![], vec![])
+    };
+    let set_tip = |height, prev, body| {
+        let block = block_of(&r.p, height, prev, [9; 32], body);
+        let raw = codec::from_hex(&block).unwrap();
+        let id = codec::block_id(&r.p, &raw[..r.p.header_len()]);
+        r.pool.blocks.lock().unwrap().insert(height, block);
+        *r.pool.tip_text.lock().unwrap() = Some(codec::to_hex(&id));
+        id
+    };
+    let gross = r.p.vault_drip_blocks.to_string();
+    let set_drips = |left: u64| {
+        let v = json!({"vesting": [{"orig": "1000", "left": left.to_string()}],
+                       "held": [{"gross": gross, "release": "102"}]});
+        *r.pool.drips.lock().unwrap() = v.as_object().unwrap().clone();
+    };
+    let prev = set_tip(101, [0; 32], Body::new(vec![], vec![], vec![]));
+    set_drips(1000);
+    r.w.tick();
+
+    let mut state = r.p.genesis_state().unwrap();
+    for h in r.p.genesis_height + 1..102 {
+        state.mined += step_a(&r.p, &state, h).reward;
+    }
+    let payout = miners_part(step_a(&r.p, &state, 102).reward, r.p.dev_share) / 4;
+    let prev = set_tip(102, prev, split());
+    set_drips(993);
+    r.pool.balance.fetch_add(7 + 1 + payout, Ordering::SeqCst);
+    r.block();
+    r.w.tick();
+    let a = ok(r.w.call("wallet.activity", &json!({})));
+    let before = a["items"].as_array().unwrap();
+    let amount = goose_wallet::send::show_amount(payout, r.p.coin);
+    assert_eq!(before.len(), 3, "{a}");
+    for (kind, amount) in [("pool", "0.00000007"), ("vault", "0.00000001"), ("payout", amount.as_str())] {
+        assert!(before.iter().any(|x| x["kind"] == kind && x["amount_goose"] == amount), "{a}");
+    }
+
+    // The pool and vault drip another 8 between them, but the balance rises by only 7.
+    set_tip(103, prev, split());
+    set_drips(986);
+    r.pool.balance.fetch_add(7, Ordering::SeqCst);
+    r.block();
+    r.w.tick();
+    let a = ok(r.w.call("wallet.activity", &json!({})));
+    let lines = a["items"].as_array().unwrap();
+    assert_eq!(lines.len(), 4, "{a}");
+    assert_eq!(lines[0]["kind"], "received", "{a}");
+    assert_eq!(lines[0]["amount_goose"], "0.00000007", "{a}");
+    assert_eq!(&lines[1..], before.as_slice(), "{a}");
 }
 
 /// The wallet's first send, as the body of a block would hold it.
@@ -1461,7 +1568,7 @@ fn an_older_pools_block_with_other_sends_than_its_header_names_does_not_show_a_s
     let tip = r.pool.height.load(Ordering::SeqCst);
     // the tip block holds the wallet's send, but its header names an empty body
     let empty = block_with(&r.p, tip, [7; 32], &[]);
-    let honest = block_of(&r.p, tip, [9; 32], first_send_body(&r));
+    let honest = block_of(&r.p, tip, [0; 32], [9; 32], first_send_body(&r));
     r.pool.blocks.lock().unwrap().insert(tip, spliced(&r.p, &empty, &honest));
     for _ in 0..6 {
         r.w.tick();
@@ -1507,7 +1614,7 @@ fn block_sends(p: &Params, height: u64, sends: &[(u8, u8, u64)]) -> String {
     let send = |&(from, to, amount): &(u8, u8, u64)| {
         Tx::Send(Send { from: at(from), to: at(to), amount, fee: p.min_fee, nonce: 1, pk: None, sig: vec![0; SIG_LEN] })
     };
-    block_of(p, height, [9; 32], Body::new(vec![], vec![], sends.iter().map(send).collect()))
+    block_of(p, height, [0; 32], [9; 32], Body::new(vec![], vec![], sends.iter().map(send).collect()))
 }
 
 #[test]

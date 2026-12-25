@@ -5,7 +5,8 @@
 //! block over `VAULT_DRIP_BLOCKS` (rules 03). `gross` never changes while the tranche is listed, so what it
 //! still holds is `gross` less what the drip has paid by now.
 
-use goose_rules::codec::Tx;
+use goose_rules::codec::{self, Body, Tx};
+use goose_rules::params::Params;
 use serde_json::{Map, Value};
 
 use crate::tracker::{Eyes, DEEP};
@@ -24,32 +25,102 @@ pub struct Receipt {
     pub height: u64,
 }
 
-/// The sends to `me` in the blocks above `after` up to `upto`, oldest first, and whether `me` mined one of these
-/// blocks alone (a block with a split pays the split, not the miner its header names). None when they are too many or
-/// could not all be read: then nothing is said of senders, so that no part of what came in is shown twice.
-pub fn receipts(eyes: &Eyes<'_>, me: &[u8; 32], after: u64, upto: u64) -> Option<(Vec<Receipt>, bool)> {
+/// The named sends and the mining money the blocks account for.
+#[derive(Default)]
+pub struct Look {
+    pub sends: Vec<Receipt>,
+    pub payout: u64,
+    pub mined: u64,
+}
+
+/// The sends to `me` above `after` up to `upto`, oldest first, and what the blocks there paid for mining.
+/// Only blocks that join the two account tips can say what was mined. None when too many blocks would have
+/// to be read or one could not be read: then nothing is said of senders either.
+pub fn receipts(eyes: &Eyes<'_>, me: &[u8; 32], after: u64, prev: Option<&str>, upto: u64, tip: Option<&str>) -> Option<Look> {
     let most = if eyes.local.is_some() { DEEP } else { RECEIPT_BLOCKS };
     if upto.checked_sub(after)? > most {
         return None;
     }
-    let (mut out, mut mined) = (vec![], false);
-    for height in after.saturating_add(1)..=upto {
-        let bytes = eyes.block_at(height)?;
-        let (head, body) = crate::explorer::read(eyes.p, &bytes, Some(height)).ok()?;
-        mined |= &head.miner == me && body.split.is_empty();
+    read_receipts(eyes.p, me, after..upto, prev, tip, |h| eyes.block_at(h))
+}
+
+fn read_receipts(
+    p: &Params,
+    me: &[u8; 32],
+    range: std::ops::Range<u64>,
+    prev: Option<&str>,
+    tip: Option<&str>,
+    block_at: impl Fn(u64) -> Option<Vec<u8>>,
+) -> Option<Look> {
+    let mut out = Look::default();
+    let hash = |id: &str| -> Option<[u8; 32]> { codec::from_hex(id).ok()?.try_into().ok() };
+    let tip = tip.and_then(hash);
+    let mut parent = prev.filter(|_| tip.is_some()).and_then(hash);
+    let mut paying = vec![];
+    for height in range.map(|h| h + 1) {
+        let bytes = block_at(height)?;
+        let (head, body) = crate::explorer::read(p, &bytes, Some(height)).ok()?;
+        if parent == Some(head.prev) {
+            parent = Some(codec::block_id(p, &bytes[..p.header_len()]));
+            if (body.split.is_empty() && &head.miner == me) || body.split.iter().any(|(addr, _)| addr == me) {
+                paying.push((head, body.split));
+            }
+        } else {
+            parent = None;
+        }
         for tx in &body.txs {
             match tx {
                 Tx::Send(s) if &s.to == me => {
-                    let id = goose_rules::codec::to_hex(&tx.txid(eyes.p));
+                    let id = codec::to_hex(&tx.txid(p));
                     // its block was replaced during this look: only the later one it is in counts
-                    out.retain(|r: &Receipt| r.id != id);
-                    out.push(Receipt { from: s.from, amount: s.amount, id, height });
+                    out.sends.retain(|r| r.id != id);
+                    out.sends.push(Receipt { from: s.from, amount: s.amount, id, height });
                 }
                 _ => {}
             }
         }
     }
-    Some((out, mined))
+    if parent != tip || paying.is_empty() {
+        return Some(out);
+    }
+    let Some(mut rewards) = Rewards::new(p) else { return Some(out) };
+    for (head, split) in paying {
+        let reward = rewards.at(p, head.height);
+        // only the split is needed to share the reward
+        let body = Body::new(split, vec![], vec![]);
+        let total = if body.split.is_empty() { &mut out.mined } else { &mut out.payout };
+        for (addr, amount) in goose_node::explorer::miners(p, &head, &body, reward) {
+            if &addr == me {
+                *total += amount;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// What has been mined through `height`. A block works out its reward from the amount before it.
+struct Rewards {
+    height: u64,
+    mined: u64,
+}
+
+impl Rewards {
+    fn new(p: &Params) -> Option<Self> {
+        Some(Self { height: p.genesis_height, mined: p.genesis_state().ok()?.mined })
+    }
+
+    fn at(&mut self, p: &Params, height: u64) -> u64 {
+        let mut reward = 0;
+        while self.height < height {
+            reward = (p.max_supply - self.mined) / p.emission_k;
+            if reward == 0 {
+                break;
+            }
+            self.mined += reward;
+            self.height += 1;
+        }
+        reward
+    }
 }
 
 /// A node at `height` has not reached block `last`, where this wallet last looked: what its balance gains until
@@ -155,7 +226,90 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use goose_rules::block::{apply_after_transactions, miners_part, step_a};
+    use goose_rules::codec::{Header, Send, SIG_LEN};
+    use goose_rules::state::View;
     use serde_json::json;
+
+    fn params() -> Params {
+        goose_wallet::params_for("goosecoin-3-test", &[], Some(1_700_000_000)).unwrap()
+    }
+
+    fn header(p: &Params, height: u64, prev: [u8; 32], body: &Body) -> Header {
+        Header {
+            version: 1,
+            height,
+            prev,
+            time: 1_700_000_030,
+            target: p.start_target,
+            miner: [9; 32],
+            body_root: codec::body_root(p, body),
+            state_root: [0; 32],
+            extranonce: 0,
+            nonce: 0,
+        }
+    }
+
+    #[test]
+    fn rewards_start_after_genesis_and_match_the_rules() {
+        let p = params();
+        let mut state = p.genesis_state().unwrap();
+        let mut rewards = Rewards::new(&p).unwrap();
+        let first = p.genesis_height + 1;
+        let body = Body::new(vec![], vec![], vec![]);
+        assert_eq!(rewards.at(&p, p.genesis_height), 0);
+        for h in first..first + 10 {
+            let plan = step_a(&p, &state, h);
+            let mut view = View::new(&state);
+            apply_after_transactions(&p, &mut view, &header(&p, h, [0; 32], &body), &body, &plan).unwrap();
+            let reward = view.mined - state.mined;
+            if h == first {
+                assert_eq!(reward, (p.max_supply - state.mined) / p.emission_k);
+            }
+            if h != first + 1 {
+                assert_eq!(rewards.at(&p, h), reward);
+            }
+            state = view.build();
+        }
+        for h in first + 10..10_000 {
+            state.mined += step_a(&p, &state, h).reward;
+        }
+        assert_eq!(rewards.at(&p, 10_000), step_a(&p, &state, 10_000).reward);
+    }
+
+    #[test]
+    fn a_linked_split_pays_three_of_seven_and_an_unlinked_one_keeps_only_its_send() {
+        let p = params();
+        let me = [3; 32];
+        let send = Tx::Send(Send {
+            from: [5; 32], to: me, amount: 70, fee: p.min_fee, nonce: 1, pk: None, sig: vec![0; SIG_LEN],
+        });
+        let body = Body::new(vec![(me, 3), ([7; 32], 4)], vec![], vec![send]);
+        let parent = p.chain_id();
+        let after = p.genesis_height;
+        let mut block = header(&p, after + 1, parent, &body).encode_for(p.header_format).unwrap();
+        let tip = codec::to_hex(&codec::block_id(&p, &block));
+        block.extend(body.encode());
+        let prev = codec::to_hex(&parent);
+        let wrong = codec::to_hex(&[0; 32]);
+        let read = |prev, tip| read_receipts(&p, &me, after..after + 1, prev, tip, |_| Some(block.clone())).unwrap();
+        let reward = step_a(&p, &p.genesis_state().unwrap(), after + 1).reward;
+        let linked = read(Some(prev.as_str()), Some(tip.as_str()));
+        assert_eq!(linked.payout, miners_part(reward, p.dev_share) * 3 / 7);
+        assert!(linked.payout > 0);
+        assert_eq!(linked.mined, 0);
+        for (prev, tip) in [
+            (Some(wrong.as_str()), Some(tip.as_str())),
+            (Some(prev.as_str()), Some(wrong.as_str())),
+            (None, Some(tip.as_str())),
+            (Some(prev.as_str()), None),
+        ] {
+            let unlinked = read(prev, tip);
+            assert_eq!((unlinked.payout, unlinked.mined), (0, 0));
+            assert_eq!(unlinked.sends.len(), 1);
+            assert_eq!(unlinked.sends[0].amount, 70);
+        }
+    }
 
     #[test]
     fn the_vault_holds_what_the_drip_has_not_paid() {

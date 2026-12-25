@@ -330,7 +330,7 @@ impl Settings {
 
 #[derive(Clone, Debug)]
 pub struct Item {
-    pub kind: String, // "sent", "received", "closed" (came in while the wallet was closed), "pool" or "vault"
+    pub kind: String, // "sent", "received", "closed" (while the wallet was closed), "mined", "payout", "pool" or "vault"
     pub amount: u64,
     pub fee: u64,
     pub other: Option<String>,
