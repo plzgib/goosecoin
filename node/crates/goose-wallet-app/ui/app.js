@@ -25,7 +25,8 @@
     const hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'), days = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - new Date(n.getFullYear(), n.getMonth(), n.getDate())) / 86400000);
     return (days === 0 ? 'today' : days === 1 ? 'tomorrow' : days < 7 ? 'on ' + DAYS[d.getDay()] : `on ${d.getDate()} ${MONTHS[d.getMonth()]}`) + ' at ' + hm; };
   const hashParts = h => (h = Number(h), !(h > 0)) ? ['0', 'H/s'] : h < 1000 ? [h.toFixed(0), 'H/s'] : h < 1e6 ? [(h / 1e3).toFixed(2), 'kH/s'] : [(h / 1e6).toFixed(2), 'MH/s'];
-  const wordList = w => String(w || '').trim().split(/\s+/).filter(Boolean);   // the words travel as one string
+  const RUST_WS = /[\t\n\x0b\x0c\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
+  const wordList = w => String(w || '').split(RUST_WS).filter(Boolean);   // the words travel as one string (Rust White_Space)
 
   /* ---------- state ---------- */
   const S = { info: null, bal: null, chain: null, mining: null, settings: null, sci: null, up: null, upKnown: null, items: [], tab: 'wallet', path: [], mode: null, started: false,
@@ -2176,7 +2177,7 @@
         <details class="adv"><summary>Advanced</summary><div class="adv-in">
           <label class="sw-t"><input type="checkbox" id="g-pp-on"><span>${restore ? 'These words have a passphrase' : 'Add a passphrase to the 24 words'}</span></label>
           <div id="g-pp-box" class="adv-in" hidden><p class="warn"><b>${restore ? 'Type it exactly as it was.' : 'Forget the passphrase and the wallet is gone for good.'}</b>${restore ? 'A different passphrase opens a different, empty wallet. Nobody can look it up for you.' : 'It is an extra secret on top of the 24 words. Nobody can reset it or look it up, and the words alone will not open the wallet.'}</p>
-            <div class="pair"><div><label class="lab" for="g-pp">Passphrase</label><input class="field" type="password" id="g-pp" autocomplete="off"></div><div><label class="lab" for="g-pp2">Passphrase, again</label><input class="field" type="password" id="g-pp2" autocomplete="off"></div></div></div>
+            <div class="pair"><div><label class="lab" for="g-pp">Passphrase</label><input class="field" type="password" id="g-pp" ${FIELD_OFF}></div><div><label class="lab" for="g-pp2">Passphrase, again</label><input class="field" type="password" id="g-pp2" ${FIELD_OFF}></div></div>${restore ? '' : `<p class="hint">At least ${PW_MIN} characters.</p>`}</div>
         </div></details>
         <p class="err" id="g-err" role="alert"></p>
         <div class="acts"><button type="button" class="link" data-act="g-back">Back</button><button class="btn go big" id="g-go">${restore ? 'Bring my wallet back' : 'Make my wallet'}</button></div>
@@ -2186,7 +2187,7 @@
       fpass: () => `${tag}<h1>Choose a new password</h1><p class="why">It seals the key file again. Your address and your GOOSE stay the same. Use at least ${PW_MIN} characters.</p>
         <form class="card key gcard" data-form="g-fpass">
         <div class="pair"><div><label class="lab" for="g-pw">New password</label><input class="field" type="password" id="g-pw" autocomplete="new-password"></div><div><label class="lab" for="g-pw2">New password, again</label><input class="field" type="password" id="g-pw2" autocomplete="new-password"></div></div>
-        ${i.passphrase ? '<label class="lab" for="g-pp">This wallet’s passphrase</label><input class="field" type="password" id="g-pp" autocomplete="off"><p class="hint">The words open this wallet only with it.</p>' : ''}
+        ${i.passphrase ? `<label class="lab" for="g-pp">This wallet’s passphrase</label><input class="field" type="password" id="g-pp" ${FIELD_OFF}><p class="hint">The words open this wallet only with it.</p>` : ''}
         <p class="err" id="g-err" role="alert"></p>
         <div class="acts"><button type="button" class="link" data-act="g-back">Back</button><button class="btn go big" id="g-go">Open my wallet</button></div>${steps(2, 2)}</form>`,
       words: () => `${tag}<h1>Write these 24 words down</h1><p class="why">On paper, in this order. They are the only way back into this wallet if the key file is lost. This screen shows them once.</p>
@@ -2241,7 +2242,7 @@
     gateMake(a); };
   async function gateMake(password) {
     let passphrase = null;
-    if ($('#g-pp-on').checked) { const a = $('#g-pp').value, b = $('#g-pp2').value; if (!a) return gateErr('Type the passphrase, or switch it off under Advanced.'); if (a !== b) return gateErr('The two passphrases are not the same. Type them again.'); passphrase = a; }
+    if ($('#g-pp-on').checked) { const a = $('#g-pp').value, b = $('#g-pp2').value; if (!a) return gateErr('Type the passphrase, or switch it off under Advanced.'); if (GATE.mode === 'create' && [...a].length < PW_MIN) return gateErr(PW_SHORT); if (a !== b) return gateErr('The two passphrases are not the same. Type them again.'); passphrase = a; }
     gateErr(''); const btn = $('#g-go'); $$('.gate-in button').forEach(x => { x.disabled = true; }); btn.textContent = 'Sealing the key file…';
     try {
       if (GATE.mode === 'restore') { const r = await call('wallet.restore', { words: GATE.rwords, password, passphrase }); GATE.rwords = ''; GATE.warnings = Array.isArray(r.warnings) ? r.warnings : []; if (GATE.warnings.length) gate('restored'); else enterFresh(); }
@@ -2258,7 +2259,7 @@
     try { await call('wallet.recover', { words: GATE.rwords, password: a, passphrase: pp ? pp.value : null }); $('#g-pw').value = $('#g-pw2').value = ''; if (pp) pp.value = '';
       gateWipe(); try { S.info = await call('app.info'); } catch (e) { S.info = Object.assign({}, S.info, { wallet: 'open', protected: true }); } route(); if (S.mode === 'app') toast('New password set', 'Use it the next time you unlock.'); }
     catch (e) { $$('.gate-in button').forEach(x => { x.disabled = false; }); btn.textContent = 'Open my wallet'; gateErr(e.message); } };
-  FORMS['g-check'] = () => { const ok = [['#g-c1', 0], ['#g-c2', 1]].every(([id, k]) => $(id).value.trim().toLowerCase() === GATE.words[GATE.ask[k]]);
+  FORMS['g-check'] = () => { const ok = [['#g-c1', 0], ['#g-c2', 1]].every(([id, k]) => { const w = wordList($(id).value.toLowerCase()); return w.length === 1 && w[0] === GATE.words[GATE.ask[k]]; });
     if (!ok) return gateErr('Those do not match your words. Look at the paper again, or show the words once more.');
     enterFresh(); };
   async function enterFresh() { gateWipe(); try { S.info = await call('app.info'); } catch (e) {} route(); if (S.mode === 'app') toast('Your wallet is ready', 'The goose is on watch.'); }

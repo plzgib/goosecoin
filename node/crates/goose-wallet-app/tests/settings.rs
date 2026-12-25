@@ -2058,6 +2058,207 @@ fn a_new_password_needs_ten_characters_but_an_older_short_one_still_opens() {
 }
 
 #[test]
+fn a_new_passphrase_needs_ten_characters_but_an_older_short_one_still_restores_and_recovers() {
+    let dir = std::env::temp_dir().join(format!("goose-app-ppfloor-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let b = mini(&dir);
+    let err = |r: Value| r["error"].as_str().unwrap_or("").to_string();
+    // create: short passphrases are refused and nothing is written
+    for short in ["x", " ", "TREZOR", "123456789", "äöüäöüäöü"] {
+        let e = err(b.call("wallet.create", &json!({"password": "hunter-pass-22", "passphrase": short})));
+        assert!(e.contains("at least 10"), "{short:?}: {e}");
+        assert!(!dir.join("wallet.key").exists());
+    }
+    // create: 10 Unicode characters are accepted
+    let made = b.call("wallet.create", &json!({"password": "hunter-pass-22", "passphrase": "ÄÖÜäöüßéèê"}));
+    assert_eq!(made["ok"], Value::Bool(true), "{made}");
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // older wallets with short passphrases (pinned 5e404a7 addresses across lengths 1..=9, spaces, NFC/NFD, NFKD)
+    // still restore, unlock, recover, sign, and import cleanly
+    let words_bytes = [7u8; 32];
+    let words_text = goose_wallet::words::to_words(&words_bytes);
+    for (idx, (restore_pp, want_addr)) in [
+        ("x", "goose1nl3adz5gqklxa0fs4gxp9paysq5u3uvylflcfval6zg3709vwllqw9v9fl"),
+        (" ", "goose1fxzldmhefyddpqu3wkhz2j0fqsj2csxkwwmqg0ur2utndrf86qesf5jzh4"),
+        ("pp", "goose19j9srqd98l4lu5rwgrczsz3vx5v5u3c3cppdxes3mx53vhm543jqn6qw0k"),
+        ("123", "goose1p7f6ar6a6z6zw2xdt960mfcqqtsyqg0p3dfhevgnefetc3ang2hq3h498h"),
+        ("1234", "goose1tdk8pnq2lt45q6s2aj8ltek672y5vvtvaqajnhp5xjqctq3eql5slqeqw0"),
+        ("12345", "goose1g4rhd0sfl5tqzpn0gzvae4882823ypcd0nw0fwclkjkyzg6xe65sm74c20"),
+        ("TREZOR", "goose1j0e0ygsq764z3ct2m5zgepyr70ngl026c2vt2kr2ktgt6jpn5sqstxhlt8"),
+        ("gu\u{0308}nther", "goose1wfssuyccz94l9rmn5gn4slmtg795gptnjardpahjfp0ah00csj2sarfz6c"),
+        ("12345678", "goose1fhz6uwpy0eh5gmeeve2z3uzyarkmrjjwelc2yp86t70gm2vnqfjqyj2fmd"),
+        ("123456789", "goose1f2wjsmy45pa9mwe2zmmgjhrtux9p0rttu7dz0jls4shwnktv75csqeshrk"),
+        ("fish", "goose18cel0ts5p0czyptajwwrmq3s6qg0zx8hmpk8f04e836ncr9kufms4ypav0"),
+        (" a ", "goose1yf6468t9smdptsqlc2n3d7u348vmgx4hy65gvyhh8ps9x3ulctxswyx7s7"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let d = std::env::temp_dir().join(format!("goose-app-ppold-{}-{idx}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let w = mini(&d);
+        let r = w.call(
+            "wallet.restore",
+            &json!({"words": words_text.as_str(), "password": "hunter-pass-22", "passphrase": restore_pp}),
+        );
+        assert_eq!(r["ok"], Value::Bool(true), "{restore_pp:?}: {r}");
+        assert_eq!(r["address"].as_str(), Some(want_addr));
+        let signed = w.call("message.sign", &json!({"text": "legacy restore"}));
+        assert_eq!(signed["ok"], Value::Bool(true), "{signed}");
+        assert_eq!(signed["address"].as_str(), Some(want_addr));
+        w.call("wallet.lock", &json!({}));
+        assert_eq!(
+            w.call("wallet.unlock", &json!({"password": "hunter-pass-22"}))["address"].as_str(),
+            Some(want_addr)
+        );
+        // forgotten password recovery with the same short passphrase works
+        w.call("wallet.lock", &json!({}));
+        let rec = w.call(
+            "wallet.recover",
+            &json!({"words": words_text.as_str(), "password": "second-pass-99", "passphrase": restore_pp}),
+        );
+        assert_eq!(rec["ok"], Value::Bool(true), "{restore_pp:?}: {rec}");
+        assert_eq!(rec["address"].as_str(), Some(want_addr));
+        w.close();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // pinned 5e404a7 keyfile combining a legacy short password ("short") and 1-char passphrase ("x"):
+    // import, unlock, sign, password upgrade, relock, and reopen all succeed
+    const LEGACY_KF: &str = "{\n  \"file\": \"goosecoin-3 key\",\n  \"version\": 1,\n  \"net\": \"goosecoin-3-test\",\n  \"addr\": \"goose1nl3adz5gqklxa0fs4gxp9paysq5u3uvylflcfval6zg3709vwllqw9v9fl\",\n  \"protected\": true,\n  \"kdf\": {\n    \"name\": \"argon2id\",\n    \"m_kib\": 65536,\n    \"t\": 3,\n    \"p\": 1,\n    \"salt\": \"59bc9d4aee2f772819021d1adc7f6a73\"\n  },\n  \"cipher\": \"xchacha20poly1305\",\n  \"nonce\": \"08cb6f75262e831e20d005ed4a5c7ffeaf3ec33c99f5b57a\",\n  \"sealed\": \"b44a543ee8b8f57db972eb2e610a83cad250e323cf3d438391192d48533eaee037cbf44934a08ea618ca0c24e109895f0bf259b38fd8e2303ccf43e90101cfa9bd656bee7ffb7b13216d172cf7868a9f\",\n  \"passphrase\": true\n}\n";
+    let d_comb = std::env::temp_dir().join(format!("goose-app-ppcomb-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d_comb);
+    let w = mini(&d_comb);
+    let imp = w.call("wallet.import", &json!({"text": LEGACY_KF, "password": "short"}));
+    assert_eq!(imp["address"].as_str(), Some("goose1nl3adz5gqklxa0fs4gxp9paysq5u3uvylflcfval6zg3709vwllqw9v9fl"), "{imp}");
+    // explicit lock -> unlock using legacy 5-char password before upgrading
+    w.call("wallet.lock", &json!({}));
+    assert_eq!(
+        w.call("wallet.unlock", &json!({"password": "short"}))["address"].as_str(),
+        Some("goose1nl3adz5gqklxa0fs4gxp9paysq5u3uvylflcfval6zg3709vwllqw9v9fl")
+    );
+    assert_eq!(w.call("message.sign", &json!({"text": "combo ok"}))["ok"], Value::Bool(true));
+    assert_eq!(
+        w.call("wallet.password", &json!({"password": "short", "new_password": "upgraded-password-10"}))["ok"],
+        Value::Bool(true)
+    );
+    w.call("wallet.lock", &json!({}));
+    w.close();
+    let w2 = mini(&d_comb);
+    assert_eq!(
+        w2.call("wallet.unlock", &json!({"password": "upgraded-password-10"}))["address"].as_str(),
+        Some("goose1nl3adz5gqklxa0fs4gxp9paysq5u3uvylflcfval6zg3709vwllqw9v9fl")
+    );
+    w2.close();
+    let _ = std::fs::remove_dir_all(&d_comb);
+}
+
+#[test]
+fn unlock_removes_an_old_versions_leftover_wallet_new_safely() {
+    let dir = std::env::temp_dir().join(format!("goose-app-unlock-leftover-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let b = mini(&dir);
+    let made = b.call("wallet.create", &json!({"password": "first password", "passphrase": null}));
+    let (file, left) = (dir.join("wallet.key"), dir.join("wallet.new"));
+    let plain = {
+        let w = goose_wallet::words::from_words(made["words"].as_str().unwrap()).unwrap();
+        let k = goose_wallet::keys::Keys::from_words(&w, None).unwrap();
+        goose_wallet::keyfile::seal(&k, "goosecoin-3-test", None).unwrap()
+    };
+    b.call("wallet.lock", &json!({}));
+
+    // wrong password leaves wallet.new untouched
+    std::fs::write(&left, &plain).unwrap();
+    assert_eq!(b.call("wallet.unlock", &json!({"password": "wrong password"}))["ok"], false);
+    assert!(left.exists());
+
+    // successful unlock removes matching plaintext leftover for (addr, net)
+    assert_eq!(b.call("wallet.unlock", &json!({"password": "first password"}))["ok"], true);
+    assert!(!left.exists(), "plaintext wallet.new should be removed on unlock");
+    b.call("wallet.lock", &json!({}));
+
+    // wallet.new for another network, another address, or larger than 64 KiB is left alone
+    let other_net = {
+        let w = goose_wallet::words::from_words(made["words"].as_str().unwrap()).unwrap();
+        let k = goose_wallet::keys::Keys::from_words(&w, None).unwrap();
+        goose_wallet::keyfile::seal(&k, "goosecoin-main", None).unwrap()
+    };
+    let other_addr = {
+        let k = goose_wallet::keys::Keys::from_secret(&[9u8; 32]);
+        goose_wallet::keyfile::seal(&k, "goosecoin-3-test", None).unwrap()
+    };
+    let oversized = format!("{}{}", plain, " ".repeat(65 * 1024));
+    for keep_left in [other_net, other_addr, oversized] {
+        std::fs::write(&left, &keep_left).unwrap();
+        assert_eq!(b.call("wallet.unlock", &json!({"password": "first password"}))["ok"], true);
+        assert_eq!(std::fs::read_to_string(&left).unwrap(), keep_left);
+        std::fs::remove_file(&left).unwrap();
+        b.call("wallet.lock", &json!({}));
+    }
+
+    // hard-linked wallet.new (as a crash in pre-1.0.5 write_new leaves it) is removed on unlock while wallet.key stays intact
+    std::fs::hard_link(&file, &left).unwrap();
+    assert_eq!(b.call("wallet.unlock", &json!({"password": "first password"}))["ok"], true);
+    assert!(!left.exists(), "hard-linked wallet.new should be removed on unlock");
+    assert!(file.is_file(), "wallet.key must remain intact after unlinking hard-linked wallet.new");
+    b.call("wallet.lock", &json!({}));
+
+    // cached unlock when wallet.key on disk keeps its header (addr+net) but has a damaged sealed payload
+    // must NOT delete wallet.new (which may be the last usable key copy on disk)
+    let keep = std::fs::read(&file).unwrap();
+    let mut damaged: Value = serde_json::from_slice(&keep).unwrap();
+    damaged["sealed"] = Value::from("00".repeat(48));
+    std::fs::write(&file, serde_json::to_string_pretty(&damaged).unwrap()).unwrap();
+    std::fs::write(&left, &plain).unwrap();
+    assert_eq!(b.call("wallet.unlock", &json!({"password": "first password"}))["ok"], true);
+    assert!(left.exists(), "wallet.new must not be deleted when wallet.key payload is damaged");
+    std::fs::remove_file(&left).unwrap();
+    b.call("wallet.lock", &json!({}));
+
+    // if wallet.key on disk is missing (KeyFile::Gone while key_kept is in memory), unlock must not delete wallet.new
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(&left, &plain).unwrap();
+    assert_eq!(b.call("wallet.unlock", &json!({"password": "first password"}))["ok"], true);
+    assert!(left.exists(), "wallet.new must not be deleted when wallet.key is missing");
+    std::fs::write(&file, &keep).unwrap();
+    std::fs::remove_file(&left).unwrap();
+    b.call("wallet.lock", &json!({}));
+
+    // symlink wallet.new -> victim is never followed or deleted, AND reverse symlink wallet.key -> wallet.new
+    // must never delete wallet.new (leaving wallet.key dangling)
+    #[cfg(unix)]
+    {
+        let victim = dir.join("victim.key");
+        std::fs::write(&victim, &plain).unwrap();
+        std::os::unix::fs::symlink(&victim, &left).unwrap();
+        assert_eq!(b.call("wallet.unlock", &json!({"password": "first password"}))["ok"], true);
+        assert!(std::fs::symlink_metadata(&left).is_ok(), "symlink wallet.new must not be removed");
+        assert!(victim.exists(), "symlink target must not be removed");
+        std::fs::remove_file(&left).unwrap();
+        std::fs::remove_file(&victim).unwrap();
+        b.close();
+
+        // reverse symlink: wallet.key -> wallet.new (regular file)
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(&left, &keep).unwrap();
+        std::os::unix::fs::symlink(&left, &file).unwrap();
+        let b2 = mini(&dir);
+        assert_eq!(b2.call("wallet.unlock", &json!({"password": "first password"}))["address"], made["address"]);
+        assert!(left.exists(), "reverse symlink target wallet.new must not be removed");
+        b2.close();
+        // reopening a fresh backend still reads and unlocks through wallet.key -> wallet.new
+        let b3 = mini(&dir);
+        assert_eq!(b3.call("wallet.unlock", &json!({"password": "first password"}))["address"], made["address"]);
+        b3.close();
+    }
+    #[cfg(not(unix))]
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_forgotten_password_comes_back_with_the_words_and_a_password_can_change() {
     let dir = std::env::temp_dir().join(format!("goose-app-rekey-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -2148,7 +2349,7 @@ fn a_forgotten_password_comes_back_with_the_words_and_a_password_can_change() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Versions up to 1.0.3 wrote the key file as `wallet.new` first; a crash there could leave it behind, for a
+/// Versions up to 1.0.4 wrote the key file as `wallet.new` first; a crash there could leave it behind, for a
 /// wallet without a password with the key in plain text.
 #[test]
 fn a_new_password_removes_an_old_versions_left_over_key_file() {
@@ -2194,6 +2395,35 @@ fn a_new_password_leaves_a_wallet_new_that_is_not_its_own_alone() {
         assert_eq!(std::fs::read_to_string(&left).unwrap(), own);
         pw = new;
     }
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn open_by_itself_removes_old_leftover_and_leaves_foreign_alone() {
+    let dir = std::env::temp_dir().join(format!("goose-app-auto-leftover-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let b = mini(&dir);
+    let made = b.call("wallet.create", &json!({"password": null, "passphrase": null}));
+    assert_eq!(b.call("settings.set", &json!({"open_alone": true}))["open_alone"], true);
+    b.close();
+    drop(b);
+
+    let (file, left) = (dir.join("wallet.key"), dir.join("wallet.new"));
+    std::fs::copy(&file, &left).unwrap();
+    let b = mini(&dir);
+    assert_eq!(b.call("app.info", &json!({}))["wallet"], "open");
+    assert_eq!(b.call("app.info", &json!({}))["address"], made["address"]);
+    assert!(!left.exists(), "open_by_itself must remove a matching legacy wallet.new leftover");
+    b.close();
+    drop(b);
+
+    let other = goose_wallet::keys::Keys::from_secret(&[9u8; 32]);
+    let other = goose_wallet::keyfile::seal(&other, "goosecoin-3-test", None).unwrap();
+    std::fs::write(&left, &other).unwrap();
+    let b = mini(&dir);
+    assert_eq!(b.call("app.info", &json!({}))["wallet"], "open");
+    assert_eq!(std::fs::read_to_string(&left).unwrap(), other);
     b.close();
     let _ = std::fs::remove_dir_all(&dir);
 }
