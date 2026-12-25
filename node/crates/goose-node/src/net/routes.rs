@@ -290,12 +290,13 @@ fn peers_post(n: &Arc<Node>, req: &Request) -> Ans {
 
 // ================================================================ /api/
 
-const RULE_NAMES: [&str; 11] = [
+const RULE_NAMES: [&str; 12] = [
     "COIN",
     "MAX_SUPPLY",
     "EMISSION_K",
     "BLOCK_TIME",
     "RETARGET_WINDOW",
+    "ASERT_HALF_LIFE",
     "DAY_BLOCKS",
     "MIN_FEE",
     "HOLD_BLOCKS",

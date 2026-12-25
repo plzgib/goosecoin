@@ -10,9 +10,10 @@ use goose_rules::statefile;
 
 pub const TEST_NET: &str = "goosecoin-3-test";
 
-pub const TEST_PARAMS: [&str; 14] = [
+pub const TEST_PARAMS: [&str; 15] = [
     "BLOCK_TIME",
     "RETARGET_WINDOW",
+    "ASERT_HALF_LIFE",
     "DAY_BLOCKS",
     "WINDOW_DAYS",
     "HOLD_BLOCKS",
