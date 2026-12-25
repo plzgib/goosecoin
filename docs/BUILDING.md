@@ -27,8 +27,8 @@ for you and then runs `build.sh` in Git Bash, so it takes the same options.
 
 It checks that you have the release's compiler and that the vendored sources are at their pinned commits with no
 local changes, builds
-the wallet with the release's own compiler flags, and puts it in `outputs/<os>-x86_64/` with a `BUILD-INFO.txt`
-(version, commit, compiler). `--test` then starts it, checks that it says `"updates":"off"`, and runs RandomX's
+the wallet with the release's own compiler flags, checks that it starts and says `"updates":"off"`, and puts it in `outputs/<os>-x86_64/` with a `BUILD-INFO.txt`
+(version, commit, compiler). `--test` also checks that any node/CLI binaries start and runs RandomX's
 known answers (the mining hash, built the same way), so a build that would mine on a different chain stops there.
 `./build.sh --help` lists the rest: `--all` and `--node` for the node and the command line wallet, `--clean`,
 `--jobs N`.
