@@ -4,7 +4,7 @@ Goosecoin is a small proof-of-work coin with a light, private wallet. It is mine
 same work for every miner) and also pays for GPU science done for Kessler@Home. Sends are signed with ML-DSA-44
 (post-quantum signatures). The wallet is one small app: light mode by default, with a "Run my own node" switch.
 
-**Status: mainnet is launching soon.**
+**Status: mainnet is live.**
 
 ## The numbers
 
