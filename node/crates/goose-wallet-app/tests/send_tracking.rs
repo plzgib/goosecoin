@@ -1721,6 +1721,188 @@ fn reopened(r: &mut Rig) {
     r.w.take_events();
 }
 
+impl Rig {
+    fn income_tip(&self, height: u64, balance: u64, kind: &str, payment: u64) {
+        use goose_rules::codec::{self, Body};
+        let a = ok(self.w.call("app.info", &json!({})));
+        let me = goose_wallet::addr::decode(a["address"].as_str().unwrap()).unwrap();
+        let tip = self.pool.tip_text.lock().unwrap().clone();
+        let prev = tip.unwrap_or_else(|| format!("{:064x}", self.pool.tip_id.load(Ordering::SeqCst)));
+        let prev = if kind == "fork" { [0; 32] } else { codec::from_hex(&prev).unwrap().try_into().unwrap() };
+        let mut split = if kind == "payout" { vec![(me, 1), ([9; 32], 1)] } else { vec![] };
+        split.sort();
+        let txs = if payment == 0 { vec![] } else {
+            let raw = codec::from_hex(&block_with(&self.p, height, me, &[(2, payment)])).unwrap();
+            goose_rules::block::decode_block(&self.p, &raw).unwrap().1.txs
+        };
+        let miner = if kind == "mined" { me } else { [9; 32] };
+        let block = block_of(&self.p, height, prev, miner, Body::new(split, vec![], txs));
+        let raw = codec::from_hex(&block).unwrap();
+        *self.pool.tip_text.lock().unwrap() = Some(codec::to_hex(&codec::block_id(&self.p, &raw[..self.p.header_len()])));
+        self.pool.blocks.lock().unwrap().insert(height, block);
+        self.pool.height.store(height, Ordering::SeqCst);
+        self.pool.balance.store(10 * self.p.coin - 1000 + balance, Ordering::SeqCst);
+    }
+
+    fn income_at(&self, height: u64, balance: u64, kind: &str, payment: u64) {
+        self.income_tip(height, balance, kind, payment);
+        self.w.tick();
+    }
+
+    fn vesting(&self, left: Option<u64>) {
+        let tranches: Vec<_> = left.into_iter().map(|n| json!({"orig": "1000", "left": n.to_string()})).collect();
+        self.pool.drips.lock().unwrap().insert("vesting".into(), json!(tranches));
+    }
+
+    fn income_is(&self, expected: &[(&str, u64)]) {
+        let a = ok(self.w.call("wallet.activity", &json!({})));
+        let got: Vec<_> = a["items"].as_array().unwrap().iter().rev().filter(|x| x["kind"] != "sent")
+            .map(|x| (x["kind"].as_str().unwrap(), x["amount_goose"].as_str().unwrap().to_owned())).collect();
+        let want: Vec<_> = expected.iter().map(|&(k, n)| (k, goose_wallet::send::show_amount(n, self.p.coin))).collect();
+        assert_eq!(got, want, "{a}");
+    }
+
+    fn seen(&self) -> Value {
+        let v: Value = serde_json::from_slice(&std::fs::read(self.tmp.join("w/activity.json")).unwrap()).unwrap();
+        v["seen"].clone()
+    }
+}
+
+#[test]
+fn mining_that_returns_is_listed_once_even_when_the_wallet_was_closed_or_locked() {
+    for mode in ["open", "restarted", "unlocked"] {
+        let mut r = rig_at(mode, false, 100);
+        r.income_at(101, 1050, "mined", 0);
+        r.income_tip(101, 1000, "fork", 0);
+        if mode == "restarted" {
+            reopen(&mut r);
+        } else if mode == "unlocked" {
+            ok(r.w.call("wallet.lock", &json!({})));
+            ok(r.w.call("wallet.unlock", &json!({"password": null})));
+        }
+        r.w.tick();
+        let seen = r.seen();
+        assert_eq!((&seen["owed"], &seen["owed_at"], &seen["owed_mined"], &seen["doubt"]), (&json!("50"), &json!("101"), &json!("50"), &json!("0")));
+        r.w.tick();
+        assert_eq!(r.seen(), seen);
+        r.income_at(102, 1050, "payout", 0);
+        r.income_is(&[("mined", 50)]);
+        assert_eq!(r.seen()["owed_mined"], "0");
+    }
+}
+
+#[test]
+fn a_drip_is_listed_even_when_mining_is_lost_or_pays_back_listed_money() {
+    for (dip_height, dip_balance, dip_left, after, owed) in [(101, 1000, 1000, 1070, "10"), (102, 1030, 970, 1080, "0")] {
+        let r = rig_at(&format!("dip-drip-{dip_height}"), false, 100);
+        r.vesting(Some(1000));
+        r.income_at(101, 1050, "mined", 0);
+        r.vesting(Some(dip_left));
+        r.income_at(dip_height, dip_balance, "fork", 0);
+        r.vesting(Some(970));
+        r.income_at(dip_height + 1, after, "payout", 0);
+        r.income_is(&[("mined", 50), ("pool", 30)]);
+        assert_eq!(r.lines_of("pool")[0]["height"].as_u64(), Some(102));
+        assert_eq!(r.seen()["owed"], owed);
+    }
+}
+
+#[test]
+fn a_payment_that_lands_again_beside_a_payout_keeps_its_one_named_line() {
+    for saw_dip in [false, true] {
+        let r = rig_at(&format!("payment-again-{saw_dip}"), false, 100);
+        r.income_at(101, 1050, "plain", 50);
+        if saw_dip {
+            r.income_at(101, 1000, "fork", 0);
+        } else {
+            r.income_tip(101, 1000, "fork", 0);
+        }
+        r.income_at(102, 1100, "payout", 50);
+        r.income_is(&[("received", 50), (if saw_dip { "payout" } else { "received" }, 50)]);
+        assert_eq!(r.lines_of("received").iter().filter(|x| x["id"].is_string()).count(), 1);
+    }
+}
+
+#[test]
+fn another_wallets_send_casts_doubt_only_when_the_blocks_do_not_link() {
+    for (watched, restart, linked) in [(false, false, false), (true, false, false), (false, true, false), (true, true, false), (false, false, true)] {
+        let mut r = rig_at(&format!("other-send-{watched}-{restart}-{linked}"), watched, 100);
+        r.income_at(101, 1050, "mined", 0);
+        r.pool.nonce.store(1, Ordering::SeqCst);
+        let (h, b, kind) = if linked { (102, 1040, "plain") } else { (101, 990, "fork") };
+        r.income_tip(h, b, kind, 0);
+        if restart {
+            reopen(&mut r);
+        }
+        r.w.tick();
+        assert_eq!(r.seen()["owed"], "0");
+        assert_eq!(r.seen()["doubt"], if linked { "0" } else { "50" });
+        r.income_at(h + 1, b + 50, "payout", 0);
+        r.income_at(h + 2, b + 100, "payout", 0);
+        r.income_is(&[("mined", 50), (if linked { "payout" } else { "received" }, 50), ("payout", 50)]);
+    }
+}
+
+#[test]
+fn income_while_closed_leaves_the_owed_amount_for_later_mining() {
+    let mut r = rig_at("closed-while-owed", false, 100);
+    r.income_at(101, 1050, "mined", 0);
+    r.income_at(101, 1000, "fork", 0);
+    r.income_tip(102, 1050, "plain", 0);
+    reopen(&mut r);
+    r.w.tick();
+    assert_eq!(r.seen()["owed"], "50");
+    r.income_at(103, 1100, "payout", 0);
+    r.income_is(&[("mined", 50), ("closed", 50)]);
+}
+
+#[test]
+fn expired_debt_casts_doubt_only_for_the_mining_it_remembered() {
+    for mode in ["mined", "older-mined", "dropped", "payment"] {
+        let mut r = rig_at(&format!("owed-expired-{mode}"), false, 100);
+        if mode == "payment" {
+            r.income_at(101, 2000, "plain", 1000);
+        } else {
+            r.income_at(101, 1050, "mined", 0);
+        }
+        let fall = if mode == "older-mined" {
+            r.income_at(250, 1050, "plain", 0);
+            251
+        } else {
+            101
+        };
+        r.income_at(fall, 1000, "fork", 0);
+        if mode == "dropped" {
+            edit_activity(&r, |items| items.retain(|x| x["kind"] != "mined"));
+            reopen(&mut r);
+            r.w.tick();
+        }
+        r.income_at(fall + 100, 1000, "plain", 0);
+        r.income_at(fall + 101, 1050, "mined", 0);
+        r.income_at(fall + 102, 1100, "mined", 0);
+        match mode {
+            "payment" => r.income_is(&[("received", 1000), ("mined", 50), ("mined", 50)]),
+            "dropped" => r.income_is(&[("received", 50), ("mined", 50)]),
+            _ => r.income_is(&[("mined", 50), ("received", 50), ("mined", 50)]),
+        }
+    }
+}
+
+#[test]
+fn a_vanished_tranche_in_unlinked_blocks_is_not_a_drip_or_a_debt() {
+    for balance in [1040, 1100] {
+        let r = rig_at(&format!("tranche-gone-{balance}"), false, 100);
+        r.vesting(Some(1000));
+        r.income_at(101, 1050, "mined", 0);
+        r.vesting(None);
+        r.income_at(102, balance, "fork", 0);
+        let expected = [("mined", 50), ("received", 50)];
+        r.income_is(&expected[..if balance < 1050 { 1 } else { 2 }]);
+        assert_eq!(r.seen()["owed"], "0");
+        assert_eq!(r.seen()["doubt"], "50");
+    }
+}
+
 #[test]
 fn coins_that_came_in_while_the_wallet_was_closed_get_one_line_and_none_when_nothing_came() {
     let mut r = rig("closed");
