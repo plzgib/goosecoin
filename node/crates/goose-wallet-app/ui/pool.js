@@ -70,7 +70,7 @@ const GOOSE_POOL = (() => {
     set('#pWorkersH', n ? '<span class="ad">worker</span><span>credit/h</span><span>total</span><span>seen</span>' : '');
     set('#pWorkers', n ? W.active.map(w => gpuRow(w, W)).join('') : `<p class="pnote">${W.all.length ? 'No active workers are listed for the last 3 days.' : G ? 'No GPUs are listed for the team yet.' : P.gpuErr ? 'The goose pool is not answering.' : P.gpus && P.gpus.missing ? 'This goose pool does not list them.' : 'The goose pool has not read the team\'s GPUs yet.'}</p>`);
     set('#pGpu', `<div class="k cap">This PC</div><div class="gn"><div><b>${run ? 'A Kessler task is running' : gpuWord === 'On' ? 'Waiting for a Kessler task' : 'GPU science is ' + gpuWord.toLowerCase() + ' on this PC'}</b><span class="sd">${sci && sci.temp_c != null ? x.num(sci.temp_c) + ' °C · ' : ''}${x.esc(sci && sci.note && sci.note !== sci.link_note ? sci.note : 'Science runs only while you keep it on.')}</span></div>${prog != null ? `<div class="pm g"><i style="width:${pct(prog)}"></i></div>` : ''}</div>
-      <div class="strip">${st('YOUR GPU', prog != null ? pct(prog) : '–', run ? 'task done' : 'no task now', 'sci') + st('GPU effort', sci ? x.num(sci.gpu_pct) + '%' : '–', '', 'sci cap')
+      <div class="strip">${st('YOUR GPU', prog != null ? pct(prog) : '–', run ? 'task done' : 'no task now', 'sci') + st('GPU effort', sci && sci.gpu_pct_live !== false ? x.num(sci.gpu_pct) + '%' : '–', '', 'sci cap')
       + st('RECENT FINISHED TASKS', th == null ? '–' : x.num(th), th == null || td == null ? '' : `in the last hour · ${x.num(td)} in the last 24 h, from the tasks BOINC still lists`, 'sci wide')}</div>
       ${mineLine(sci, W)}<div class="sd"><a class="link" href="#science">Science tab</a>: the switch, the pause and the GPU dial live there.</div>`);
     const bl = s && Array.isArray(s.recent_blocks) ? s.recent_blocks.slice(0, 10) : [];
@@ -82,7 +82,7 @@ const GOOSE_POOL = (() => {
   }
   // the team's GPUs (pool.science, 100 at most): the numbers are measured by the pool, a dash is "not known"
   // W is x.gpuTeam's answer: all (every worker the pool lists) and active (those seen in the last 3 days)
-  const gpuHour = (G, W) => st('CREDIT / HOUR', G ? big(Math.round(W.active.reduce((n, w) => n + (Number(w.credit_hour) || 0), 0))) : '–', W.part ? `active, of the fastest ${P.x.num(W.all.length)}, recent average` : 'active workers, recent average', 'sci');
+  const gpuHour = (G, W) => st('CREDIT / HOUR', G ? big(Math.round(W.active.reduce((n, w) => n + (Number(w.credit_hour) || 0), 0))) : '–', W.part && W.all.length ? `active, of the fastest ${P.x.num(W.all.length)}, recent average` : 'active workers, recent average', 'sci');
   const dayAgo = d => d == null ? '–' : d === 0 ? 'today' : d === 1 ? 'yesterday' : d + ' d ago';
   // The pool sends no ids, so this PC's own worker cannot be told apart. What is known is this wallet's Kessler name (its
   // link code taken out, as the pool does): when a worker with that name was last seen. Only once the list below no longer
