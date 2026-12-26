@@ -1,4 +1,4 @@
-# chain3: the goosecoin-3 chain rules in Python
+# chain3: the Goosecoin chain rules in Python
 
 `goose3/` is a library, not a node. It implements the chain rules of `spec/` (files 01 to 06, 08 and 09; revision 3) in
 plain Python, written from the rulebook text alone, so that the rulebook can be tested for gaps and

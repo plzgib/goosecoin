@@ -1,11 +1,11 @@
 # Goosecoin: notes for agents and contributors
 
-- **This repository is private until launch, then public.** Write as if it is public already. Never commit keys,
+- **This repository is public.** Never commit keys,
   tokens, webhook links, hosting deployment hostnames or ids, private working paths or chat links, or e-mail
   addresses. `tools/repo_policy.py` (CI job "Repository policy") checks this on every push; it also checks that the
   wallet makes no sound (no audio code, files or libraries). No session links or model names in commits.
-- **Old wallets look at this repo's name.** Goosecoin-2 wallets (and Goose3 test wallets) follow `4gary/goosecoin`
-  for updates and news. So: **never mark a release "latest"**, **never upload a file named `manifest.json`**, and
+- **Old wallets look at this repo's name.** Goosecoin-2 wallets (and Goose3 test wallets) follow `4gary/goosecoin`,
+  this repo's old name, which GitHub sends here, for updates and news. So: **never mark a release "latest"**, **never upload a file named `manifest.json`**, and
   never touch the `release-log` branch by hand. Releases here are published with "latest" off.
 - **Chain rules (consensus)** change only with the maintainer's approval and a named block height, announced at least
   7 days ahead once the chain is live. The Rust code in `node/` and the Python reference in `chain3/` must agree on

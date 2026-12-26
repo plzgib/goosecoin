@@ -220,7 +220,7 @@ for people's funds. The wait is a wallet setting, not a chain rule, so it ships 
   (`Cache-Control: max-age=300`, measured 12-03): a `withdraw` reaches wallets up to five minutes late, and
   "Update now" in those minutes still installs.
 - The manifest is signed as plain bytes, in goosecoin-2's `manifest.json` format, with the same key. That is
-  safe because a goosecoin-2 wallet finds no package of its own in it and the goosecoin-3 wallet takes only
+  safe because a goosecoin-2 wallet finds no package of its own in it and this wallet takes only
   the manifest whose SHA-256 is in the log; it rests on the two package name sets never overlapping.
 - The wallet's download refuses a body shorter than its `Content-Length`. A body sent with no length at
   all and cut short would be taken as whole; GitHub always sends a length today (measured 12-03), and the
