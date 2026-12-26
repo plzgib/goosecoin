@@ -1451,6 +1451,34 @@ pub fn make_data_dir(data: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
+fn pool_url_ok(cfg: &Config, url: &str) -> Result<(), String> {
+    if url.starts_with("https://") || cfg.allow_private_peers {
+        return Ok(());
+    }
+    let host = url
+        .strip_prefix("http://")
+        .and_then(|r| r.split('/').next())
+        .map(|h| h.rsplit_once(':').map_or(h, |(a, _)| a).trim_matches(['[', ']']))
+        .unwrap_or("");
+    let local = host.eq_ignore_ascii_case("localhost")
+        || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    if local {
+        Ok(())
+    } else {
+        Err("the pool's address must start with https://".into())
+    }
+}
+
+fn pool_text_ok(cfg: &Config, url: &str) -> Result<(), String> {
+    if !url.is_empty() {
+        if goose_node::net::wire::peer_address(url).is_none() {
+            return Err("a goose pool's address looks like https://pool.example.org (no path, no user name, lowercase)".into());
+        }
+        pool_url_ok(cfg, url)?;
+    }
+    Ok(())
+}
+
 impl Backend {
     pub fn open(cfg: Config) -> Result<Arc<Backend>, String> {
         Self::open_with_faucet(cfg, true, None)
@@ -1471,17 +1499,6 @@ impl Backend {
             crate::update::enabled(),
             count_start,
         )
-    }
-
-    /// `updater` makes the updater on the data folder, and is told whether this start counts (a test brings its
-    /// own: a test build has updates off).
-    #[cfg(test)]
-    fn open_from(
-        cfg: Config,
-        save: bool,
-        updater: impl FnOnce(&std::path::Path, bool) -> Arc<crate::update::Updater>,
-    ) -> Result<Arc<Backend>, String> {
-        Self::open_from_with_faucet(cfg, save, updater, None, None, false)
     }
 
     #[cfg(test)]
@@ -1511,6 +1528,8 @@ impl Backend {
         Self::open_from_with_faucet(cfg, save, Self::default_updater, faucet_override, run_pool, false)
     }
 
+    /// `updater` makes the updater on the data folder, and is told whether this start counts (a test brings its
+    /// own: a test build has updates off).
     fn open_from_with_faucet(
         cfg: Config,
         save: bool,
@@ -1520,6 +1539,15 @@ impl Backend {
         test_http_payments: bool,
     ) -> Result<Arc<Backend>, String> {
         make_data_dir(&cfg.data)?;
+        // a light start saves the pool from --pool, so a typo is refused here: before the settings change, and before
+        // the start is counted (it says nothing about an update)
+        if let Some(u) = &run_pool {
+            if cfg.edition.map_or_else(|| !Settings::load(&cfg.data).own_node, |ed| ed == Edition::Mini) {
+                pool_text_ok(&cfg, u).map_err(|e| {
+                    format!("the pool given with --pool cannot be used: {e}. The saved pool stays as it was.")
+                })?;
+            }
+        }
         // first of all, so that a start is counted before anything below can fail: an update that cannot open the
         // wallet is then put back after its tries. A look (--check) is no start of the program: it counts nothing
         let update = updater(&cfg.data, save);
@@ -2166,21 +2194,7 @@ impl Backend {
     /// The pool gets the wallet's sign-in and, for the Mini, shows its balance: https, or this
     /// computer (or a private network when private peers are allowed, for tests).
     fn pool_url_ok(&self, url: &str) -> Result<(), String> {
-        if url.starts_with("https://") || self.cfg.allow_private_peers {
-            return Ok(());
-        }
-        let host = url
-            .strip_prefix("http://")
-            .and_then(|r| r.split('/').next())
-            .map(|h| h.rsplit_once(':').map_or(h, |(a, _)| a).trim_matches(['[', ']']))
-            .unwrap_or("");
-        let local = host.eq_ignore_ascii_case("localhost")
-            || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
-        if local {
-            Ok(())
-        } else {
-            Err("the pool's address must start with https://".into())
-        }
+        pool_url_ok(&self.cfg, url)
     }
 
     fn keys(&self) -> Result<Arc<Keys>, String> {
@@ -4321,13 +4335,7 @@ impl Backend {
 
     /// A pool address as the wallet takes it (empty is fine: solo): the same check wherever it is used.
     fn pool_text_ok(&self, url: &str) -> Result<(), String> {
-        if !url.is_empty() {
-            if goose_node::net::wire::peer_address(url).is_none() {
-                return Err("a goose pool's address looks like https://pool.example.org (no path, no user name, lowercase)".into());
-            }
-            self.pool_url_ok(url)?;
-        }
-        Ok(())
+        pool_text_ok(&self.cfg, url)
     }
 
     /// Which goose pool the wallet mines for. Empty means mining solo, and only the wallet's own node can do
@@ -6198,8 +6206,12 @@ mod early_start_tests {
 
     /// Opens the wallet as version 1.0.1 with updates on, in a way that fails; the words of the failure.
     fn failed_open(dir: &Path, net: &str, edition: Edition, save: bool) -> String {
+        failed_open_with(dir, net, Some(edition), save, None)
+    }
+
+    fn failed_open_with(dir: &Path, net: &str, edition: Option<Edition>, save: bool, run_pool: Option<String>) -> String {
         let cfg = Config {
-            edition: Some(edition),
+            edition,
             data: dir.to_path_buf(),
             net: net.into(),
             test_params: vec![],
@@ -6208,10 +6220,11 @@ mod early_start_tests {
             pool_url: None,
             allow_private_peers: false,
         };
-        let r = Backend::open_from(cfg, save, |data, count_start| {
+        let updater = |data: &Path, count_start: bool| {
             let src = Sources { package: Some("goosecoin-wallet-test".into()), ..Sources::official() };
             Updater::with_launch(data.to_path_buf(), src, Some(dir.join("goosecoin-wallet")), "1.0.1", true, count_start)
-        });
+        };
+        let r = Backend::open_from_with_faucet(cfg, save, updater, None, run_pool, false);
         r.err().expect("this open fails")
     }
 
@@ -6234,6 +6247,20 @@ mod early_start_tests {
         failed_open(&dir, "goosecoin-3-test", Edition::Mini, true);
         assert_eq!(program(&dir), b"program 1.0.0");
         assert_eq!(launch(&dir).refused, [Version(1, 0, 1)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A mistyped `--pool` says nothing about the update: a light start refuses it, however often, and counts nothing.
+    #[test]
+    fn a_mistyped_pool_never_puts_an_update_back() {
+        let dir = updated("typo");
+        std::fs::write(dir.join("settings.json"), r#"{"pool_url": "https://pool.example.org"}"#).unwrap();
+        for edition in [None, Some(Edition::Mini)].repeat(MAX_START_TRIES as usize) {
+            let e = failed_open_with(&dir, "goosecoin-3-test", edition, true, Some("htp:/not a pool".into()));
+            assert!(e.contains("--pool cannot be used"), "{e}");
+        }
+        assert_eq!(launch(&dir).starts, 0);
+        assert_eq!(program(&dir), b"program 1.0.1");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
