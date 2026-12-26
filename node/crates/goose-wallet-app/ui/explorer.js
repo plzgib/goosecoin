@@ -53,7 +53,7 @@ const GOOSE_EXPLORER = x => {
   const exTx = t => ({ id: exId(t.id), send: t.kind === 'send', from: exAddr(t.from), to: exAddr(t.to), amount: t.amount_goose, fee: t.fee_goose, height: int(t.height), time: int(t.time), conf: int(t.confirmations), place: int(t.place), of: int(t.tx_count),
     status: t.status === 'mined' || t.status === 'waiting' ? t.status : 'unknown' });
   const exHeld = d => ({ q: d.address, name: d.name, balance: d.balance_goose, locked: d.locked_goose, made: int(d.sends_made), height: int(d.height), history: d.history !== false, sends: (Array.isArray(d.sends) ? d.sends : []).filter(t => t && typeof t === 'object').map(exTx), next: exNext(d) });
-  const exWhy = e => e && e.message && !(x.saves && e.message === 'the node did not answer') ? String(e.message).slice(0, 300) : 'The node did not answer.';
+  const exWhy = e => e && e.message ? String(e.message).slice(0, 300) : 'The node did not answer.';
   // the pages of the tab; those of an explorer server only once one has answered
   function exNav() {
     const p = EX.r.page, on = more.on(), seg = (to, name, on, here = on) => `<a href="#${to}"${on ? ' class="on"' : ''}${here ? ' aria-current="page"' : ''}>${name}</a>`;
