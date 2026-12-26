@@ -1857,6 +1857,203 @@ fn income_while_closed_leaves_the_owed_amount_for_later_mining() {
 }
 
 #[test]
+fn linked_payouts_keep_their_own_line_after_a_restart_or_lag() {
+    use goose_rules::block::{miners_part, step_a};
+    for (lag, payment, long) in [(false, 0, false), (false, 70, false), (true, 0, false), (true, 70, false), (false, 70, true)] {
+        let mut r = rig_at(&format!("payout-gap-{lag}-{payment}-{long}"), false, 101);
+        let mut state = r.p.genesis_state().unwrap();
+        let mut payout = 0;
+        for h in r.p.genesis_height + 1..=103 {
+            let reward = step_a(&r.p, &state, h).reward;
+            state.mined += reward;
+            if h >= 102 {
+                payout += miners_part(reward, r.p.dev_share) / 2;
+                r.income_tip(h, 1000 + payout + payment, "payout", if h == 102 { payment } else { 0 });
+            }
+        }
+        if long {
+            r.income_tip(142, 1000 + payout + payment, "plain", 0);
+        }
+        if lag {
+            let tip = r.pool.tip_text.lock().unwrap().take();
+            r.pool.height.store(100, Ordering::SeqCst);
+            r.w.tick();
+            assert_eq!(r.seen()["height"], "101");
+            r.pool.height.store(103, Ordering::SeqCst);
+            *r.pool.tip_text.lock().unwrap() = tip;
+        } else {
+            reopen(&mut r);
+        }
+        let before = r.pool.blocks_asked.load(Ordering::SeqCst);
+        r.w.tick();
+        let kind = if lag { "received" } else { "closed" };
+        if long {
+            r.income_is(&[(kind, payout + payment)]);
+        } else if payment > 0 {
+            r.income_is(&[("payout", payout), (kind, payment)]);
+        } else {
+            r.income_is(&[("payout", payout)]);
+        }
+        assert_eq!(r.pool.blocks_asked.load(Ordering::SeqCst) - before, if long { 0 } else { 2 });
+    }
+}
+
+#[test]
+fn a_payment_hiding_a_mining_loss_is_found_even_across_a_gap() {
+    for restart in [true, false] {
+        let mut r = rig_at(&format!("hidden-gap-{restart}"), false, 100);
+        r.income_at(101, 1050, "mined", 0);
+        r.income_tip(101, 1000, "fork", 0);
+        let h = if restart { 102 } else { 142 };
+        r.income_tip(h, 1070, "plain", 70);
+        if restart {
+            reopen(&mut r);
+        }
+        r.w.tick();
+        assert_eq!(r.seen()["doubt"], "50");
+        r.income_at(h + 1, 1120, "payout", 0);
+        r.income_at(h + 2, 1170, "payout", 0);
+        r.income_is(&[("mined", 50), (if restart { "closed" } else { "received" }, 20), ("received", 50), ("payout", 50)]);
+    }
+}
+
+#[test]
+fn an_equal_balance_fork_is_checked_at_the_next_change() {
+    for replacement in ["payment", "mining"] {
+        let r = rig_at(replacement, false, 100);
+        r.income_at(101, 1050, "mined", 0);
+        assert_eq!(r.seen()["trail"][1]["mining"], "50");
+        let before = r.pool.blocks_asked.load(Ordering::SeqCst);
+        let (kind, payment) = if replacement == "payment" { ("fork", 50) } else { ("mined", 0) };
+        *r.pool.tip_text.lock().unwrap() = Some("00".repeat(32));
+        r.income_at(101, 1050, kind, payment);
+        assert_eq!(r.pool.blocks_asked.load(Ordering::SeqCst), before);
+        assert_eq!(r.seen()["doubt"], "0");
+        r.income_is(&[("mined", 50)]);
+        r.income_at(102, 1100, "payout", 0);
+        r.income_at(103, 1150, "payout", 0);
+        r.income_is(&[("mined", 50), ("received", 50), ("payout", 50)]);
+    }
+}
+
+#[test]
+fn mining_that_paid_back_a_visible_fall_is_tracked_after_a_restart() {
+    let mut r = rig_at("lost-repayment", false, 100);
+    r.income_at(101, 1050, "mined", 0);
+    r.income_at(101, 1000, "fork", 0);
+    assert_eq!((r.seen()["owed"].clone(), r.seen()["doubt"].clone()), (json!("50"), json!("0")));
+    r.income_tip(102, 1050, "payout", 0);
+    reopen(&mut r);
+    r.w.tick();
+    assert_eq!(r.seen()["owed"], "0");
+    r.income_is(&[("mined", 50)]);
+    r.income_at(102, 1070, "fork", 70);
+    assert_eq!(r.seen()["doubt"], "50");
+}
+
+#[test]
+fn the_fork_walk_checks_the_old_marks_and_then_the_tip() {
+    use goose_rules::codec::{self, Body};
+    use goose_wallet_app::income::{fork, Fork, Look};
+    use goose_wallet_app::store::{Mark, TRAIL};
+    let p = goose_wallet::params_for(NET, &tp(), Some(1_700_000_000)).unwrap();
+    let block = |h, parent| codec::from_hex(&block_of(&p, h, [parent; 32], [9; 32], Body::new(vec![], vec![], vec![]))).unwrap();
+    let id = |b: &[u8]| codec::to_hex(&codec::block_id(&p, &b[..p.header_len()]));
+    let end = TRAIL as u64 + 1;
+    let old: Vec<_> = (1..=end).map(|h| block(h, 0)).collect();
+    let new: Vec<_> = (1..=end).map(|h| block(h, 1)).collect();
+    let trail: Vec<_> = old.iter().take(TRAIL).enumerate().map(|(i, b)| Mark { height: i as u64 + 1, id: id(b), mining: 50 }).collect();
+    let tip = id(&new[TRAIL]);
+    let last = trail.last().unwrap().id.as_str();
+    let no_read = |_: u64| -> Option<Vec<u8>> { panic!("the tips already answer this") };
+    assert_eq!(fork(no_read, &p, &[], None, &Look::default(), end, Some(&tip)), Fork::Unknown);
+    assert_eq!(fork(no_read, &p, &trail, Some(last), &Look::default(), end, None), Fork::Unknown);
+    assert_eq!(fork(no_read, &p, &trail, None, &Look::default(), end - 1, Some(last)), Fork::At(TRAIL));
+    let linked = Look { linked: true, ..Look::default() };
+    assert_eq!(fork(no_read, &p, &trail, Some(last), &linked, end, Some(&tip)), Fork::At(TRAIL));
+    // Requests that fail are counted from one, across the marks and the final tip.
+    for (keep, apart, fails, wrong_tip, expected, reads) in [
+        (0, false, &[][..], false, Fork::Deeper, 5),
+        (2, false, &[1][..], false, Fork::At(2), 5),
+        (0, false, &[1, 2][..], false, Fork::Unknown, 2),
+        (0, false, &[1, 3][..], false, Fork::Unknown, 3),
+        (0, false, &[][..], true, Fork::Unknown, 5),
+        (4, true, &[][..], false, Fork::Unknown, 1),
+        (0, false, &[1, 6][..], false, Fork::Deeper, 7),
+    ] {
+        let mut asked = 0;
+        let read = |h| {
+            asked += 1;
+            let blocks = if h <= keep || h == end && wrong_tip { &old } else { &new };
+            (!fails.contains(&asked)).then(|| blocks[h as usize - 1].clone())
+        };
+        assert_eq!(fork(read, &p, &trail, Some(last), &Look { apart, ..Look::default() }, end, Some(&tip)), expected);
+        assert_eq!(asked, reads);
+    }
+}
+
+#[test]
+fn a_payment_that_lands_again_cannot_pay_back_mining_debt() {
+    let r = rig_at("mining-and-payment-debt", false, 100);
+    r.income_at(101, 1120, "mined", 70);
+    r.income_at(101, 1050, "fork", 50);
+    assert_eq!(r.seen()["owed"], "70");
+    r.income_at(102, 1120, "plain", 70);
+    assert_eq!(r.seen()["owed"], "50");
+    r.income_at(103, 1170, "payout", 0);
+    r.income_is(&[("received", 70), ("mined", 50)]);
+    assert_eq!(r.seen()["owed"], "0");
+}
+
+#[test]
+fn a_fork_accounts_for_the_hidden_and_visible_parts_of_the_loss() {
+    use goose_wallet_app::income::{account_for_fork, Fork, Look};
+    use goose_wallet_app::store::{Mark, Seen};
+    for (fork, fall, owed_mined, doubt, kept) in [
+        (Fork::At(1), 20, 20, 37, 1),
+        (Fork::At(2), 20, 0, 7, 2),
+        (Fork::Deeper, 20, 20, 80, 0),
+        (Fork::Unknown, 20, 20, 77, 2),
+        (Fork::Unknown, 200, 100, 7, 2),
+    ] {
+        let mut seen = Seen { doubt: 7, ..Seen::default() };
+        seen.trail = (1..=2).map(|height| Mark { height, id: format!("{height:064x}"), mining: if height == 1 { 40 } else { 50 } }).collect();
+        account_for_fork(&mut seen, fork, fall, 3, |n| if n == DEEP { 100 } else { 75 });
+        assert_eq!((seen.owed, seen.owed_mined, seen.doubt, seen.trail.len()), (fall, owed_mined, doubt, kept));
+        if fork == Fork::Unknown {
+            assert!(seen.trail.iter().all(|m| m.mining == 0));
+        }
+    }
+    let mut seen = Seen { owed: 70, owed_mined: 50, ..Seen::default() };
+    let look = Look { payout: 30, linked: true, ..Look::default() };
+    assert_eq!(look.after_drips(70, 40, &mut seen), (0, 0, 0));
+    assert_eq!((seen.owed, seen.owed_mined), (20, 20));
+}
+
+#[test]
+fn the_newest_four_distinct_marks_are_kept() {
+    use goose_wallet_app::store::{Seen, TRAIL};
+    let mut seen = Seen::default();
+    let h = TRAIL as u64 + 1;
+    for height in 1..=h {
+        seen.mark(height, Some(&format!("{height:064x}")), 50);
+    }
+    seen.mark(h, Some(&format!("{h:064x}")), 20);
+    assert_eq!((seen.trail.len(), seen.trail[0].height, seen.trail.last().unwrap().mining), (TRAIL, 2, 70));
+    seen.mark(h, None, 0);
+    assert!(seen.trail.is_empty());
+}
+
+#[test]
+fn a_wallet_without_mining_lines_does_not_walk_the_trail() {
+    let r = rig_at("no-mining-to-lose", false, 100);
+    r.income_at(101, 1050, "plain", 50);
+    let before = r.pool.blocks_asked.load(Ordering::SeqCst);
+    r.income_at(102, 1070, "fork", 0);
+    assert_eq!(r.pool.blocks_asked.load(Ordering::SeqCst), before + 1);
+}
+
+#[test]
 fn expired_debt_casts_doubt_only_for_the_mining_it_remembered() {
     for mode in ["mined", "older-mined", "dropped", "payment"] {
         let mut r = rig_at(&format!("owed-expired-{mode}"), false, 100);
@@ -1867,6 +2064,7 @@ fn expired_debt_casts_doubt_only_for_the_mining_it_remembered() {
         }
         let fall = if mode == "older-mined" {
             r.income_at(250, 1050, "plain", 0);
+            r.income_tip(101, 1050, "fork", 0);
             251
         } else {
             101
