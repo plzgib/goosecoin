@@ -175,7 +175,7 @@ const GOOSE_EXPLORER = x => {
     const own = EX_OWN.get(a && a.name), named = x.book(q);
     setHTML($('#ex-a-k'), (own ? own[0] : 'Address') + (q === x.me() ? ' <span class="chip m">you</span>' : '') + (named ? ` <span class="chip" translate="no">${esc(named)}</span>` : ''));
     if (!a) return says(EX.err ? exNote('The address could not be read.', esc(EX.err), again) : '<p class="ex-wait">Reading the address…</p>');
-    if (exUnused(a) && !more.due().length) return says(exNote('This address has never been used.', 'Nothing has come in or gone out. If you expected GOOSE here, check the address letter by letter.', EX_NEWEST));
+    if (exUnused(a) && !more.due().length) return says(exNote('This address has never been used.', 'Nothing has come in or gone out. If you expected GOOSE here, check the address letter by letter.', EX_NEWEST) + more.instead(a));
     const goose = v => esc(fmt(v, 2, 8)) + ' <small>GOOSE</small>', chains = !!own && a.name !== 'dev';
     setHTML(bal, (own ? `<p class="st-sub">${own[1]}</p>` : '') + `<div class="ex-stats">${chains ? exStat('It holds', goose(a.balance), a.name === 'burn' ? 'burned for good' : 'moved only by the chain’s rules')
       : exStat('Can be spent', goose(a.balance), 'by whoever holds its key') + exStat('Locked', goose(a.locked), 'science pay that unlocks bit by bit') + exStat('Sends made', num(a.made), 'counted by the chain')}${exStat('Read at', 'Block ' + num(a.height), x.source().from)}</div>`);
@@ -312,7 +312,7 @@ const GOOSE_EXPLORER = x => {
   function tick() { const r = EX.r, tip = x.tip(); exPaint(); more.follow();
     if (r.page === 'block' && EX.miss && !EX.busy && typeof r.q === 'number' && tip >= r.q) exPullBlock();
     else if (r.page === 'tx' && EX.x && EX.x.status !== 'mined' && !EX.busy && tip !== EX.xTip) { EX.xTip = tip; exPullTx(); }
-    else if (r.page === 'address') { if (!EX.busy && (more.waits() || (EX.a && exUnused(EX.a) && tip > EX.a.height))) exPullAddr(); }
+    else if (r.page === 'address') { if (!EX.busy && more.waits(EX.a && exUnused(EX.a) && tip > EX.a.height)) exPullAddr(); }
     else exFollow(); }
   const exAges = () => { $$('[data-ago]').forEach(e => { const t = ago(e.dataset.ago); if (e.textContent !== t) e.textContent = t; }); if (EX.r.page === 'home') exStats(); };
   function wire(came) {
