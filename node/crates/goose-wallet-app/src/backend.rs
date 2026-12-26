@@ -766,7 +766,7 @@ struct Inner {
     /// (`Backend::key_text`, `Backend::key_file_state`).
     key_kept: Option<Zeroizing<String>>,
     settings: Settings,
-    /// The pool given for this run only, never saved.
+    /// The pool given for this run only. Saved when the run switches to light (`switch_gated`).
     run_pool: Option<String>,
     activity: Activity,
     contacts: crate::contacts::Book,
@@ -1877,6 +1877,9 @@ impl Backend {
         let pool = lock(&self.inner).pool_url().to_string();
         if ed == Edition::Mini && pool.is_empty() {
             return Err("light mode needs a goose pool: type its address in the Mine tab first".into());
+        }
+        if ed == Edition::Mini {
+            self.pool_text_ok(&pool)?; // a mistyped --pool never replaces the saved one
         }
         // the wallet's own next try stays when it was: the person's click does not put it off
         let new = start_engine(&self.cfg, &self.p, ed, &pool).map_err(|t| {
@@ -4323,6 +4326,7 @@ impl Backend {
     /// Which goose pool the wallet mines for. Empty means mining solo, and only the wallet's own node can do
     /// that. The same check as everywhere else: https, or this computer. Mining moves over at once.
     fn set_pool(&self, url: &str) -> Result<(), String> {
+        let _one = lock(&self.engine_gate); // a switch to light waits: a choice undone below must not change its pool
         let url = url.trim().trim_end_matches('/');
         if self.edition() == Edition::Mini {
             return Err(
