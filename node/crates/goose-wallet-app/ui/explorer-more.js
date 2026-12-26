@@ -23,7 +23,7 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
   const AGAIN = '<button class="btn sm" data-act="ex-again">Try again</button>', OLD = 'this page of the list is too old: open its first page', MISSING = 'the explorer server has no such block', UNREAD = 'the explorer server’s answer does not read';
   const OFF = { off: true };
   // The checked tip survives page changes. The last attempt also counts when the server is down.
-  const S = { r: {}, b: null, state: '', overview: null, check: '', got: {}, why: '', seq: 0, done: -1, busy: false, tip: null, tried: null, statsSeq: -1 };
+  const S = { r: {}, b: null, state: '', overview: null, check: '', got: {}, why: '', seq: 0, done: -1, busy: false, tip: null, dataTip: null, tried: null, statsSeq: -1 };
 
   const big = v => /^\d{1,30}$/.test(v) ? BigInt(v) : null, goose = v => (v = big(v)) == null ? '?' : fmt(fromBase(v), 2, 8), count = v => big(v) == null ? '?' : num(v);
   const rows = l => (Array.isArray(l) ? l : []).filter(r => r && typeof r === 'object'), end = a => exEnd(exAddr(a)), cursor = t => /^\d{1,19}$/.test(t) ? t : null;
@@ -38,10 +38,11 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
   const readTo = d => `which has read every block up to ${count(height(d))}`;
   // the words for a server too far from the node, or ''
   const apart = (d, tip) => { const n = behind(d, tip); return n > LATE ? `The explorer server is ${some(n, 'block')} behind the chain.` : n < -LATE ? `The explorer server is ${some(-n, 'block')} ahead of the node.` : ''; };
-  const blocked = () => S.state === 'on' ? apart(S.overview) || S.check : '';
+  const blocked = () => S.state === 'on' ? apart(S.overview, S.tip) || S.check : '';
   const on = () => S.state === 'on' && !blocked();
   const retry = () => S.state === 'failed' || blocked();
-  const staleDays = () => Math.abs(behind(S.got.days)) >= LATE;
+  const dataApart = d => apart(d, S.dataTip);
+  const staleDays = () => Math.abs(behind(S.got.days)) >= LATE || dataApart(S.got.days);
 
   const route = p => PAGES.has(p[0]) ? { page: p[0], before: p[0] === 'sends' ? cursor(p[1]) : null } : null, hash = r => 'explorer/' + r.page + (r.before ? '/' + r.before : '');
 
@@ -94,6 +95,7 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
       }));
       if (seq !== S.seq) return false;
       S.why = '';
+      if (data.length) S.dataTip = x.tip();
       want.forEach(([what], i) => { S.got[what] = data[i]; });
     } catch (e) {
       if (seq !== S.seq) return false;
@@ -180,7 +182,7 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
   // the columns an explorer server adds to the list of blocks, for the block the node gave and its number of sends (null: the heads); '' without one
   function row(b, n) {
     const l = S.r.page === 'blocks' ? rows(S.got.blocks && S.got.blocks.blocks) : [], d = b && l.find(o => o.id === b.id), v = f => d ? f(d) : '<span class="ex-faint">–</span>';
-    if (!on() || !l.length || apart(S.got.blocks)) return '';
+    if (!on() || !l.length || dataApart(S.got.blocks)) return '';
     if (!b) return '<th scope="col" class="r wide">Miners paid</th><th scope="col" class="r wide">Sends</th><th scope="col" class="r">Reward</th><th scope="col" class="r fee">Fees</th>';
     return `<td class="r wide">${v(d => count(d.paid))}</td><td class="r wide">${n}</td><td class="r">${v(d => goose(d.reward))}</td><td class="r fee">${v(d => goose(d.fees))}</td>`;
   }
@@ -191,9 +193,9 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
   function paint() {
     const r = S.r, box = $('#ex-m-list'), src = $('#ex-m-src'), d = S.got[r.page === 'charts' ? 'days' : r.page];
     if (r.page === 'blocks' && src) setHTML(src, row(null) ? `Miners paid, reward and fees come from the explorer server, ${readTo(S.got.blocks)}.`
-      : esc(blocked() || apart(S.got.blocks)) || (S.why ? `The explorer server could not be read (${esc(S.why)}).` : ''));
+      : esc(blocked() || dataApart(S.got.blocks)) || (S.why ? `The explorer server could not be read (${esc(S.why)}).` : ''));
     if (!owns(r) || !box) return false;
-    const why = blocked() || apart(d);
+    const why = blocked() || dataApart(d);
     if (!d || why) {
       for (const el of [src, $('#ex-m-kinds'), $('#ex-m-pg')]) setHTML(el, '');
       setHTML(box, S.state === 'off' ? exNote('This page needs an explorer server.', 'There is none to ask yet. Blocks, sends and addresses can be looked up without one.', EX_NEWEST)
@@ -259,7 +261,7 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
     if (why) return why;
     if (S.why && !d) return `The explorer server could not be read (${S.why}).`;
     if (!d || !a) return null;
-    return apart(d) || (Object.values(n).includes(null) || (d.name == null && n.received + n.mined + n.unlocked - n.sent - n.fees !== n.balance) || (int(d.height) === a.height && n.balance !== toBase(a.balance))
+    return dataApart(d) || (Object.values(n).includes(null) || (d.name == null && n.received + n.mined + n.unlocked - n.sent - n.fees !== n.balance) || (int(d.height) === a.height && n.balance !== toBase(a.balance))
       ? 'The explorer server’s totals don’t fit what the node says.' : '');
   }
   const serves = a => doubt(a) === '';

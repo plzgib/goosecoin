@@ -191,7 +191,7 @@ const GOOSE_EXPLORER = x => {
       : !a.sends.length ? exNote(top == null ? 'No sends.' : 'No older sends.', 'No block holds a send from or to this address.', '')
       : `<table class="ex-t"><thead><tr><th scope="col">Way</th><th scope="col">Block</th><th scope="col">Age</th><th scope="col">From</th><th scope="col">To</th><th scope="col" class="r">Amount</th><th scope="col">Fee</th></tr></thead><tbody>${rows.map(row).join('')}${exFold(tiny, 7, row)}</tbody></table>`));
   }
-  async function exPullAddr(probe) {
+  async function exPullAddr(probe, reuse) {
     const r = EX.r, { q, top } = r, seq = ++EX.seq; if (q == null) return exAddrPaint();
     EX.busy = true;
     let local, complete = false, served = false;
@@ -199,7 +199,7 @@ const GOOSE_EXPLORER = x => {
     const holds = (refresh = false) => call('chain.address', { addr: q, before: 1 }).then(d => { if (seq === EX.seq && (!complete || refresh)) { const { sends = null, next = null } = EX.a || {}; EX.a = { ...exHeld(d), sends, next }; exAddrPaint(); } }).catch(() => {});
     const held = !EX.a || more.on() ? holds() : null;
     const sends = () => {
-      if (seq !== EX.seq || local) return local;
+      if (seq !== EX.seq || local || (reuse && EX.a?.sends && !EX.err)) return local;
       local = call('chain.address', top == null ? { addr: q } : { addr: q, before: top }).then(d => {
         if (seq !== EX.seq || served) return;
         complete = true; EX.a = exHeld(d); EX.err = ''; exAddrPaint();
@@ -312,7 +312,10 @@ const GOOSE_EXPLORER = x => {
   function tick() { const r = EX.r, tip = x.tip(); exPaint(); more.follow();
     if (r.page === 'block' && EX.miss && !EX.busy && typeof r.q === 'number' && tip >= r.q) exPullBlock();
     else if (r.page === 'tx' && EX.x && EX.x.status !== 'mined' && !EX.busy && tip !== EX.xTip) { EX.xTip = tip; exPullTx(); }
-    else if (r.page === 'address') { if (!EX.busy && more.waits(EX.a && exUnused(EX.a) && tip > EX.a.height)) exPullAddr(); }
+    else if (r.page === 'address') {
+      const unused = EX.a && exUnused(EX.a) && tip > EX.a.height;
+      if (!EX.busy && more.waits(unused)) exPullAddr(false, !unused && !more.on());
+    }
     else exFollow(); }
   const exAges = () => { $$('[data-ago]').forEach(e => { const t = ago(e.dataset.ago); if (e.textContent !== t) e.textContent = t; }); if (EX.r.page === 'home') exStats(); };
   function wire(came) {
