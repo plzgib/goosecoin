@@ -252,7 +252,7 @@ const GOOSE_FAUCET = (() => {
         paceTargetX: SC.NEST_X - 88, paceTargetY: SC.NEST_Y + 54,
       },
       dailyPool: {
-        capGoose: '20.00', remainingGoose: '20.00', remainingPct: 100,
+        capGoose: '10.00', remainingGoose: '10.00', remainingPct: 100,
         resetPerfMs: 0, isEmpty: false, pacingStatus: 'normal', emptyReason: '',
       },
       damagedBuildings: { dish: false, obs: false, lab: false, mast: false, launchpad: false },
@@ -1235,16 +1235,24 @@ const GOOSE_FAUCET = (() => {
           <span class="gf-chip" translate="no">${PX.esc(totalSent)} GOOSE</span>
         </div>
         <div class="gf-feed-scroll">
-          ${rec.length ? rec.map(c => `<div class="gf-pay-row">
+          ${rec.length ? rec.map(c => {
+            const txid = typeof c.txid === 'string' && /^[0-9a-f]{64}$/i.test(c.txid) ? c.txid.toLowerCase() : '';
+            const fullAddr = typeof c.address_masked === 'string' && /^goose1[a-z0-9]{58}$/.test(c.address_masked) ? c.address_masked : '';
+            const explHash = txid ? `#explorer/tx/${txid}` : (fullAddr ? `#explorer/address/${fullAddr}` : '');
+            const addrEl = explHash
+              ? `<a class="mono gf-pay-addr gf-pay-addr-link" href="${explHash}" translate="no">${PX.esc(c.address_masked)}</a>`
+              : `<span class="mono gf-pay-addr" translate="no">${PX.esc(c.address_masked)}</span>`;
+            return `<div class="gf-pay-row">
             <span class="gf-egg-swatch gf-egg-${PX.esc(c.egg_type || 'white')}" aria-hidden="true"></span>
             <div class="gf-pay-mid">
               <div class="gf-pay-top">
                 <b translate="no">+${PX.esc(c.amount_goose)} GOOSE</b>
                 <span class="gf-pay-ts">${c.ts ? PX.esc(PX.ago(c.ts)) : ''}</span>
               </div>
-              <span class="mono gf-pay-addr" translate="no" title="${PX.esc(c.address_masked)}">${PX.esc(c.address_masked)}</span>
+              ${addrEl}
             </div>
-          </div>`).join('') : '<div class="gf-empty-feed">No eggs snatched yet — be the first!</div>'}
+          </div>`;
+          }).join('') : '<div class="gf-empty-feed">No eggs snatched yet — be the first!</div>'}
         </div>`;
     } else {
       const dp = st.app.dailyPool;

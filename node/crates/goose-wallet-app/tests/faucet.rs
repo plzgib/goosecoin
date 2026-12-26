@@ -218,6 +218,8 @@ fn unconfigured_networks_have_no_pins_make_no_requests_and_expose_desktop_capabi
 fn faucet_round_lifecycle_cookie_isolation_and_real_ordinary_send_anti_censorship() {
     let pinned = addr::encode(&[21u8; 32]);
     let mismatched = addr::encode(&[88u8; 32]);
+    let full_payout_addr = addr::encode(&[31u8; 32]);
+    let full_payout_bg = full_payout_addr.clone();
     let hits = Arc::new(AtomicUsize::new(0));
     let hits_bg = hits.clone();
     let cookie_seen = Arc::new(AtomicUsize::new(0));
@@ -247,7 +249,11 @@ fn faucet_round_lifecycle_cookie_isolation_and_real_ordinary_send_anti_censorshi
                 "cooldown": { "active": false, "retry_after_secs": 0, "reason": null, "until_ts": 0 },
                 "pending_verification": false,
                 "stats": { "total_claims": 12, "golden_claims": 1, "total_bites": 3, "total_goose_sent": "4.20", "daily_goose_sent": "1.00", "daily_cap_goose": "50.00" },
-                "recent_claims": [{ "address_masked": "goose1abcd…wxyz", "egg_type": "golden", "amount_goose": "1.00", "txid": "a".repeat(64), "ts": 1_800_000_000 }],
+                "recent_claims": [
+                    { "address_full": full_payout_bg, "address_masked": "goose1abcd…wxyz", "egg_type": "golden", "amount_goose": "1.00", "txid": "a".repeat(64), "ts": 1_800_000_000 },
+                    { "address_full": "not-valid", "address_masked": "goose1abcd…wxyz", "egg_type": "silver", "amount_goose": "0.80", "txid": "c".repeat(64), "ts": 1_799_999_950 },
+                    { "address_masked": "goose1jmme6j...3w8vu2", "egg_type": "white", "amount_goose": "0.14", "txid": "b".repeat(64), "ts": 1_799_999_900 }
+                ],
                 "odds": [{ "egg_type": "white", "chance_pct": 52.0, "pct_label": "52%", "range": "0.01 – 0.14 GOOSE" }],
                 "daily_pool": { "cap_goose": "50.00", "used_goose": "1.00", "remaining_goose": "49.00", "remaining_pct": 98.0, "reset_ts": 1_800_086_400, "secs_until_reset": 3600, "pacing_status": "normal" },
                 "donation": { "address": mis_bg, "is_demo_placeholder": false },
@@ -309,6 +315,9 @@ fn faucet_round_lifecycle_cookie_isolation_and_real_ordinary_send_anti_censorshi
     // 1. Status detects mismatched donation address, withholds it, and never leaks cookie or seed.
     let st = w.call("faucet.status", &json!({}));
     assert_eq!(st["ok"], true, "{st}");
+    assert_eq!(st["recent_claims"][0]["address_masked"], full_payout_addr);
+    assert_eq!(st["recent_claims"][1]["address_masked"], "goose1abcd…wxyz");
+    assert_eq!(st["recent_claims"][2]["address_masked"], "goose1jmme6j…3w8vu2");
     assert_eq!(st["address_mismatch"], true);
     assert!(st["donation"].is_null(), "spoofed donation address must never reach UI");
     assert_eq!(st["payments_ready"], false);

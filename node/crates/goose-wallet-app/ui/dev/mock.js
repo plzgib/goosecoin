@@ -259,7 +259,7 @@
   if (O.update === 'off') upOff(); else setTimeout(() => { if (!upd.last) upLook(); }, 1500);   // the first look, a little after start
   function upSwitch(name, withdrawn) { clearTimeout(upd.timer); O.update = name; O.withdrawn = !!withdrawn; Object.assign(upd, { busy: false, done: false, last: 0 }); if (name === 'off') { upOff(); emit('update', upStatus()); } else upLook(); }
   /* ---- mock faucet state machine (matches Rust faucet.rs IPC contract) ---- */
-  const FAUCET_A = fakeAddr(77), masked = a => a.slice(0, 12) + '…' + a.slice(-6);
+  const FAUCET_A = fakeAddr(77);
   const F_TIERS = [
     { egg_type: 'white', chance_pct: 52.0, pct_label: '52%', range: '0.01 – 0.14 GOOSE', min_goose: '0.01', max_goose: '0.14', mult: 1.12 },
     { egg_type: 'brown', chance_pct: 28.0, pct_label: '28%', range: '0.15 – 0.30 GOOSE', min_goose: '0.15', max_goose: '0.30', mult: 1.26 },
@@ -269,8 +269,8 @@
     { egg_type: 'golden', chance_pct: 1.5, pct_label: '1.5%', range: '1.00 GOOSE', min_goose: '1.00', max_goose: '1.00', mult: 2.05 },
   ];
   const fst = {
-    capCents: 5000,
-    usedCents: O.faucet === 'empty' ? 5000 : 345,
+    capCents: 1000,
+    usedCents: O.faucet === 'empty' ? 1000 : 145,
     cooldownUntil: O.faucet === 'cooldown' ? now() + 1200 : 0,
     cooldownReason: O.faucet === 'cooldown' ? 'claim' : null,
     pendingCheck: false,
@@ -302,7 +302,6 @@
     koUntil: 0,
     padBroken: false,
   };
-  for (const r of fst.recent) r.address_masked = masked(r.address_masked);
   if (O.faucet === 'grace') {
     const h = 'i_mock_grace1';
     fst.invoices.set(h, { handle: h, quantity: 1, amountBase: 1000420n, amountGoose: '0.0100042', expiresAt: now() - 20, inGrace: true, paidTx: null, settled: false });
@@ -650,7 +649,7 @@
       fst.usedCents = Math.min(fst.capCents, fst.usedCents + rd.amountCents);
       fst.stats.total_claims++; if (rd.egg.egg_type === 'golden') fst.stats.golden_claims++;
       fst.stats.total_cents += rd.amountCents;
-      fst.recent.unshift({ address_masked: masked(st.address || others[0]), egg_type: rd.egg.egg_type, amount_goose: amtStr, txid, ts: now() });
+      fst.recent.unshift({ address_masked: st.address || others[0], egg_type: rd.egg.egg_type, amount_goose: amtStr, txid, ts: now() });
       fst.recent = fst.recent.slice(0, 25);
       fst.launchesUsed = 0; fst.koUntil = 0; fst.padBroken = false;
       fst.cooldownUntil = now() + 1200; fst.cooldownReason = 'claim';
@@ -759,6 +758,8 @@
       const id = a.id.toLowerCase(), h = parseInt(id.slice(0, 8), 16), i = parseInt(id.slice(63), 16), b = Number.isInteger(h) && h >= 1 && h <= st.height ? mockBlock(h) : null;
       const got = st.items.find(x => x.id === id && x.other === FAUCET_A && x.kind === 'received');   // a payout of the made-up faucet
       if (got) return { id, kind: 'send', from: got.other, to: st.address, amount_goose: got.amount_goose, fee_goose: '0.01', height: got.height, block: hexOf(got.height), status: 'mined', time: got.time, confirmations: st.height - got.height + 1, place: 1, tx_count: 1 };
+      const rec = fst.recent.find(r => r.txid === id);
+      if (rec) { const rh = Math.max(1, st.height - Math.max(1, Math.floor((now() - rec.ts) / 30))); return { id, kind: 'send', from: FAUCET_A, to: rec.address_masked, amount_goose: rec.amount_goose, fee_goose: '0.01', height: rh, block: hexOf(rh), status: 'mined', time: rec.ts, confirmations: st.height - rh + 1, place: 1, tx_count: 1 }; }
       if (!b || i >= b.tx_count || mockTx(h, i).id !== id) return { id, status: id.endsWith('ee') ? 'waiting' : 'unknown' };
       return Object.assign(mockTx(h, i), { status: 'mined', time: b.time, confirmations: st.height - h + 1, place: i + 1, tx_count: b.tx_count }); },
     // an address: the made-up people and this wallet have sends (those of the made-up blocks), any other was never used
