@@ -191,11 +191,12 @@ and now runs: its folder has opened. "Try again" by hand does not move the walle
 
 `pool.health` takes no arguments and returns `{ok: true, warning: null | "light" | "node"}` without waiting for its
 one background `GET /pool/info`. It uses the miner's time limits and counts a valid reply or named refusal as an
-answer. Repeated misses must span a minute of wall-clock time, with no gap over a minute or last miss older than a
-minute. While the miner reports silence from the built-in main pool, a backup move must also fail in that silence
-for the bar to show. When the main miner's silence ends, earlier misses stop counting.
-A successful move starts a fresh check of the backup. An answer or a source change clears the warning. A locked
-wallet or a wallet without a pool gives `null`. The screen supplies the words for `"light"` and `"node"`.
+answer. To show the warning, repeated misses must span a minute of wall-clock time, with no gap over a minute or
+last miss older than a minute. While the miner reports silence from the built-in main pool, a backup move must
+also fail in that silence. Before a warning or failed move, the end of miner silence clears earlier misses.
+A successful move starts a fresh check of the backup. The warning stays on after mining stops if the source is the
+same. An answer or a source change clears the warning. A locked wallet or a wallet without a pool gives `null`.
+The screen supplies the words for `"light"` and `"node"`.
 
 Each of the commands below calls its own page of the goose pool (`pool_url`: `/pool/stats`, `/pool/team`, `/pool/science`), in light
 mode and with the wallet's own node; a wallet without a pool answers an error in words. Only numbers reach the screens,

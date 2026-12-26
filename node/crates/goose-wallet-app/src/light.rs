@@ -183,7 +183,7 @@ fn refused_word(e: &str) -> &str {
 
 /// A call the pool answered (a refusal is an answer too), or no answer: a pool always names its refusal, so a
 /// refusal without a name came from something in front of it.
-pub(crate) fn answered<T>(r: &Result<T, String>) -> bool {
+fn answered<T>(r: &Result<T, String>) -> bool {
     match r {
         Ok(_) => true,
         Err(e) => e.starts_with("the node refused: ") && refused_word(e) != "?",
