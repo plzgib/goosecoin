@@ -366,7 +366,7 @@ struct Link {
 /// Linking by itself is tried again this often while it has not worked (Kessler@Home down, say).
 const AUTO_LINK_SECONDS: u64 = 30 * 60;
 
-const POOL_HEALTH_EVERY: u64 = 5;
+const POOL_HEALTH_EVERY: u64 = 14; // just under the screen's 15 seconds, so its extra looks do not ask again
 const POOL_HEALTH_SILENCE: u64 = 60;
 const POOL_HEALTH_GAP: u64 = goose_node::mine::member::QUIET_GAP;
 
@@ -696,9 +696,16 @@ mod pool_health_tests {
             let mut i = lock(&b.inner);
             i.pool_health.note(false, 1000);
             i.pool_health.note(false, 1060);
-            i.pool_health.next = Some(1065);
+            i.pool_health.next = Some(1060 + POOL_HEALTH_EVERY);
+            i.mining_on = true; // only for the look: no real miner runs here
             drop(i);
             assert_eq!(health()["warning"], warning);
+            lock(&b.inner).mining_on = false;
+        };
+        // read from inside: with mining off the own node's look is always clear
+        let forgotten = || {
+            let i = lock(&b.inner);
+            i.pool_health.misses.is_none() && !i.pool_health.warned
         };
         {
             let mut i = lock(&b.inner);
@@ -709,19 +716,39 @@ mod pool_health_tests {
         assert!(health()["warning"].is_null(), "the health call sees quiet end before a failed move");
         warn("light");
         b.switch(true).unwrap();
-        assert!(health()["warning"].is_null(), "edition switch");
+        assert!(forgotten(), "edition switch");
+        {
+            let mut i = lock(&b.inner);
+            i.pool_health.probe = None;
+            i.pool_health.note(false, 1000);
+            i.pool_health.note(false, 1060);
+        }
+        assert!(health()["warning"].is_null(), "own node, mining off: the pool is not used");
+        {
+            let mut i = lock(&b.inner);
+            assert!(i.pool_health.probe.is_none(), "nor asked");
+            assert!(i.pool_health.misses.is_none(), "old misses do not wait for mining");
+            i.mining_on = true;
+        }
+        assert!(health()["warning"].is_null());
+        {
+            let i = lock(&b.inner);
+            assert!(i.pool_health.probe.is_some(), "with mining on it is asked");
+            assert_eq!(i.pool_health.next, Some(1060 + POOL_HEALTH_EVERY));
+        }
+        lock(&b.inner).mining_on = false;
         warn("node");
         assert_eq!(b.call("wallet.lock", &json!({}))["ok"], true);
         assert!(health()["warning"].is_null(), "locked");
         assert_eq!(b.call("wallet.unlock", &json!({}))["ok"], true);
-        assert!(health()["warning"].is_null(), "unlocked again");
+        assert!(forgotten(), "unlocked again");
         warn("node");
         b.set_pool("http://127.0.0.1:10").unwrap();
-        assert!(health()["warning"].is_null(), "new pool");
+        assert!(forgotten(), "new pool");
         warn("node");
         lock(&b.inner).settings.proxy = "http://127.0.0.1:9".into();
         assert_eq!(b.call("settings.set", &json!({"proxy": ""}))["ok"], true);
-        assert!(health()["warning"].is_null(), "proxy change");
+        assert!(forgotten(), "proxy change");
         super::lock_tests::done(&b, &dir);
     }
 }
@@ -3628,6 +3655,10 @@ impl Backend {
         let mut i = lock(&self.inner);
         let primary = i.pool_url();
         if primary.is_empty() || i.keys.is_none() || i.settings.unread.is_some() || self.closed.load(Ordering::SeqCst) {
+            return Ok(json!({"warning": null}));
+        }
+        if i.settings.own_node && !i.mining_on {
+            i.pool_health.reset(); // its own node gives the balance: nothing here needs the pool
             return Ok(json!({"warning": null}));
         }
         let backup = pool_switch::backup_of(&self.cfg.net, primary);

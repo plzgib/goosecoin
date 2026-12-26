@@ -108,96 +108,113 @@ fn reply(mut stream: TcpStream, status: &str, body: &str) {
     .unwrap();
 }
 
+fn health_wallet(edition: Edition, pool: &TcpListener) -> Arc<Backend> {
+    pool.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", pool.local_addr().unwrap());
+    let dir = std::env::temp_dir().join(format!("goose-pool-health-{}-{edition:?}", std::process::id()));
+    let b = Backend::open_with_run_pool(
+        Config {
+            edition: Some(edition),
+            data: dir,
+            net: "goosecoin-3-test".into(),
+            test_params: vec![],
+            genesis_time: None,
+            peers: vec!["http://127.0.0.1:9".into()],
+            pool_url: None,
+            allow_private_peers: false,
+        },
+        true,
+        None,
+        Some(url),
+    )
+    .unwrap();
+    b.set_science_port(1);
+    b
+}
+
 #[test]
-fn pool_health_warns_and_recovers_in_both_modes_with_mining_off() {
+fn pool_health_warns_and_recovers_in_a_light_wallet_with_mining_off() {
     let _proxy = PROXY.lock().unwrap();
-    for (edition, warning) in [(Edition::Mini, "light"), (Edition::Full, "node")] {
-        let pool = TcpListener::bind("127.0.0.1:0").unwrap();
-        pool.set_nonblocking(true).unwrap();
-        let url = format!("http://{}", pool.local_addr().unwrap());
-        let dir = std::env::temp_dir().join(format!("goose-pool-health-{}-{warning}", std::process::id()));
-        let b = Backend::open_with_run_pool(
-            Config {
-                edition: Some(edition),
-                data: dir.clone(),
-                net: "goosecoin-3-test".into(),
-                test_params: vec![],
-                genesis_time: None,
-                peers: vec!["http://127.0.0.1:9".into()],
-                pool_url: None,
-                allow_private_peers: false,
-            },
-            true,
-            None,
-            Some(url),
-        )
-        .unwrap();
-        b.set_science_port(1);
-        let time = |s: u64| b.set_pool_health_time(1000 + s);
-        let health = || b.call("pool.health", &json!({}));
-        let clear = json!({"ok": true, "warning": null});
-        assert_eq!(health(), clear, "a closed wallet does not probe");
-        assert_eq!(b.call("wallet.create", &json!({"password": null}))["ok"], true);
-        assert_eq!(b.call("mining.status", &json!({}))["on"], false);
+    let pool = TcpListener::bind("127.0.0.1:0").unwrap();
+    let b = health_wallet(Edition::Mini, &pool);
+    let time = |s: u64| b.set_pool_health_time(1000 + s);
+    let health = || b.call("pool.health", &json!({}));
+    let clear = json!({"ok": true, "warning": null});
+    let warned = || wait_for(|| (health()["warning"] == "light").then_some(()));
+    let cleared = || wait_for(|| (health() == clear).then_some(()));
+    assert_eq!(health(), clear, "a closed wallet does not probe");
+    assert_eq!(b.call("wallet.create", &json!({"password": null}))["ok"], true);
+    assert_eq!(b.call("mining.status", &json!({}))["on"], false);
 
-        time(0);
-        reply(health_probe(&pool, &b, None), "200 OK", r#"{"ok":true,"name":"test"}"#);
-        time(5);
-        drop(health_probe(&pool, &b, None)); // a cut connection
-        time(64);
-        reply(health_probe(&pool, &b, None), "503 Service Unavailable", "");
-        time(65);
-        assert_eq!(health(), clear, "the misses span only 59 seconds");
-        time(70);
-        let held = health_probe(&pool, &b, None);
-        time(75);
-        for _ in 0..20 {
-            assert_eq!(health(), clear);
-        }
-        assert_eq!(b.call("settings.get", &json!({}))["ok"], true);
-        assert_eq!(pool.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
-        drop(held);
-        wait_for(|| (health()["warning"] == warning).then_some(()));
-
-        reply(
-            health_probe(&pool, &b, Some(warning)),
-            "503 Service Unavailable",
-            r#"{"ok":false,"error":"busy"}"#,
-        );
-        wait_for(|| (health() == clear).then_some(()));
-        if edition == Edition::Full {
-            time(80);
-            drop(health_probe(&pool, &b, None));
-            time(140);
-            drop(health_probe(&pool, &b, None));
-            time(145);
-            wait_for(|| (health()["warning"] == "node").then_some(()));
-            let mut slow = health_probe(&pool, &b, Some("node"));
-            write!(slow, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n").unwrap();
-            std::thread::sleep(Duration::from_millis(5500));
-            slow.write_all(b"{}").unwrap(); // the miner accepts a 200 object without an explicit ok
-            wait_for(|| (health() == clear).then_some(()));
-            time(150);
-            drop(health_probe(&pool, &b, None));
-            time(210);
-            drop(health_probe(&pool, &b, None));
-            time(215);
-            wait_for(|| (health()["warning"] == "node").then_some(()));
-            reply(
-                health_probe(&pool, &b, Some("node")),
-                "404 Not Found",
-                r#"{"ok":false,"error":"not_found"}"#,
-            );
-            wait_for(|| (health() == clear).then_some(()));
-            assert_eq!(b.call("settings.set", &json!({"pool_url": ""}))["ok"], true);
-            time(220);
-            assert_eq!(health(), clear);
-        } else {
-            assert_eq!(b.call("wallet.lock", &json!({}))["ok"], true);
-            time(200);
-            assert_eq!(health(), clear);
-            assert_eq!(pool.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
-        }
-        b.stop_engines();
+    time(0);
+    reply(health_probe(&pool, &b, None), "200 OK", r#"{"ok":true,"name":"test"}"#);
+    time(14);
+    drop(health_probe(&pool, &b, None)); // a cut connection
+    time(73);
+    reply(health_probe(&pool, &b, None), "503 Service Unavailable", "");
+    time(74);
+    assert_eq!(health(), clear, "the misses span only 59 seconds");
+    time(87);
+    let held = health_probe(&pool, &b, None);
+    time(101);
+    for _ in 0..20 {
+        assert_eq!(health(), clear);
     }
+    assert_eq!(b.call("settings.get", &json!({}))["ok"], true);
+    assert_eq!(pool.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    drop(held);
+    warned();
+    reply(
+        health_probe(&pool, &b, Some("light")),
+        "503 Service Unavailable",
+        r#"{"ok":false,"error":"busy"}"#,
+    );
+    cleared();
+
+    time(115);
+    drop(health_probe(&pool, &b, None));
+    time(175);
+    drop(health_probe(&pool, &b, None));
+    time(189);
+    warned();
+    let mut slow = health_probe(&pool, &b, Some("light"));
+    write!(slow, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n").unwrap();
+    std::thread::sleep(Duration::from_millis(5500));
+    slow.write_all(b"{}").unwrap(); // the miner accepts a 200 object without an explicit ok
+    cleared();
+
+    time(203);
+    drop(health_probe(&pool, &b, None));
+    time(263);
+    drop(health_probe(&pool, &b, None));
+    time(277);
+    warned();
+    reply(
+        health_probe(&pool, &b, Some("light")),
+        "404 Not Found",
+        r#"{"ok":false,"error":"not_found"}"#,
+    );
+    cleared();
+    assert_eq!(b.call("wallet.lock", &json!({}))["ok"], true);
+    time(400);
+    assert_eq!(health(), clear);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(pool.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    b.stop_engines();
+}
+
+#[test]
+fn an_own_node_with_mining_off_never_asks_the_pool() {
+    let _proxy = PROXY.lock().unwrap();
+    let pool = TcpListener::bind("127.0.0.1:0").unwrap();
+    let b = health_wallet(Edition::Full, &pool);
+    assert_eq!(b.call("wallet.create", &json!({"password": null}))["ok"], true);
+    assert_eq!(b.call("mining.status", &json!({}))["on"], false);
+    for look in 0..10 {
+        b.set_pool_health_time(1000 + 15 * look);
+        assert_eq!(b.call("pool.health", &json!({})), json!({"ok": true, "warning": null}));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(pool.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    b.stop_engines();
 }
