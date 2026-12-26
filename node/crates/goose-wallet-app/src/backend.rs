@@ -717,9 +717,13 @@ mod pool_health_tests {
         warn("light");
         b.switch(true).unwrap();
         assert!(forgotten(), "edition switch");
+        warn("node");
+        b.apply_mining(false, None).unwrap();
+        assert!(forgotten(), "mining stopped");
         {
             let mut i = lock(&b.inner);
             i.pool_health.probe = None;
+            i.pool_health.next = None;
             i.pool_health.note(false, 1000);
             i.pool_health.note(false, 1060);
         }
@@ -3297,6 +3301,9 @@ impl Backend {
             i.pool_health.set_backup(false);
             i.pool_health.clear_backup_attempts();
             i.pool_health.main_was_quiet = false;
+            if i.settings.own_node {
+                i.pool_health.reset(); // an old warning does not come back with the next start
+            }
         }
         let keys = self.keys()?;
         if on {

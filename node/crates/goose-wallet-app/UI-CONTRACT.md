@@ -190,9 +190,9 @@ and now runs: its folder has opened. "Try again" by hand does not move the walle
 ### The goose pool (its own numbers, read only)
 
 `pool.health` takes no arguments and returns `{ok: true, warning: null | "light" | "node"}` without waiting for its
-one background `GET /pool/info`: one every 14 seconds at most, or at once after a source change or recovery. It uses the miner's time limits and counts a valid
-reply or named refusal as an answer. To show the warning, repeated misses must span a minute of wall-clock time, with no gap over a minute or
-last miss older than a minute. While the miner reports silence from the built-in main pool, a backup move must
+one background `GET /pool/info`: one every 14 seconds at most, or at once after a source change or recovery.
+It uses the miner's time limits and counts a valid reply or named refusal as an answer. To show the warning, repeated
+misses must span a minute of wall-clock time, with no gap over a minute or last miss older than a minute. While the miner reports silence from the built-in main pool, a backup move must
 also fail in that silence. Before a warning or failed move, the end of miner silence clears earlier misses.
 If mining is on but the miner is making no pool calls because its own node is down or still syncing, there is no
 backup move and a minute of probe misses decides when to warn.
