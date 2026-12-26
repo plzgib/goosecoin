@@ -144,7 +144,7 @@
     S.tab = id; S.path = V[tab] ? path : []; closeSheet(); document.body.dataset.tab = id;
     const st = $('#stage'); st.innerHTML = V[id]();
     if (WIRE[id]) WIRE[id](came);
-    paintChain(); upBar(); keyBar(); setBar(); placeToasts(); rbPaint();
+    paintChain(); upBar(); keyBar(); setBar(); poolBar(); placeToasts(); rbPaint();
     $$('[data-tab]').forEach(a => { const on = a.dataset.tab === id; a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
     revealActiveTab();
     if (came) { st.scrollTop = 0; st.classList.remove('in'); void st.offsetWidth; st.classList.add('in'); }
@@ -156,7 +156,8 @@
     const c = S.chain, p = $('#pill-chain'); if (!p) return;
     const h = tipHeight(), t = testnet() ? 'Testnet · ' : '', n = h == null ? '…' : num(h);
     put('chain', nodeDown() ? t + 'Your node is not running' : c && !c.synced ? t + 'catching up, block ' + n : (t ? t + 'block ' : 'Block ') + n);
-    p.style.setProperty('--d', c && !c.synced ? 'var(--yolk-d)' : 'var(--mint-d)'); p.classList.toggle('wait', !!c && !c.synced);
+    const waiting = poolWarning === 'light' || (!!c && !c.synced);
+    p.style.setProperty('--d', waiting ? 'var(--yolk-d)' : 'var(--mint-d)'); p.classList.toggle('wait', waiting);
     put('peers', !c ? '' : c.peers == null ? 'Chain from the goose pool' : c.peers + (c.peers === 1 ? ' peer' : ' peers') + ', your node');
     const ps = $('#pill-src'); if (ps) ps.hidden = !c;
     paintNode();
@@ -206,7 +207,36 @@
     account_name: typeof s.account_name === 'string' && s.account_name ? s.account_name.slice(0, 60) : null, team_state: ['joined', 'not joined', 'unknown'].includes(s.team_state) ? s.team_state : 'unknown',
     setup_note: String(s.setup_note == null ? '' : s.setup_note).slice(0, 400), installed_account: s.installed_account === true });
   const LINKS = ['none', 'waiting for the code', 'linked', 'move waiting'];
-  async function pullChain() { try { const c = await call('chain.status'); if (c.height != null) c.height = int(c.height); c.block_seconds = int(c.block_seconds) || 30; S.chain = c; if (c.tip_time != null) S.tip = int(c.tip_time); noteBlock(c.height, S.tip); paintChain(); if (S.tab === 'mine') mineUpd(); else if (S.tab === 'settings') setUpd(); else if (S.tab === 'explorer') EXPL.tick(); } catch (e) {} }
+  let poolWarning = null, poolAsked = 0, poolApplied = 0, poolChanging = 0;
+  function setPoolWarning(warning) {
+    if (warning === poolWarning) return;
+    poolWarning = warning; poolBar(); if (S.mode === 'app') paintChain();
+  }
+  // A route change makes every outstanding health reply obsolete.
+  function resetPoolHealth() { poolApplied = poolAsked; setPoolWarning(null); }
+  function beginPoolChange() { poolChanging++; resetPoolHealth(); }
+  function endPoolChange() { poolChanging--; pullPoolHealth(); }
+  async function pullPoolHealth() {
+    if (S.mode !== 'app' || poolChanging) return;
+    const seq = ++poolAsked;
+    // Older bridges may omit this command. An error gives no evidence about the pool.
+    try {
+      const { warning } = await G.call('pool.health', {});
+      if (S.mode !== 'app' || seq <= poolApplied) return;
+      if (warning !== null && warning !== 'light' && warning !== 'node') return;
+      poolApplied = seq; setPoolWarning(warning);
+    } catch (e) {}
+  }
+  async function pullChain() {
+    try {
+      const c = await call('chain.status');
+      if (c.height != null) c.height = int(c.height);
+      c.block_seconds = int(c.block_seconds) || 30; S.chain = c;
+      if (c.tip_time != null) S.tip = int(c.tip_time);
+      noteBlock(c.height, S.tip); paintChain();
+      if (S.tab === 'mine') mineUpd(); else if (S.tab === 'settings') setUpd(); else if (S.tab === 'explorer') EXPL.tick();
+    } catch (e) {} finally { pullPoolHealth(); }
+  }
   let wPulling = false, wSeq = 0;
   async function pullWallet(force) {
     if ((wPulling && !force) || S.mode !== 'app') return; wPulling = true; const seq = ++wSeq, day = dayStart();
@@ -850,9 +880,11 @@
   }
   async function paSet(url, ok) {
     if (PA.busy) return; PA.busy = true; PA.bad = false; PA.msg = 'Saving…'; mineAddr();
+    beginPoolChange();
     try { if (url) PA.last = url; else if (S.settings && S.settings.pool_url) PA.last = S.settings.pool_url;
       S.settings = tidySettings(await call('settings.set', { pool_url: url })); PA.dirty = false; PA.msg = ok(S.settings); PA.busy = false; await pullMining(); }
     catch (e) { PA.bad = true; PA.msg = e.message || 'The wallet could not change it.'; pullSettings(); }
+    finally { endPoolChange(); }
     PA.busy = false; mineAddr(); }
   FORMS.pa = () => { const v = $('#pa-in').value.trim(); if (!v) { PA.bad = true; PA.msg = 'Type a goose pool address, or switch on Mine solo.'; mineAddr(); return; }
     paSet(v, () => 'Saved. Mining uses this RandomX pool.'); };
@@ -1835,6 +1867,7 @@
   // renew: node.renew first, the person's word that the node starts in a new folder (the old one is kept)
   async function nodeGo(want, renew) {
     Object.assign(NODE, { busy: true, want, err: '', at: Date.now() }); setUpd();
+    beginPoolChange();
     let gone = false;
     try {
       if (renew) NODE.kept = (await call('node.renew')).kept;
@@ -1842,6 +1875,7 @@
       const i = await call('app.info'); S.info = i; gone = i.wallet !== 'open';
       if (!gone) await Promise.all([pullChain(), pullWallet(true), pullMining()]);
     } catch (e) { if (coded(e)) gone = true; else { NODE.err = (e && e.message) || 'It did not switch. Try again in a moment.'; await Promise.all([pullSettings(), pullChain()]); } }
+    finally { endPoolChange(); }
     NODE.busy = false;
     if (gone) { if (S.mode === 'app') route(); return; }
     if (S.mode !== 'app') return;
@@ -1876,15 +1910,16 @@
   CH['st-tray'] = t => setSet({ keep_in_tray: t.checked });
   CH['st-classic'] = t => setSet({ classic_mining: t.checked });
   FORMS.proxy = async () => { const m = $('#st-proxy-msg'), v = $('#st-proxy').value.trim(); m.className = 'mut'; m.textContent = 'Saving…';
+    beginPoolChange();
     try { S.settings = tidySettings(await call('settings.set', { proxy: v })); setUpd(); m.textContent = S.settings.unread ? 'Kept. Press “Use these settings” at the top of this page to go online with it.' : S.settings.proxy ? 'Saved. Traffic goes through it.' : 'Saved. Traffic goes direct.'; }
-    catch (e) { m.className = 'mut bad'; m.textContent = e.message; } };
+    catch (e) { m.className = 'mut bad'; m.textContent = e.message; } finally { endPoolChange(); } };
   // update.check is asked once each time Settings opens (the wallet itself allows one look at the log a minute)
   WIRE.settings = came => { if (SX.goSetup) { SX.goSetup = false; requestAnimationFrame(() => { const h = $('#sx-setup-title'); if (h) h.scrollIntoView({ block: 'center', behavior: RM ? 'auto' : 'smooth' }); }); } if (!NODE.busy && Date.now() - (NODE.at || 0) > 60000) NODE.err = ''; setUpd(); pullSettings(); pullScience();
     if (came) UP.err = ''; if (came || !S.up) upCheck(true); every(upTick, 5000); every(pullScience, 20000);
     const adv = $('#st-adv'); adv.addEventListener('toggle', () => { ST.adv = adv.open; });
     const sch = $('#st-sch'); sch.addEventListener('toggle', () => { ST.sch = sch.open; });   // closed until asked, kept open while the page is redrawn
     if (ST.goUp) { ST.goUp = false; after(() => into($('#set-up')), 80); } };
-  ACT.lock = async () => { try { await call('wallet.lock'); if (typeof GOOSE_FAUCET !== 'undefined' && GOOSE_FAUCET.onSessionReset) GOOSE_FAUCET.onSessionReset(); S.info = await call('app.info'); route(); } catch (e) { oops(e); } };
+  ACT.lock = async () => { beginPoolChange(); try { await call('wallet.lock'); if (typeof GOOSE_FAUCET !== 'undefined' && GOOSE_FAUCET.onSessionReset) GOOSE_FAUCET.onSessionReset(); S.info = await call('app.info'); route(); } catch (e) { oops(e); } finally { endPoolChange(); } };
   ACT.quit = async () => { await keyLook();
     if (keyLost()) return openSheet('Quit without the key file?', `<p><b>${S.info.key_file_gone ? 'Your key file is gone from this PC' : 'The key file on this PC is damaged, or another file took its place'}, and this wallet holds the last copy of your key.</b> If you quit now, only your 24 words${S.info.passphrase ? ' and your passphrase' : ''} can bring your GOOSE back.</p><p>Put the key file back first, or make sure you have all 24 words on paper.${S.info.key_file_gone ? '' : ' If you put this file there yourself, quit the wallet and open it again to use it.'}</p><p class="err" id="q-err" role="alert"></p><div class="btns"><button class="btn go big" type="button" data-act="key-back" data-focus>Put the key file back</button><button class="btn" type="button" data-act="close">Stay</button><button class="btn" type="button" data-act="quit-now">Quit without the key file</button></div>`);
     openSheet('Quit the wallet?', `<p>Quitting stops mining, GPU science in BOINC (for every project on this PC) and the wallet's own node. Then the window closes. Nothing keeps running behind your back.</p><p>Your GOOSE stays where it is, on the chain.</p><p class="err" id="q-err" role="alert"></p><div style="display:flex;gap:10px"><button class="btn" data-act="close">Stay</button><button class="btn ink big" style="flex:1" data-act="quit-now" data-focus>Quit wallet</button></div>`); };
@@ -2106,6 +2141,13 @@
     swap(bar, !on ? '' : `<i class="up-g">${A.head(38)}</i><p><b>Your settings could not be read.</b> The wallet stays offline and does not mine until you have looked at Settings.</p>`
       + (S.mode === 'app' && S.tab !== 'settings' ? '<a class="btn sm ink" href="#settings">Look at Settings</a>' : ''));
   }
+  function poolBar() {
+    const bar = $('#poolbar'), warning = S.mode === 'app' ? poolWarning : null;
+    const was = bar.hidden;
+    swap(bar, warning ? `<p><b>The goose pool is not answering.</b> ${warning === 'light' ? 'Your balance may be out of date.' : 'Your balance comes from your own node.'}</p>` : '');
+    bar.hidden = !warning;
+    if (was !== bar.hidden) placeToasts();
+  }
   const unreadCard = s => !s || !s.unread ? '' : `<section class="card st-auto" aria-labelledby="su-h"><h2 class="st-h2" id="su-h">Look at these settings first</h2>
     <p style="margin:0"><b>The wallet could not read your settings, so everything on this page is as in a new wallet.</b> It connects to nothing and does not mine until you press the button here.</p>
     <p style="margin:0">If you use a proxy, such as Tor, type it in again. Without it, the goose pool and other servers see the internet address of this PC. Look at the idle lock, start-up mining, the schedule, science, its heat limit and your own node below too, and at “Allow a move” in the Science tab.</p>
@@ -2114,9 +2156,10 @@
     <p class="err" id="su-err" role="alert"></p><button class="btn go big">Use these settings</button></form>
     <p class="mut">Why: ${esc(s.unread)}. That file is not lost: it stays in the wallet’s folder, under a name with “damaged” in it once you press the button. If another program is only holding the file, quit the wallet, close that program and open the wallet again: your old settings are then back.</p></section>`;
   FORMS.unread = async f => { const btn = f.querySelector('button'), e = $('#su-err'); btn.disabled = true; e.textContent = '';
+    beginPoolChange();
     try { S.settings = tidySettings(await call('settings.set', { proxy: $('#su-proxy').value.trim(), checked: true })); S.info = await call('app.info'); setBar(); show();
       pullChain(); pullWallet(); pullMining(); pullScience(); toast('Settings saved', S.settings.proxy ? 'The wallet is online again, through your proxy.' : 'The wallet is online again, with no proxy.'); }
-    catch (x) { e.textContent = dot(x && x.message); btn.disabled = false; } };
+    catch (x) { e.textContent = dot(x && x.message); btn.disabled = false; } finally { endPoolChange(); } };
   const keyLook = async () => { try { const i = await G.call('app.info'); keySet(i.key_file_gone, i.key_file_wrong); } catch (e) {} keyBar(); };
   ACT['key-back'] = async t => { t.disabled = true;
     try { await call('wallet.put_back'); await keyLook(); if ($('.sheet')) closeSheet(); toast('Your key file is back', 'It is the same file as before.'); }
@@ -2169,6 +2212,7 @@
   const GPROP = { kfile: 'paper', pass: 'lock', fpass: 'lock', unlock: 'lock', rwords: 'paper', words: 'paper', check: 'paper', restored: 'tick' };
   function gate(step) {
     S.mode = 'gate'; GATE.step = step; clearTimers(); closeSheet(); document.body.classList.remove('in-app'); delete document.body.dataset.tab;
+    resetPoolHealth();
     const i = S.info, tag = `<p class="eyebrow">GOOSECOIN WALLET${testnet() ? ' · test network' : ''}</p>`;
     const restore = GATE.mode === 'restore', forgot = GATE.mode === 'forgot';
     const H = {
@@ -2387,14 +2431,21 @@
   }
   async function boot() {
     document.body.insertAdjacentHTML('afterbegin', A.symbols()); gateWipe();
-    root.insertAdjacentHTML('beforebegin', '<div class="upbar" id="keybar" role="alert" hidden></div><div class="upbar" id="setbar" role="alert" hidden></div><div class="upbar" id="upbar" role="status" hidden></div>');
+    root.insertAdjacentHTML('beforebegin', '<div class="upbar" id="keybar" role="alert" hidden></div><div class="upbar" id="setbar" role="alert" hidden></div><div class="upbar" id="upbar" role="status" hidden></div><div id="poolbar" class="upbar" role="status" aria-atomic="true" hidden></div>');
     if (G && G.on) G.on('update', setUpdate);   // updates also come while the wallet is locked: they never touch the keys
     if (G && G.on) G.on('science_move', onMove);   // also while the wallet is locked: it cannot cancel the move then, but it says so
     setInterval(() => { if (S.mode === 'gate' && $('#g-move')) call('app.info').then(i => { if (S.mode === 'gate' && S.info) { S.info.science_move = i.science_move || null; gateMove(); } }, () => {}); }, 30000);
     // the key file went or changed, or is back. With `quit`, the person asked to quit from the tray or by closing the window
     if (G && G.on) G.on('key_file', d => { keySet(d.gone, d.wrong); keyBar(); if (S.tab === 'settings') paintChecks(); if (d.quit && S.mode) ACT.quit(); });
     // the wallet locked by itself: back to the unlock screen, with a toast that says why when it was the idle lock. A new wallet's 24 words on the setup screens go too
-    if (G && G.on) G.on('locked', async ev => { if (S.mode !== 'app' && !GATE.words) return; gateWipe(); try { S.info = await call('app.info'); } catch (e) {} route(); toast('The wallet is locked', ev && ev.why !== 'idle' ? '' : `Locked after ${(S.settings && S.settings.idle_lock_minutes) || 15} minutes without use.`, 8000, 'calm', 'idle-locked'); });
+    if (G && G.on) G.on('locked', async ev => {
+      if (S.mode !== 'app' && !GATE.words) return;
+      beginPoolChange();
+      try {
+        gateWipe(); try { S.info = await call('app.info'); } catch (e) {} route();
+      } finally { endPoolChange(); }
+      toast('The wallet is locked', ev && ev.why !== 'idle' ? '' : `Locked after ${(S.settings && S.settings.idle_lock_minutes) || 15} minutes without use.`, 8000, 'calm', 'idle-locked');
+    });
     // the first close to the tray: the window stays a few seconds, and the wallet says it is still running
     if (G && G.on) G.on('tray', () => { const st = S.settings || {}; toast('Still running in the tray', (st.idle_lock && S.info && S.info.protected ? `Science carries on. Mining stops when the wallet locks after ${st.idle_lock_minutes} minutes. ` : 'Mining and science carry on. ') + 'To stop everything, choose Quit from the goose icon’s menu.', 5000, 'calm', 'tray'); });
     if (!G || !G.call) { root.innerHTML = `<div class="gate"><div class="gate-wrap"><div class="gate-art">${A.gateArt()}</div><main class="gate-in"><h1>The wallet is not here.</h1><p class="why">These screens only work inside the GOOSECOIN WALLET app. To try them in a browser, open ui/dev/index.html.</p></main></div></div>`; return; }
