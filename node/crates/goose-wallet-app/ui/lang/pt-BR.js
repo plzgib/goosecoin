@@ -2006,6 +2006,7 @@ GOOSE_I18N.pack('pt-BR', {
     "updates come only from GitHub over https, not {*}": "as atualizações vêm só do GitHub por https, não de {1}",
     "updates come only over https": "as atualizações vêm só por https",
     "Use at least {*} characters. Three or four words in a row work well.": "Use pelo menos {1} caracteres. Três ou quatro palavras em sequência funcionam bem.",
+    "Use at least # characters for a new passphrase.": "Use pelo menos {1} caracteres para uma nova senha extra.",
     "Use it the next time you unlock.": "Use-a na próxima vez que desbloquear.",
     "Use light mode": "Usar o modo leve",
     "Use my BOINC account": "Usar minha conta do BOINC",

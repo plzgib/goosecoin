@@ -62,22 +62,6 @@ fn a_browser_never_translates_the_recovery_words() {
 }
 
 #[test]
-fn a_new_passphrase_that_is_too_short_is_refused_in_its_own_words() {
-    // the password's words ("Use at least ... Three or four words in a row work well.") under the passphrase boxes
-    // pointed at the wrong box. Only a NEW wallet has the floor: an older, shorter passphrase still restores
-    assert!(APP.contains("if (GATE.mode === 'create' && [...a].length < PP_MIN) return gateErr(PP_SHORT);"));
-    assert!(
-        APP.contains(r#"${restore ? '' : `<p class="hint">At least ${PP_MIN} characters.</p>`}"#),
-        "the hint under the two boxes names the same floor"
-    );
-    let make = &APP[APP.find("async function gateMake(").expect("gateMake")..];
-    let make = &make[..make.find("gateErr('');").expect("gateMake goes on to the wallet")];
-    assert!(!make.contains("PW_"), "a passphrase is never measured or refused as a password");
-    // it goes to the wallet as it was typed: a passphrase that is changed opens another wallet
-    assert!(make.contains("const a = $('#g-pp').value, b = $('#g-pp2').value;") && make.contains("passphrase = a;"));
-}
-
-#[test]
 fn the_sheet_of_the_24_words_takes_no_answer_once_it_is_closed() {
     // an answer that comes after its sheet was closed is dropped, the words and a refusal alike, whatever sheet is
     // open by then

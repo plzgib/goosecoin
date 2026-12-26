@@ -227,7 +227,9 @@ fn every_pack_has_the_short_passphrase_sentence() {
     let said = format!("const PP_MIN = 10, PP_SHORT = `A{}.`;", &own[1..]).replacen("10 ch", "${PP_MIN} ch", 1);
     assert!(APP.contains(&said), "the screens no longer say: {said}");
     for (code, text) in packs() {
-        assert!(text.contains(&format!("    \"{key}\": \"")), "{code}: no words for {key:?}");
+        for k in [key, "Use at least # characters for a new passphrase."] {
+            assert!(text.contains(&format!("    \"{k}\": \"")), "{code}: no words for {k:?}");
+        }
     }
 }
 
