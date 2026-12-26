@@ -9,7 +9,7 @@ use goose_rules::codec::{self, Body, Tx};
 use goose_rules::params::Params;
 use serde_json::{Map, Value};
 
-use crate::store::Seen;
+use crate::store::{Mark, Seen, OWED_BLOCKS, TRAIL};
 use crate::tracker::{Eyes, DEEP};
 
 /// The most blocks read at one look at a pool (one request each; a node allows 60 at once, and the look asks other
@@ -33,6 +33,80 @@ pub struct Look {
     pub payout: u64,
     pub mined: u64,
     pub linked: bool,
+    /// The first block read does not follow the last look's tip.
+    pub apart: bool,
+}
+
+/// How much of the trail still belongs to the chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fork {
+    /// This many of the oldest marks still belong to the chain.
+    At(usize),
+    /// The fork went back past every mark.
+    Deeper,
+    /// The blocks did not settle which marks still belong.
+    Unknown,
+}
+
+/// Finds where the trail still joins the chain, with at most 7 block requests.
+pub fn fork(
+    mut block_at: impl FnMut(u64) -> Option<Vec<u8>>, p: &Params, trail: &[Mark],
+    link_from: Option<&str>, look: &Look, height: u64, tip: Option<&str>,
+) -> Fork {
+    let (Some(last), Some(tip)) = (trail.last().filter(|_| trail.len() <= TRAIL), tip.filter(|id| !id.is_empty())) else { return Fork::Unknown };
+    let from_last = link_from == Some(last.id.as_str());
+    if last.id == tip || look.linked && from_last {
+        return Fork::At(trail.len());
+    }
+    let mut id_at = |h| {
+        let bytes = block_at(h)?;
+        let header = bytes.get(..p.header_len())?;
+        let head = codec::Header::decode_for(header, p.header_format).ok()?;
+        (head.height == h).then(|| codec::to_hex(&codec::block_id(p, header)))
+    };
+    let mut retry = true;
+    let mut found = Fork::Deeper;
+    for (i, mark) in trail.iter().enumerate().rev() {
+        let id = id_at(mark.height).or_else(|| if std::mem::take(&mut retry) { id_at(mark.height) } else { None });
+        let Some(id) = id else { return Fork::Unknown };
+        if id == mark.id {
+            if look.apart && from_last && i + 1 == trail.len() {
+                return Fork::Unknown;
+            }
+            found = Fork::At(i + 1);
+            break;
+        }
+    }
+    if id_at(height).or_else(|| id_at(height)).as_deref() == Some(tip) { found } else { Fork::Unknown }
+}
+
+/// Account for mining already listed, including any part of the fall that can be seen in the balance.
+pub fn account_for_fork(seen: &mut Seen, fork: Fork, fall: u64, height: u64, near: impl Fn(u64) -> u64) {
+    let kept = match fork { Fork::At(n) => n, _ => 0 };
+    let marks = seen.trail[kept..].iter().map(|m| m.mining).fold(0u64, u64::saturating_add);
+    let mined = match fork {
+        Fork::At(_) => {
+            seen.trail.truncate(kept);
+            seen.doubt = seen.doubt.saturating_add(marks.saturating_sub(fall));
+            seen.owed_mined.saturating_add(marks)
+        }
+        _ => {
+            let blocks = if fork == Fork::Deeper {
+                seen.trail.clear();
+                DEEP
+            } else {
+                for m in &mut seen.trail {
+                    m.mining = 0;
+                }
+                OWED_BLOCKS
+            };
+            seen.doubt = seen.doubt.max(seen.doubt.saturating_add(marks).max(near(blocks)).saturating_sub(fall));
+            seen.owed_mined.max(near(DEEP))
+        }
+    };
+    if fall > 0 {
+        seen.owe(fall, height, mined);
+    }
 }
 
 pub fn base_units(amount: i128) -> u64 {
@@ -40,6 +114,11 @@ pub fn base_units(amount: i128) -> u64 {
 }
 
 impl Look {
+    /// The mining and pool payouts the balance can cover, before taking out debts and doubt.
+    pub fn counted(&self, rest: i128) -> u64 {
+        self.payout.saturating_add(self.mined).min(base_units(rest))
+    }
+
     /// What remains after named sends and drips, once the listed money is accounted for.
     pub fn after_drips(&self, rest: i128, again: u64, seen: &mut Seen) -> (u64, u64, u64) {
         let take = |from: &mut u64, limit: u64| {
@@ -47,8 +126,8 @@ impl Look {
             *from -= n;
             n
         };
-        let owed_before = seen.owed;
-        let back = take(&mut seen.owed, again.min(base_units(rest)));
+        let back = again.min(base_units(rest)).min(seen.owed.saturating_sub(seen.owed_mined));
+        seen.owed -= back;
         let rest = rest - i128::from(back);
         let payout = self.payout.min(base_units(rest));
         let mined = self.mined.min(base_units(rest - i128::from(payout)));
@@ -56,11 +135,10 @@ impl Look {
         if self.linked {
             received -= received.min(i128::from(again - back));
         }
+        let owed = seen.owed;
         let payout = payout - take(&mut seen.owed, payout);
         let mined = mined - take(&mut seen.owed, mined);
-        if seen.owed == 0 && owed_before > 0 {
-            seen.owed_mined = 0;
-        }
+        seen.owed_mined = seen.owed_mined.saturating_sub(owed - seen.owed);
         let lost_payout = take(&mut seen.doubt, payout);
         let lost_mined = take(&mut seen.doubt, mined);
         (payout - lost_payout, mined - lost_mined, base_units(received + i128::from(lost_payout) + i128::from(lost_mined)))
@@ -89,11 +167,20 @@ fn read_receipts(
     let mut out = Look::default();
     let hash = |id: &str| -> Option<[u8; 32]> { codec::from_hex(id).ok()?.try_into().ok() };
     let tip = tip.and_then(hash);
-    let mut parent = prev.filter(|_| tip.is_some()).and_then(hash);
+    let prev = prev.and_then(hash);
+    let mut parent = prev.filter(|_| tip.is_some());
+    let after = range.start;
     let mut paying = vec![];
     for height in range.map(|h| h + 1) {
-        let bytes = block_at(height)?;
-        let (head, body) = crate::explorer::read(p, &bytes, Some(height)).ok()?;
+        let read = || {
+            let bytes = block_at(height)?;
+            let (head, body) = crate::explorer::read(p, &bytes, Some(height)).ok()?;
+            Some((bytes, head, body))
+        };
+        let Some((bytes, head, body)) = read() else { return out.apart.then(|| Look { apart: true, ..Look::default() }) };
+        if height - 1 == after {
+            out.apart = prev.is_some_and(|id| id != head.prev);
+        }
         if parent == Some(head.prev) {
             parent = Some(codec::block_id(p, &bytes[..p.header_len()]));
             if (body.split.is_empty() && &head.miner == me) || body.split.iter().any(|(addr, _)| addr == me) {

@@ -11,6 +11,8 @@ use crate::tracker::Status;
 pub const ACTIVITY_MAX: usize = 200;
 /// How many blocks to wait for money taken back by a replaced block to return.
 pub const OWED_BLOCKS: u64 = 100;
+/// How many recent looks are kept to check for replaced blocks.
+pub const TRAIL: usize = 4;
 /// The signed bytes kept for sends in a block (so that a reorganisation can offer them again) or refused take at most
 /// this much of activity.json: the oldest are let go first, so the file stays well under what is read back.
 const RAW_KEPT_MAX: usize = 400_000;
@@ -378,6 +380,10 @@ pub struct Seen {
     pub nonce: u64,
     /// The chain height of that look: a node that is behind never replaces a later look.
     pub height: u64,
+    /// The id of that look's block, empty when it was not known.
+    pub tip: String,
+    /// The recent looks with known block ids, oldest first.
+    pub trail: Vec<Mark>,
     /// Money already listed that a replaced block took back.
     pub owed: u64,
     /// The height when the amount owed last grew.
@@ -388,12 +394,53 @@ pub struct Seen {
     pub doubt: u64,
 }
 
+/// A past look's block and the mining and pool payouts it explained before debts and doubt were taken out.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    pub height: u64,
+    pub id: String,
+    pub mining: u64,
+}
+
+pub fn valid_tip(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn trail_of(v: &Value) -> Option<Vec<Mark>> {
+    let list = v.as_array().filter(|a| a.len() <= TRAIL)?;
+    let mut trail: Vec<Mark> = Vec::new();
+    for x in list {
+        let height = x.get("height")?.as_str()?.parse().ok()?;
+        let id = x.get("id")?.as_str().filter(|id| valid_tip(id))?;
+        let mining = x.get("mining")?.as_str()?.parse().ok()?;
+        if trail.last().is_some_and(|m| height <= m.height) {
+            return None;
+        }
+        trail.push(Mark { height, id: id.into(), mining });
+    }
+    Some(trail)
+}
+
 impl Seen {
+    /// Keeps this look in the trail, adding its mining to the last mark if it is at the same block.
+    pub fn mark(&mut self, height: u64, tip: Option<&str>, mining: u64) {
+        let Some(id) = tip else { return self.trail.clear() };
+        if let Some(last) = self.trail.last_mut().filter(|m| m.id == id) {
+            last.mining = last.mining.saturating_add(mining);
+            return;
+        }
+        self.trail.retain(|m| m.height < height);
+        self.trail.push(Mark { height, id: id.into(), mining });
+        if self.trail.len() > TRAIL {
+            self.trail.remove(0);
+        }
+    }
+
     /// Remember what a replaced block took back and how much may have come from mining.
-    pub fn owe(&mut self, amount: u64, height: u64, mined_near: u64) {
+    pub fn owe(&mut self, amount: u64, height: u64, mined: u64) {
         self.owed = self.owed.saturating_add(amount);
         self.owed_at = height;
-        self.owed_mined = self.owed_mined.max(self.owed.min(mined_near));
+        self.owed_mined = self.owed.min(mined);
     }
 }
 
@@ -473,6 +520,8 @@ fn read_activity(path: &Path) -> Read {
         let n = |k: &str| x.get(k).and_then(Value::as_str).and_then(|t| t.parse::<u64>().ok());
         Some(Seen {
             addr: x.get("addr")?.as_str()?.to_string(), balance: n("balance")?, nonce: n("nonce")?, height: n("height").unwrap_or(0),
+            tip: x.get("tip").and_then(Value::as_str).filter(|id| valid_tip(id)).unwrap_or("").into(),
+            trail: x.get("trail").and_then(trail_of).unwrap_or_default(),
             owed: n("owed").unwrap_or(0), owed_at: n("owed_at").unwrap_or(0),
             owed_mined: n("owed_mined").unwrap_or(0), doubt: n("doubt").unwrap_or(0),
         })
@@ -786,6 +835,9 @@ impl Activity {
         }
         if let (Some(kept), Some(other)) = (&mut self.seen, seen) {
             if kept.addr == other.addr {
+                if kept.tip.is_empty() || kept.tip != other.tip {
+                    kept.trail.clear();
+                }
                 if other.owed > kept.owed {
                     (kept.owed, kept.owed_at, kept.owed_mined) = (other.owed, other.owed_at, other.owed_mined);
                 }
@@ -812,7 +864,9 @@ impl Activity {
             })
             .collect();
         let seen = self.seen.as_ref().map(|s| {
+            let trail: Vec<_> = s.trail.iter().map(|m| json!({"height": m.height.to_string(), "id": m.id, "mining": m.mining.to_string()})).collect();
             json!({"addr": s.addr, "balance": s.balance.to_string(), "nonce": s.nonce.to_string(), "height": s.height.to_string(),
+                   "tip": s.tip, "trail": trail,
                    "owed": s.owed.to_string(), "owed_at": s.owed_at.to_string(), "owed_mined": s.owed_mined.to_string(), "doubt": s.doubt.to_string()})
         });
         json!({"items": items, "seen": seen})
@@ -1010,17 +1064,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(Activity::load(&dir).seen, None);
-        let seen = Seen { addr: "goose1x".into(), balance: 7, nonce: 2, height: 9, owed: 5, owed_at: 8, owed_mined: 3, doubt: 1 };
+        let mut seen = Seen { addr: "goose1x".into(), balance: 7, nonce: 2, height: 9, owed: 5, owed_at: 8, owed_mined: 3, doubt: 1, tip: "aa".repeat(32), trail: vec![] };
+        seen.mark(9, Some(&"aa".repeat(32)), 3);
         let mut a = Activity { seen: Some(seen.clone()), ..Activity::default() };
         a.save(&dir).unwrap();
         assert_eq!(Activity::load(&dir).seen, a.seen);
+        a.merge(vec![], None);
+        a.merge(vec![], Some(seen.clone()));
+        assert_eq!(a.seen, Some(seen.clone()));
+        let mark = a.to_json()["seen"]["trail"][0].clone();
+        assert!(trail_of(&json!([mark, mark])).is_none());
+        assert!(trail_of(&json!([{"id": "bad", "height": "9", "mining": "3"}])).is_none());
         std::fs::write(dir.join("activity.json"), r#"{"items":[],"seen":{"addr":"goose1x","balance":"7","nonce":"2","height":"9","owed":"-1","owed_mined":3}}"#).unwrap();
-        assert_eq!(Activity::load(&dir).seen, Some(Seen { owed: 0, owed_at: 0, owed_mined: 0, doubt: 0, ..seen.clone() }));
-        let newer = Seen { balance: 6, height: 10, owed: 2, owed_at: 10, owed_mined: 1, doubt: 4, ..seen.clone() };
+        assert_eq!(Activity::load(&dir).seen, Some(Seen { addr: seen.addr.clone(), balance: 7, nonce: 2, height: 9, ..Seen::default() }));
+        let newer = Seen { balance: 6, height: 10, owed: 2, owed_at: 10, owed_mined: 1, doubt: 4, tip: "bb".repeat(32), ..seen.clone() };
         for (mine, other) in [(seen.clone(), newer.clone()), (newer.clone(), seen)] {
             a.seen = Some(mine);
             a.merge(vec![], Some(other));
-            assert_eq!(a.seen, Some(Seen { owed: 5, owed_at: 8, owed_mined: 3, ..newer.clone() }));
+            assert_eq!(a.seen, Some(Seen { owed: 5, owed_at: 8, owed_mined: 3, trail: vec![], ..newer.clone() }));
         }
         // an activity file from before this existed loads with nothing seen
         std::fs::write(dir.join("activity.json"), r#"{"items": []}"#).unwrap();

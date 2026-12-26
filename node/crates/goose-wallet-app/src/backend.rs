@@ -4772,19 +4772,46 @@ impl Backend {
             }
         }
         // the sends and mining rewards since the last look (outside the lock: the node is asked)
-        let tip = st.get("tip").and_then(Value::as_str);
-        let since = {
-            let i = lock(&self.inner);
-            let looked = i.drips.as_ref().map(|d| d.height);
-            i.last.filter(|_| stirred || paid != (0, 0, false) || moves.changed).and(looked).map(|h| (h, i.last_tip.clone()))
+        let tip = height.and(st.get("tip").and_then(Value::as_str)).filter(|id| crate::store::valid_tip(id));
+        let me = addr::encode(&keys.addr);
+        let moved = moves.changed;
+        let should_look = |i: &Inner, behind: bool, has_seen| {
+            !undecided && !behind && if i.last.is_none() { has_seen }
+                else { stirred || paid != (0, 0, false) || moved }
         };
-        let look = match (undecided, since, height) {
-            (false, Some((a, prev)), Some(b)) => income::receipts(&eyes, &keys.addr, a, prev.as_deref(), b, tip),
+        let closed_gain = |i: &Inner, previous: Option<&Seen>, looking| {
+            previous.filter(|s| looking && i.last.is_none() && (i.closed_check || i.catching_up)
+                && s.nonce == acc.nonce && height.is_some_and(|h| h >= s.height) && acc.balance > s.balance)
+                .map(|s| acc.balance - s.balance)
+        };
+        let (read_from, last, link_from, since, check_fork) = {
+            let i = lock(&self.inner);
+            let behind = self.behind_last_look(&i.activity, &keys.addr, &st);
+            let previous = i.activity.seen.as_ref().filter(|s| s.addr == me);
+            let last_height = i.last.and(i.drips.as_ref()).map(|d| d.height).or(previous.map(|s| s.height));
+            let link_from = if i.last.is_some() { i.last_tip.as_deref() } else { previous.map(|s| s.tip.as_str()) }
+                .filter(|id| !id.is_empty());
+            let looking = should_look(&i, behind, previous.is_some());
+            let closed_gain = closed_gain(&i, previous, looking);
+            let check_fork = looking && !matches!((height, last_height), (Some(h), Some(was)) if h < was)
+                && (last_height.is_some_and(|h| i.activity.mined_near(h, tracker::DEEP) > 0)
+                    || previous.is_some_and(|s| s.trail.iter().any(|m| m.mining > 0)));
+            let since = i.last.filter(|_| looking).and(i.drips.as_ref()).map(|d| d.height)
+                .or(last_height.filter(|_| closed_gain.is_some() && link_from.is_some()));
+            (previous.cloned(), i.last, link_from.map(str::to_owned), since, check_fork)
+        };
+        let look = match (since, height) {
+            (Some(a), Some(b)) => income::receipts(&eyes, &keys.addr, a, link_from.as_deref(), b, tip),
             _ => None,
         }
         .unwrap_or_default();
+        let trail = read_from.as_ref().map_or(&[][..], |s| s.trail.as_slice());
+        let fork = if check_fork {
+            income::fork(|h| eyes.block_at(h), &self.p, trail, link_from.as_deref(), &look, height.unwrap_or(0), tip)
+        } else {
+            income::Fork::At(trail.len())
+        };
         let landed = std::mem::take(&mut moves.landed);
-        let moved = moves.changed;
         let changed;
         let mut seen_changed = false;
         {
@@ -4814,19 +4841,27 @@ impl Backend {
             }
             // a node that is behind the last look (a wallet's own node that starts empty, a pool that lags): what
             // its balance gains until it gets there was listed already, so nothing is measured from it
-            let me = addr::encode(&keys.addr);
             let behind = self.behind_last_look(&i.activity, &keys.addr, &st);
-            let balance_was = i.last.map(|l| l.0);
+            let last_was = i.last;
+            let balance_was = last_was.map(|l| l.0);
             if behind {
                 i.last = None;
                 i.last_tip = None;
                 i.catching_up = true;
             }
             let previous = i.activity.seen.as_ref().filter(|s| s.addr == me);
-            let (last_height, last_nonce) = match i.last {
-                Some((_, n)) => (i.drips.as_ref().map(|d| d.height).or(previous.map(|s| s.height)), Some(n)),
-                None => (previous.map(|s| s.height), previous.map(|s| s.nonce)),
+            let (look, fork) = if last_was != last
+                || previous.map(|s| (s.height, &s.tip, &s.trail))
+                    != read_from.as_ref().map(|s| (s.height, &s.tip, &s.trail))
+            {
+                (income::Look { sends: look.sends, ..income::Look::default() }, income::Fork::Unknown)
+            } else {
+                (look, fork)
             };
+            let looking = should_look(&i, behind, previous.is_some());
+            let closed_gain = closed_gain(&i, previous, looking);
+            let last_height = i.last.and(i.drips.as_ref()).map(|d| d.height).or(previous.map(|s| s.height));
+            let last_nonce = i.last.map(|l| l.1).or(previous.map(|s| s.nonce));
             let reset = matches!((height, last_height), (Some(h), Some(was)) if h < was);
             let sure = matches!((height, last_height), (Some(h), Some(was)) if h >= was)
                 && last_nonce.is_some_and(|n| i128::from(acc.nonce) - i128::from(n) == landed.len() as i128 - moves.undone.len() as i128);
@@ -4835,11 +4870,14 @@ impl Backend {
             if !undecided && !behind {
                 if reset {
                     (seen.owed, seen.owed_at, seen.owed_mined, seen.doubt) = (0, 0, 0, 0);
+                    seen.trail.clear();
                 } else if seen.owed > 0 && height.is_some_and(|h| h > seen.owed_at.saturating_add(OWED_BLOCKS)) {
                     seen.doubt = seen.doubt.saturating_add(seen.owed.min(seen.owed_mined));
                     (seen.owed, seen.owed_mined) = (0, 0);
                 }
             }
+            let mut mining = 0;
+            let mut lines = [("pool", 0), ("vault", 0), ("payout", 0), ("mined", 0), ("received", 0)];
             if let Some((bal, _)) = i.last {
                 // what came in: the change in balance that the sends which landed do not explain. While a
                 // look is undecided nothing is written and the balance it is measured from stays.
@@ -4876,29 +4914,51 @@ impl Backend {
                 let (pool, vault, went) = paid;
                 let lost_tranche = !look.linked && went;
                 let (mut pool, mut vault) = if lost_tranche { (0, 0) } else { (pool, vault) };
-                if !undecided && !reset && !look.linked && (!sure || went) {
-                    seen.doubt = seen.doubt.max(near(&i.activity, OWED_BLOCKS));
+                let x = came - named;
+                let rest = x - i128::from(pool) - i128::from(vault);
+                let fall = if !unexplained && !lost_tranche && !look.linked && sure { income::base_units(-rest) } else { 0 };
+                if looking && !reset {
+                    income::account_for_fork(&mut seen, fork, fall, height.unwrap_or(0), |n| near(&i.activity, n));
                 }
                 if !undecided && !unexplained {
-                    let x = came - named;
-                    let rest = x - i128::from(pool) - i128::from(vault);
                     let (payout, mined, received) = if rest >= 0 {
+                        mining = look.counted(rest);
                         look.after_drips(rest, again, &mut seen)
-                    } else if lost_tranche {
-                        (0, 0, 0)
-                    } else if !look.linked && sure {
-                        seen.owe(income::base_units(-rest), height.unwrap_or(0), near(&i.activity, tracker::DEEP));
+                    } else if lost_tranche || fall > 0 {
                         (0, 0, 0)
                     } else {
                         (pool, vault) = (0, 0);
                         (0, 0, income::base_units(x))
                     };
-                    for (kind, amount) in [
+                    lines = [
                         ("pool", pool), ("vault", vault), ("payout", payout), ("mined", mined), ("received", received),
-                    ] {
-                        if amount == 0 {
-                            continue;
-                        }
+                    ];
+                }
+                changed = bal != acc.balance;
+            } else {
+                changed = !behind || balance_was.is_some_and(|b| b != acc.balance);
+                if looking && !reset {
+                    let came = i128::from(acc.balance) - i128::from(seen.balance) + moves.out;
+                    let fall = if sure { income::base_units(-came) } else { 0 };
+                    income::account_for_fork(&mut seen, fork, fall, height.unwrap_or(0), |n| near(&i.activity, n));
+                }
+                // After a start or catch-up, what came in is one plain line if the blocks do not join.
+                // The account's number must stay the same, so a send made elsewhere is not taken for a receipt.
+                if let Some(gain) = closed_gain {
+                    let gain = i128::from(gain);
+                    let (payout, mined, rest) = if look.linked {
+                        mining = look.counted(gain);
+                        look.after_drips(gain, 0, &mut seen)
+                    } else {
+                        (0, 0, income::base_units(gain))
+                    };
+                    let kind = if i.closed_check { "closed" } else { "received" };
+                    lines[2..].copy_from_slice(&[("payout", payout), ("mined", mined), (kind, rest)]);
+                }
+            }
+            if !undecided {
+                for (kind, amount) in lines {
+                    if amount != 0 {
                         i.activity.push(Item {
                             kind: kind.into(),
                             amount,
@@ -4916,52 +4976,16 @@ impl Backend {
                         });
                     }
                 }
-                changed = bal != acc.balance;
-            } else {
-                changed = !behind || balance_was.is_some_and(|b| b != acc.balance);
-                // the first look after a start: what came in while the wallet was closed is one plain line
-                // (only for the same address, and only when the account's number did not move, so that no
-                // send made elsewhere is taken for a receipt). The same for what came in while a node that was
-                // behind caught up
-                if !undecided && !behind {
-                    if let Some(&Seen { balance, nonce, height: at, .. }) = previous {
-                        let came = i128::from(acc.balance) - i128::from(balance) + moves.out;
-                        if sure && came < 0 {
-                            seen.owe(income::base_units(-came), height.unwrap_or(0), near(&i.activity, tracker::DEEP));
-                        }
-                        if !reset && (!sure || came < 0 && height.is_some_and(|h| h > at)) {
-                            seen.doubt = seen.doubt.max(near(&i.activity, OWED_BLOCKS));
-                        }
-                        if (i.closed_check || i.catching_up) && nonce == acc.nonce
-                            && height.is_some_and(|h| h >= at) && acc.balance > balance
-                        {
-                            let kind = if i.closed_check { "closed" } else { "received" };
-                            i.activity.push(Item {
-                                kind: kind.into(),
-                                amount: acc.balance - balance,
-                                fee: 0,
-                                other: None,
-                                id: None,
-                                nonce: None,
-                                height,
-                                time: now(),
-                                status: Status::InBlock(height.unwrap_or(0)),
-                                raw: None,
-                                absorbed: false,
-                                faucet_invoice: None,
-                                faucet_invoice_expires_at: None,
-                            });
-                        }
-                    }
+                if !reset && (looking || !behind && last_height.is_none()) {
+                    seen.mark(height.unwrap_or(0), tip, mining);
                 }
-            }
-            if !undecided {
                 // a look from a node that is behind does not replace a later one
                 let seen = Seen {
                     addr: me,
                     balance: acc.balance,
                     nonce: acc.nonce,
                     height: height.unwrap_or(0),
+                    tip: tip.unwrap_or("").into(),
                     ..seen
                 };
                 if !behind && i.activity.seen.as_ref() != Some(&seen) {
