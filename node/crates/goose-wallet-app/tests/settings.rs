@@ -28,6 +28,340 @@ fn mini(dir: &std::path::Path) -> std::sync::Arc<Backend> {
     .unwrap())
 }
 
+mod run_pool {
+    use super::{json, quiet, Backend, Config, Edition, Value};
+    use std::io::{BufRead, BufReader, ErrorKind, Write};
+    use std::net::TcpListener;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    const A: &str = "http://127.0.0.1:9";
+    const B: &str = "http://localhost:9";
+    const C: &str = "http://127.0.0.2:9";
+
+    fn folder(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("goose-run-pool-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn open(dir: &Path, edition: Option<Edition>, pool: Option<&str>) -> Arc<Backend> {
+        let cfg = Config {
+            edition,
+            data: dir.to_path_buf(),
+            net: "goosecoin-3-test".into(),
+            test_params: vec![],
+            genesis_time: None,
+            peers: vec![A.into()],
+            pool_url: None,
+            allow_private_peers: false,
+        };
+        quiet(Backend::open_with_run_pool(cfg, true, None, pool.map(str::to_string)).unwrap())
+    }
+
+    fn get(b: &Backend) -> Value {
+        b.call("settings.get", &json!({}))
+    }
+
+    fn set(b: &Backend, args: Value) -> Value {
+        let r = b.call("settings.set", &args);
+        assert_eq!(r["ok"], true, "{r}");
+        r
+    }
+
+    fn saved(dir: &Path) -> Value {
+        serde_json::from_slice(&std::fs::read(dir.join("settings.json")).unwrap()).unwrap()
+    }
+
+    fn listener() -> (TcpListener, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        (listener, url)
+    }
+
+    fn pool_request(
+        listeners: [&TcpListener; 2],
+        body: &str,
+        call: impl FnOnce() -> Value,
+    ) -> (Value, (usize, String)) {
+        std::thread::scope(|scope| {
+            let server = scope.spawn(|| {
+                let end = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < end {
+                    for (index, listener) in listeners.iter().enumerate() {
+                        let mut stream = match listener.accept() {
+                            Ok((stream, _)) => stream,
+                            Err(e) if e.kind() == ErrorKind::WouldBlock => continue,
+                            Err(e) => panic!("accepting pool request: {e}"),
+                        };
+                        stream.set_nonblocking(false).unwrap();
+                        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                        let mut reader = BufReader::new(&stream);
+                        let mut request = String::new();
+                        reader.read_line(&mut request).unwrap();
+                        let mut header = String::new();
+                        while reader.read_line(&mut header).unwrap() != 0 && !header.trim().is_empty() {
+                            header.clear();
+                        }
+                        write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .unwrap();
+                        return (index, request.split_whitespace().nth(1).unwrap().to_string());
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                panic!("neither pool received a request");
+            });
+            (call(), server.join().unwrap())
+        })
+    }
+
+    #[test]
+    fn light_chain_reads_go_to_the_run_pool() {
+        let (a, saved_url) = listener();
+        let (b, run_url) = listener();
+        let dir = folder("chain-read");
+        std::fs::write(dir.join("settings.json"), json!({"pool_url": saved_url}).to_string()).unwrap();
+        let wallet = open(&dir, Some(Edition::Full), Some(&run_url));
+        set(&wallet, json!({"own_node": false}));
+        let params = goose_wallet::params("goosecoin-3-test").unwrap();
+        let body = json!({"chain_id": goose_rules::codec::to_hex(&params.chain_id()), "height": "42"});
+        let (status, request) = pool_request([&a, &b], &body.to_string(), || wallet.call("chain.status", &json!({})));
+        let saved_choice = saved(&dir);
+        wallet.close();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(request, (1, "/api/status".to_string()));
+        assert_eq!(a.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert_eq!(status["height"], 42, "{status}");
+        assert_eq!(saved_choice["pool_url"], run_url);
+    }
+
+    #[test]
+    fn mining_mode_uses_the_run_pool_in_both_directions() {
+        let modes = [("pool", "", B), ("alone", A, "")].map(|(tag, saved_url, run_url)| {
+            let dir = folder(&format!("mode-{tag}"));
+            let settings = json!({"pool_url": saved_url, "solo": saved_url.is_empty()});
+            std::fs::write(dir.join("settings.json"), settings.to_string()).unwrap();
+            let wallet = open(&dir, Some(Edition::Full), Some(run_url));
+            let status = wallet.call("mining.status", &json!({}));
+            wallet.close();
+            let _ = std::fs::remove_dir_all(&dir);
+            status["mode"].clone()
+        });
+        assert_eq!(modes, [json!("pool"), json!("alone")]);
+    }
+
+    #[test]
+    fn signin_asks_the_run_pool_for_its_name() {
+        let (a, saved_url) = listener();
+        let (b, run_url) = listener();
+        let dir = folder("signin");
+        let settings = json!({"pool_url": saved_url, "start_mining": false});
+        std::fs::write(dir.join("settings.json"), settings.to_string()).unwrap();
+        let wallet = open(&dir, Some(Edition::Full), Some(&run_url));
+        assert_eq!(wallet.call("wallet.create", &json!({"password": null}))["ok"], true);
+        // A mismatched name stops the request before signing or starting the miner.
+        let (result, request) = pool_request([&a, &b], r#"{"name":"wrong.example"}"#, || {
+            wallet.call("mining.set", &json!({"on": true, "threads": 1}))
+        });
+        wallet.close();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(request, (1, "/pool/info".to_string()));
+        assert!(result["error"].as_str().unwrap().contains("calls itself wrong.example"), "{result}");
+    }
+
+    #[test]
+    fn own_node_run_pool_leaves_the_saved_choice_for_a_plain_restart() {
+        for choice in [A, ""] {
+            let dir = folder(if choice.is_empty() { "alone" } else { "saved" });
+            let b = open(&dir, Some(Edition::Full), None);
+            set(&b, json!({"pool_url": choice}));
+            b.close();
+
+            let b = open(&dir, None, Some(B));
+            assert_eq!(get(&b)["pool_url"], B);
+            assert_eq!(set(&b, json!({"idle_lock": true}))["pool_url"], B);
+            let during = saved(&dir);
+            b.close();
+            let after = saved(&dir);
+
+            let b = open(&dir, None, None);
+            assert_eq!(get(&b)["pool_url"], choice, "a plain restart must use the saved choice");
+            assert_eq!(get(&b)["idle_lock"], true);
+            assert_eq!(
+                b.call("mining.status", &json!({}))["mode"],
+                if choice.is_empty() { "alone" } else { "pool" }
+            );
+            for file in [during, after] {
+                assert_eq!(file["pool_url"], choice);
+                assert_eq!(file["solo"], choice.is_empty());
+            }
+            b.close();
+
+            let b = open(&dir, None, Some(B));
+            b.close_for_restart();
+            let note = dir.join(goose_wallet_app::backend::RESTART_FILE);
+            assert!(note.is_file());
+            let b = open(&dir, None, Some(B));
+            assert!(!note.exists());
+            assert_eq!(get(&b)["pool_url"], B);
+            assert_eq!(saved(&dir)["pool_url"], choice);
+            b.close();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_pool_chosen_in_settings_replaces_the_run_pool_and_survives_restart() {
+        let dir = folder("new-choice");
+        let b = open(&dir, Some(Edition::Full), Some(B));
+        assert_eq!(get(&b)["pool_url"], B);
+        assert_eq!(set(&b, json!({"pool_url": C}))["pool_url"], C);
+        assert_eq!(saved(&dir)["pool_url"], C);
+        b.close();
+
+        let b = open(&dir, None, None);
+        assert_eq!(get(&b)["pool_url"], C);
+        b.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_starting_edition_decides_whether_to_save_the_run_pool() {
+        for (tag, old, flag, edition, persisted) in [
+            ("light", Edition::Mini, None, Edition::Mini, B),
+            ("force-own", Edition::Mini, Some(Edition::Full), Edition::Full, A),
+            ("force-light", Edition::Full, Some(Edition::Mini), Edition::Mini, B),
+        ] {
+            let dir = folder(tag);
+            let file = dir.join("settings.json");
+            std::fs::write(
+                file,
+                json!({"own_node": old == Edition::Full, "pool_url": A}).to_string(),
+            )
+            .unwrap();
+            let b = open(&dir, flag, Some(B));
+            assert_eq!(b.edition(), edition);
+            assert_eq!(get(&b)["pool_url"], B);
+            assert_eq!(saved(&dir)["pool_url"], persisted);
+            b.close();
+
+            let b = open(&dir, None, None);
+            assert_eq!(b.edition(), edition);
+            assert_eq!(get(&b)["pool_url"], persisted);
+            b.close();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn switching_to_light_keeps_and_saves_the_run_pool() {
+        for (tag, choice, run, persisted) in [("saved", A, B, B), ("no-pool", "", B, B), ("alone", A, "", C)] {
+            let dir = folder(&format!("switch-{tag}"));
+            let b = open(&dir, Some(Edition::Full), None);
+            set(&b, json!({"pool_url": choice}));
+            b.close();
+
+            let b = open(&dir, None, Some(run));
+            let used = if run.is_empty() {
+                let r = b.call("settings.set", &json!({"own_node": false}));
+                assert_eq!(
+                    r["error"],
+                    "light mode needs a goose pool: type its address in the Mine tab first"
+                );
+                assert_eq!(b.edition(), Edition::Full);
+                assert_eq!(saved(&dir)["pool_url"], A);
+                set(&b, json!({"pool_url": C}));
+                C
+            } else {
+                B
+            };
+            assert_eq!(set(&b, json!({"own_node": false}))["pool_url"], used);
+            assert_eq!(b.edition(), Edition::Mini);
+            assert_eq!(saved(&dir)["pool_url"], persisted);
+            assert_eq!(saved(&dir)["solo"], false);
+            b.close();
+
+            let b = open(&dir, None, None);
+            assert_eq!(b.edition(), Edition::Mini);
+            assert_eq!(get(&b)["pool_url"], persisted);
+            b.close();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_mistyped_run_pool_never_replaces_the_saved_one() {
+        let dir = folder("switch-mistyped");
+        let b = open(&dir, Some(Edition::Full), None);
+        set(&b, json!({"pool_url": A}));
+        b.close();
+        for run in ["http://pool.example.org", "https://pool.example.org/x", "pool"] {
+            let b = open(&dir, None, Some(run));
+            let r = b.call("settings.set", &json!({"own_node": false}));
+            assert_eq!(r["ok"], false, "{run}: {r}");
+            assert_eq!(b.edition(), Edition::Full);
+            assert_eq!((&saved(&dir)["pool_url"], &saved(&dir)["own_node"]), (&json!(A), &json!(true)));
+            b.close();
+
+            let before = std::fs::read(dir.join("settings.json")).unwrap();
+            let cfg = Config {
+                edition: Some(Edition::Mini),
+                data: dir.clone(),
+                net: "goosecoin-3-test".into(),
+                test_params: vec![],
+                genesis_time: None,
+                peers: vec![A.into()],
+                pool_url: None,
+                allow_private_peers: false,
+            };
+            let why = Backend::open_with_run_pool(cfg, true, None, Some(run.into())).err().expect(run);
+            assert!(why.contains("--pool cannot be used"), "{run}: {why}");
+            assert_eq!(std::fs::read(dir.join("settings.json")).unwrap(), before, "{run}: a light start");
+        }
+        let b = open(&dir, Some(Edition::Mini), None);
+        assert_eq!(get(&b)["pool_url"], A, "the next start uses the saved pool");
+        b.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "gui")]
+    #[test]
+    fn a_check_with_a_run_pool_leaves_settings_byte_for_byte() {
+        let dir = folder("check");
+        let file = dir.join("settings.json");
+        let before = b"{\n  \"own_node\": true, \"pool_url\": \"\", \"solo\": true\n}\n";
+        std::fs::write(&file, before).unwrap();
+        for mode in ["--light", "--own-node"] {
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_goosecoin-wallet"))
+                .args([
+                    "--check",
+                    mode,
+                    "--net",
+                    "goosecoin-3-test",
+                    "--dev-test-net",
+                    "--peer",
+                    "http://127.0.0.1:9",
+                    "--pool",
+                    B,
+                    "--data",
+                ])
+                .arg(&dir)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{mode}: {}", String::from_utf8_lossy(&output.stderr));
+            assert_eq!(std::fs::read(&file).unwrap(), before, "{mode}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[test]
 fn settings_science_and_the_wallet_file_without_a_node() {
     let dir = std::env::temp_dir().join(format!("goose-app-settings-{}", std::process::id()));

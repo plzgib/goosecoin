@@ -378,6 +378,8 @@ struct Inner {
     /// (`Backend::key_text`, `Backend::key_file_state`).
     key_kept: Option<Zeroizing<String>>,
     settings: Settings,
+    /// The pool given for this run only. Saved when the run switches to light (`switch_gated`).
+    run_pool: Option<String>,
     activity: Activity,
     contacts: crate::contacts::Book,
     mining_on: bool,
@@ -394,6 +396,13 @@ struct Inner {
     /// The built-in pool's backup (`pool_switch`): mining is on it while the main pool is silent.
     pool_switch: pool_switch::Switch,
     resent_at: u64,
+}
+
+impl Inner {
+    /// The pool in use: this run's own, or else the saved one. Empty: mining alone.
+    fn pool_url(&self) -> &str {
+        self.run_pool.as_deref().unwrap_or(&self.settings.pool_url)
+    }
 }
 
 /// Sends on their way at once: a node keeps at most 16 waiting per sender (07 §4).
@@ -1049,6 +1058,34 @@ pub fn make_data_dir(data: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
+fn pool_url_ok(cfg: &Config, url: &str) -> Result<(), String> {
+    if url.starts_with("https://") || cfg.allow_private_peers {
+        return Ok(());
+    }
+    let host = url
+        .strip_prefix("http://")
+        .and_then(|r| r.split('/').next())
+        .map(|h| h.rsplit_once(':').map_or(h, |(a, _)| a).trim_matches(['[', ']']))
+        .unwrap_or("");
+    let local = host.eq_ignore_ascii_case("localhost")
+        || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    if local {
+        Ok(())
+    } else {
+        Err("the pool's address must start with https://".into())
+    }
+}
+
+fn pool_text_ok(cfg: &Config, url: &str) -> Result<(), String> {
+    if !url.is_empty() {
+        if goose_node::net::wire::peer_address(url).is_none() {
+            return Err("a goose pool's address looks like https://pool.example.org (no path, no user name, lowercase)".into());
+        }
+        pool_url_ok(cfg, url)?;
+    }
+    Ok(())
+}
+
 impl Backend {
     pub fn open(cfg: Config) -> Result<Arc<Backend>, String> {
         Self::open_with_faucet(cfg, true, None)
@@ -1071,24 +1108,13 @@ impl Backend {
         )
     }
 
-    /// `updater` makes the updater on the data folder, and is told whether this start counts (a test brings its
-    /// own: a test build has updates off).
-    #[cfg(test)]
-    fn open_from(
-        cfg: Config,
-        save: bool,
-        updater: impl FnOnce(&std::path::Path, bool) -> Arc<crate::update::Updater>,
-    ) -> Result<Arc<Backend>, String> {
-        Self::open_from_with_faucet(cfg, save, updater, None, false)
-    }
-
     #[cfg(test)]
     pub(crate) fn open_with_faucet_test_payments(
         cfg: Config,
         save: bool,
         faucet_override: Option<crate::faucet::DevOverride>,
     ) -> Result<Arc<Backend>, String> {
-        Self::open_from_with_faucet(cfg, save, Self::default_updater, faucet_override, true)
+        Self::open_from_with_faucet(cfg, save, Self::default_updater, faucet_override, None, true)
     }
 
     pub fn open_with_faucet(
@@ -1096,17 +1122,39 @@ impl Backend {
         save: bool,
         faucet_override: Option<crate::faucet::DevOverride>,
     ) -> Result<Arc<Backend>, String> {
-        Self::open_from_with_faucet(cfg, save, Self::default_updater, faucet_override, false)
+        Self::open_with_run_pool(cfg, save, faucet_override, None)
     }
 
+    /// Opens with the pool from `--pool`. A saving start in light mode makes it the saved choice.
+    pub fn open_with_run_pool(
+        cfg: Config,
+        save: bool,
+        faucet_override: Option<crate::faucet::DevOverride>,
+        run_pool: Option<String>,
+    ) -> Result<Arc<Backend>, String> {
+        Self::open_from_with_faucet(cfg, save, Self::default_updater, faucet_override, run_pool, false)
+    }
+
+    /// `updater` makes the updater on the data folder, and is told whether this start counts (a test brings its
+    /// own: a test build has updates off).
     fn open_from_with_faucet(
         cfg: Config,
         save: bool,
         updater: impl FnOnce(&std::path::Path, bool) -> Arc<crate::update::Updater>,
         faucet_override: Option<crate::faucet::DevOverride>,
+        mut run_pool: Option<String>,
         test_http_payments: bool,
     ) -> Result<Arc<Backend>, String> {
         make_data_dir(&cfg.data)?;
+        // a light start saves the pool from --pool, so a typo is refused here: before the settings change, and before
+        // the start is counted (it says nothing about an update)
+        if let Some(u) = &run_pool {
+            if cfg.edition.map_or_else(|| !Settings::load(&cfg.data).own_node, |ed| ed == Edition::Mini) {
+                pool_text_ok(&cfg, u).map_err(|e| {
+                    format!("the pool given with --pool cannot be used: {e}. The saved pool stays as it was.")
+                })?;
+            }
+        }
         // first of all, so that a start is counted before anything below can fail: an update that cannot open the
         // wallet is then put back after its tries. A look (--check) is no start of the program: it counts nothing
         let update = updater(&cfg.data, save);
@@ -1136,12 +1184,22 @@ impl Backend {
         if after_crash && (!settings.open_alone || settings.on_trial) {
             settings.mining_waits = true;
         }
-        if let Some(u) = &cfg.pool_url {
-            settings.pool_url = u.clone();
-            settings.solo = false;
-        }
         if let Some(ed) = cfg.edition {
             settings.own_node = ed == Edition::Full;
+        }
+        let edition = if settings.own_node {
+            Edition::Full
+        } else {
+            Edition::Mini
+        };
+        let saved_pool = if edition == Edition::Mini {
+            run_pool.take()
+        } else {
+            None
+        };
+        if let Some(u) = saved_pool.or_else(|| cfg.pool_url.clone()) {
+            settings.pool_url = u;
+            settings.solo = false;
         }
         // the settings could not be read: the window opens all the same, on the network's own pool, so that the person
         // can look at them. Until then nothing goes out and nothing is saved (`Settings::unread`)
@@ -1165,7 +1223,6 @@ impl Backend {
         if settings.fetchers.is_empty() && cfg.net == "goosecoin-main" {
             settings.fetchers = MAIN_FETCHERS.iter().map(|s| s.to_string()).collect();
         }
-        let edition = if settings.own_node { Edition::Full } else { Edition::Mini };
         if edition == Edition::Mini && settings.pool_url.is_empty() {
             return Err("without its own node the wallet needs a goose pool: start it with --pool URL".into());
         }
@@ -1180,7 +1237,8 @@ impl Backend {
         crate::proxy::set(&settings.proxy)?;
         // an own node that cannot start does not keep the wallet from opening: it opens without one and says why
         // (`chain.status`). A look (--check) is there to find out, so it fails
-        let (engine, trouble) = match start_engine(&cfg, &p, edition, &settings.pool_url) {
+        let pool = run_pool.as_deref().unwrap_or(&settings.pool_url);
+        let (engine, trouble) = match start_engine(&cfg, &p, edition, pool) {
             Ok(e) => (e, None),
             Err(t) if !save => return Err(t.text),
             Err(t) => {
@@ -1218,6 +1276,7 @@ impl Backend {
                 keys: None,
                 key_kept: None,
                 settings,
+                run_pool,
                 activity: Activity::load(&cfg.data),
                 contacts: crate::contacts::Book::load(&cfg.data),
                 mining_on: false,
@@ -1452,9 +1511,12 @@ impl Backend {
             }
             return Ok(());
         }
-        let pool = lock(&self.inner).settings.pool_url.clone();
+        let pool = lock(&self.inner).pool_url().to_string();
         if ed == Edition::Mini && pool.is_empty() {
             return Err("light mode needs a goose pool: type its address in the Mine tab first".into());
+        }
+        if ed == Edition::Mini {
+            self.pool_text_ok(&pool)?; // a mistyped --pool never replaces the saved one
         }
         // the wallet's own next try stays when it was: the person's click does not put it off
         let new = start_engine(&self.cfg, &self.p, ed, &pool).map_err(|t| {
@@ -1464,9 +1526,15 @@ impl Backend {
         // saved before the switch: a save that fails leaves the old engine running and the setting as it was
         {
             let mut i = lock(&self.inner);
-            let was = std::mem::replace(&mut i.settings.own_node, own_node);
+            let old = (i.settings.own_node, i.settings.pool_url.clone(), i.settings.solo);
+            i.settings.own_node = own_node;
+            // as at a light start with --pool: a restart goes on with the pool this wallet reads and sends through
+            if let Some(url) = i.run_pool.as_ref().filter(|_| ed == Edition::Mini) {
+                i.settings.pool_url = url.clone();
+                i.settings.solo = false;
+            }
             if let Err(e) = i.settings.save(&self.cfg.data) {
-                i.settings.own_node = was;
+                (i.settings.own_node, i.settings.pool_url, i.settings.solo) = old;
                 drop(i);
                 stop_engine(&new);
                 return Err(e);
@@ -1522,7 +1590,7 @@ impl Backend {
     }
 
     fn node_again(&self) {
-        let pool = lock(&self.inner).settings.pool_url.clone();
+        let pool = lock(&self.inner).pool_url().to_string();
         match start_engine(&self.cfg, &self.p, Edition::Full, &pool) {
             Ok(new) => {
                 {
@@ -1613,9 +1681,9 @@ impl Backend {
     /// The pool mining goes to: the chosen one, or its built-in backup while the main pool is silent.
     fn mining_pool_url(&self) -> String {
         let i = lock(&self.inner);
-        match pool_switch::backup_of(&self.cfg.net, &i.settings.pool_url) {
+        match pool_switch::backup_of(&self.cfg.net, i.pool_url()) {
             Some(b) if i.pool_switch.on_backup => b.to_string(),
-            _ => i.settings.pool_url.clone(),
+            _ => i.pool_url().to_string(),
         }
     }
 
@@ -1666,7 +1734,7 @@ impl Backend {
     fn mining_builtin_pool(&self) -> bool {
         let built_in = {
             let i = lock(&self.inner);
-            i.mining_on && pool_switch::backup_of(&self.cfg.net, &i.settings.pool_url).is_some()
+            i.mining_on && pool_switch::backup_of(&self.cfg.net, i.pool_url()).is_some()
         };
         built_in && self.mode() == "pool"
     }
@@ -1707,21 +1775,7 @@ impl Backend {
     /// The pool gets the wallet's sign-in and, for the Mini, shows its balance: https, or this
     /// computer (or a private network when private peers are allowed, for tests).
     fn pool_url_ok(&self, url: &str) -> Result<(), String> {
-        if url.starts_with("https://") || self.cfg.allow_private_peers {
-            return Ok(());
-        }
-        let host = url
-            .strip_prefix("http://")
-            .and_then(|r| r.split('/').next())
-            .map(|h| h.rsplit_once(':').map_or(h, |(a, _)| a).trim_matches(['[', ']']))
-            .unwrap_or("");
-        let local = host.eq_ignore_ascii_case("localhost")
-            || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
-        if local {
-            Ok(())
-        } else {
-            Err("the pool's address must start with https://".into())
-        }
+        pool_url_ok(&self.cfg, url)
     }
 
     fn keys(&self) -> Result<Arc<Keys>, String> {
@@ -2778,7 +2832,7 @@ impl Backend {
     fn mode(&self) -> &'static str {
         match self.edition() {
             Edition::Mini => "pool",
-            Edition::Full if lock(&self.inner).settings.pool_url.is_empty() => "alone",
+            Edition::Full if lock(&self.inner).pool_url().is_empty() => "alone",
             Edition::Full => "pool",
         }
     }
@@ -2789,7 +2843,7 @@ impl Backend {
             let i = lock(&self.inner);
             i.pool_name.clone()
         };
-        let builtin = pool_switch::builtin_name(&self.cfg.net, &lock(&self.inner).settings.pool_url);
+        let builtin = pool_switch::builtin_name(&self.cfg.net, lock(&self.inner).pool_url());
         let name = match name {
             Some(n) => n,
             // the built-in pool's name is known (its backup takes sign-ins for it too): a start while the
@@ -2800,7 +2854,7 @@ impl Backend {
                 n
             }
             None => {
-                let pool = lock(&self.inner).settings.pool_url.clone();
+                let pool = lock(&self.inner).pool_url().to_string();
                 let r = NodeClient::new(&pool, &self.p)?.call("GET", "/pool/info", None)?;
                 let n = r
                     .get("name")
@@ -3463,7 +3517,7 @@ impl Backend {
         let i = lock(&self.inner);
         let s = &i.settings;
         Ok(
-            json!({"threads": s.threads, "max_threads": max_threads(), "proxy": s.proxy, "pool_url": s.pool_url,
+            json!({"threads": s.threads, "max_threads": max_threads(), "proxy": s.proxy, "pool_url": i.pool_url(),
                   "start_mining": s.start_mining, "open_alone": s.open_alone, "mining_waits": s.mining_waits, "mining_toasts": s.mining_toasts, "idle_lock": s.idle_lock,
                   "idle_lock_minutes": IDLE_LOCK_SECONDS / 60, "keep_in_tray": s.keep_in_tray, "faucet_seen": s.faucet_seen, "language": s.language, "own_node": s.own_node, "node_trouble": trouble, "classic_mining": s.classic_mining,
                   "unread": s.unread,
@@ -3796,18 +3850,13 @@ impl Backend {
 
     /// A pool address as the wallet takes it (empty is fine: solo): the same check wherever it is used.
     fn pool_text_ok(&self, url: &str) -> Result<(), String> {
-        if !url.is_empty() {
-            if goose_node::net::wire::peer_address(url).is_none() {
-                return Err("a goose pool's address looks like https://pool.example.org (no path, no user name, lowercase)".into());
-            }
-            self.pool_url_ok(url)?;
-        }
-        Ok(())
+        pool_text_ok(&self.cfg, url)
     }
 
     /// Which goose pool the wallet mines for. Empty means mining solo, and only the wallet's own node can do
     /// that. The same check as everywhere else: https, or this computer. Mining moves over at once.
     fn set_pool(&self, url: &str) -> Result<(), String> {
+        let _one = lock(&self.engine_gate); // a switch to light waits: a choice undone below must not change its pool
         let url = url.trim().trim_end_matches('/');
         if self.edition() == Edition::Mini {
             return Err(
@@ -3817,8 +3866,8 @@ impl Backend {
         self.pool_text_ok(url)?;
         let old = {
             let mut i = lock(&self.inner);
-            let old = (i.settings.pool_url.clone(), i.settings.solo, i.pool_name.take());
-            i.settings.pool_url = url.to_string();
+            let saved = std::mem::replace(&mut i.settings.pool_url, url.to_string());
+            let old = (saved, i.settings.solo, i.run_pool.take(), i.pool_name.take());
             i.settings.solo = url.is_empty();
             old
         };
@@ -3834,7 +3883,8 @@ impl Backend {
                 let mut i = lock(&self.inner);
                 i.settings.pool_url = old.0;
                 i.settings.solo = old.1;
-                i.pool_name = old.2;
+                i.run_pool = old.2;
+                i.pool_name = old.3;
             }
             if lock(&self.inner).mining_on && self.keys().is_ok() {
                 let _ = self.apply_mining(true, None);
@@ -5444,6 +5494,12 @@ impl Backend {
         restart_ok(true, sending, open && self.key_protected()).then_some(no_send)
     }
 
+    /// Whether the original `--pool` still applies on restart.
+    #[cfg(feature = "gui")]
+    pub(crate) fn keep_run_pool_on_restart(&self) -> bool {
+        self.edition() == Edition::Full && lock(&self.inner).run_pool.is_some()
+    }
+
     /// The program a restart starts: where the update was put.
     pub fn restart_program(&self) -> Option<PathBuf> {
         self.update.program()
@@ -5650,8 +5706,12 @@ mod early_start_tests {
 
     /// Opens the wallet as version 1.0.1 with updates on, in a way that fails; the words of the failure.
     fn failed_open(dir: &Path, net: &str, edition: Edition, save: bool) -> String {
+        failed_open_with(dir, net, Some(edition), save, None)
+    }
+
+    fn failed_open_with(dir: &Path, net: &str, edition: Option<Edition>, save: bool, run_pool: Option<String>) -> String {
         let cfg = Config {
-            edition: Some(edition),
+            edition,
             data: dir.to_path_buf(),
             net: net.into(),
             test_params: vec![],
@@ -5660,10 +5720,11 @@ mod early_start_tests {
             pool_url: None,
             allow_private_peers: false,
         };
-        let r = Backend::open_from(cfg, save, |data, count_start| {
+        let updater = |data: &Path, count_start: bool| {
             let src = Sources { package: Some("goosecoin-wallet-test".into()), ..Sources::official() };
             Updater::with_launch(data.to_path_buf(), src, Some(dir.join("goosecoin-wallet")), "1.0.1", true, count_start)
-        });
+        };
+        let r = Backend::open_from_with_faucet(cfg, save, updater, None, run_pool, false);
         r.err().expect("this open fails")
     }
 
@@ -5686,6 +5747,20 @@ mod early_start_tests {
         failed_open(&dir, "goosecoin-3-test", Edition::Mini, true);
         assert_eq!(program(&dir), b"program 1.0.0");
         assert_eq!(launch(&dir).refused, [Version(1, 0, 1)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A mistyped `--pool` says nothing about the update: a light start refuses it, however often, and counts nothing.
+    #[test]
+    fn a_mistyped_pool_never_puts_an_update_back() {
+        let dir = updated("typo");
+        std::fs::write(dir.join("settings.json"), r#"{"pool_url": "https://pool.example.org"}"#).unwrap();
+        for edition in [None, Some(Edition::Mini)].repeat(MAX_START_TRIES as usize) {
+            let e = failed_open_with(&dir, "goosecoin-3-test", edition, true, Some("htp:/not a pool".into()));
+            assert!(e.contains("--pool cannot be used"), "{e}");
+        }
+        assert_eq!(launch(&dir).starts, 0);
+        assert_eq!(program(&dir), b"program 1.0.1");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5748,6 +5823,41 @@ mod lock_tests {
     pub(super) fn done(b: &Backend, dir: &Path) {
         b.stop_engines();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_pool_save_restores_the_run_pool_and_the_saved_choice() {
+        let dir = std::env::temp_dir().join(format!("goose-app-pool-save-failed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        std::fs::write(&file, r#"{"own_node": true, "solo": true}"#).unwrap();
+        let run = "http://127.0.0.1:9";
+        let cfg = Config {
+            edition: None,
+            data: dir.clone(),
+            net: "goosecoin-3-test".into(),
+            test_params: vec![],
+            genesis_time: None,
+            peers: vec![run.into()],
+            pool_url: None,
+            allow_private_peers: false,
+        };
+        let b = Backend::open_with_run_pool(cfg, true, None, Some(run.into())).unwrap();
+        b.set_science_port(9);
+        lock(&b.inner).pool_name = Some("old-pool".into());
+        std::fs::rename(&file, dir.join("settings.before")).unwrap();
+        std::fs::create_dir(&file).unwrap();
+
+        assert!(b.set_pool("http://localhost:9").unwrap_err().contains("cannot write"));
+        assert!(b.switch(false).unwrap_err().contains("cannot write"));
+        let i = lock(&b.inner);
+        assert!(i.settings.own_node && i.settings.solo && i.settings.pool_url.is_empty());
+        assert_eq!(i.run_pool.as_deref(), Some(run));
+        assert_eq!(i.pool_name.as_deref(), Some("old-pool"));
+        drop(i);
+        assert_eq!(b.edition(), Edition::Full);
+        done(&b, &dir);
     }
 
     /// A mining start that waits for the gate while the wallet locks must find no keys. Not left to luck: the
