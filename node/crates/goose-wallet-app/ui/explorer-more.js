@@ -21,8 +21,9 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
   const KINDS = new Map([['all', 'All'], ['in', 'Received'], ['out', 'Sent'], ['mined', 'Mined'], ['science', 'Science']]);
   const PAGES = new Map([['sends', 'All sends'], ['waiting', 'Waiting sends'], ['top', 'Top holders'], ['charts', 'Charts']]), owns = r => PAGES.has(r.page);
   const AGAIN = '<button class="btn sm" data-act="ex-again">Try again</button>', OLD = 'this page of the list is too old: open its first page', MISSING = 'the explorer server has no such block', UNREAD = 'the explorer server’s answer does not read';
-  // The overview and its chain check survive page changes. The page can fail on its own.
-  const S = { r: {}, b: null, state: '', overview: null, check: '', got: {}, why: '', seq: 0, done: -1, busy: false, tip: null, statsSeq: -1 };
+  const OFF = { off: true };
+  // The checked tip survives page changes. The last attempt also counts when the server is down.
+  const S = { r: {}, b: null, state: '', overview: null, check: '', got: {}, why: '', seq: 0, done: -1, busy: false, tip: null, tried: null, statsSeq: -1 };
 
   const big = v => /^\d{1,30}$/.test(v) ? BigInt(v) : null, goose = v => (v = big(v)) == null ? '?' : fmt(fromBase(v), 2, 8), count = v => big(v) == null ? '?' : num(v);
   const rows = l => (Array.isArray(l) ? l : []).filter(r => r && typeof r === 'object'), end = a => exEnd(exAddr(a)), cursor = t => /^\d{1,19}$/.test(t) ? t : null;
@@ -33,12 +34,14 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
     const h = d && d.height;
     return typeof h === 'string' && /^\d+$/.test(h) && Number.isSafeInteger(Number(h)) ? Number(h) : null;
   };
-  const behind = d => x.tip() == null || height(d) == null ? 0 : x.tip() - height(d);
+  const behind = (d, tip = x.tip()) => tip == null || height(d) == null ? 0 : tip - height(d);
   const readTo = d => `which has read every block up to ${count(height(d))}`;
   // the words for a server too far from the node, or ''
-  const apart = d => { const n = behind(d); return n > LATE ? `The explorer server is ${some(n, 'block')} behind the chain.` : n < -LATE ? `The explorer server is ${some(-n, 'block')} ahead of the node.` : ''; };
+  const apart = (d, tip) => { const n = behind(d, tip); return n > LATE ? `The explorer server is ${some(n, 'block')} behind the chain.` : n < -LATE ? `The explorer server is ${some(-n, 'block')} ahead of the node.` : ''; };
   const blocked = () => S.state === 'on' ? apart(S.overview) || S.check : '';
   const on = () => S.state === 'on' && !blocked();
+  const retry = () => S.state === 'failed' || blocked();
+  const staleDays = () => Math.abs(behind(S.got.days)) >= LATE;
 
   const route = p => PAGES.has(p[0]) ? { page: p[0], before: p[0] === 'sends' ? cursor(p[1]) : null } : null, hash = r => 'explorer/' + r.page + (r.before ? '/' + r.before : '');
 
@@ -47,11 +50,11 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
   function needs(r, brief) {
     const all = r.page === 'home' ? [['sends'], ['days']] : r.page === 'blocks' ? [['blocks', r.top == null ? {} : { before: r.top + 1 }]] : r.page === 'block' ? S.b && S.b.miner != null ? [['block', { height: S.b.height }]] : []
       : owns(r) ? [[r.page === 'charts' ? 'days' : r.page, r.before ? { before: r.before } : {}]] : r.page === 'address' ? [['address', { addr: r.q }], ['waiting', { addr: r.q }], ['days', { addr: r.q }], ...r.top == null ? [['history', { addr: r.q, kind: r.kind, ...(r.before && { before: r.before }) }]] : []] : [];
-    return all.filter(n => !brief || n[0] !== 'days' || !S.got.days);
+    return all.filter(n => !brief || n[0] !== 'days' || !S.got.days || staleDays());
   }
   const read = async (what, args) => { const d = await call('explorer.read', { what, ...args }); if (!d || typeof d !== 'object') throw new Error(UNREAD); return d; };
-  async function checkOverview(d) {
-    const far = apart(d), tip = x.tip(), remote = height(d), unread = 'The block could not be read.';
+  async function checkOverview(d, tip) {
+    const far = apart(d, tip), remote = height(d), unread = 'The block could not be read.';
     if (far) return far;
     if (tip == null || remote == null) return unread;
     const at = Math.min(tip, remote);
@@ -68,30 +71,36 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
   }
   async function load(r, brief, b = S.b, probe = false) {
     if (r.q === null) return false; S.b = b;
-    const seq = ++S.seq;
-    let probing = S.state !== 'on' || r.page === 'home' || x.tip() !== S.tip || probe;
-    S.busy = true; S.tip = x.tip();
+    const seq = ++S.seq, tip = x.tip();
+    let probing = S.state !== 'on' || r.page === 'home' || tip !== S.tip || probe;
+    S.busy = true; S.tried = tip;
     try {
       if (probing) {
         const overview = await read('overview');
         if (seq !== S.seq) return false;
-        const check = overview.off ? '' : await checkOverview(overview);
+        const check = overview.off ? '' : await checkOverview(overview, tip);
         if (seq !== S.seq) return false;
+        S.tip = tip;
         S.overview = overview.off ? null : overview;
         S.check = check;
         S.state = overview.off ? 'off' : 'on';
         probing = false;
       }
       const want = on() ? needs(r, brief) : [];
-      const data = await Promise.all(want.map(n => read(...n)));
+      const data = await Promise.all(want.map(async n => {
+        const reply = await read(...n);
+        if (reply.off) throw OFF;
+        return reply;
+      }));
       if (seq !== S.seq) return false;
-      if (data.some(d => d.off)) throw new Error(UNREAD);
       S.why = '';
       want.forEach(([what], i) => { S.got[what] = data[i]; });
     } catch (e) {
       if (seq !== S.seq) return false;
-      S.why = exWhy(e);
-      if (probing) { S.state = 'failed'; S.overview = null; }
+      S.why = e === OFF ? '' : exWhy(e);
+      if (e === OFF || probing || (S.why !== OLD && S.why !== MISSING)) {
+        S.state = e === OFF ? 'off' : 'failed'; S.overview = null;
+      }
     }
     if (!on() || S.why) S.got = { stats: S.got.stats, why: S.got.why };
     S.busy = false; S.done = seq;
@@ -100,10 +109,12 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
   // The chain moved: a page that shows its newest part is read again. `again`: some seconds passed, and it is read again
   // when the server had not come to the newest block yet
   function follow(again) {
-    const r = S.r, live = r.page === 'block' ? S.b && S.b.miner != null && !S.got.block : ['home', 'blocks', 'sends', 'waiting', 'top'].includes(r.page) && r.top == null && !r.before;
-    const gap = behind(r.page === 'home' ? S.overview : S.got[needs(r)[0]?.[0]]), moved = x.tip() !== S.tip;
-    if (!S.busy && r.page !== 'address' && ((moved && blocked()) ||
-      (live && (S.state === 'on' || r.page === 'home') && (moved || (again && gap > 0 && gap <= LATE))))) load(r, true, S.b, !!again);
+    const r = S.r;
+    if (S.busy || r.page === 'address' || (r.page === 'block' && !S.b)) return;
+    const live = r.page === 'block' ? S.b.miner != null && !S.got.block : ['home', 'blocks', 'sends', 'waiting', 'top'].includes(r.page) && r.top == null && !r.before;
+    const gap = behind(r.page === 'home' ? S.overview : S.got[needs(r)[0]?.[0]]), moved = x.tip() !== S.tried;
+    if ((moved && (retry() || (r.page === 'charts' && staleDays()))) ||
+      (live && (S.state === 'on' || r.page === 'home') && (moved || (again && !blocked() && gap > 0 && gap <= LATE)))) load(r, true, S.b, !!again);
   }
   // another page is on show; one more page of the same address keeps its totals
   function enter(r) {
@@ -224,9 +235,9 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
   function reward(b) {
     const card = $('#ex-b-rw'), d = S.got.block, head = '<h3 id="ex-b-rh">Where the reward went</h3>';
     const why = blocked();
-    if (why) { card.hidden = false; setHTML(card, head + `<p class="mut">${esc(why)}</p>`); return null; }
+    if (why) { card.hidden = false; setHTML(card, head + `<p class="mut">${esc(why)}</p>` + AGAIN); return null; }
     const other = d && d.id !== b.id ? 'The explorer server has another block at this height' : d || !S.why ? '' : S.why === MISSING ? 'The explorer server has not reached this block yet' : `The explorer server could not be read (${S.why})`;
-    if (other) setHTML(card, head + `<p class="mut">${esc(other)}, so this is not shown.</p>` + (S.why === MISSING ? AGAIN : ''));
+    if (other) setHTML(card, head + `<p class="mut">${esc(other)}, so this is not shown.</p>` + AGAIN);
     card.hidden = !d && !other; if (card.hidden) setHTML(card, '');
     if (!d || other) return null;
     const n = Object.fromEntries(['reward', 'to_pool', 'to_vault', 'fees', 'fees_burned', 'fees_to_pool', 'granted_pool', 'granted_vault'].map(k => [k, big(d[k])])), l = rows(d.miners), all = l.reduce((s, m) => s == null || big(m.amount) == null ? null : s + big(m.amount), 0n);
@@ -313,10 +324,10 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
     return true;
   }
   // the words over the list of sends a node alone gives, when there is a server that should have given more
-  const instead = a => { const why = S.r.top == null && doubt(a); return why ? `<b>${esc(why)}</b> <span>So only what the node itself can list is here.</span> ` : ''; };
+  const instead = a => { const why = doubt(a); return why ? `<b>${esc(why)}</b> <span>So only what the node itself can list is here.</span> ${AGAIN} ` : ''; };
   // the sends of this address that wait for a block, and whether there is a new block they may be in
   const due = () => on() ? rows(S.got.waiting && S.got.waiting.sends).filter(t => [t.from, t.to].includes(S.r.q)) : [];
-  const waits = () => !S.busy && x.tip() !== S.tip && (blocked() || apart(S.got.address) || due().length > 0);
+  const waits = unused => !S.busy && x.tip() !== S.tried && (unused || retry() || apart(S.got.address) || due().length > 0);
 
   return { route, hash, owns, view, paint, load, follow, enter, home, chain, row, reward,
     on, serves, address, save, instead, due, waits,

@@ -169,9 +169,9 @@ const cells = (e, sel) => e.$$(sel + ' tbody tr').map((r) => r.children.map((c) 
   let up = true; e = explorer(its(), at36, (w, a) => { if (!up) throw new Error('gone'); return real()(w, a); }); await e.go('address/' + A); up = false; e.X.acts['ex-again'](); await e.p.settle(4);
   check(e.seen().includes('The explorer server could not be read (gone).') && !e.seen().includes('Earned from science') && e.$$('#ex-a-sends tr.click').length === 1, 'gone meanwhile');
 }
-{ // a slow history leaves time to show the node's sends, without letting a late answer redraw another page
+{ // a slow history leaves time to show the node's sends, without replacing newer history
   let finish;
-  const delayed = (w, a) => w === 'history' ? new Promise(resolve => { finish = () => resolve(real()(w, a)); }) : real()(w, a);
+  const delayed = (w, a) => w === 'history' && a.kind !== 'science' ? new Promise(resolve => { finish = () => resolve(real()(w, a)); }) : real()(w, a);
   const e = explorer(its(), at36, delayed);
   await e.go('address/' + A);
   await new Promise(resolve => setTimeout(resolve, 300));
@@ -180,9 +180,34 @@ const cells = (e, sel) => e.$$(sel + ' tbody tr').map((r) => r.children.map((c) 
   finish(); await e.p.settle(4);
   check(e.$('#ex-a-sh').textContent === 'History' && e.$$('#ex-a-sends tr.click').length > 1, 'slow history: replace the node sends');
   await e.go('address/' + A + '/mined');
-  await e.go('blocks');
+  await e.go('address/' + A + '/science');
+  const before = e.calls.length;
   finish(); await e.p.settle(4);
-  check(!!e.$('#ex-bl-h') && !e.$('#ex-a-sends'), 'late history leaves the new page alone');
+  check(cells(e, '#ex-a-sends').some(row => row.includes('from the science vault')) && !cells(e, '#ex-a-sends').some(row => row.startsWith('mined |')), 'late mined history leaves science history on screen');
+  check(e.calls.length === before, 'abandoned history does not start a node sends scan');
+}
+{ // replies from a different address must not change the one on screen
+  let balance, sends;
+  const e = explorer((n, a) => a.addr !== A ? on(holds({ sends: [send(1, OTHER, ME)] }))(n, a)
+    : new Promise(resolve => { if (a.before === 1) balance = resolve; else sends = resolve; }));
+  await e.go('address/' + A + '/40'); await e.go('address/' + ME);
+  balance(holds({ address: A, balance_goose: '42' })); await e.p.settle(4);
+  check(e.$('#ex-a-bal').textContent.includes('12.50 GOOSE'), 'late node balance leaves the current address alone');
+  sends(holds({ address: A, balance_goose: '99' })); await e.p.settle(4);
+  check(e.$('#ex-a-bal').textContent.includes('12.50 GOOSE') && e.$$('#ex-a-sends tr.click').length === 1, 'late node sends leave the current address alone');
+}
+{ // On the same page, keep the newer balance when an earlier node read completes.
+  let balance, scan, history;
+  const off = explorer((n, a) => a.before === 1 ? new Promise(resolve => { balance = resolve; }) : holds());
+  await off.go('address/' + ME);
+  balance(holds({ balance_goose: '42' })); await off.p.settle(4);
+  check(off.$('#ex-a-bal').textContent.includes('12.50 GOOSE'), 'late balance cannot replace the balance from completed node sends');
+  const on = explorer((n, a) => n === 'chain.address' && !a.before ? new Promise(resolve => { scan = resolve; }) : its()(n, a),
+    at36, (w, a) => w === 'history' ? new Promise(resolve => { history = () => resolve(real()(w, a)); }) : real()(w, a));
+  await on.go('address/' + A); await new Promise(resolve => setTimeout(resolve, 250));
+  history(); await on.p.settle(4);
+  scan(holds({ address: A, height: 36000, balance_goose: '42' })); await on.p.settle(4);
+  check(on.$('#ex-a-sh').textContent === 'History' && on.$('#ex-a-bal').textContent.includes('56.9783041 GOOSE'), 'late node scan cannot replace accepted server history and balance');
 }
 // the node's list of blocks for the overview and the block list: made up, but for the ids and miners the server names too
 const chain = (tip = 36000) => (name, a) => { if (name === 'chain.block') return { id: blockId(a.height), height: a.height }; if (name !== 'chain.blocks') throw new Error('not asked for'); const top = a.before ? a.before - 1 : tip;
@@ -350,9 +375,9 @@ const bend = (o) => (Array.isArray(o) ? o.map(bend) : o && typeof o === 'object'
     tip = 36001;
     return { ...local(n, a), id: fork ? id(9) : REAL.overview.id };
   }, { tip: () => tip }, real());
-  await changing.go('sends'); check(!changing.$('#ex-m-list table'), 'a tip replaced between replies is refused');
+  await changing.go('charts'); check(!changing.$('.ex-charts'), 'a tip replaced between replies is refused');
   fork = false; changing.X.tick(); await changing.p.settle(4);
-  check(!!changing.$('#ex-m-list table') && changing.asked.filter(([n]) => n === 'overview').length === 2, 'the next block retries the comparison at the same height and accepts a healthy server');
+  check(!!changing.$('.ex-charts') && changing.asked.filter(([n]) => n === 'overview').length === 2, 'a blocked Charts retries the comparison at the same height and accepts a healthy server');
   const landed = explorer((n, a) => { if (n === 'chain.block') tip++; return local(n, a); }, { tip: () => tip }, real());
   tip = 36000; await landed.go('explorer');
   check(landed.seen().includes('Circulating') && landed.calls.some(([n, a]) => n === 'chain.block' && a.height === 36000), 'a new block landing does not change the height compared');
@@ -367,23 +392,80 @@ const bend = (o) => (Array.isArray(o) ? o.map(bend) : o && typeof o === 'object'
   await block.go('block/36000');
   check(block.$$('#ex-seg a').length === 5 && !!block.$('#ex-b-rw [data-act="ex-again"]'), 'a missing reward keeps the links and offers a retry');
   missing = false; block.X.acts['ex-again'](); await block.p.settle(4);
-  check(block.seen().includes('The whole reward'), 'missing reward recovers in place');
+  check(block.seen().includes('The whole reward') && block.asked.filter(([w]) => w === 'overview').length === 2, 'Try again probes a fresh overview before restoring the missing reward');
   const old = explorer(local, at36, (w, a) => {
     if (w === 'sends' && a.before) throw new Error('this page of the list is too old: open its first page');
     return real()(w, a);
   });
   await old.go('sends/5');
   check(old.$$('#ex-seg a').length === 5 && !!old.$('#ex-m-list a[href="#explorer/sends"]'), 'expired sends keep server links and link to the first page');
-  for (const detail of [() => { throw new Error('busy'); }, () => ({ off: true })]) {
-    const e = explorer(local, at36, (w, a) => w === 'sends' ? detail() : real()(w, a));
-    await e.go('sends');
-    check(e.$$('#ex-seg a').length === 5 && !!e.$('#ex-m-list [data-act="ex-again"]'), 'a good overview counts even if the first detail read fails');
-  }
+  await old.go('top');
+  check(old.asked.filter(([w]) => w === 'overview').length === 1, 'an expired cursor keeps the accepted verdict when changing pages');
+  const off = explorer(local, at36, (w, a) => w === 'sends' ? { off: true } : real()(w, a));
+  await off.go('sends');
+  check(off.$$('#ex-seg a').length === 2 && off.seen().includes('There is none to ask yet.'), 'a detail that reads off removes the links and says the server is off');
+  let detailOff = false;
+  const partial = explorer(its(), at36, (w, a) => detailOff && w === 'history' ? { off: true }
+    : detailOff && w === 'days' ? new Promise(() => {}) : real()(w, a));
+  await partial.go('address/' + A);
+  detailOff = true; await partial.go('address/' + A + '/mined');
+  check(partial.$$('#ex-seg a').length === 2 && partial.$('#ex-a-sh').textContent === 'Newest sends', 'an off answer takes effect while another detail is pending');
   let up = true;
   const focus = explorer(local, at36, (w, a) => up ? real()(w, a) : { off: true });
   await focus.go('blocks');
   focus.$('#ex-seg a[href="#explorer/blocks"]').focus(); up = false; focus.refresh(); await focus.p.settle(4);
   check(focus.p.document.activeElement === focus.$('#ex-seg a[href="#explorer/blocks"]'), 'changing server links preserves keyboard focus on Blocks');
+}
+{ // A failed detail prompts a fresh check even on pages that normally stay put.
+  for (const [path, detail, restored] of [['charts', 'days', '.ex-charts'], ['sends/9', 'sends', '#ex-m-list table'],
+    ['blocks/36000', 'blocks', '#ex-list th.wide'], ['address/' + A, 'history', '#ex-m-kinds a']]) {
+    let tip = 36000, fail = true;
+    const e = explorer((n, a) => n === 'chain.address' ? its()(n, a) : chain(tip)(n, a), { tip: () => tip }, (w, a) => {
+      if (w === detail && fail) throw new Error('busy');
+      return real({ overview: { ...REAL.overview, height: String(tip), id: blockId(tip) } })(w, a);
+    });
+    await e.go(path);
+    const failed = e.$$('#ex-seg a').length === 2 && e.seen().includes('busy');
+    fail = false; tip++; e.X.tick(); await e.p.settle(4);
+    check(failed && !!e.$(restored) && e.asked.filter(([w]) => w === 'overview').length === 2, 'failed detail recovers on the next block: ' + detail);
+  }
+  let fail = true;
+  const e = explorer(chain(), at36, (w, a) => { if (w === 'days' && fail) throw new Error('busy'); return real()(w, a); });
+  await e.go('charts'); fail = false; await e.go('sends');
+  check(!!e.$('#ex-m-list table') && e.asked.filter(([w]) => w === 'overview').length === 2, 'a different page probes again after a failed detail');
+}
+{ // Retry a down server once for each new block, even on a block or address page.
+  for (const path of ['block/36000', 'address/' + A]) {
+    let tip = 36000;
+    const local = (n, a) => n === 'chain.address' ? its()(n, a) : { ...REAL['block-split'], height: a.height, miner: OTHER };
+    const e = explorer(local, { tip: () => tip }, () => { throw new Error('gone'); });
+    await e.go(path);
+    const button = !!e.$('[data-act="ex-again"]');
+    for (let i = 0; i < 5; i++) {
+      tip++;
+      for (let j = 0; j < 8; j++) { e.X.tick(); await e.p.settle(4); }
+    }
+    check(button && e.asked.map(([w]) => w).join() === Array(6).fill('overview').join(), 'down server offers Try again and is probed once per block: ' + path.split('/')[0]);
+  }
+}
+{ // Changing pages at a new tip must not borrow the previous tip's verdict.
+  let tip = 36000, finish;
+  const e = explorer((n, a) => n === 'chain.block' && tip === 36001 && !finish
+    ? new Promise(resolve => { finish = () => resolve(chain()(n, a)); }) : chain()(n, a), { tip: () => tip }, real());
+  await e.go('sends'); tip++; e.X.tick(); await e.p.settle(4);
+  await e.go('charts'); finish(); await e.p.settle(4);
+  check(!!e.$('.ex-charts') && e.asked.filter(([w]) => w === 'overview').length === 3, 'navigation probes the new tip while the first check is pending');
+}
+{ // Both stages of an abandoned probe must leave a newer page alone.
+  for (const stage of ['overview', 'chain.block']) {
+    let finish;
+    const e = explorer((n, a) => n === stage && !finish ? new Promise(resolve => { finish = () => resolve({ ...chain()(n, a), id: id(9) }); }) : chain()(n, a),
+      at36, (w, a) => w === stage && !finish ? new Promise(resolve => { finish = () => resolve({ ...REAL.overview, id: id(9) }); }) : real()(w, a));
+    await e.go('sends'); await e.go('charts');
+    const before = e.calls.length;
+    finish(); await e.p.settle(4); e.X.tick();
+    check(e.calls.length === before && !!e.$('.ex-charts') && e.$$('#ex-seg a').length === 5, 'a late ' + stage + ' probe leaves Charts alone');
+  }
 }
 { // A previously served address falls back as soon as the server is too far behind.
   let tip = 36000;
@@ -434,6 +516,18 @@ const bend = (o) => (Array.isArray(o) ? o.map(bend) : o && typeof o === 'object'
   check((t.match(/This shows after the chain’s first whole day\./g) || []).length === 2 && t.includes('No science was paid yet.') && e.$$('.chart-line').length === 0, 'the chain\'s first day says so');
   t = await explorer(chain(), at36, real({ days: { height: '36000', days: [] } })).go('charts'); check(t.includes('No send is in a block yet.') && !/NaN|undefined|null/.test(t), 'no days at all');
   e = explorer(chain(), at36, real({ days: bend(REAL.days) })); t = await e.go('charts'); check(!e.box.querySelector('img') && !e.$('.chart svg') && t.includes('cannot be read'), 'hostile days draw nothing');
+}
+{ // The server and node advance together without blanking the open charts.
+  let tip = 36000;
+  const e = explorer(chain(), { tip: () => tip }, (w, a) => real({
+    overview: { ...REAL.overview, height: String(tip), id: blockId(tip) }, days: { ...REAL.days, height: String(tip) },
+  })(w, a));
+  await e.go('charts');
+  let stays = true;
+  for (let i = 0; i < 15; i++) {
+    tip++; e.X.tick(); stays &&= !!e.$('.ex-charts'); await e.p.settle(4); stays &&= !!e.$('.ex-charts');
+  }
+  check(stays && e.asked.filter(([w]) => w === 'days').length === 2, 'Charts stay visible over 15 blocks and refresh their days');
 }
 { // hostile answers stay text, wherever they are
   const e = explorer(its(), at36, real({ history: { ...bend(REAL.history), lines: [...bend(REAL.history.lines), null, 7, { ...bend(REAL.history.lines[1]), kind: EVIL }, { kind: 'toString', amount: '5' }] }, waiting: bend(REAL.waiting), 'days-address': bend(REAL['days-address']),
