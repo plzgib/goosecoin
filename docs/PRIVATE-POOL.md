@@ -81,6 +81,7 @@ Check it from anywhere:
   unless you turn on light mode during it: a light wallet saves the pool it uses.
 - **Light (Mini) wallet:** the box is hidden in light mode. Start the wallet once with
   `--pool https://pool.example.org` (on Windows, add it to the shortcut's Target). The choice is saved and kept.
+  With a mistyped address the wallet says so and does not start; the pool saved before stays.
 
 The wallet refuses to sign in when the pool's name is not the host in its address ("the pool at X calls itself Y"),
 so a pool cannot collect sign-ins meant for another pool.

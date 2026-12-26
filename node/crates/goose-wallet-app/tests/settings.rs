@@ -309,7 +309,25 @@ mod run_pool {
             assert_eq!(b.edition(), Edition::Full);
             assert_eq!((&saved(&dir)["pool_url"], &saved(&dir)["own_node"]), (&json!(A), &json!(true)));
             b.close();
+
+            let before = std::fs::read(dir.join("settings.json")).unwrap();
+            let cfg = Config {
+                edition: Some(Edition::Mini),
+                data: dir.clone(),
+                net: "goosecoin-3-test".into(),
+                test_params: vec![],
+                genesis_time: None,
+                peers: vec![A.into()],
+                pool_url: None,
+                allow_private_peers: false,
+            };
+            let why = Backend::open_with_run_pool(cfg, true, None, Some(run.into())).err().expect(run);
+            assert!(why.contains("--pool cannot be used"), "{run}: {why}");
+            assert_eq!(std::fs::read(dir.join("settings.json")).unwrap(), before, "{run}: a light start");
         }
+        let b = open(&dir, Some(Edition::Mini), None);
+        assert_eq!(get(&b)["pool_url"], A, "the next start uses the saved pool");
+        b.close();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
