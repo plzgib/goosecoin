@@ -226,7 +226,7 @@ fn parse(argv: &[String]) -> Result<(Config, Start, Option<crate::faucet::DevOve
         match f {
             "--data" => data = Some(PathBuf::from(val()?)),
             "--net" => cfg.net = val()?,
-            "--pool" => run_pool = Some(val()?),
+            "--pool" => run_pool = Some(val()?.trim().trim_end_matches('/').to_string()),
             "--peer" => cfg.peers.push(val()?),
             "--test-param" => cfg.test_params.push(val()?),
             "--genesis-time" => {
