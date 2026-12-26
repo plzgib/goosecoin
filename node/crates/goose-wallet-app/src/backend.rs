@@ -378,6 +378,8 @@ struct Inner {
     /// (`Backend::key_text`, `Backend::key_file_state`).
     key_kept: Option<Zeroizing<String>>,
     settings: Settings,
+    /// The pool given for this run only, never saved.
+    run_pool: Option<String>,
     activity: Activity,
     contacts: crate::contacts::Book,
     mining_on: bool,
@@ -394,6 +396,13 @@ struct Inner {
     /// The built-in pool's backup (`pool_switch`): mining is on it while the main pool is silent.
     pool_switch: pool_switch::Switch,
     resent_at: u64,
+}
+
+impl Inner {
+    /// The pool in use: this run's own, or else the saved one. Empty: mining alone.
+    fn pool_url(&self) -> &str {
+        self.run_pool.as_deref().unwrap_or(&self.settings.pool_url)
+    }
 }
 
 /// Sends on their way at once: a node keeps at most 16 waiting per sender (07 §4).
@@ -1218,6 +1227,7 @@ impl Backend {
                 keys: None,
                 key_kept: None,
                 settings,
+                run_pool: None,
                 activity: Activity::load(&cfg.data),
                 contacts: crate::contacts::Book::load(&cfg.data),
                 mining_on: false,
@@ -1452,7 +1462,7 @@ impl Backend {
             }
             return Ok(());
         }
-        let pool = lock(&self.inner).settings.pool_url.clone();
+        let pool = lock(&self.inner).pool_url().to_string();
         if ed == Edition::Mini && pool.is_empty() {
             return Err("light mode needs a goose pool: type its address in the Mine tab first".into());
         }
@@ -1522,7 +1532,7 @@ impl Backend {
     }
 
     fn node_again(&self) {
-        let pool = lock(&self.inner).settings.pool_url.clone();
+        let pool = lock(&self.inner).pool_url().to_string();
         match start_engine(&self.cfg, &self.p, Edition::Full, &pool) {
             Ok(new) => {
                 {
@@ -1613,9 +1623,9 @@ impl Backend {
     /// The pool mining goes to: the chosen one, or its built-in backup while the main pool is silent.
     fn mining_pool_url(&self) -> String {
         let i = lock(&self.inner);
-        match pool_switch::backup_of(&self.cfg.net, &i.settings.pool_url) {
+        match pool_switch::backup_of(&self.cfg.net, i.pool_url()) {
             Some(b) if i.pool_switch.on_backup => b.to_string(),
-            _ => i.settings.pool_url.clone(),
+            _ => i.pool_url().to_string(),
         }
     }
 
@@ -1666,7 +1676,7 @@ impl Backend {
     fn mining_builtin_pool(&self) -> bool {
         let built_in = {
             let i = lock(&self.inner);
-            i.mining_on && pool_switch::backup_of(&self.cfg.net, &i.settings.pool_url).is_some()
+            i.mining_on && pool_switch::backup_of(&self.cfg.net, i.pool_url()).is_some()
         };
         built_in && self.mode() == "pool"
     }
@@ -2778,7 +2788,7 @@ impl Backend {
     fn mode(&self) -> &'static str {
         match self.edition() {
             Edition::Mini => "pool",
-            Edition::Full if lock(&self.inner).settings.pool_url.is_empty() => "alone",
+            Edition::Full if lock(&self.inner).pool_url().is_empty() => "alone",
             Edition::Full => "pool",
         }
     }
@@ -2789,7 +2799,7 @@ impl Backend {
             let i = lock(&self.inner);
             i.pool_name.clone()
         };
-        let builtin = pool_switch::builtin_name(&self.cfg.net, &lock(&self.inner).settings.pool_url);
+        let builtin = pool_switch::builtin_name(&self.cfg.net, lock(&self.inner).pool_url());
         let name = match name {
             Some(n) => n,
             // the built-in pool's name is known (its backup takes sign-ins for it too): a start while the
@@ -2800,7 +2810,7 @@ impl Backend {
                 n
             }
             None => {
-                let pool = lock(&self.inner).settings.pool_url.clone();
+                let pool = lock(&self.inner).pool_url().to_string();
                 let r = NodeClient::new(&pool, &self.p)?.call("GET", "/pool/info", None)?;
                 let n = r
                     .get("name")
@@ -3463,7 +3473,7 @@ impl Backend {
         let i = lock(&self.inner);
         let s = &i.settings;
         Ok(
-            json!({"threads": s.threads, "max_threads": max_threads(), "proxy": s.proxy, "pool_url": s.pool_url,
+            json!({"threads": s.threads, "max_threads": max_threads(), "proxy": s.proxy, "pool_url": i.pool_url(),
                   "start_mining": s.start_mining, "open_alone": s.open_alone, "mining_waits": s.mining_waits, "mining_toasts": s.mining_toasts, "idle_lock": s.idle_lock,
                   "idle_lock_minutes": IDLE_LOCK_SECONDS / 60, "keep_in_tray": s.keep_in_tray, "faucet_seen": s.faucet_seen, "language": s.language, "own_node": s.own_node, "node_trouble": trouble, "classic_mining": s.classic_mining,
                   "unread": s.unread,
