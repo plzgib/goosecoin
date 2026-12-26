@@ -126,6 +126,12 @@ impl World {
         });
         let (said, height) = made.unwrap();
         assert_eq!(said, "accepted");
+        // the job's answer comes before the node publishes its new tip, and a wallet reads the published one
+        let t0 = std::time::Instant::now();
+        while self.node.tip().height < height {
+            assert!(t0.elapsed().as_secs() < 10, "the node did not publish block {height}");
+            std::thread::yield_now();
+        }
         height
     }
 
