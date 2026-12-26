@@ -189,7 +189,13 @@ and now runs: its folder has opened. "Try again" by hand does not move the walle
 
 ### The goose pool (its own numbers, read only)
 
-Each is one call to its own page of the goose pool (`pool_url`: `/pool/stats`, `/pool/team`, `/pool/science`), in light
+`pool.health` takes no arguments and gives `{ok: true, warning: null | "light" | "node"}` from the wallet's last
+background check of the pool in use. The first unanswered check starts the minute of silence. An HTTP answer or a
+change of source clears it. A healthy backup in use keeps the warning clear. Light mode gives `"light"` and a wallet
+with its own node gives `"node"`, even with mining off. A wallet without a pool gives `null`. The screen supplies the
+words. Each call returns without waiting, and only one check can be in flight.
+
+Each of the commands below calls its own page of the goose pool (`pool_url`: `/pool/stats`, `/pool/team`, `/pool/science`), in light
 mode and with the wallet's own node; a wallet without a pool answers an error in words. Only numbers reach the screens,
 and from `pool.science` also a bounded GPU model text. Days are UTC days; "week" is the last 7 with today.
 While mining is on the built-in pool's backup, these pages and a bug report (`report.send`) go to the backup.

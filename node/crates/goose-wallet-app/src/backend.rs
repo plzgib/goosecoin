@@ -7,6 +7,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -365,6 +366,153 @@ struct Link {
 /// Linking by itself is tried again this often while it has not worked (Kessler@Home down, say).
 const AUTO_LINK_SECONDS: u64 = 30 * 60;
 
+const POOL_HEALTH_EVERY: Duration = Duration::from_secs(5);
+const POOL_HEALTH_SILENCE: Duration = Duration::from_secs(60);
+
+struct PoolProbe {
+    result: Receiver<bool>,
+    started: Instant,
+    current: bool,
+}
+
+#[derive(Default)]
+struct PoolHealth {
+    quiet_since: Option<Instant>,
+    next: Option<Instant>,
+    probe: Option<PoolProbe>,
+    // The switch may be trying a move. Follow the backup only once the miner takes it.
+    backup_in_use: bool,
+    test_time: Option<Instant>,
+}
+
+impl PoolHealth {
+    fn reset(&mut self) {
+        self.quiet_since = None;
+        self.next = None;
+        // Keep the slot occupied until the old read ends, even after several source changes.
+        if let Some(probe) = &mut self.probe {
+            probe.current = false;
+        }
+    }
+
+    fn set_backup(&mut self, in_use: bool) {
+        if in_use != self.backup_in_use {
+            self.backup_in_use = in_use;
+            self.reset();
+        }
+    }
+
+    fn url<'a>(&self, primary: &'a str, backup: Option<&'a str>) -> &'a str {
+        backup.filter(|_| self.backup_in_use).unwrap_or(primary)
+    }
+
+    fn collect(&mut self) {
+        let Some(probe) = &self.probe else { return };
+        match probe.result.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Ok(answered) if probe.current => {
+                if answered {
+                    self.quiet_since = None;
+                } else {
+                    self.quiet_since.get_or_insert(probe.started);
+                }
+            }
+            _ => {}
+        }
+        self.probe = None;
+    }
+
+    fn warning(&self, at: Instant, own_node: bool) -> Option<&'static str> {
+        self.quiet_since
+            .filter(|since| at.saturating_duration_since(*since) >= POOL_HEALTH_SILENCE)
+            .map(|_| if own_node { "node" } else { "light" })
+    }
+}
+
+#[cfg(test)]
+mod pool_health_tests {
+    use super::*;
+
+    fn probe(health: &mut PoolHealth, at: Instant) -> mpsc::Sender<bool> {
+        let (send, result) = mpsc::channel();
+        health.probe = Some(PoolProbe {
+            result,
+            started: at,
+            current: true,
+        });
+        send
+    }
+
+    fn record(health: &mut PoolHealth, at: Instant, answered: bool) {
+        probe(health, at).send(answered).unwrap();
+        health.collect();
+    }
+
+    #[test]
+    fn pool_health_waits_a_minute_and_the_next_answer_restarts_the_wait() {
+        let mut health = PoolHealth::default();
+        let at = Instant::now();
+        record(&mut health, at, false);
+        let after = |seconds| at + Duration::from_secs(seconds);
+        assert_eq!(health.warning(after(59), false), None);
+        assert_eq!(health.warning(after(60), false), Some("light"));
+        assert_eq!(health.warning(after(60), true), Some("node"));
+        record(&mut health, after(61), true);
+        assert_eq!(health.warning(after(61), false), None);
+        record(&mut health, after(62), false);
+        assert_eq!(health.warning(after(121), false), None);
+        assert_eq!(health.warning(after(122), false), Some("light"));
+    }
+
+    #[test]
+    fn pool_health_discards_the_old_reply_even_after_switching_back() {
+        let at = Instant::now();
+        let later = at + Duration::from_secs(60);
+        let mut health = PoolHealth::default();
+        record(&mut health, at, false);
+        assert_eq!(health.warning(later, true), Some("node"));
+        let old = probe(&mut health, at);
+        health.reset();
+        health.reset();
+        health.collect();
+        assert!(health.probe.is_some(), "the old read still occupies the probe slot");
+        assert_eq!(
+            health.warning(later, true),
+            None,
+            "the source change clears the warning"
+        );
+        old.send(false).unwrap();
+        health.collect();
+        assert_eq!(
+            health.warning(later, true),
+            None,
+            "the old failure cannot warn about this source"
+        );
+    }
+
+    #[test]
+    fn pool_health_uses_the_healthy_backup_and_can_warn_if_it_later_falls_silent() {
+        let at = Instant::now();
+        let later = at + Duration::from_secs(60);
+        let mut health = PoolHealth::default();
+        record(&mut health, at, false);
+        assert_eq!(health.warning(later, true), Some("node"));
+        assert_eq!(health.url("main", Some("backup")), "main");
+
+        health.set_backup(true);
+        assert_eq!(health.url("main", Some("backup")), "backup");
+        assert_eq!(health.warning(later, true), None);
+        record(&mut health, later, true);
+        assert_eq!(health.warning(later + POOL_HEALTH_SILENCE, true), None);
+
+        record(&mut health, later, false);
+        assert_eq!(health.warning(later + POOL_HEALTH_SILENCE, true), Some("node"));
+        health.set_backup(false);
+        assert_eq!(health.url("main", Some("backup")), "main");
+        assert_eq!(health.warning(later + POOL_HEALTH_SILENCE, true), None);
+    }
+}
+
 struct Inner {
     /// The schedule's change that last acted or was seen in this run (local minutes, `schedule::began`).
     schedule_run: i64,
@@ -395,6 +543,7 @@ struct Inner {
     pool_name: Option<String>,
     /// The built-in pool's backup (`pool_switch`): mining is on it while the main pool is silent.
     pool_switch: pool_switch::Switch,
+    pool_health: PoolHealth,
     resent_at: u64,
 }
 
@@ -1262,6 +1411,7 @@ impl Backend {
                 signin_until: 0,
                 pool_name: None,
                 pool_switch: pool_switch::Switch::default(),
+                pool_health: PoolHealth::default(),
                 resent_at: now(),
                 schedule_run: 0,
                 rest_stopped: false,
@@ -1354,6 +1504,7 @@ impl Backend {
             "chain.address" => self.chain_address(args),
             "chain.stats" => self.chain_stats(),
             "explorer.read" => self.explorer_read(if self.cfg.net == "goosecoin-main" { MAIN_EXPLORER } else { "" }, args),
+            "pool.health" => self.pool_health(),
             "pool.stats" => self.pool_stats(),
             "pool.team" => self.pool_team(),
             "pool.science" => self.pool_science(),
@@ -1510,6 +1661,9 @@ impl Backend {
                 drop(i);
                 stop_engine(&new);
                 return Err(e);
+            }
+            if own_node != old.0 {
+                i.pool_health.reset();
             }
         }
         let old = std::mem::replace(&mut *lock(&self.engine), new);
@@ -2876,7 +3030,9 @@ impl Backend {
     fn apply_mining_gated(&self, on: bool, threads: Option<usize>) -> Result<(), String> {
         if !on {
             // mining off (also by the lock, when the tick does not run): the next start begins at the main pool
-            lock(&self.inner).pool_switch = pool_switch::Switch::default();
+            let mut i = lock(&self.inner);
+            i.pool_switch = pool_switch::Switch::default();
+            i.pool_health.set_backup(false);
         }
         let keys = self.keys()?;
         if on {
@@ -2921,12 +3077,15 @@ impl Backend {
             l.set(crate::light::Want {
                 on,
                 threads,
-                url: pool_url,
+                url: pool_url.clone(),
                 signin,
             });
         }
         // only now, and only here: any other sign-in (a bug report's) says nothing about the miner's
-        lock(&self.inner).signin_until = until;
+        let mut i = lock(&self.inner);
+        i.signin_until = until;
+        let backup = pool_switch::backup_of(&self.cfg.net, i.pool_url());
+        i.pool_health.set_backup(on && backup == Some(pool_url.as_str()));
         Ok(())
     }
 
@@ -3225,6 +3384,46 @@ impl Backend {
     }
 
     // ------------------------------------------------------------------ the goose pool's own numbers (read only)
+    /// Read the last result and, when due, start one background probe of the pool in use.
+    fn pool_health(&self) -> R {
+        let mut i = lock(&self.inner);
+        i.pool_health.collect();
+        let primary = i.pool_url();
+        if primary.is_empty() || i.settings.unread.is_some() || self.closed.load(Ordering::SeqCst) {
+            return Ok(json!({"warning": null}));
+        }
+        let url = i
+            .pool_health
+            .url(primary, pool_switch::backup_of(&self.cfg.net, primary));
+        let at = i.pool_health.test_time.unwrap_or_else(Instant::now);
+        let warning = i.pool_health.warning(at, i.settings.own_node);
+        if i.pool_health.probe.is_none() && i.pool_health.next.is_none_or(|next| at >= next) {
+            let address = self
+                .pool_url_ok(url)
+                .ok()
+                .and_then(|_| goose_node::net::wire::peer_address(url));
+            let (send, result) = mpsc::channel();
+            i.pool_health.probe = Some(PoolProbe {
+                result,
+                started: at,
+                current: true,
+            });
+            i.pool_health.next = Some(at + POOL_HEALTH_EVERY);
+            drop(i);
+            let _ = std::thread::Builder::new().name("pool health".into()).spawn(move || {
+                let answered = address.is_some_and(|(scheme, host, port)| {
+                    let lim = goose_node::net::limits::NetLimits {
+                        client_total_seconds: POOL_HEALTH_EVERY.as_secs_f64(),
+                        ..Default::default()
+                    };
+                    goose_node::net::client::fetch_bytes(&scheme, &host, port, "/pool/info", 1 << 20, &lim).is_ok()
+                });
+                let _ = send.send(answered);
+            });
+        }
+        Ok(json!({"warning": warning}))
+    }
+
     /// One of the pool's read-only pages, asked of the goose pool whichever node the wallet uses. These pages
     /// are made for web pages too and carry fractions, which the node's own strict reader refuses, so the
     /// answer (at most 1 MiB) is read as plain JSON. None when the pool has no such page (404).
@@ -3740,9 +3939,15 @@ impl Backend {
         }
         let mut proxy_new = false;
         if let Some(p) = proxy {
-            crate::proxy::set(&p)?;
-            proxy_new = lock(&self.inner).settings.proxy != p;
-            lock(&self.inner).settings.proxy = p;
+            {
+                let mut i = lock(&self.inner);
+                crate::proxy::set(&p)?;
+                proxy_new = i.settings.proxy != p;
+                if proxy_new {
+                    i.pool_health.reset();
+                }
+                i.settings.proxy = p;
+            }
             self.faucet.on_proxy_change();
         }
         if let Some(s) = start_mining {
@@ -3857,6 +4062,9 @@ impl Backend {
         self.pool_text_ok(url)?;
         let old = {
             let mut i = lock(&self.inner);
+            if i.pool_url() != url {
+                i.pool_health.reset();
+            }
             let saved = std::mem::replace(&mut i.settings.pool_url, url.to_string());
             let old = (saved, i.settings.solo, i.run_pool.take(), i.pool_name.take());
             i.settings.solo = url.is_empty();
@@ -3872,6 +4080,9 @@ impl Backend {
             // nothing changes: the old pool comes back and mining goes back to it
             {
                 let mut i = lock(&self.inner);
+                if i.pool_url() != old.2.as_deref().unwrap_or(&old.0) {
+                    i.pool_health.reset();
+                }
                 i.settings.pool_url = old.0;
                 i.settings.solo = old.1;
                 i.run_pool = old.2;
@@ -5372,7 +5583,14 @@ impl Backend {
 
     /// Mining is on the backup goose pool from now on, as after the main pool's minute of silence. For tests.
     pub fn set_on_backup_pool(&self) {
-        lock(&self.inner).pool_switch.on_backup = true;
+        let mut i = lock(&self.inner);
+        i.pool_switch.on_backup = true;
+        i.pool_health.set_backup(true);
+    }
+
+    /// Changes the monotonic time seen by `pool.health`. For tests.
+    pub fn set_pool_health_time(&self, at: Instant) {
+        lock(&self.inner).pool_health.test_time = Some(at);
     }
 
     /// Points the science look at another control port than BOINC's own. For tests: a test run must
