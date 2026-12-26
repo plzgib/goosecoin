@@ -139,6 +139,86 @@ fn a_passphrase() {
     }
     let plain = keyfile::seal(&Keys::from_secret(&secret(3)), "goosecoin-3-test", Some(b"x")).unwrap();
     assert!(!plain.contains("passphrase") && !keyfile::read_head(&plain).unwrap().passphrase);
+
+    // a NEW passphrase needs at least PASSPHRASE_MIN characters, while older shorter ones still derive and restore
+    assert_eq!(words::PASSPHRASE_MIN, 10);
+    for short in ["x", "pp", " ", "TREZOR", "123456789", "äöüäöüäöü"] {
+        assert!(words::new_passphrase_ok(short).unwrap_err().contains("at least 10"));
+        assert!(Keys::generate(Some(short)).unwrap_err().contains("at least 10"));
+        assert!(words::passphrase_ok(short).is_ok());
+        assert!(words::secret_with_passphrase(&[0u8; 32], short).is_ok());
+        assert!(Keys::from_words(&[0u8; 32], Some(short)).is_ok());
+    }
+    assert!(words::new_passphrase_ok("").unwrap_err().contains("empty"));
+    assert!(Keys::generate(Some("")).unwrap_err().contains("empty"));
+    assert!(words::new_passphrase_ok("ÄÖÜäöüßéèê").is_ok());
+    assert!(Keys::generate(Some("ÄÖÜäöüßéèê")).unwrap().has_passphrase());
+    assert!(Keys::generate(None).is_ok());
+    assert!(words::new_passphrase_ok(&"a".repeat(256)).is_ok());
+    assert!(words::new_passphrase_ok(&"a".repeat(257)).unwrap_err().contains("256"));
+    assert!(Keys::generate(Some(&"a".repeat(257))).unwrap_err().contains("256"));
+
+    // fixed golden vectors generated on unmodified 5e404a7 (lengths 1..=9, spaces, NFC/NFD, NFKD)
+    const LEGACY_VECTORS: &[(&str, &str, &str)] = &[
+        ("x", "b68516a1ffd5c181bd7719dac560a84c5e75cf1fe0280a50ea5fde87793ce702", "goose1nl3adz5gqklxa0fs4gxp9paysq5u3uvylflcfval6zg3709vwllqw9v9fl"),
+        (" ", "962bbf87cda1c5b44a277206393bc99078365cc12cf97fc271f454a4c1768d73", "goose1fxzldmhefyddpqu3wkhz2j0fqsj2csxkwwmqg0ur2utndrf86qesf5jzh4"),
+        ("pp", "0068ff0b531c611ab82306d1676674a47b2cb46468a2d57e61a3365686398c1f", "goose19j9srqd98l4lu5rwgrczsz3vx5v5u3c3cppdxes3mx53vhm543jqn6qw0k"),
+        ("123", "c599dbd451cff8538506a9f524d0240ba1569db950ad045a57feed81790190bf", "goose1p7f6ar6a6z6zw2xdt960mfcqqtsyqg0p3dfhevgnefetc3ang2hq3h498h"),
+        ("1234", "d4b111aa421329934fa2484ed7a4f5beb77bfff96afa8b6b1e07b2e0e95cdec0", "goose1tdk8pnq2lt45q6s2aj8ltek672y5vvtvaqajnhp5xjqctq3eql5slqeqw0"),
+        ("12345", "6a68d28051b6bcb29001fa61c9d1300ca863d792df0bce57da3cd179ab3d0352", "goose1g4rhd0sfl5tqzpn0gzvae4882823ypcd0nw0fwclkjkyzg6xe65sm74c20"),
+        ("TREZOR", "a83f881e47bd274d61ab054b4c7c40308409c254d4cf5103529bedd7c347f307", "goose1j0e0ygsq764z3ct2m5zgepyr70ngl026c2vt2kr2ktgt6jpn5sqstxhlt8"),
+        ("g\u{00fc}nther", "f3120e0dd0bcf2deee4062ba75765bacf2b80df8fc54742cb999f9917f6d40eb", "goose1wfssuyccz94l9rmn5gn4slmtg795gptnjardpahjfp0ah00csj2sarfz6c"),
+        ("gu\u{0308}nther", "f3120e0dd0bcf2deee4062ba75765bacf2b80df8fc54742cb999f9917f6d40eb", "goose1wfssuyccz94l9rmn5gn4slmtg795gptnjardpahjfp0ah00csj2sarfz6c"),
+        ("12345678", "2ebaa393bccda827d91c45a4beea33bbc1e2d58f7c14a8282b46d4624d1ef5c6", "goose1fhz6uwpy0eh5gmeeve2z3uzyarkmrjjwelc2yp86t70gm2vnqfjqyj2fmd"),
+        ("123456789", "caa4db77811175bd88e9bc13729fccdd9ca517374882509a6858503336ae03c0", "goose1f2wjsmy45pa9mwe2zmmgjhrtux9p0rttu7dz0jls4shwnktv75csqeshrk"),
+        ("\u{fb01}sh", "6b69e1dc704b319c1fd9ad37c55fad0d5bbb4744a526cf2e7a6669b63c9a12a6", "goose18cel0ts5p0czyptajwwrmq3s6qg0zx8hmpk8f04e836ncr9kufms4ypav0"),
+        ("fish", "6b69e1dc704b319c1fd9ad37c55fad0d5bbb4744a526cf2e7a6669b63c9a12a6", "goose18cel0ts5p0czyptajwwrmq3s6qg0zx8hmpk8f04e836ncr9kufms4ypav0"),
+        (" a ", "a7c756866b6d5c901250378aec2088fe2efd9be98379a8fb6d0427ee233a8687", "goose1yf6468t9smdptsqlc2n3d7u348vmgx4hy65gvyhh8ps9x3ulctxswyx7s7"),
+    ];
+    for &(pp, want_sec, want_addr) in LEGACY_VECTORS {
+        let lk = Keys::from_words(&[7u8; 32], Some(pp)).unwrap();
+        assert_eq!(goose_rules::codec::to_hex(lk.secret()), want_sec, "{pp:?}");
+        assert_eq!(lk.address(), want_addr, "{pp:?}");
+    }
+    // pinned 5e404a7 key file combining legacy 5-char password ("short") and 1-char passphrase ("x")
+    const LEGACY_KF: &str = "{\n  \"file\": \"goosecoin-3 key\",\n  \"version\": 1,\n  \"net\": \"goosecoin-3-test\",\n  \"addr\": \"goose1nl3adz5gqklxa0fs4gxp9paysq5u3uvylflcfval6zg3709vwllqw9v9fl\",\n  \"protected\": true,\n  \"kdf\": {\n    \"name\": \"argon2id\",\n    \"m_kib\": 65536,\n    \"t\": 3,\n    \"p\": 1,\n    \"salt\": \"59bc9d4aee2f772819021d1adc7f6a73\"\n  },\n  \"cipher\": \"xchacha20poly1305\",\n  \"nonce\": \"08cb6f75262e831e20d005ed4a5c7ffeaf3ec33c99f5b57a\",\n  \"sealed\": \"b44a543ee8b8f57db972eb2e610a83cad250e323cf3d438391192d48533eaee037cbf44934a08ea618ca0c24e109895f0bf259b38fd8e2303ccf43e90101cfa9bd656bee7ffb7b13216d172cf7868a9f\",\n  \"passphrase\": true\n}\n";
+    let (lh, lk) = keyfile::open(LEGACY_KF, Some(b"short")).unwrap();
+    assert!(lh.protected && lh.passphrase);
+    assert_eq!(lk.address(), "goose1nl3adz5gqklxa0fs4gxp9paysq5u3uvylflcfval6zg3709vwllqw9v9fl");
+    let proof = goose_wallet::message::sign(&lk, "legacy ok").unwrap();
+    assert_eq!(goose_wallet::message::verify(&proof).unwrap().address, lk.address());
+    let p = params("goosecoin-3-test").unwrap();
+    let (txid, raw_tx) = send::build_send(&p, &lk, [2u8; 32], 1_000_000, p.min_fee, 0).unwrap();
+    let tx = decode_tx(&p, 1, &raw_tx).unwrap();
+    assert_eq!(tx.txid(&p), txid);
+    let Tx::Send(s) = tx else { panic!("not a send") };
+    let mut msg = p.chain_id().to_vec();
+    msg.extend_from_slice(&s.core());
+    assert!(crypto::verify(&lk.pk, &msg, &p.ctx_tx, &s.sig));
+
+    // Rust White_Space splitting on 24 words: U+0085 splits (U+FEFF: pasted_words_may_carry_the_invisible_mark)
+    let nel = k.words().replace(' ', "\u{0085}");
+    assert_eq!(*words::from_words(&nel).unwrap(), [0u8; 32]);
+}
+
+/// Words pasted from an editor or read from a saved file can carry the invisible U+FEFF. It is a blank, as on the
+/// wallet's screens (ui/app.js) and in the web wallet (wallet-core.js): the same pasted text gives the same wallet
+/// everywhere. A passphrase is never cleaned this way (passphrases.json has one that begins with U+FEFF).
+#[test]
+fn pasted_words_may_carry_the_invisible_mark() {
+    let w = words::to_words(&[0u8; 32]); // BIP-39's own vector
+    for (place, pasted) in [
+        ("at the start", format!("\u{feff}{}", *w)),
+        ("at the end", format!("{}\u{feff}", *w)),
+        ("between two words", w.replacen(' ', "\u{feff}", 1)),
+        ("among blanks", w.replacen(' ', " \u{feff} ", 1)),
+        ("everywhere", format!("\u{feff}{}\u{feff}", w.replace(' ', "\u{feff}"))),
+    ] {
+        assert_eq!(words::from_words(&pasted).map(|s| *s), Ok([0u8; 32]), "{place}");
+    }
+    // inside a word it breaks the word in two, as it always did on the screens: 25 words are refused
+    let broken = w.replacen("art", "a\u{feff}rt", 1);
+    assert_eq!(words::from_words(&broken).unwrap_err(), "24 words are needed, not 25");
 }
 
 /// Passphrases as 1.0.5 takes them, the short and the odd ones too: each still gives the same key, and so does a key
@@ -157,6 +237,62 @@ fn every_older_passphrase_still_gives_the_same_key() {
     let (_, k) = keyfile::open(f["file"].as_str().unwrap(), f["password"].as_str().map(str::as_bytes)).unwrap();
     assert_eq!(k.address(), f["addr"].as_str().unwrap());
     assert!(k.has_passphrase() && *words::from_words(&k.words()).unwrap() == bytes);
+}
+
+#[test]
+fn passphrase_limits_count_scalars_and_utf8_bytes() {
+    let astral = "\u{1f600}";
+    assert!(words::new_passphrase_ok(&astral.repeat(9)).unwrap_err().contains("at least 10"));
+    assert!(words::new_passphrase_ok(&astral.repeat(10)).is_ok());
+    assert!(words::new_passphrase_ok(&astral.repeat(64)).is_ok());
+    let too_long = astral.repeat(64) + "x";
+    assert!(words::passphrase_ok(&too_long).unwrap_err().contains("256 bytes"));
+    assert!(words::new_passphrase_ok(&too_long).unwrap_err().contains("256 bytes"));
+}
+
+#[test]
+fn cli_requires_ten_passphrase_characters_only_for_new_wallets() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let dir = std::env::temp_dir().join(format!("goose-cli-passphrase-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let run = |command: &str, name: &str, input: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_goosewallet"))
+            .arg("--file")
+            .arg(dir.join(name))
+            .args([command, "--passphrase", "--no-password"])
+            .env_remove("GOOSE_WALLET_PASSPHRASE")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        child.wait_with_output().unwrap()
+    };
+
+    let entropy = [7u8; 32];
+    let words = words::to_words(&entropy);
+    let restored = run("restore", "restored.key", &format!("{}\nx\n", words.as_str()));
+    assert!(restored.status.success(), "CLI refused a legacy short passphrase on restore");
+    let response: serde_json::Value = serde_json::from_slice(&restored.stdout).unwrap();
+    let expected = Keys::from_words(&entropy, Some("x")).unwrap().address();
+    assert!(response["address"] == expected, "CLI restore returned the wrong address");
+
+    let refused = run("new", "short.key", "123456789\n");
+    assert!(!refused.status.success(), "CLI accepted nine passphrase characters");
+    let response: serde_json::Value = serde_json::from_slice(&refused.stdout).expect("CLI refusal is not JSON");
+    assert!(
+        response["error"] == "a passphrase needs at least 10 characters: a short one can be guessed quickly if the 24 words are found",
+        "CLI did not return the short-passphrase error"
+    );
+    assert!(!dir.join("short.key").exists(), "CLI wrote a key file for a refused passphrase");
+
+    let created = run("new", "created.key", "1234567890\n");
+    assert!(created.status.success(), "CLI refused ten passphrase characters");
+    assert!(dir.join("created.key").is_file(), "CLI did not write the new key file");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

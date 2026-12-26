@@ -216,6 +216,23 @@ fn every_pack_has_the_sentences_that_fit_any_device() {
     }
 }
 
+/// A new passphrase that is too short: the setup screen refuses it in the passphrase's own words, not the password's.
+/// They are the wallet's own refusal (words.rs) as a screen shows it, a capital first and a full stop last, so the one
+/// line that every pack has for it gives the words (web/tests/test_words.mjs runs the engine on that form).
+#[test]
+fn every_pack_has_the_short_passphrase_sentence() {
+    let key = "a passphrase needs at least # characters: a short one can be guessed quickly if the # words are found";
+    let own = goose_wallet::words::new_passphrase_ok("x").unwrap_err();
+    assert_eq!(own, key.replacen('#', "10", 1).replacen('#', "24", 1), "the wallet's own words");
+    let said = format!("const PP_MIN = 10, PP_SHORT = `A{}.`;", &own[1..]).replacen("10 ch", "${PP_MIN} ch", 1);
+    assert!(APP.contains(&said), "the screens no longer say: {said}");
+    for (code, text) in packs() {
+        for k in [key, "Use at least # characters for a new passphrase."] {
+            assert!(text.contains(&format!("    \"{k}\": \"")), "{code}: no words for {k:?}");
+        }
+    }
+}
+
 /// Issue 220: what the screens say once an update is installed has its words in every pack, for a wallet that
 /// restarts by itself and for one that is open with a password, and no pack still holds the old promise.
 #[test]
