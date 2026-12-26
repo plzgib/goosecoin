@@ -30,8 +30,11 @@ fn mini(dir: &std::path::Path) -> std::sync::Arc<Backend> {
 
 mod run_pool {
     use super::{json, quiet, Backend, Config, Edition, Value};
+    use std::io::{BufRead, BufReader, ErrorKind, Write};
+    use std::net::TcpListener;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     const A: &str = "http://127.0.0.1:9";
     const B: &str = "http://localhost:9";
@@ -70,6 +73,107 @@ mod run_pool {
 
     fn saved(dir: &Path) -> Value {
         serde_json::from_slice(&std::fs::read(dir.join("settings.json")).unwrap()).unwrap()
+    }
+
+    fn listener() -> (TcpListener, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        (listener, url)
+    }
+
+    fn pool_request(
+        listeners: [&TcpListener; 2],
+        body: &str,
+        call: impl FnOnce() -> Value,
+    ) -> (Value, (usize, String)) {
+        std::thread::scope(|scope| {
+            let server = scope.spawn(|| {
+                let end = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < end {
+                    for (index, listener) in listeners.iter().enumerate() {
+                        let mut stream = match listener.accept() {
+                            Ok((stream, _)) => stream,
+                            Err(e) if e.kind() == ErrorKind::WouldBlock => continue,
+                            Err(e) => panic!("accepting pool request: {e}"),
+                        };
+                        stream.set_nonblocking(false).unwrap();
+                        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                        let mut reader = BufReader::new(&stream);
+                        let mut request = String::new();
+                        reader.read_line(&mut request).unwrap();
+                        let mut header = String::new();
+                        while reader.read_line(&mut header).unwrap() != 0 && !header.trim().is_empty() {
+                            header.clear();
+                        }
+                        write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .unwrap();
+                        return (index, request.split_whitespace().nth(1).unwrap().to_string());
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                panic!("neither pool received a request");
+            });
+            (call(), server.join().unwrap())
+        })
+    }
+
+    #[test]
+    fn light_chain_reads_go_to_the_run_pool() {
+        let (a, saved_url) = listener();
+        let (b, run_url) = listener();
+        let dir = folder("chain-read");
+        std::fs::write(dir.join("settings.json"), json!({"pool_url": saved_url}).to_string()).unwrap();
+        let wallet = open(&dir, Some(Edition::Full), Some(&run_url));
+        set(&wallet, json!({"own_node": false}));
+        let params = goose_wallet::params("goosecoin-3-test").unwrap();
+        let body = json!({"chain_id": goose_rules::codec::to_hex(&params.chain_id()), "height": "42"});
+        let (status, request) = pool_request([&a, &b], &body.to_string(), || wallet.call("chain.status", &json!({})));
+        let saved_choice = saved(&dir);
+        wallet.close();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(request, (1, "/api/status".to_string()));
+        assert_eq!(a.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert_eq!(status["height"], 42, "{status}");
+        assert_eq!(saved_choice["pool_url"], saved_url);
+    }
+
+    #[test]
+    fn mining_mode_uses_the_run_pool_in_both_directions() {
+        let modes = [("pool", "", B), ("alone", A, "")].map(|(tag, saved_url, run_url)| {
+            let dir = folder(&format!("mode-{tag}"));
+            let settings = json!({"pool_url": saved_url, "solo": saved_url.is_empty()});
+            std::fs::write(dir.join("settings.json"), settings.to_string()).unwrap();
+            let wallet = open(&dir, Some(Edition::Full), Some(run_url));
+            let status = wallet.call("mining.status", &json!({}));
+            wallet.close();
+            let _ = std::fs::remove_dir_all(&dir);
+            status["mode"].clone()
+        });
+        assert_eq!(modes, [json!("pool"), json!("alone")]);
+    }
+
+    #[test]
+    fn signin_asks_the_run_pool_for_its_name() {
+        let (a, saved_url) = listener();
+        let (b, run_url) = listener();
+        let dir = folder("signin");
+        let settings = json!({"pool_url": saved_url, "start_mining": false});
+        std::fs::write(dir.join("settings.json"), settings.to_string()).unwrap();
+        let wallet = open(&dir, Some(Edition::Full), Some(&run_url));
+        assert_eq!(wallet.call("wallet.create", &json!({"password": null}))["ok"], true);
+        // A mismatched name stops the request before signing or starting the miner.
+        let (result, request) = pool_request([&a, &b], r#"{"name":"wrong.example"}"#, || {
+            wallet.call("mining.set", &json!({"on": true, "threads": 1}))
+        });
+        wallet.close();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(request, (1, "/pool/info".to_string()));
+        assert!(result["error"].as_str().unwrap().contains("calls itself wrong.example"), "{result}");
     }
 
     #[test]

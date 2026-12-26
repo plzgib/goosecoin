@@ -27,6 +27,7 @@
 //! asks it to show its window instead of starting another.
 
 use std::borrow::Cow;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -258,6 +259,30 @@ fn parse(argv: &[String]) -> Result<(Config, Start, Option<crate::faucet::DevOve
     let faucet_override = crate::faucet::validate_dev_override(&cfg.net, dev_test_net, faucet_url, faucet_address)?;
     cfg.data = data.unwrap_or_else(|| default_data(&cfg.net));
     Ok((cfg, start, faucet_override, run_pool))
+}
+
+fn restart_args(args: impl IntoIterator<Item = OsString>, keep_pool: bool) -> Vec<OsString> {
+    if keep_pool {
+        return args.into_iter().collect();
+    }
+    let mut args = args.into_iter();
+    let mut kept = Vec::new();
+    while let Some(arg) = args.next() {
+        // Match parse's value-taking flags so an option's value is never treated as a flag.
+        match arg.to_str() {
+            Some("--pool") => {
+                args.next();
+            }
+            Some(
+                "--data" | "--net" | "--peer" | "--test-param" | "--genesis-time" | "--faucet-url" | "--faucet-address",
+            ) => {
+                kept.push(arg);
+                kept.extend(args.next());
+            }
+            _ => kept.push(arg),
+        }
+    }
+    kept
 }
 
 fn asset(req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
@@ -615,7 +640,7 @@ fn run(backend: Arc<Backend>, smoke: bool) -> i32 {
                 }
             }
             // the update's restart: mining and science noted (restart.json) and stopped as a quit stops them,
-            // then the new program starts with the same arguments and carries on where this one was (its window
+            // then the new program starts with the restart arguments and carries on where this one was (its window
             // is shown, as at any start; the folder is let go first so it is not taken for a second wallet)
             Event::UserEvent(Ui::Restart) => {
                 // a send that began since the tick looked goes first (a later tick asks again); none begins from here on
@@ -623,12 +648,13 @@ fn run(backend: Arc<Backend>, smoke: bool) -> i32 {
                 window.set_visible(false);
                 drop(tray.take());
                 let program = backend.restart_program();
+                let args = restart_args(std::env::args_os().skip(1), backend.keep_run_pool_on_restart());
                 backend.close_for_restart();
                 crate::instance::release();
                 if let Some(p) = program {
                     // an antivirus scanning the fresh file, or a "text file busy", can hold it for a moment: a few
                     // tries; then the old program goes back and starts instead (idea from SidGrip, PR #74)
-                    let start = || std::process::Command::new(&p).args(std::env::args_os().skip(1)).spawn();
+                    let start = || std::process::Command::new(&p).args(&args).spawn();
                     let mut r = start();
                     for wait in [1, 2, 4] {
                         if r.is_ok() {
@@ -743,6 +769,58 @@ mod close_tests {
 #[cfg(test)]
 mod pool_default_tests {
     use super::*;
+
+    #[test]
+    fn restart_args_remove_pool_pairs_without_treating_values_as_flags() {
+        let args = ["--peer", "--pool", "--pool", "--pool", "--pool", "", "--data", "folder", "--smoke"]
+            .map(OsString::from);
+        let kept = ["--peer", "--pool", "--data", "folder", "--smoke"].map(OsString::from);
+        assert_eq!(restart_args(args.clone(), false), kept);
+        assert_eq!(restart_args(args.clone(), true), args);
+    }
+
+    #[test]
+    fn restart_keeps_the_pool_only_while_the_own_node_uses_the_override() {
+        const A: &str = "http://127.0.0.1:9";
+        const B: &str = "http://localhost:9";
+        const C: &str = "http://127.0.0.2:9";
+        for (tag, change, saved_pool) in [
+            ("settings", json!({"pool_url": C}), C),
+            ("switch", json!({"own_node": false}), A),
+        ] {
+            let dir = std::env::temp_dir().join(format!("goose-shell-restart-{tag}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let settings = json!({"own_node": true, "pool_url": A});
+            std::fs::write(dir.join("settings.json"), settings.to_string()).unwrap();
+            let cfg = |edition| Config {
+                edition,
+                data: dir.clone(),
+                net: "goosecoin-3-test".into(),
+                test_params: vec![],
+                genesis_time: None,
+                peers: vec![A.into()],
+                pool_url: None,
+                allow_private_peers: false,
+            };
+            let original = ["--peer", A, "--pool", B].map(OsString::from);
+            let b = Backend::open_with_run_pool(cfg(None), true, None, Some(B.into())).unwrap();
+            b.set_science_port(9);
+            let args = || restart_args(original.clone(), b.keep_run_pool_on_restart());
+            assert_eq!(args(), original);
+            let changed = b.call("settings.set", &change);
+            assert_eq!(changed["ok"], true, "{changed}");
+            assert_eq!(args(), ["--peer", A].map(OsString::from));
+            b.close();
+            assert_eq!(crate::store::Settings::load(&dir).pool_url, saved_pool);
+
+            let light = Backend::open_with_run_pool(cfg(Some(Edition::Mini)), true, None, Some(B.into())).unwrap();
+            light.set_science_port(9);
+            assert_eq!(restart_args(original, light.keep_run_pool_on_restart()), ["--peer", A].map(OsString::from));
+            light.close();
+            assert_eq!(crate::store::Settings::load(&dir).pool_url, B);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 
     #[test]
     fn the_run_pool_flag_leaves_the_first_starts_default_saved() {
