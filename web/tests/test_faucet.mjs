@@ -12,7 +12,7 @@ const EGG = { mode: 'live', egg_type: 'white', amount_goose: '0.1', txid: TX, co
 async function game(answers = {}, settings = { faucet_seen: true }) {
   const calls = [], toasts = [], sheets = [], waits = [], regular = [];
   let clock = 0;
-  const p = page('', { performance: { now: () => clock }, setTimeout: (fn, ms) => waits.push({ fn, ms }), clearTimeout: (n) => { if (n) waits[n - 1] = null; } });
+  const p = page('', { performance: { now: () => clock }, setTimeout: (fn, ms) => waits.push({ fn, ms }), clearTimeout: (n) => { if (n) waits[n - 1] = null; }, CSS: { escape: String } });
   p.run('base.js'); p.run('faucet-scene.js'); p.run('faucet.js');
   const F = p.window.GOOSE_FAUCET, box = p.document.querySelector('#root'), $ = (s) => p.document.querySelector(s);
   p.window.GOOSE_FAUCET_SCENE.mount = () => new Proxy({}, { get: (o, k) => () => (k === 'getPickupReactionState' ? { inDelay: false, rampT: 1 } : undefined) });
@@ -79,6 +79,22 @@ async function game(answers = {}, settings = { faucet_seen: true }) {
     check(told(g) && g.asked('faucet.attempt.check').length === (confirmed ? 0 : 1), 'in a block: confirmed, and the faucet was asked no more than it had to be');
     const n = g.calls.length; await g.pass(15000); check(g.asked('chain.tx').length === 5 && g.calls.length === n, 'and the look is over');
   }
+}
+{ // payouts: a payment id opens that payment, anything else is no link, the address is there in full, and focus stays on its payout
+  const ADDR = 'goose1' + '023456789acdefgh'.repeat(4).slice(6), NEW = 'e'.repeat(64), NOT_IDS = [null, 'demo_abc123', TX.slice(1), TX + 'c'];
+  const list = (...ids) => ({ ...STATUS, recent_claims: ids.map((txid) => ({ address_masked: ADDR, egg_type: 'white', amount_goose: '0.10', txid, ts: 1 })) });
+  const g = await game({ 'faucet.status': list(TX, ...NOT_IDS) }), shown = () => g.box.querySelectorAll('.gf-pay-addr'), href = (e) => e.getAttribute('href');
+  g.$('[data-gftab="payouts"]').on.click.forEach((fn) => fn());
+  const [link, ...others] = shown();
+  check(link.tagName === 'A' && href(link) === '#explorer/tx/' + TX, 'a payout links to its payment');
+  check(link.getAttribute('aria-label') === 'Open the payment of 0.10 GOOSE to ' + ADDR, 'the link says which payment it opens');
+  NOT_IDS.forEach((id, i) => check(others[i].tagName === 'SPAN' && !others[i].closest('.gf-pay-row').querySelector('a'), 'no link for the id ' + id));
+  check(link.textContent === ADDR, 'the full address is in the link');
+  check(others.length === 4 && others.every((e) => e.textContent === ADDR), 'and in the payouts without one');
+  link.focus(); g.say['faucet.status'] = list(NEW, TX); await g.poll(15000);
+  const now = shown(), at = g.p.document.activeElement;
+  check(now.length === 2 && href(now[0]) === '#explorer/tx/' + NEW && !link.isConnected, 'a newer payout goes on top, and the list is drawn again');
+  check(at !== link && at.isConnected && at === now[1] && href(at) === '#explorer/tx/' + TX, 'focus is on the same payout in the new list');
 }
 
 console.log(`faucet screen: ${ok} checks passed, ${bad} failed`);

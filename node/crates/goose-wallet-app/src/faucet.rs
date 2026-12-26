@@ -3007,11 +3007,6 @@ fn sanitize_payout_address(v: Option<&Value>) -> Option<String> {
     }
 }
 
-/// Canonical `goose1...` address or masked `goose1xxxx…yyyy`; anything else shows as "goose1…".
-fn sanitize_masked_address(v: Option<&Value>) -> String {
-    sanitize_payout_address(v).unwrap_or_else(|| "goose1…".into())
-}
-
 /// "0.01 – 0.14 GOOSE" or "1.00 GOOSE", as the odds table writes a range.
 fn is_goose_range(s: &str) -> bool {
     let number = |n: &str| {
@@ -4364,16 +4359,18 @@ mod tests {
             assert_eq!(range(other), "0.01 – 0.14 GOOSE", "{other:?}: the amounts beside it are shown instead");
         }
 
-        let masked = |a: &str| sanitize_masked_address(Some(&json!(a)));
         let valid_full = test_addr(7);
         for good in ["goose1abcd…wxyz", "goose1abcd2345…6789wxyz", valid_full.as_str()] {
-            assert_eq!(masked(good), good);
+            assert_eq!(sanitize_payout_address(Some(&json!(good))).as_deref(), Some(good));
         }
-        assert_eq!(masked("goose1abcd...wxyz"), "goose1abcd…wxyz");
+        assert_eq!(
+            sanitize_payout_address(Some(&json!("goose1abcd...wxyz"))).as_deref(),
+            Some("goose1abcd…wxyz")
+        );
         for other in ["goose1abc…wxyz", "goose1abcd…xyz", "goose1abcd23456…wxyz", "goose1abcd..wxyz", "goose1abcd....wxyz", "goose1ABCD…wxyz", "goose1abcd…wxyz…abcd", "goose1abcd", "abcd…wxyz", ""] {
-            assert_eq!(masked(other), "goose1…", "{other:?}");
+            assert_eq!(sanitize_payout_address(Some(&json!(other))), None, "{other:?}");
         }
-        assert_eq!(sanitize_masked_address(None), "goose1…");
+        assert_eq!(sanitize_payout_address(None), None);
     }
 
     #[test]
@@ -5858,21 +5855,28 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_masked_address_accepts_full_unicode_and_ascii_ellipsis() {
+    fn sanitize_payout_address_accepts_full_unicode_and_ascii_ellipsis() {
         let valid_full = test_addr(7);
-        assert_eq!(sanitize_masked_address(Some(&json!(valid_full))), valid_full);
+        assert_eq!(
+            sanitize_payout_address(Some(&json!(valid_full))).as_deref(),
+            Some(valid_full.as_str())
+        );
 
         // Unicode ellipsis passes unchanged across valid 4..=8 character bounds.
-        assert_eq!(sanitize_masked_address(Some(&json!("goose1abcd…wxyz"))), "goose1abcd…wxyz");
-        assert_eq!(sanitize_masked_address(Some(&json!("goose1jmme6j…3w8vu2"))), "goose1jmme6j…3w8vu2");
-        assert_eq!(sanitize_masked_address(Some(&json!("goose1abcdefgh…12345678"))), "goose1abcdefgh…12345678");
+        for address in ["goose1abcd…wxyz", "goose1jmme6j…3w8vu2", "goose1abcdefgh…12345678"] {
+            assert_eq!(sanitize_payout_address(Some(&json!(address))).as_deref(), Some(address));
+        }
 
         // ASCII three-dot ellipsis normalizes to Unicode ellipsis.
-        assert_eq!(sanitize_masked_address(Some(&json!("goose1abcd...wxyz"))), "goose1abcd…wxyz");
-        assert_eq!(sanitize_masked_address(Some(&json!("goose1jmme6j...3w8vu2"))), "goose1jmme6j…3w8vu2");
-        assert_eq!(sanitize_masked_address(Some(&json!("goose1abcdefgh...12345678"))), "goose1abcdefgh…12345678");
+        for (address, expected) in [
+            ("goose1abcd...wxyz", "goose1abcd…wxyz"),
+            ("goose1jmme6j...3w8vu2", "goose1jmme6j…3w8vu2"),
+            ("goose1abcdefgh...12345678", "goose1abcdefgh…12345678"),
+        ] {
+            assert_eq!(sanitize_payout_address(Some(&json!(address))).as_deref(), Some(expected));
+        }
 
-        // Reserved burn address, uppercase, tampered checksum, wrong dot counts, wrong lengths, or injected inputs fall back safely.
+        // Reject the reserved burn address, uppercase, tampered checksums, wrong dot counts and lengths, and injected inputs.
         let burn = addr::encode(&[0u8; 32]);
         let mut tampered = valid_full.clone();
         let last = tampered.pop().unwrap();
@@ -5901,24 +5905,26 @@ mod tests {
             json!("goose1jmme6j\u{202e}...3w8vu2"),
         ] {
             assert_eq!(
-                sanitize_masked_address(Some(&bad)),
-                "goose1…",
+                sanitize_payout_address(Some(&bad)),
+                None,
                 "unexpected acceptance for {bad}"
             );
         }
-        assert_eq!(sanitize_masked_address(None), "goose1…");
+        assert_eq!(sanitize_payout_address(None), None);
 
         // sanitize_recent prefers valid address_full, falls back cleanly when address_full is invalid, and normalizes ASCII "...".
         let cleaned = sanitize_recent(
             Some(&json!([
                 { "address_full": valid_full, "address_masked": "goose1abcd…wxyz", "egg_type": "white", "amount_goose": "0.14", "txid": "a".repeat(64), "ts": 1_800_000_000 },
                 { "address_full": "bad-address", "address_masked": "goose1abcd…wxyz", "egg_type": "white", "amount_goose": "0.02", "txid": "b".repeat(64), "ts": 1_799_999_900 },
-                { "address_masked": "goose1jmme6j...3w8vu2", "egg_type": "white", "amount_goose": "0.06", "txid": "c".repeat(64), "ts": 1_799_999_800 }
+                { "address_masked": "goose1jmme6j...3w8vu2", "egg_type": "white", "amount_goose": "0.06", "txid": "c".repeat(64), "ts": 1_799_999_800 },
+                { "egg_type": "white", "amount_goose": "0.06" }
             ])),
             100_000_000,
         );
         assert_eq!(cleaned[0]["address_masked"], valid_full);
         assert_eq!(cleaned[1]["address_masked"], "goose1abcd…wxyz");
         assert_eq!(cleaned[2]["address_masked"], "goose1jmme6j…3w8vu2");
+        assert_eq!(cleaned[3]["address_masked"], "goose1…");
     }
 }
