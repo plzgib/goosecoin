@@ -437,7 +437,7 @@ const bend = (o) => (Array.isArray(o) ? o.map(bend) : o && typeof o === 'object'
 { // Retry a down server once for each new block, even on a block or address page.
   for (const path of ['block/36000', 'address/' + A]) {
     let tip = 36000;
-    const local = (n, a) => n === 'chain.address' ? its()(n, a) : { ...REAL['block-split'], height: a.height, miner: OTHER };
+    const local = (n, a) => n === 'chain.address' ? its({ height: tip, balance_goose: `${tip - 35990}.25`, next_before: 40 })(n, a) : { ...REAL['block-split'], height: a.height, miner: OTHER };
     const e = explorer(local, { tip: () => tip }, () => { throw new Error('gone'); });
     await e.go(path);
     const button = !!e.$('[data-act="ex-again"]');
@@ -446,8 +446,27 @@ const bend = (o) => (Array.isArray(o) ? o.map(bend) : o && typeof o === 'object'
       for (let j = 0; j < 8; j++) { e.X.tick(); await e.p.settle(4); }
     }
     check(button && e.asked.map(([w]) => w).join() === Array(6).fill('overview').join(), 'down server offers Try again and is probed once per block: ' + path.split('/')[0]);
-    if (path.startsWith('address')) check(e.calls.filter(([n, a]) => n === 'chain.address' && !a.before).length === 1 && e.$$('#ex-a-sends tr.click').length === 1, 'failed retries keep the node sends from the initial scan');
+    if (path.startsWith('address')) {
+      check(e.calls.filter(([n, a]) => n === 'chain.address' && !a.before).length === 1 && e.$$('#ex-a-sends tr.click').length === 1, 'failed retries keep the node sends from the initial scan');
+      check(e.calls.filter(([n, a]) => n === 'chain.address' && a.before === 1).length === 6 && e.seen().includes('15.25 GOOSE') && e.seen().includes('Block 36,005')
+        && e.$('#ex-a-pg a')?.getAttribute('href') === '#explorer/address/' + A + '/40', 'failed retries update the balance once per block and keep the older sends link');
+    }
   }
+}
+{ // Keep the node list during a retry, then rescan if the recovered history fails its checks.
+  let tip = 36000, finish;
+  const e = explorer((n, a) => its({ height: tip, sends: [send(tip - 35999, OTHER, A)] })(n, a), { tip: () => tip }, (w, a) => {
+    if (tip === 36000) throw new Error('gone');
+    if (w === 'history') return new Promise(resolve => { finish = () => resolve(REAL.history); });
+    return real({ address: { ...REAL.address, balance: '1' } })(w, a);
+  });
+  await e.go('address/' + A); tip++; e.X.tick();
+  await new Promise(resolve => setTimeout(resolve, 200)); await e.p.settle(4);
+  const scans = () => e.calls.filter(([n, a]) => n === 'chain.address' && !a.before).length;
+  const row = () => e.$('#ex-a-sends tr.click')?.dataset.to;
+  const kept = !!finish && scans() === 1 && row()?.endsWith(id(1));
+  finish?.(); await e.p.settle(4);
+  check(kept && scans() === 2 && row()?.endsWith(id(2)) && e.seen().includes('totals don’t fit'), 'a slow retry keeps the list, then scans once when the recovered server totals disagree');
 }
 { // Keep checked pages visible while a new check is pending, then show a real outage.
   for (const path of ['block/36000', 'sends/9', 'address/' + A]) {
