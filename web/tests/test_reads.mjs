@@ -491,8 +491,18 @@ const extras = (p, mine = null) => R.poolStats({ pool: p }, mine);
     await step('a slow history', await load(B), up(10, { history: slow }), up(20), address, 'A status,A account,A history,B status,B history', [10, '10', '287', true], 'B');
     let left = 1;
     await step('gone at its history', await load(B), up(10, { status: () => (left-- > 0 ? up(10).status() : gone()), history: gone }), up(20), address, 'A status,A account,A history,A status,B status,B history', [10, '10', '287', true], 'B');
-    // reading moves between the height and the account: the height is asked again, so that all of it is one node's
-    await step('moved at the account', await load(B), up(10, { account: gone }), up(20), address, 'A status,A account,B status,B account,B status,B history', [20, '20', '286', true], 'B');
+    // reading moves between the height and the account: both are asked again, so that all of it is one node's
+    await step('moved at the account', await load(B), up(10, { account: gone }), up(20), address, 'A status,A account,B status,B account,B status,B account,B history', [20, '20', '286', true], 'B');
+    // the same when other reads move it, one for each [A, B] of moves, while A's answer to one call is still on its way
+    const during = (call, then, ...moves) => up(10, { [call]: async () => { for (const [a, b] of moves) { nodes = { [A]: a, [B]: b }; await height(m); } return then(); } });
+    m = await load(B);
+    await step('moved while the account waits', m, during('account', up(10).account, [gone, up(20)]), up(20), address, 'A status,A account,A status,B status,B status,B account,B history', [20, '20', '286', true], 'B');
+    m = await load(B);
+    await step('before the height waits', m, up(10), up(20), height, 'A status', 10);
+    await step('moved while the height waits', m, during('status', up(10).status, [gone, up(20)]), up(20), address, 'A status,A status,B status,B account,B status,B account,B history', [20, '20', '286', true], 'B');
+    m = await load(B);
+    await step('moved and back while the account waits, then B answers it', m, during('account', () => { nodes[B] = up(20); return gone(); }, [gone, up(20)], [up(10), gone]), up(20), address,
+      'A status,A account,A status,B status,B status,A status,B status,B account,A status,A account,A history', [10, '10', '287', true]);
   } finally { globalThis.fetch = realFetch; rmSync(dir, { recursive: true, force: true }); }
 }
 
