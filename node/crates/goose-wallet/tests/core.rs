@@ -240,6 +240,62 @@ fn every_older_passphrase_still_gives_the_same_key() {
 }
 
 #[test]
+fn passphrase_limits_count_scalars_and_utf8_bytes() {
+    let astral = "\u{1f600}";
+    assert!(words::new_passphrase_ok(&astral.repeat(9)).unwrap_err().contains("at least 10"));
+    assert!(words::new_passphrase_ok(&astral.repeat(10)).is_ok());
+    assert!(words::new_passphrase_ok(&astral.repeat(64)).is_ok());
+    let too_long = astral.repeat(64) + "x";
+    assert!(words::passphrase_ok(&too_long).unwrap_err().contains("256 bytes"));
+    assert!(words::new_passphrase_ok(&too_long).unwrap_err().contains("256 bytes"));
+}
+
+#[test]
+fn cli_requires_ten_passphrase_characters_only_for_new_wallets() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let dir = std::env::temp_dir().join(format!("goose-cli-passphrase-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let run = |command: &str, name: &str, input: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_goosewallet"))
+            .arg("--file")
+            .arg(dir.join(name))
+            .args([command, "--passphrase", "--no-password"])
+            .env_remove("GOOSE_WALLET_PASSPHRASE")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        child.wait_with_output().unwrap()
+    };
+
+    let entropy = [7u8; 32];
+    let words = words::to_words(&entropy);
+    let restored = run("restore", "restored.key", &format!("{}\nx\n", words.as_str()));
+    assert!(restored.status.success(), "CLI refused a legacy short passphrase on restore");
+    let response: serde_json::Value = serde_json::from_slice(&restored.stdout).unwrap();
+    let expected = Keys::from_words(&entropy, Some("x")).unwrap().address();
+    assert!(response["address"] == expected, "CLI restore returned the wrong address");
+
+    let refused = run("new", "short.key", "123456789\n");
+    assert!(!refused.status.success(), "CLI accepted nine passphrase characters");
+    let response: serde_json::Value = serde_json::from_slice(&refused.stdout).expect("CLI refusal is not JSON");
+    assert!(
+        response["error"] == "a passphrase needs at least 10 characters: a short one can be guessed quickly if the 24 words are found",
+        "CLI did not return the short-passphrase error"
+    );
+    assert!(!dir.join("short.key").exists(), "CLI wrote a key file for a refused passphrase");
+
+    let created = run("new", "created.key", "1234567890\n");
+    assert!(created.status.success(), "CLI refused ten passphrase characters");
+    assert!(dir.join("created.key").is_file(), "CLI did not write the new key file");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn key_file() {
     let k = Keys::from_secret(&secret(7));
     let t = keyfile::seal(&k, "goosecoin-3-test", Some(b"hunter2")).unwrap();
