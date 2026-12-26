@@ -376,6 +376,17 @@ const extras = (p, mine = null) => R.poolStats({ pool: p }, mine);
   check(!JSON.stringify(await read({ what: 'overview' }, { ...REAL.overview, html: '<b>' })).includes('<'), 'an unknown field is left behind');
   for (const o of [null, {}, { ...REAL.top, top: 5 }, { ...REAL.top, top: Array(1025).fill(REAL.top.top[0]) }]) check(/does not read/.test(await read({ what: 'top' }, o)), 'no list, or too long a one');
   check(/does not read/.test(await read({ what: 'address', addr: REAL['address-receiver'].addr }, REAL.address)) && /does not read/.test(await read({ what: 'block', height: 5 }, REAL['block-split'])), 'an answer about something else');
+  for (const ok of [undefined, false, 'true'])
+    check(/does not read/.test(await read({ what: 'top' }, { ...REAL.top, ok })), 'HTTP 200 needs true: ' + ok);
+  for (const what of ['sends', 'waiting', 'top', 'days']) {
+    const { height, ...reply } = REAL[what];
+    check(/does not read/.test(await read({ what }, reply)), what + ' requires its own height');
+  }
+  const days = { what: 'days', addr: A };
+  for (const addr of [undefined, REAL['address-receiver'].addr])
+    check(/does not read/.test(await read(days, { ...REAL['days-address'], addr })), 'address days must name the requested address');
+  check((await read({ what: 'days' }, REAL.days)).days.length === REAL.days.days.length, 'global days need no address');
+  check((await read({ what: 'top' }, { error: 'bad_request' }, 503)).includes('busy'), 'a 503 is not an expired cursor');
   // the desktop has the same table
   const rust = readFileSync(join(ROOT, 'node', 'crates', 'goose-wallet-app', 'src', 'explorer.rs'), 'utf8');
   for (const c of R.EXPLORER_CALLS) check(rust.includes(`"${c.join('|')}"`), 'explorer.rs has the line of ' + c[0]);

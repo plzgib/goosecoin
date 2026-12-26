@@ -366,9 +366,16 @@ export async function explorerRead(a, ask) {
   for (const k of takes) if (!k.endsWith('?') && !(k in args)) throw new Error(`${k} is missing`);
   const { status, o } = await ask(`/api/explorer/${what}` + (Object.keys(args).length ? '?' + new URLSearchParams(args) : ''));
   if (status === 404) { if (what === 'block') throw new Error('the explorer server has no such block'); return { off: true }; }
-  if (status !== 200) throw new Error({ bad_request: 'this page of the list is too old: open its first page', not_ready: 'the explorer server is still reading the chain', explorer_stopped: 'the explorer server stopped: its own check of the numbers failed' }[o && o.error] || 'the explorer server is busy: try again in a moment');
+  if (status !== 200) {
+    if (status === 400 && o?.error === 'bad_request') throw new Error('this page of the list is too old: open its first page');
+    if (o?.error === 'not_ready') throw new Error('the explorer server is still reading the chain');
+    if (o?.error === 'explorer_stopped') throw new Error('the explorer server stopped: its own check of the numbers failed');
+    throw new Error('the explorer server is busy: try again in a moment');
+  }
+  if (o?.ok !== true) throw new Error(UNREAD);
   const out = shaped(o, call[2]);
-  if ((out.addr && out.addr !== args.addr) || (what === 'block' && out.height !== args.height)) throw new Error(UNREAD);   // about something else than was asked
+  if (((what === 'days' || out.addr !== undefined) && out.addr !== args.addr)
+      || (what === 'block' && out.height !== args.height)) throw new Error(UNREAD);   // about something else than was asked
   return out;
 }
 
