@@ -2,6 +2,7 @@
 //! `activity.json` (the sends this wallet made and what it saw come in). Small JSON files a person
 //! can read; nothing secret is in them.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde_json::{json, Value};
@@ -9,6 +10,7 @@ use serde_json::{json, Value};
 use crate::tracker::Status;
 
 pub const ACTIVITY_MAX: usize = 200;
+pub const TOTALS_MAX: usize = 8;
 /// How many blocks to wait for money taken back by a replaced block to return.
 pub const OWED_BLOCKS: u64 = 100;
 /// How many recent looks are kept to check for replaced blocks.
@@ -444,10 +446,23 @@ impl Seen {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Totals {
+    pub since: u64,
+    pub at: i64,
+    pub all: [u64; 3],
+    pub days: BTreeMap<i64, [u64; 3]>,
+}
+
+pub fn today(now: u64) -> i64 {
+    crate::schedule::local_now().map_or((now / 86_400) as i64, |l| l.day)
+}
+
 #[derive(Default)]
 pub struct Activity {
     pub items: Vec<Item>, // oldest first
     pub seen: Option<Seen>,
+    pub totals: BTreeMap<String, Totals>,
     /// What the Activity tab says about the file, when something was wrong with it (`wallet.activity`'s `notice`).
     pub notice: Option<String>,
     /// activity.json could not be read (another program holds it) or a damaged one could not be copied aside:
@@ -489,13 +504,42 @@ fn item_of(x: &Value) -> Option<Item> {
     })
 }
 
+fn totals_of(v: &Value) -> Option<Totals> {
+    let amounts = |v: &Value| {
+        let [mining, pool, vault] = v.as_array()?.as_slice() else { return None };
+        let n = |x: &Value| x.as_str()?.parse::<u64>().ok();
+        Some([n(mining)?, n(pool)?, n(vault)?])
+    };
+    let since = v.get("since")?.as_str()?.parse().ok()?;
+    let at = v.get("at").and_then(Value::as_str).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let all = amounts(v.get("all")?)?;
+    let mut days = BTreeMap::new();
+    for (day, v) in v.get("days")?.as_object()? {
+        days.insert(day.parse().ok()?, amounts(v)?);
+    }
+    while days.len() > TOTALS_MAX {
+        days.pop_first();
+    }
+    Some(Totals { since, at, all, days })
+}
+
+fn evict_total(totals: &mut BTreeMap<String, Totals>, keep: Option<&str>) {
+    let oldest = totals.iter()
+        .filter(|(addr, _)| Some(addr.as_str()) != keep)
+        .min_by_key(|&(addr, t)| (t.days.keys().next_back().copied(), t.since, addr))
+        .map(|(addr, _)| addr.clone());
+    if let Some(addr) = oldest {
+        totals.remove(&addr);
+    }
+}
+
 /// What a read of activity.json found.
 enum Read {
     Missing,
     /// Could not be read at all (held by another program, no permission): the text of the error.
     Unreadable(String),
-    /// The items and last look, and how many lines could not be read (whole-file damage: None).
-    Items(Vec<Item>, Option<Seen>, usize),
+    /// The items, last look and totals, and how many lines could not be read.
+    Items(Vec<Item>, Option<Seen>, BTreeMap<String, Totals>, usize),
     Damaged,
 }
 
@@ -526,7 +570,10 @@ fn read_activity(path: &Path) -> Read {
             owed_mined: n("owed_mined").unwrap_or(0), doubt: n("doubt").unwrap_or(0),
         })
     });
-    Read::Items(items, seen, bad)
+    let totals = v.get("totals").and_then(Value::as_object).into_iter().flatten()
+        .filter_map(|(addr, v)| totals_of(v).map(|t| (addr.clone(), t)))
+        .collect();
+    Read::Items(items, seen, totals, bad)
 }
 
 /// The order of copies written in one second: `damaged-<t>` first, then `damaged-<t>-1`, `-2`, ... (by number,
@@ -632,6 +679,102 @@ fn key(i: &Item) -> (String, Option<String>, u64, Option<u64>, u64) {
 }
 
 impl Activity {
+    fn entry(&mut self, me: &str, now: u64) -> &mut Totals {
+        if !self.totals.contains_key(me) {
+            while self.totals.len() >= TOTALS_MAX {
+                evict_total(&mut self.totals, None);
+            }
+        }
+        self.totals.entry(me.into()).or_insert_with(|| Totals { since: now, ..Totals::default() })
+    }
+
+    pub fn count(&mut self, me: &str, kind: &str, amount: u64, today: i64) {
+        let slot = match kind {
+            "mined" | "payout" => 0,
+            "pool" => 1,
+            "vault" => 2,
+            _ => return,
+        };
+        if amount == 0 {
+            return;
+        }
+        let Some(t) = self.totals.get_mut(me).filter(|t| t.at > 0) else { return };
+        t.all[slot] = t.all[slot].saturating_add(amount);
+        t.days.retain(|&day, _| day <= today);
+        // Use the earliest day the money could have come.
+        let day = t.days.entry(t.at.min(today)).or_default();
+        day[slot] = day[slot].saturating_add(amount);
+        while t.days.len() > TOTALS_MAX {
+            t.days.pop_first();
+        }
+    }
+
+    pub fn mining_debt(&self, me: &str) -> u64 {
+        self.seen.as_ref().filter(|s| s.addr == me)
+            .map_or(0, |s| s.owed.min(s.owed_mined).saturating_add(s.doubt))
+    }
+
+    pub fn looked(&mut self, me: &str, reset: bool, day: i64, now: u64) -> bool {
+        let mut changed = false;
+        if let Some(old) = self.seen.as_ref().map(|s| s.addr.as_str()).filter(|&old| old != me) {
+            let debt = self.mining_debt(old);
+            if debt > 0 {
+                if let Some(t) = self.totals.get_mut(old) {
+                    // The debt goes away with the last look.
+                    for amounts in std::iter::once(&mut t.all).chain(t.days.values_mut()) {
+                        changed |= amounts[0] > 0;
+                        amounts[0] = amounts[0].saturating_sub(debt);
+                    }
+                }
+            }
+        }
+        changed |= reset && self.totals.remove(me).is_some();
+        changed |= !self.totals.contains_key(me);
+        let t = self.entry(me, now);
+        changed |= t.at != day;
+        t.at = day;
+        changed
+    }
+
+    pub fn totals_at(&self, me: &str, today: i64) -> Option<(u64, [[u64; 3]; 3])> {
+        let t = self.totals.get(me)?;
+        let mut week = [0u64; 3];
+        for (_, amounts) in t.days.range(today.saturating_sub(6)..=today) {
+            for (sum, &amount) in week.iter_mut().zip(amounts) {
+                *sum = sum.saturating_add(amount);
+            }
+        }
+        let mut totals = [t.days.get(&today).copied().unwrap_or_default(), week, t.all];
+        let debt = self.mining_debt(me);
+        for amounts in &mut totals {
+            amounts[0] = amounts[0].saturating_sub(debt);
+        }
+        Some((t.since, totals))
+    }
+
+    pub fn merge_totals(&mut self, theirs: BTreeMap<String, Totals>) {
+        let rank = |t: &Totals| (t.days.keys().next_back().copied(), t.all.into_iter().fold(0, u64::saturating_add));
+        for (addr, other) in theirs {
+            if let Some(kept) = self.totals.get_mut(&addr) {
+                // A line can be under different days in the two copies.
+                if rank(&other) > rank(kept) {
+                    kept.days = other.days;
+                }
+                kept.since = kept.since.min(other.since);
+                kept.at = kept.at.min(other.at);
+                for (k, amount) in kept.all.iter_mut().zip(other.all) {
+                    *k = (*k).max(amount);
+                }
+            } else {
+                self.totals.insert(addr, other);
+            }
+        }
+        let keep = self.seen.as_ref().map(|s| s.addr.as_str());
+        while self.totals.len() > TOTALS_MAX {
+            evict_total(&mut self.totals, keep);
+        }
+    }
+
     /// Mining and mining splits already listed up to `blocks` blocks back from `at`.
     pub fn mined_near(&self, at: u64, blocks: u64) -> u64 {
         let range = at.saturating_sub(blocks)..=at;
@@ -650,10 +793,12 @@ impl Activity {
         let held = dir.join(HELD_FILE);
         let what = match read_activity(&held) {
             Read::Missing => return a,
-            Read::Items(items, seen, bad) => {
+            Read::Items(items, seen, totals, bad) => {
                 let older = std::mem::replace(&mut a.items, items);
                 let older_seen = std::mem::replace(&mut a.seen, seen);
+                let older_totals = std::mem::replace(&mut a.totals, totals);
                 a.merge(older, older_seen);
+                a.merge_totals(older_totals);
                 if bad == 0 {
                     return a;
                 }
@@ -694,21 +839,22 @@ impl Activity {
         let path = dir.join("activity.json");
         match read_activity(&path) {
             Read::Missing => Activity::default(),
-            Read::Items(items, seen, 0) => Activity { items, seen, ..Activity::default() },
+            Read::Items(items, seen, totals, 0) => Activity { items, seen, totals, ..Activity::default() },
             Read::Unreadable(e) => Activity {
                 notice: Some(format!("The wallet could not read its activity list ({e}). Close other programs that may hold the file, such as an antivirus or a sync folder, then restart the wallet. Until then new activity is written to activity.json.held beside it. {SAFE}")),
                 hold: true,
                 ..Activity::default()
             },
             r => {
-                let (items, seen, what) = match r {
-                    Read::Items(items, seen, bad) => (items, seen, format!("{bad} lines of the activity list could not be read and are left out")),
-                    _ => (vec![], None, "The activity list was damaged and a new one was started".to_string()),
+                let (items, seen, totals, what) = match r {
+                    Read::Items(items, seen, totals, bad) => (items, seen, totals, format!("{bad} lines of the activity list could not be read and are left out")),
+                    _ => (vec![], None, BTreeMap::new(), "The activity list was damaged and a new one was started".to_string()),
                 };
                 match copy_aside(&path) {
                     Ok(name) => Activity {
                         items,
                         seen,
+                        totals,
                         notice: Some(format!("{what}. The old file is saved beside it as {name}. {SAFE}")),
                         ..Activity::default()
                     },
@@ -716,6 +862,7 @@ impl Activity {
                     Err(e) => Activity {
                         items,
                         seen,
+                        totals,
                         notice: Some(format!("{what}, and the old file could not be copied aside ({e}), so the wallet does not write over it. Restart the wallet once other programs let go of the folder. {SAFE}")),
                         hold: true,
                         ..Activity::default()
@@ -798,8 +945,9 @@ impl Activity {
     /// older copy (this run has moved on). When all of it could be read there is nothing left to keep.
     fn read_held_again(&mut self, dir: &Path) {
         match read_activity(&dir.join(HELD_FILE)) {
-            Read::Items(items, seen, bad) => {
+            Read::Items(items, seen, totals, bad) => {
                 self.merge(items, seen);
+                self.merge_totals(totals);
                 if bad > 0 {
                     return;
                 }
@@ -838,9 +986,11 @@ impl Activity {
                 if kept.tip.is_empty() || kept.tip != other.tip {
                     kept.trail.clear();
                 }
+                let mined = kept.owed_mined.max(other.owed_mined);
                 if other.owed > kept.owed {
                     (kept.owed, kept.owed_at, kept.owed_mined) = (other.owed, other.owed_at, other.owed_mined);
                 }
+                kept.owed_mined = mined.min(kept.owed);
                 kept.doubt = kept.doubt.max(other.doubt);
             }
         }
@@ -869,7 +1019,14 @@ impl Activity {
                    "tip": s.tip, "trail": trail,
                    "owed": s.owed.to_string(), "owed_at": s.owed_at.to_string(), "owed_mined": s.owed_mined.to_string(), "doubt": s.doubt.to_string()})
         });
-        json!({"items": items, "seen": seen})
+        let totals: serde_json::Map<_, _> = self.totals.iter().map(|(addr, t)| {
+            let days: serde_json::Map<_, _> = t.days.iter()
+                .map(|(day, amounts)| (day.to_string(), json!(amounts.map(|n| n.to_string()))))
+                .collect();
+            (addr.clone(), json!({"since": t.since.to_string(), "at": t.at.to_string(),
+                "all": t.all.map(|n| n.to_string()), "days": days}))
+        }).collect();
+        json!({"items": items, "seen": seen, "totals": totals})
     }
 
     /// While on hold: tries the file again. When it can be read (and, if damaged, copied aside), what it holds
@@ -880,6 +1037,7 @@ impl Activity {
             return false;
         }
         self.merge(file.items, file.seen);
+        self.merge_totals(file.totals);
         self.notice = join_notice(file.notice, self.held_note.as_deref());
         self.hold = false;
         true

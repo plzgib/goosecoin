@@ -2684,7 +2684,7 @@ impl Backend {
     }
 
     fn activity(&self) -> R {
-        self.keys()?;
+        let me = self.keys()?.address();
         let coin = self.p.coin;
         let i = lock(&self.inner);
         let items: Vec<Value> = i
@@ -2699,7 +2699,14 @@ impl Backend {
             })
             .collect();
         let notice: Vec<&str> = [&self.save_note, &i.activity.notice].into_iter().flatten().map(String::as_str).collect();
-        Ok(json!({"items": items, "notice": (!notice.is_empty()).then(|| notice.join(" "))}))
+        let totals = i.activity.totals_at(&me, crate::store::today(now())).map(|(since, [today, week, all])| {
+            let amounts = |[mining, pool, vault]: [u64; 3]| json!({
+                "mining": send::show_amount(mining, coin), "pool": send::show_amount(pool, coin),
+                "vault": send::show_amount(vault, coin),
+            });
+            json!({"since": since, "today": amounts(today), "week": amounts(week), "all": amounts(all)})
+        });
+        Ok(json!({"items": items, "notice": (!notice.is_empty()).then(|| notice.join(" ")), "totals": totals}))
     }
 
     // ------------------------------------------------------------------ mining
@@ -4774,6 +4781,12 @@ impl Backend {
         // the sends and mining rewards since the last look (outside the lock: the node is asked)
         let tip = height.and(st.get("tip").and_then(Value::as_str)).filter(|id| crate::store::valid_tip(id));
         let me = addr::encode(&keys.addr);
+        let today = crate::store::today(now());
+        let day = match tip_time(&st).map(|t| now().saturating_sub(t)) {
+            Some(0..=3_600) => today,
+            Some(3_601..=86_400) => today.saturating_sub(1),
+            _ => 0,
+        };
         let moved = moves.changed;
         let should_look = |i: &Inner, behind: bool, has_seen| {
             !undecided && !behind && if i.last.is_none() { has_seen }
@@ -4974,12 +4987,18 @@ impl Backend {
                             faucet_invoice: None,
                             faucet_invoice_expires_at: None,
                         });
+                        if day > 0 {
+                            i.activity.count(&me, kind, amount, today);
+                        }
                     }
                 }
                 if !reset && (looking || !behind && last_height.is_none()) {
                     seen.mark(height.unwrap_or(0), tip, mining);
                 }
                 // a look from a node that is behind does not replace a later one
+                if !behind {
+                    seen_changed |= i.activity.looked(&me, reset, day, now());
+                }
                 let seen = Seen {
                     addr: me,
                     balance: acc.balance,
