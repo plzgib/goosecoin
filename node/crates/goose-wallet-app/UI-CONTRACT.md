@@ -157,7 +157,7 @@ system: that is for the person to do.
 
 | name | args | answer |
 |---|---|---|
-| `mining.status` | | `on` (bool), `threads`, `max_threads` (the PC's threads minus one), `hashrate` (hashes a second, number), `mode` ("pool" or "alone"; light mode is always "pool"), `pool` (name or null), `shares` (accepted this session), `blocks` (blocks this wallet found, alone), `state` ("mining", "stopped", "waiting for the chain", "pool not answering") |
+| `mining.status` | | `on` (bool), `threads`, `max_threads` (the PC's threads minus one), `hashrate` (hashes a second, number), `mode` ("pool" or "alone"; light mode is always "pool"), `pool` (name or null), `shares` (accepted this session), `blocks` (blocks this PC found since the count last began: mining alone, those its node took; mining for a pool, those the pool answered `block: true` for, which the screens tell in words of their own. A replaced block is not taken off, and the count starts at 0 again with the wallet, and may when mining or the node is changed or the pool sign-in is renewed), `state` ("mining", "stopped", "waiting for the chain", "pool not answering") |
 | `mining.set` | `on` (bool), `threads` (optional) | what `mining.status` gives. `mode` is not a setting: with its own node the wallet mines for the goose pool when it has a pool address, alone otherwise. In light mode a stop (also by a lock) ends the hashing at once, and a new thread count or pool counts at once, also while the pool does not answer |
 
 ### The chain

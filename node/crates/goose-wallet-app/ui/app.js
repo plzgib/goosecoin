@@ -91,6 +91,12 @@
     const n = Math.max(MINED.found, MINED.got); if (n === was && !liveToast('mined')) return;   // this block was told already
     toast(n === 1 ? 'You found a block' : `You found ${n} blocks`, MINED.got ? '+' + fmt(fromBase(MINED.base)) + ' GOOSE' : 'The reward is on its way to your wallet.', 6000, '', 'mined');
   }
+  // mining for a pool: the pool's node took a block this PC found. It can still be replaced, so no reward is promised
+  function poolBlockToast(n) {
+    if (!mtoasts()) return;
+    const t = liveToast('pool block'); if (t) n += t.n;
+    toast(n === 1 ? 'This PC found a block for the pool' : `This PC found ${n} blocks for the pool`, 'If a block stays in the chain, the pool’s miners share its reward.', 6000, '', 'pool block', { n });
+  }
   const oops = e => { if (!coded(e)) toast('That did not work', e && e.message ? e.message : 'Try again in a moment.', 7000, 'calm'); };
 
   /* ---------- shell: the rail of tabs and the stage. Every tab starts with the same slim top, one row: its name,
@@ -273,7 +279,7 @@
     if (prev && Date.now() < S.thLock) m = Object.assign({}, m, { threads: prev.threads });
     S.mining = m; S.miningAt = Date.now();
     MINE.rates.push(m.on && m.state === 'mining' ? m.hashrate : 0); if (MINE.rates.length > 140) MINE.rates.shift();
-    if (prev && m.blocks > prev.blocks) { minedToast(m.blocks - prev.blocks, 0, 0n); }
+    if (prev && m.blocks > prev.blocks) { const n = m.blocks - prev.blocks; if (m.mode === 'alone') minedToast(n, 0, 0n); else poolBlockToast(n); }
     if (prev && m.shares > prev.shares && S.tab === 'mine' && MINE.scene) MINE.scene.shares(m.shares - prev.shares);
     if (S.tab === 'mine') mineUpd();
     if (S.tab === 'wallet') paintRun();
@@ -876,7 +882,7 @@
     const alone = !!m && m.mode === 'alone';
     mineCtl(m, live, alone);
     put('m-sh', !m ? '…' : alone ? '–' : num(m.shares)); put('m-sh-d', !m ? '' : alone ? 'mining alone: no shares' : 'accepted by the RandomX pool');
-    put('m-bl', !m ? '…' : num(m.blocks)); put('m-bl-d', alone ? 'found alone, this session' : 'alone only: the pool finds its own');
+    put('m-bl', !m ? '…' : num(m.blocks)); put('m-bl-d', !m ? '' : alone ? 'found alone, this session' : 'found by this PC for the pool');
     put('m-earn', g4(SES.earned)); put('m-earn-d', SES.paid === 1 ? '1 payout reached you' : `${SES.paid} payouts reached you`);
     put('m-day', g4(minedSince(dayStart()))); put('m-day-d', 'GOOSE since midnight');
     if (m) { const r = $('#th'); r.max = Math.max(1, m.max_threads); if (document.activeElement !== r || Date.now() > S.thLock) r.value = m.threads; paintRng(r); put('thk', `${m.threads} of ${m.max_threads}`); }
