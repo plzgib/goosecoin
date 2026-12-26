@@ -7,6 +7,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -365,6 +366,397 @@ struct Link {
 /// Linking by itself is tried again this often while it has not worked (Kessler@Home down, say).
 const AUTO_LINK_SECONDS: u64 = 30 * 60;
 
+const POOL_HEALTH_EVERY: u64 = 14; // just under the screen's 15 seconds, so its extra looks do not ask again
+const POOL_HEALTH_SILENCE: u64 = 60;
+const POOL_HEALTH_GAP: u64 = goose_node::mine::member::QUIET_GAP;
+
+struct PoolProbe {
+    result: Receiver<(bool, u64)>,
+    current: bool,
+}
+
+#[derive(Default)]
+struct PoolHealth {
+    misses: Option<(u64, u64)>, // first and latest completed miss, in wall-clock seconds
+    warned: bool,
+    next: Option<u64>,
+    probe: Option<PoolProbe>,
+    // The switch may be trying a move. Follow the backup only once the miner takes it.
+    backup_in_use: bool,
+    backup_attempt: Option<u64>,
+    backup_failed: Option<u64>,
+    main_was_quiet: bool,
+    test_time: Option<u64>,
+}
+
+impl PoolHealth {
+    fn at(&self) -> u64 {
+        self.test_time.unwrap_or_else(now)
+    }
+
+    fn reset(&mut self) {
+        self.clear_evidence();
+        self.next = None;
+        self.main_was_quiet = false;
+        // Keep the slot occupied until the old read ends, even after several source changes.
+        if let Some(probe) = &mut self.probe {
+            probe.current = false;
+        }
+    }
+
+    fn set_backup(&mut self, in_use: bool) {
+        if in_use != self.backup_in_use {
+            self.backup_in_use = in_use;
+            self.reset();
+        }
+    }
+
+    fn url<'a>(&self, primary: &'a str, backup: Option<&'a str>) -> &'a str {
+        backup.filter(|_| self.backup_in_use).unwrap_or(primary)
+    }
+
+    fn clear_evidence(&mut self) {
+        self.misses = None;
+        self.warned = false;
+        self.clear_backup_attempts();
+    }
+
+    fn clear_backup_attempts(&mut self) {
+        self.backup_attempt = None;
+        self.backup_failed = None;
+    }
+
+    fn clamp_misses(&mut self, at: u64) {
+        self.misses = self.misses.map(|(first, last)| (first.min(at), last.min(at)));
+    }
+
+    fn note(&mut self, answered: bool, at: u64) {
+        if answered {
+            self.clear_evidence();
+        } else {
+            self.clamp_misses(at);
+            let first = self.misses.filter(|(_, last)| at - last <= POOL_HEALTH_GAP)
+                .map_or(at, |(first, _)| first);
+            self.misses = Some((first, at));
+        }
+    }
+
+    fn backup_move_failed(&mut self, at: u64) {
+        if self.backup_attempt == Some(at) {
+            self.backup_failed = self.backup_attempt.take();
+        }
+    }
+
+    fn collect(&mut self) {
+        let Some(probe) = &self.probe else { return };
+        match probe.result.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Ok((answered, at)) if probe.current => self.note(answered, at.min(self.at())),
+            _ => {}
+        }
+        self.probe = None;
+    }
+
+    fn observe_main_quiet(&mut self, main_quiet: u64) {
+        // A zero can mean the miner stopped calling, including when its own node lost sync.
+        if self.main_was_quiet && main_quiet == 0 && self.backup_failed.is_none() && !self.warned {
+            self.reset();
+        }
+        self.main_was_quiet = main_quiet > 0;
+    }
+
+    fn warning(&mut self, at: u64, own_node: bool, main_quiet: u64) -> Option<&'static str> {
+        self.clamp_misses(at);
+        self.backup_failed = self.backup_failed.map(|attempt| attempt.min(at));
+        // A move from a previous silence cannot explain a new one, even if no look saw the pool recover.
+        if main_quiet > 0 && self.backup_failed.is_some_and(|attempt| at - attempt >= main_quiet) {
+            self.backup_failed = None;
+        }
+        let can_warn = if main_quiet > 0 {
+            main_quiet >= POOL_HEALTH_SILENCE && self.backup_failed.is_some()
+        } else {
+            self.backup_attempt.is_none()
+        };
+        let silent = self.misses.is_some_and(|(first, last)| {
+            last - first >= POOL_HEALTH_SILENCE && at - last <= POOL_HEALTH_GAP
+        });
+        self.warned |= can_warn && silent;
+        self.warned.then_some(if own_node { "node" } else { "light" })
+    }
+}
+
+#[cfg(test)]
+mod pool_health_tests {
+    use super::*;
+
+    #[test]
+    fn pool_health_waits_a_minute_and_the_next_answer_restarts_the_wait() {
+        let mut health = PoolHealth::default();
+        let at = 1000;
+        let after = |seconds| at + seconds;
+        health.note(false, at);
+        health.note(false, after(59));
+        assert_eq!(health.warning(after(59), false, 0), None);
+        assert_eq!(
+            health.warning(after(60), false, 0),
+            None,
+            "no miss spanning a minute yet"
+        );
+        health.note(false, after(60));
+        assert_eq!(health.warning(after(60), false, 0), Some("light"));
+        assert_eq!(health.warning(after(60), true, 0), Some("node"));
+        assert_eq!(health.warning(after(121), false, 0), Some("light"), "a gap cannot clear the bar");
+        health.note(true, after(122));
+        assert_eq!(health.warning(after(122), false, 0), None);
+        health.note(false, after(123));
+        assert_eq!(health.warning(after(182), false, 0), None);
+        health.note(false, after(183));
+        assert_eq!(health.warning(after(183), false, 0), Some("light"));
+    }
+
+    #[test]
+    fn pool_health_expires_old_misses_and_restarts_after_a_gap() {
+        let mut health = PoolHealth::default();
+        let at = |s: u64| 1000 + s;
+        health.note(false, at(0));
+        health.note(false, at(60));
+        assert_eq!(health.warning(at(121), true, 0), None, "the last miss is too old");
+        health.note(false, at(3600));
+        assert_eq!(health.warning(at(3600), true, 0), None, "one new miss after sleep");
+        health.note(false, at(3660));
+        assert_eq!(health.warning(at(2000), true, 0), None, "clock set back before both misses");
+        health.note(false, at(2059));
+        assert_eq!(health.warning(at(2059), true, 0), None);
+        health.note(false, at(2060));
+        assert_eq!(health.warning(at(2060), true, 0), Some("node"));
+    }
+
+    #[test]
+    fn pool_health_discards_the_old_reply_even_after_switching_back() {
+        let at = 1000;
+        let later = at + 60;
+        let mut health = PoolHealth::default();
+        health.note(false, at);
+        health.note(false, later);
+        assert_eq!(health.warning(later, true, 0), Some("node"));
+        let (old, result) = mpsc::channel();
+        health.probe = Some(PoolProbe { result, current: true });
+        health.reset();
+        health.reset();
+        health.collect();
+        assert!(health.probe.is_some(), "the old read still occupies the probe slot");
+        assert_eq!(
+            health.warning(later, true, 0),
+            None,
+            "the source change clears the warning"
+        );
+        old.send((false, at)).unwrap();
+        health.collect();
+        assert!(
+            health.misses.is_none(),
+            "the old failure cannot count toward the new warning"
+        );
+    }
+
+    #[test]
+    fn pool_health_waits_for_a_failed_move_and_checks_the_backup_after_a_success() {
+        let at = 1000;
+        let after = |s| at + s;
+        let mut health = PoolHealth::default();
+        health.note(false, at);
+        health.note(false, after(60));
+        assert_eq!(health.url("main", Some("backup")), "main");
+        assert_eq!(
+            health.warning(after(60), true, 1),
+            None,
+            "the miner's own minute is still running"
+        );
+        assert_eq!(health.warning(after(60), true, 60), None, "no move has been tried");
+        health.backup_attempt = Some(at);
+        health.backup_move_failed(at);
+        assert_eq!(health.warning(after(65), true, 60), None, "a new miner silence needs a new move");
+        health.backup_attempt = Some(after(65));
+        assert_eq!(health.warning(after(70), true, 70), None, "the move is still under way");
+        health.backup_move_failed(after(65));
+        assert_eq!(
+            health.warning(after(70), true, 70),
+            Some("node"),
+            "the failed move counts at once"
+        );
+        health.note(true, after(142));
+        health.backup_attempt = Some(after(142));
+        health.backup_move_failed(after(142));
+        assert_eq!(
+            health.warning(after(142), true, 62),
+            None,
+            "a failed move with a responsive main pool does not show the bar"
+        );
+
+        health.backup_attempt = Some(after(143));
+        health.reset();
+        health.backup_move_failed(after(143));
+        assert_eq!(
+            health.warning(after(144), true, 64),
+            None,
+            "reset discards the old move"
+        );
+        health.backup_attempt = Some(after(145));
+        health.set_backup(true);
+        assert_eq!(health.url("main", Some("backup")), "backup");
+        assert_eq!(health.warning(after(146), true, 0), None);
+        health.note(false, after(150));
+        health.note(false, after(209));
+        assert_eq!(health.warning(after(209), true, 0), None);
+        health.note(false, after(210));
+        assert_eq!(health.warning(after(210), true, 0), Some("node"));
+        health.set_backup(false);
+        assert_eq!(health.url("main", Some("backup")), "main");
+        assert_eq!(health.warning(after(210), true, 0), None);
+    }
+
+    #[test]
+    fn pool_switch_keeps_the_warning_until_a_reply_and_follows_a_successful_move() {
+        let dir = std::env::temp_dir().join(format!("goose-pool-switch-health-{}", std::process::id()));
+        let b = Backend::open(Config {
+            edition: Some(Edition::Mini),
+            data: dir.clone(),
+            net: "goosecoin-main".into(),
+            test_params: vec![],
+            genesis_time: None,
+            peers: vec![],
+            pool_url: Some("http://127.0.0.1:9".into()),
+            allow_private_peers: false,
+        })
+        .unwrap();
+        b.set_science_port(9);
+        assert_eq!(b.call("wallet.create", &json!({"password": null}))["ok"], true);
+        b.light().unwrap().stop(); // Accept mining settings without calling either built-in pool.
+        lock(&b.inner).run_pool = Some(MAIN_POOL.into());
+        let (old, result) = mpsc::channel();
+        let seed_misses = || {
+            let mut i = lock(&b.inner);
+            i.pool_health.test_time = Some(1060);
+            i.pool_health.note(false, 1000);
+            i.pool_health.note(false, 1060);
+        };
+        seed_misses();
+        b.pool_switch_tick(true, 59, |_, _| panic!("the miner has not been quiet for a minute"));
+        b.pool_switch_tick(true, 0, |_, _| panic!("the miner is hearing from the main pool"));
+        assert!(lock(&b.inner).pool_health.misses.is_none(), "recovery before any move restarts the minute");
+        seed_misses();
+        b.pool_switch_tick(true, 60, |url, _| {
+            assert_eq!(url, pool_switch::MAIN_BACKUP_POOL);
+            let mut i = lock(&b.inner);
+            assert_eq!(i.pool_health.backup_attempt, Some(1060));
+            assert_eq!(i.pool_health.warning(1060, false, 60), None, "the move is still pending");
+            false
+        });
+        {
+            let mut i = lock(&b.inner);
+            assert!(!i.pool_switch.on_backup, "the failed move was undone");
+            assert_eq!(i.pool_health.warning(1060, false, 60), Some("light"));
+            i.pool_health.probe = Some(PoolProbe { result, current: true });
+        }
+        b.pool_switch_tick(true, 0, |_, _| panic!("the miner is hearing from the main pool"));
+        {
+            let mut i = lock(&b.inner);
+            assert_eq!(i.pool_health.backup_failed, Some(1060));
+            assert_eq!(i.pool_health.warning(1121, false, 0), Some("light"));
+            i.mining_on = true;
+        }
+        b.pool_switch_tick(true, 59, |_, _| panic!("too soon to retry"));
+        b.apply_mining(false, None).unwrap();
+        {
+            let mut i = lock(&b.inner);
+            assert!(!i.pool_health.main_was_quiet, "stopping mining ends the quiet observation");
+            assert_eq!(i.pool_health.warning(1121, false, 0), Some("light"));
+            old.send((true, 1121)).unwrap();
+            i.pool_health.test_time = Some(1121);
+            i.pool_health.collect();
+            assert_eq!(i.pool_health.warning(1121, false, 0), None);
+            i.mining_on = true;
+        }
+        b.pool_switch_tick(true, 60, |url, _| url == pool_switch::MAIN_BACKUP_POOL);
+        let i = lock(&b.inner);
+        assert_eq!(
+            i.pool_health.url(i.pool_url(), Some(pool_switch::MAIN_BACKUP_POOL)),
+            pool_switch::MAIN_BACKUP_POOL,
+            "health follows the miner after a successful move"
+        );
+        drop(i);
+        super::lock_tests::done(&b, &dir);
+    }
+
+    #[test]
+    fn pool_health_command_clears_misses_on_recovery_or_source_change() {
+        let (b, dir) = super::lock_tests::wallet(Edition::Mini, "pool-health-resets");
+        b.set_pool_health_time(1060);
+        let health = || b.call("pool.health", &json!({}));
+        let warn = |warning: &str| {
+            let mut i = lock(&b.inner);
+            i.pool_health.note(false, 1000);
+            i.pool_health.note(false, 1060);
+            i.pool_health.next = Some(1060 + POOL_HEALTH_EVERY);
+            i.mining_on = true; // only for the look: no real miner runs here
+            drop(i);
+            assert_eq!(health()["warning"], warning);
+            lock(&b.inner).mining_on = false;
+        };
+        // read from inside: with mining off the own node's look is always clear
+        let forgotten = || {
+            let i = lock(&b.inner);
+            i.pool_health.misses.is_none() && !i.pool_health.warned
+        };
+        {
+            let mut i = lock(&b.inner);
+            i.pool_health.note(false, 1000);
+            i.pool_health.note(false, 1060);
+            i.pool_health.main_was_quiet = true;
+        }
+        assert!(health()["warning"].is_null(), "the health call sees quiet end before a failed move");
+        warn("light");
+        b.switch(true).unwrap();
+        assert!(forgotten(), "edition switch");
+        warn("node");
+        b.apply_mining(false, None).unwrap();
+        assert!(forgotten(), "mining stopped");
+        {
+            let mut i = lock(&b.inner);
+            i.pool_health.probe = None;
+            i.pool_health.next = None;
+            i.pool_health.note(false, 1000);
+            i.pool_health.note(false, 1060);
+        }
+        assert!(health()["warning"].is_null(), "own node, mining off: the pool is not used");
+        {
+            let mut i = lock(&b.inner);
+            assert!(i.pool_health.probe.is_none(), "nor asked");
+            assert!(i.pool_health.misses.is_none(), "old misses do not wait for mining");
+            i.mining_on = true;
+        }
+        assert!(health()["warning"].is_null());
+        {
+            let i = lock(&b.inner);
+            assert!(i.pool_health.probe.is_some(), "with mining on it is asked");
+            assert_eq!(i.pool_health.next, Some(1060 + POOL_HEALTH_EVERY));
+        }
+        lock(&b.inner).mining_on = false;
+        warn("node");
+        assert_eq!(b.call("wallet.lock", &json!({}))["ok"], true);
+        assert!(health()["warning"].is_null(), "locked");
+        assert_eq!(b.call("wallet.unlock", &json!({}))["ok"], true);
+        assert!(forgotten(), "unlocked again");
+        warn("node");
+        b.set_pool("http://127.0.0.1:10").unwrap();
+        assert!(forgotten(), "new pool");
+        warn("node");
+        lock(&b.inner).settings.proxy = "http://127.0.0.1:9".into();
+        assert_eq!(b.call("settings.set", &json!({"proxy": ""}))["ok"], true);
+        assert!(forgotten(), "proxy change");
+        super::lock_tests::done(&b, &dir);
+    }
+}
+
 struct Inner {
     /// The schedule's change that last acted or was seen in this run (local minutes, `schedule::began`).
     schedule_run: i64,
@@ -395,6 +787,7 @@ struct Inner {
     pool_name: Option<String>,
     /// The built-in pool's backup (`pool_switch`): mining is on it while the main pool is silent.
     pool_switch: pool_switch::Switch,
+    pool_health: PoolHealth,
     resent_at: u64,
 }
 
@@ -1290,6 +1683,7 @@ impl Backend {
                 signin_until: 0,
                 pool_name: None,
                 pool_switch: pool_switch::Switch::default(),
+                pool_health: PoolHealth::default(),
                 resent_at: now(),
                 schedule_run: 0,
                 rest_stopped: false,
@@ -1382,6 +1776,7 @@ impl Backend {
             "chain.address" => self.chain_address(args),
             "chain.stats" => self.chain_stats(),
             "explorer.read" => self.explorer_read(if self.cfg.net == "goosecoin-main" { MAIN_EXPLORER } else { "" }, args),
+            "pool.health" => self.pool_health(),
             "pool.stats" => self.pool_stats(),
             "pool.team" => self.pool_team(),
             "pool.science" => self.pool_science(),
@@ -1538,6 +1933,9 @@ impl Backend {
                 drop(i);
                 stop_engine(&new);
                 return Err(e);
+            }
+            if own_node != old.0 {
+                i.pool_health.reset();
             }
         }
         let old = std::mem::replace(&mut *lock(&self.engine), new);
@@ -1697,19 +2095,28 @@ impl Backend {
 
     /// Every tick: mining for the built-in pool moves to its backup after a long silence and back once the main
     /// pool answers again (`pool_switch`). It only moves mining that is on; it never turns mining on.
-    fn pool_switch_tick(&self) {
-        let ours = self.mining_builtin_pool();
-        let quiet = if ours { self.pool_quiet() } else { 0 };
-        let mut step = lock(&self.inner).pool_switch.look(now(), ours, quiet);
+    fn pool_switch_tick(&self, ours: bool, quiet: u64, answers: impl Fn(&str, &Params) -> bool) {
+        let (mut step, attempt) = {
+            let mut i = lock(&self.inner);
+            let main_quiet = if i.pool_health.backup_in_use { 0 } else { quiet };
+            i.pool_health.observe_main_quiet(main_quiet);
+            let step = i.pool_switch.look(now(), ours, quiet);
+            let at = i.pool_health.at();
+            if step == Step::ToBackup {
+                i.pool_health.collect();
+                i.pool_health.backup_attempt = Some(at);
+            }
+            (step, at)
+        };
         if step == Step::Ask {
             // the main pool's own page, a minute or more apart and only while mining runs on the backup
-            let back = pool_answers(MAIN_POOL, &self.p);
+            let back = answers(MAIN_POOL, &self.p);
             step = lock(&self.inner).pool_switch.asked(now(), back);
         }
         // a move only to a backup that answers: when this computer's own internet is down, both pools are
         // silent, and mining stays where it is (it goes on at once at the main pool when the internet is back)
-        if step == Step::ToBackup && !pool_answers(pool_switch::MAIN_BACKUP_POOL, &self.p) {
-            lock(&self.inner).pool_switch.undo(step, now());
+        if step == Step::ToBackup && !answers(pool_switch::MAIN_BACKUP_POOL, &self.p) {
+            self.undo_pool_move(step, attempt);
             return;
         }
         let to = match step {
@@ -1722,11 +2129,23 @@ impl Backend {
             // for, `behind_last_look`)
             Ok(true) => goose_node::net::guard::log::info(to),
             // mining stopped meanwhile (or the person chose another pool): nothing to move
-            Ok(false) => lock(&self.inner).pool_switch = pool_switch::Switch::default(),
+            Ok(false) => {
+                let mut i = lock(&self.inner);
+                i.pool_switch = pool_switch::Switch::default();
+                i.pool_health.clear_backup_attempts();
+            }
             Err(e) => {
                 goose_node::net::guard::log::warn(&format!("the pool move did not take: {e}"));
-                lock(&self.inner).pool_switch.undo(step, now());
+                self.undo_pool_move(step, attempt);
             }
+        }
+    }
+
+    fn undo_pool_move(&self, step: Step, attempt: u64) {
+        let mut i = lock(&self.inner);
+        i.pool_switch.undo(step, now());
+        if step == Step::ToBackup {
+            i.pool_health.backup_move_failed(attempt);
         }
     }
 
@@ -2272,6 +2691,7 @@ impl Backend {
         let stop = std::panic::AssertUnwindSafe(|| self.apply_mining_gated(false, None));
         let stopped = matches!(std::panic::catch_unwind(stop), Ok(Ok(())));
         let mut i = lock(&self.inner);
+        i.pool_health.reset();
         if let Some(keys) = i.keys.take() {
             i.stop_owed = (!stopped).then_some(keys.addr);
             if !stopped {
@@ -2890,7 +3310,14 @@ impl Backend {
     fn apply_mining_gated(&self, on: bool, threads: Option<usize>) -> Result<(), String> {
         if !on {
             // mining off (also by the lock, when the tick does not run): the next start begins at the main pool
-            lock(&self.inner).pool_switch = pool_switch::Switch::default();
+            let mut i = lock(&self.inner);
+            i.pool_switch = pool_switch::Switch::default();
+            i.pool_health.set_backup(false);
+            i.pool_health.clear_backup_attempts();
+            i.pool_health.main_was_quiet = false;
+            if i.settings.own_node {
+                i.pool_health.reset(); // an old warning does not come back with the next start
+            }
         }
         let keys = self.keys()?;
         if on {
@@ -2935,12 +3362,15 @@ impl Backend {
             l.set(crate::light::Want {
                 on,
                 threads,
-                url: pool_url,
+                url: pool_url.clone(),
                 signin,
             });
         }
         // only now, and only here: any other sign-in (a bug report's) says nothing about the miner's
-        lock(&self.inner).signin_until = until;
+        let mut i = lock(&self.inner);
+        i.signin_until = until;
+        let backup = pool_switch::backup_of(&self.cfg.net, i.pool_url());
+        i.pool_health.set_backup(on && backup == Some(pool_url.as_str()));
         Ok(())
     }
 
@@ -3239,6 +3669,55 @@ impl Backend {
     }
 
     // ------------------------------------------------------------------ the goose pool's own numbers (read only)
+    /// Read the last result and, when due, start one background probe of the pool in use.
+    fn pool_health(&self) -> R {
+        let quiet = if self.mining_builtin_pool() {
+            self.pool_quiet()
+        } else {
+            0
+        };
+        let mut i = lock(&self.inner);
+        let primary = i.pool_url();
+        if primary.is_empty() || i.keys.is_none() || i.settings.unread.is_some() || self.closed.load(Ordering::SeqCst) {
+            return Ok(json!({"warning": null}));
+        }
+        if i.settings.own_node && !i.mining_on {
+            i.pool_health.reset(); // its own node gives the balance: nothing here needs the pool
+            return Ok(json!({"warning": null}));
+        }
+        let backup = pool_switch::backup_of(&self.cfg.net, primary);
+        let main_quiet = if i.mining_on && backup.is_some() && !i.pool_health.backup_in_use {
+            quiet
+        } else {
+            0
+        };
+        i.pool_health.observe_main_quiet(main_quiet);
+        i.pool_health.collect();
+        let at = i.pool_health.at();
+        let own_node = i.settings.own_node;
+        let warning = i.pool_health.warning(at, own_node, main_quiet);
+        i.pool_health.next = i.pool_health.next.map(|next| next.min(at + POOL_HEALTH_EVERY));
+        if i.pool_health.probe.is_none() && i.pool_health.next.is_none_or(|next| at >= next) {
+            let url = i.pool_health.url(i.pool_url(), backup);
+            let Ok(client) = self.pool_url_ok(url).and_then(|()| NodeClient::new(url, &self.p)) else {
+                return Ok(json!({"warning": warning}));
+            };
+            let test_time = i.pool_health.test_time;
+            let (send, result) = mpsc::channel();
+            i.pool_health.probe = Some(PoolProbe { result, current: true });
+            i.pool_health.next = Some(at + POOL_HEALTH_EVERY);
+            drop(i);
+            let _ = std::thread::Builder::new().name("pool health".into()).spawn(move || {
+                let answered = client.call("GET", "/pool/info", None).map_or_else(
+                    |e| e.starts_with("the node refused: ") && e != "the node refused: ?",
+                    |_| true,
+                );
+                let _ = send.send((answered, test_time.unwrap_or_else(now)));
+            });
+        }
+        Ok(json!({"warning": warning}))
+    }
+
     /// One of the pool's read-only pages, asked of the goose pool whichever node the wallet uses. These pages
     /// are made for web pages too and carry fractions, which the node's own strict reader refuses, so the
     /// answer (at most 1 MiB) is read as plain JSON. None when the pool has no such page (404).
@@ -3754,9 +4233,15 @@ impl Backend {
         }
         let mut proxy_new = false;
         if let Some(p) = proxy {
-            crate::proxy::set(&p)?;
-            proxy_new = lock(&self.inner).settings.proxy != p;
-            lock(&self.inner).settings.proxy = p;
+            {
+                let mut i = lock(&self.inner);
+                crate::proxy::set(&p)?;
+                proxy_new = i.settings.proxy != p;
+                if proxy_new {
+                    i.pool_health.reset();
+                }
+                i.settings.proxy = p;
+            }
             self.faucet.on_proxy_change();
         }
         if let Some(s) = start_mining {
@@ -3866,6 +4351,9 @@ impl Backend {
         self.pool_text_ok(url)?;
         let old = {
             let mut i = lock(&self.inner);
+            if i.pool_url() != url {
+                i.pool_health.reset();
+            }
             let saved = std::mem::replace(&mut i.settings.pool_url, url.to_string());
             let old = (saved, i.settings.solo, i.run_pool.take(), i.pool_name.take());
             i.settings.solo = url.is_empty();
@@ -3881,6 +4369,9 @@ impl Backend {
             // nothing changes: the old pool comes back and mining goes back to it
             {
                 let mut i = lock(&self.inner);
+                if i.pool_url() != old.2.as_deref().unwrap_or(&old.0) {
+                    i.pool_health.reset();
+                }
                 i.settings.pool_url = old.0;
                 i.settings.solo = old.1;
                 i.run_pool = old.2;
@@ -4789,7 +5280,9 @@ impl Backend {
         if self.signin_due() {
             let _ = self.refresh_mining(Tell::SignIn);
         }
-        self.pool_switch_tick();
+        let ours = self.mining_builtin_pool();
+        let quiet = if ours { self.pool_quiet() } else { 0 };
+        self.pool_switch_tick(ours, quiet, pool_answers);
         // the whole tick asks one node, also when the person switches between light mode and the own node meanwhile:
         // the new one may be far behind, and says of a send that it is nowhere
         let full = self.full();
@@ -5381,7 +5874,14 @@ impl Backend {
 
     /// Mining is on the backup goose pool from now on, as after the main pool's minute of silence. For tests.
     pub fn set_on_backup_pool(&self) {
-        lock(&self.inner).pool_switch.on_backup = true;
+        let mut i = lock(&self.inner);
+        i.pool_switch.on_backup = true;
+        i.pool_health.set_backup(true);
+    }
+
+    /// Changes the wall-clock seconds seen by `pool.health`. For tests.
+    pub fn set_pool_health_time(&self, at: u64) {
+        lock(&self.inner).pool_health.test_time = Some(at);
     }
 
     /// Points the science look at another control port than BOINC's own. For tests: a test run must

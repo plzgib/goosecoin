@@ -4,14 +4,13 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import vm from 'node:vm';
-import * as W from '../src/wallet-core.js';
-import { SCRIPTS, UI } from './dom.mjs';
+import { El, page as domPage, SCRIPTS, UI } from './dom.mjs';
 
 const NET = 'goosecoin-3-test', PW = 'correct horse battery';
 let ok = 0, bad = 0;
 const check = (cond, what) => { if (cond) ok++; else { bad++; console.error('FAIL', what); } };
 const settle = () => new Promise((r) => setTimeout(r, 25));   // lets everything already started finish
-const to = W.keysFromSecret(new Uint8Array(32).fill(9)).address;
+const to = 'goose1nl3adz5gqklxa0fs4gxp9paysq5u3uvylflcfval6zg3709vwllqw9v9fl';   // test address fixture
 
 // every element is the same kind of stand-in: it remembers what is put on it and answers anything else with nothing
 const els = new Map(), handlers = {};
@@ -101,5 +100,194 @@ state = 'locked';
 await click('lock');
 check(el('#root').innerHTML.includes('data-form="unlock"') && toasts() === 0, `"Lock now" takes the toasts, with their amounts and addresses, off the screen (${toasts()} left)`);
 
+async function poolWarning() {
+  Object.defineProperty(El.prototype, 'parentNode', { get() { return this.parentElement; } });
+  const timers = [], events = {}, calls = [];
+  let edition = 'mini', wallet = 'open', chainFails = false, health = async () => ({ warning: null });
+  const settings = { own_node: false, pool_url: 'http://localhost:8001' };
+  const mount = () => domPage('', {
+    GOOSE_RAID: { createRaid: () => ({ readColors() {}, setLevel() {}, setData() {}, setShown() {}, keepClear() {}, resize() {} }) },
+    setInterval: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+    setTimeout: () => 0,
+    goose: {
+      on: (ev, fn) => { events[ev] = fn; },
+      call: async (name, args) => {
+        calls.push(name);
+        if (name === 'app.info') return { edition, wallet, net: NET, address: to };
+        if (name === 'pool.health') return health();
+        if (name === 'pool.stats') return { blocks: {} };
+        if (name === 'chain.status') {
+          if (chainFails) throw new Error('chain unavailable');
+          return { height: 42, synced: true };
+        }
+        if (name === 'settings.set') {
+          Object.assign(settings, args);
+          edition = settings.own_node ? 'full' : 'mini';
+        }
+        if (name.startsWith('settings.')) return settings;
+        return {};
+      },
+    },
+  });
+  const boot = () => {
+    const page = mount();
+    for (const f of SCRIPTS) if (f !== 'raid.js') page.run(f);
+    return page;
+  };
+  const p = boot();
+  await p.settle(5);
+  const $ = (sel) => p.document.querySelector(sel), bar = $('#poolbar');
+  const poll = async () => { timers.find(({ ms }) => ms === 15000).fn(); await p.settle(5); };
+  const secondLine = (text) => bar.querySelector('p')?.kids[1] === ' ' + text &&
+    bar.querySelector('p b')?.textContent === 'The goose pool is not answering.';
+  const watching = (warning) => { health = async () => ({ warning }); };
+  const bridgeUnavailable = async () => { throw new Error('pool.health unavailable'); };
+  const holdReply = async () => {
+    let reply;
+    health = () => new Promise((resolve) => { reply = resolve; });
+    await poll();
+    return reply;
+  };
+  check(bar.hidden && calls.includes('pool.health') && bar.getAttribute('role') === 'status' &&
+    bar.parentElement.children.slice(-5).map((e) => e.id).join() === 'keybar,setbar,upbar,poolbar,root',
+    'pool status is asked on entry and starts hidden below the other bars');
+  health = bridgeUnavailable;
+  await poll();
+  check(bar.hidden && !bar.textContent && !$('#toasts'), 'a bridge without pool.health stays quiet');
+
+  let color;
+  $('#pill-chain').style.setProperty = (name, val) => { if (name === '--d') color = val; };
+  chainFails = true;
+  watching('light');
+  await poll();
+  check(!bar.hidden && secondLine('Your balance may be out of date.'), 'light pool warning shows after chain.status rejects');
+  check(color === 'var(--yolk-d)' && $('#pill-chain').classList.contains('wait') &&
+    $('#pill-chain').textContent.includes('42'), 'light warning sets the waiting dot and keeps the last block');
+  const hidden = Object.getOwnPropertyDescriptor(El.prototype, 'hidden');
+  let barWrites = 0;
+  Object.defineProperty(bar, 'hidden', { get: hidden.get, set(value) { barWrites++; hidden.set.call(this, value); } });
+  p.go('settings');
+  check(!bar.hidden && $('#stage h1').textContent === 'Settings' && barWrites === 0,
+    'tab navigation leaves the existing pool warning in place without repainting it');
+  health = bridgeUnavailable;
+  await poll();
+  check(!bar.hidden && secondLine('Your balance may be out of date.'), 'a failed health call keeps the visible warning');
+  watching(null);
+  await poll();
+  check($('#poolbar') === bar && bar.hidden && !bar.textContent &&
+    !$('#pill-chain').classList.contains('wait'), 'the next healthy reply clears the bar and dot without a reload');
+
+  chainFails = false;
+  const beforeEdition = await holdReply();
+  const node = $('#st-node');
+  node.checked = true;
+  watching('node');
+  p.document.on.change.forEach((fn) => fn({ target: node }));
+  await p.settle(5);
+  beforeEdition({ warning: 'light' });
+  await p.settle(5);
+  check(!bar.hidden && secondLine('Your balance comes from your own node.') &&
+    !$('#pill-chain').classList.contains('wait'), 'own-node warning leaves the synced dot alone and drops the old edition reply');
+
+  const beforeProxy = await holdReply();
+  health = bridgeUnavailable;
+  $('#st-proxy').value = 'socks5://localhost:8003';
+  p.submit($('form[data-form="proxy"]'));
+  await p.settle(5);
+  beforeProxy({ warning: 'node' });
+  await p.settle(5);
+  check(settings.proxy === 'socks5://localhost:8003' && bar.hidden && !bar.textContent,
+    'changing proxy clears the old warning and discards its late reply');
+
+  watching('node');
+  await poll();
+  check(!bar.hidden && secondLine('Your balance comes from your own node.'), 'the next warning shows after changing proxy');
+  const oldPool = await holdReply();
+  health = bridgeUnavailable;
+  p.go('mine');
+  $('#pa-in').value = 'http://localhost:8002';
+  p.submit($('#pa-form'));
+  await p.settle(5);
+  oldPool({ warning: 'node' });
+  await p.settle(5);
+  check(settings.pool_url === 'http://localhost:8002' && bar.hidden && !bar.textContent,
+    'changing pools clears the old warning and discards its late reply');
+
+  watching('node');
+  await poll();
+  check(!bar.hidden && secondLine('Your balance comes from your own node.'), 'the next warning shows after changing pools');
+  const beforeLock = await holdReply();
+  wallet = 'locked';
+  await events.locked({ why: 'idle' });
+  beforeLock({ warning: 'node' });
+  await p.settle(5);
+  const count = calls.filter((name) => name === 'pool.health').length;
+  await poll();
+  check(bar.hidden && $('form[data-form="unlock"]') && !bar.textContent &&
+    calls.filter((name) => name === 'pool.health').length === count, 'the lock screen hides the warning, drops late replies and stops polling');
+
+  watching('node');
+  wallet = 'none';
+  const setup = boot();
+  await setup.settle(5);
+  const setupBar = setup.document.querySelector('#poolbar');
+  check(setup.document.querySelector('[data-act="g-new"]') && setupBar.hidden && !setupBar.textContent &&
+    calls.filter((name) => name === 'pool.health').length === count, 'new wallet setup stays clear even when health would warn');
+}
+
+async function mockPoolAndPayout() {
+  const demo = (search) => {
+    let time = 0;
+    const p = domPage('', { Date: class extends Date { static now() { return time; } }, performance: { now: () => time },
+      setTimeout: (fn) => queueMicrotask(fn) });
+    p.window.location.search = search;
+    p.run('dev', 'mock.js');
+    return { p, mock: p.window.gooseMock, call: p.window.goose.call, advance: (ms) => { time += ms; } };
+  };
+  for (const [query, expected] of [['edition=mini', 'light'], ['edition=full', 'node'], ['edition=full&mining=off', null], ['mode=alone', null]]) {
+    const { mock, call, advance } = demo('?' + query);
+    mock.poolDown(true);
+    advance(59999);
+    check((await call('pool.health')).warning === null, `mock ${query} stays clear below 60 seconds`);
+    advance(1);
+    check((await call('pool.health')).warning === expected, `mock ${query} gives ${expected} at 60 seconds`);
+    const chainFailed = await call('chain.status').then(() => false, () => true);
+    check(chainFailed === (expected === 'light'), `mock ${query} only loses the light chain status`);
+    mock.poolDown(false);
+    check((await call('pool.health')).warning === null && (await call('chain.status')).height > 0,
+      `mock ${query} recovers on restore`);
+  }
+  const solo = demo('?edition=mini&mode=alone');
+  solo.mock.poolDown(true); solo.advance(60000);
+  await solo.call('settings.set', { own_node: true });
+  check((await solo.call('pool.health')).warning === null, 'switching from light to solo clears the mock warning');
+  const locked = demo('?wallet=locked');
+  locked.mock.poolDown(true); locked.advance(60000);
+  check((await locked.call('pool.health')).warning === null, 'the locked mock wallet has no pool warning');
+
+  const { p, mock, call } = demo('');
+  const status = await call('faucet.status'), recent = status.recent_claims[0];
+  const tx = await call('chain.tx', { id: recent.txid });
+  check(tx.status === 'mined' && tx.kind === 'send' && tx.to === mock.addresses[0] && tx.to === recent.address_masked &&
+    tx.amount_goose === recent.amount_goose && tx.time === recent.ts && tx.block === recent.txid &&
+    tx.height === parseInt(recent.txid.slice(0, 8), 16) && tx.confirmations === mock.state.height - tx.height + 1,
+    'a seeded recent faucet payout has a mined transaction with its full fictional recipient');
+  check(status.daily_pool.cap_goose === '50.00' && status.daily_pool.used_goose === '3.45',
+    'the mock faucet keeps its cap and usage');
+
+  p.run('base.js'); p.run('faucet-scene.js'); p.run('faucet.js');
+  p.window.GOOSE_FAUCET_SCENE.mount = () => new Proxy({}, { get: () => () => {} });
+  const $ = (sel) => p.document.querySelector(sel), F = p.window.GOOSE_FAUCET;
+  const px = { $, call, S: { tab: 'faucet', info: await call('app.info'), settings: { faucet_seen: true } },
+    esc: String, num: String, ago: String, head: () => '', every() {}, onLeave() {} };
+  $('#root').innerHTML = F.view(px); F.wire(px);
+  await p.settle(5);
+  $('[data-gftab="payouts"]').on.click.forEach((fn) => fn());
+  check($('.gf-pay-addr')?.textContent === recent.address_masked,
+    'the mock faucet payout feed renders the fictional address');
+}
+
+await poolWarning();
+await mockPoolAndPayout();
 console.log(`wallet screens: ${ok} checks passed, ${bad} failed`);
 process.exit(bad ? 1 : 0);

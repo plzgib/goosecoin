@@ -3,6 +3,23 @@
 const APP: &str = include_str!("../ui/app.js");
 
 #[test]
+fn pool_bar_copy() {
+    let (_, bar) = APP.split_once("function poolBar() {").expect("poolBar");
+    let (bar, _) = bar.split_once("\n  }").expect("end of poolBar");
+    // The translator reads the bold heading and the following text as separate nodes.
+    assert_eq!(
+        bar.lines().map(str::trim).find(|line| line.starts_with("swap(")),
+        Some("swap(bar, warning ? `<p><b>The goose pool is not answering.</b> ${warning === 'light' ? 'Your balance may be out of date.' : 'Your balance comes from your own node.'}</p>` : '');")
+    );
+}
+
+#[test]
+fn pool_bar_has_room_at_both_ends() {
+    const CSS: &str = include_str!("../ui/app.css");
+    assert!(CSS.contains("#poolbar{padding-inline:14px}"));
+}
+
+#[test]
 fn the_idle_lock_toast_and_the_switch_use_the_same_words() {
     assert!(APP.contains("minutes without use"));
     assert!(!APP.contains("minutes of no use"));
