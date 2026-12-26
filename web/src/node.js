@@ -1,4 +1,4 @@
-// The one node a page talks to (NET.node, written by web/build.py), asked and checked: shared by the web wallet
+// The nodes a page reads (NET.node and an optional NET.backup), asked and checked: shared by the web wallet
 // (goose-web.js) and the website's explorer page (site.js). It only reads; the wallet's sends go out in goose-web.js.
 import * as C from './core.js';
 import * as R from './reads.js';
@@ -9,6 +9,7 @@ export const COIN = 100000000, FETCH_MS = 15000, NONCE_BELIEVABLE = 2 ** 48;
 const NODE_MAX = 2 << 20, EXPLORER_MAX = 1 << 20;
 
 export const fail = (msg, code = null) => Object.assign(new Error(msg), { code });
+const unanswered = (who, hidden) => Object.assign(fail(`${who} did not answer`), { hidden });
 
 // The answer's bytes as text, read only up to `max` bytes (a longer answer is stopped there and reads as null).
 async function capped(r, max) {
@@ -25,36 +26,81 @@ async function capped(r, max) {
   }
   return new TextDecoder().decode(C.concat(...parts));
 }
-/** One question to the node (or to another `server`): its status, and its answer when that is a JSON object. */
+/** One question to `server`: its status, its JSON object if any, and cutOff when reading the body threw. */
 export async function ask(path, who, max = NODE_MAX, server = NET.node) {
   let r;
   try { r = await fetch(server + path, { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(FETCH_MS) }); }
-  catch (e) { throw Object.assign(fail(`${who} did not answer`), { hidden: e.name === 'TypeError' }); }   // hidden: no network, or no CORS header
-  let o = null;
-  try { const t = await capped(r, max); if (t !== null) o = JSON.parse(t); } catch { /* not JSON, cut off or too long */ }
+  catch (e) { throw unanswered(who, e.name === 'TypeError'); }   // hidden: no network, or no CORS header
+  let t, o = null;
+  try { t = await capped(r, max); } catch { return { status: r.status, o, cutOff: true }; }
+  try { if (t !== null) o = JSON.parse(t); } catch { /* not JSON */ }
   return { status: r.status, o: o && typeof o === 'object' && !Array.isArray(o) ? o : null };
 }
 const word = (o) => String((o && o.error) || '?').replace(/[^A-Za-z0-9_]/g, '').slice(0, 32) || '?';
-export async function get(path) {
-  const { status: st, o } = await ask(path, 'the node');
+function answer({ status: st, o }, orNone) {
+  if (orNone && st === 404 && word(o).includes('not_found')) return null;
   if (st !== 200 || !o) throw fail(`the node refused: ${word(o)}`);
   return o;
 }
+const STATUS = '/api/status', checks = new Map(), historyRefusal = Symbol();
+let active = { address: NET.node };   // a new object on each move, even when moving back
+export const inUse = () => active.address;
+export async function hold() { await status(); return inUse(); }
+function checkChain(s) {
+  if (s.chain_id !== NET.chainId) throw fail("this node is on another chain: its CHAIN_ID is not this wallet's");
+}
+async function askAt(path, server, check) {
+  try {
+    const r = await ask(path, 'the node', NODE_MAX, server);
+    if (r.cutOff) throw unanswered('the node', false);
+    if (path === STATUS && (check.pending || (r.status === 200 && r.o))) {
+      checkChain(answer(r));
+      check.pending = null;
+    }
+    return r;
+  } catch (e) {
+    if (e.hidden && path.startsWith('/api/history')) e[historyRefusal] = true;
+    if (checks.get(server) === check) checks.delete(server);
+    throw e;
+  }
+}
+async function readAt(path, server) {
+  let check = checks.get(server);
+  if (!check) {
+    check = {};
+    checks.set(server, check);
+    check.pending = askAt(STATUS, server, check);
+  }
+  if (check.pending) {
+    const r = await check.pending;
+    if (path === STATUS) return r;
+  }
+  return askAt(path, server, check);
+}
+async function read(path, at) {
+  if (!NET.backup) return ask(path, 'the node');
+  if (at !== undefined) return readAt(path, at);
+  const first = active;
+  try { return await readAt(path, first.address); } catch (e) {
+    if (e.hidden === undefined || e[historyRefusal]) throw e;
+    const other = first.address === NET.node ? NET.backup : NET.node;
+    let r;
+    try { r = await readAt(path, other); } catch { throw e; }
+    if (active === first) active = { address: other };
+    return r;
+  }
+}
+export async function get(path, at) { return answer(await read(path, at)); }
 // the same, but null when the node has no such thing (404 not_found)
-async function getOrNone(path) {
-  const { status: st, o } = await ask(path, 'the node');
-  if (st === 404 && word(o).includes('not_found')) return null;
-  if (st !== 200 || !o) throw fail(`the node refused: ${word(o)}`);
-  return o;
-}
+async function getOrNone(path) { return answer(await read(path), true); }
 
 export const dec = (v, what) => {
   if (typeof v !== 'string' || !/^\d{1,20}$/.test(v)) throw fail(`the node's answer has no number ${what}`);
   return C.u64(BigInt(v), what);
 };
-export async function status() {
-  const s = await get('/api/status');
-  if (s.chain_id !== NET.chainId) throw fail("this node is on another chain: its CHAIN_ID is not this wallet's");
+export async function status(at) {
+  const s = await get(STATUS, at);
+  checkChain(s);
   const h = Number(dec(s.height, 'height'));
   if (!(h < NONCE_BELIEVABLE)) throw fail("the node's height is not believable");
   const opt = (v, what) => { try { return dec(v, what); } catch { return null; } };
@@ -62,8 +108,8 @@ export async function status() {
   // the vault's drip length only splits the balance on screen (light mode trusts the pool for balances)
   return { raw: s, height: h, time: time === null ? null : Number(time), ready: s.ready !== false, drip: opt(s.rules && s.rules.VAULT_DRIP_BLOCKS, 'drip') ?? 2880n };
 }
-export async function account(addr) {
-  const a = await get('/api/account?addr=' + C.hex(addr));
+export async function account(addr, at) {
+  const a = await get('/api/account?addr=' + C.hex(addr), at);
   return { raw: a, balance: dec(a.balance, 'balance'), nonce: dec(a.nonce, 'nonce') };
 }
 export const show = (units) => C.showAmount(units, COIN);
@@ -97,7 +143,12 @@ export const explorer = R.explorer({ net: NET.net, chainId: NET.chainId, genesis
   getOrNone: (path) => (path.startsWith('/api/history') ? history(path) : getOrNone(path)),
   tip: async () => (await status()).height, status, show,
   account: async (addr) => {
-    const st = await status(), a = await account(addr);
+    let was, st, a;
+    do {
+      was = active;
+      st = await status();
+      a = await account(addr);
+    } while (active !== was);
     return { height: st.height, balance: a.balance, sends: a.nonce, locked: vaultHeld(a.raw, st.height, st.drip) + vesting(a.raw) };
   } });
 /** explorer.read (reads.js) over an explorer server (goosenode --explorer), when the page was built with one. */

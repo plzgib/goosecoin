@@ -2,9 +2,10 @@
 // fixed proof and rules, and the goose pool's numbers cut down as backend.rs does (its own tests, ported).
 //
 //   sh web/tests/run.sh          GOOSE_WRITE_VECTORS=1 also writes web/tests/vectors/web-messages.json again
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as W from '../src/wallet-core.js';
 import * as R from '../src/reads.js';
 import { blockMaker } from './blocks.mjs';
@@ -379,6 +380,130 @@ const extras = (p, mine = null) => R.poolStats({ pool: p }, mine);
   // the desktop has the same table
   const rust = readFileSync(join(ROOT, 'node', 'crates', 'goose-wallet-app', 'src', 'explorer.rs'), 'utf8');
   for (const c of R.EXPLORER_CALLS) check(rust.includes(`"${c.join('|')}"`), 'explorer.rs has the line of ' + c[0]);
+}
+
+// ---- the second node (node.js): what each of two made-up nodes, A and B, is asked and in which order, the answer or the error, and
+// the node in use afterwards. Only build.py writes net.js, so a copy of node.js in a temporary folder reads a made-up one, and each
+// load() is a page loaded again. Nothing reaches a network and nothing waits: a slow node throws what a timeout throws.
+{
+  const dir = mkdtempSync(join(tmpdir(), 'goose-node-')), realFetch = globalThis.fetch;
+  const A = 'http://a.test', B = 'http://b.test', CHAIN = 'aa'.repeat(32), PATH = '/api/account?addr=' + hexA;
+  const source = readFileSync(join(HERE, '..', 'src', 'node.js'), 'utf8').replace(/'\.\/(core|reads)\.js'/g, (_, f) => JSON.stringify(new URL(`../src/${f}.js`, import.meta.url).href));
+  let loads = 0, asked = [], nodes = {};
+  const load = (backup) => {
+    const n = ++loads, file = join(dir, `node${n}.mjs`);
+    writeFileSync(join(dir, `net${n}.mjs`), `export default ${JSON.stringify({ net: 'test', chainId: CHAIN, genesisTime: 0, node: A, backup })};\n`);
+    writeFileSync(file, source.replace("'./net.js'", `'./net${n}.mjs'`));
+    return import(pathToFileURL(file).href);
+  };
+  // a node: one function for every question, or one for each call. up(h) is a good one at height h: its address holds h GOOSE and
+  // 288 more in the vault, of which h / 10 have dripped, so a mix of two nodes' answers shows
+  const json = (o, status = 200) => () => new Response(JSON.stringify(o), { status }), throwing = (e) => () => { throw e; };
+  const up = (h, more) => ({ status: json({ chain_id: CHAIN, height: `${h}`, time: '100', rules: { VAULT_DRIP_BLOCKS: '2880' } }), block: json({ h }), history: json({ heights: [] }),
+    account: json({ balance: `${h}00000000`, nonce: '3', held: [{ gross: '28800000000', release: '1' }], vesting: [] }), ...more });
+  const cut = (e) => () => { let n = 0; return new Response(new ReadableStream({ pull(c) { if (n++) c.error(e); else c.enqueue(new TextEncoder().encode('{"chain_')); } })); };
+  const gone = throwing(new TypeError('fetch failed')), late = new DOMException('timed out', 'TimeoutError'), slow = throwing(late), stray = up(10, { status: json({ chain_id: 'bb'.repeat(32), height: '10' }) });
+  const SILENT = 'the node did not answer', OTHER = "this node is on another chain: its CHAIN_ID is not this wallet's", refused = (w) => 'the node refused: ' + w;
+  const noAnswer = { silent: gone, slow, 'cut off': cut(new TypeError('terminated')), 'slow half way': cut(late) };
+  const answers = [['429', json({ error: 'busy' }, 429), 'busy'], ['503', json({ error: 'not_ready' }, 503), 'not_ready'], ['404', json({ error: 'not_found' }, 404), 'not_found'], ['not JSON', () => new Response('not-json'), '?'],
+    ['too long', () => new Response('x'.repeat((2 << 20) + 1)), '?'], ['too long, as it says', () => new Response('{}', { headers: { 'content-length': `${(2 << 20) + 1}` } }), '?']];
+  const height = async (m, at) => (await m.status(at)).height, balance = async (m, at) => +(await m.get(PATH, at)).balance / 1e8, account = async (m, at) => m.show((await m.account(new Uint8Array(32), at)).balance);
+  const address = async (m) => { const r = await m.explorer.address({ addr: me }); return [r.height, r.balance_goose, r.locked_goose, r.history]; };
+  // one read, with A and B as they are now
+  const step = async (what, m, a, b, read, requests, says, use = 'A') => {
+    asked = []; nodes = { [A]: a, [B]: b };
+    const got = [await read(m).catch((e) => e.message), asked.join(), m.inUse()];
+    check(same(got, [says, requests, { A, B }[use]]), `second node, ${what}: ${JSON.stringify(got)}`);
+  };
+  globalThis.fetch = async (url) => {
+    const { origin, pathname, search } = new URL(url), call = pathname.slice(5), node = nodes[origin];
+    asked.push(({ [A]: 'A ', [B]: 'B ' })[origin] + call + (search === '?addr=' + hexA ? '' : search));
+    return (typeof node === 'function' ? node : node[call])();
+  };
+  try {
+    // no answer: the other node is checked and asked, and reading stays there until that one gives none
+    for (const [k, a] of Object.entries(noAnswer)) {
+      let m = await load(B);
+      await step(`the first ${k}`, m, a, up(20), height, 'A status,B status', 20, 'B');
+      await step(`the first ${k}, then back`, m, up(10), up(21), height, 'B status', 21, 'B');
+      await step(`the second ${k}`, m, up(11), a, balance, 'B account,A status,A account', 11);
+      await step(`the first ${k} again`, m, up(11, { account: a }), up(22), balance, 'A account,B status,B account', 22, 'B');
+      m = await load(B);
+      await step(`both ${k}`, m, a, a, height, 'A status,B status', SILENT);
+      await step(`the second ${k} after its check`, m, a, up(20, { account: a }), balance, 'A status,B status,B account', SILENT);
+    }
+    // an answer: reading stays, whatever it says
+    for (const [k, a, w] of answers) {
+      let m = await load(B);
+      await step(`${k} at first`, m, a, up(20), height, 'A status', refused(w));
+      await step(`${k} before, good now`, m, up(10), up(20), balance, 'A status,A account', 10);
+      await step(`${k} later`, m, up(10, { account: a }), up(20), balance, 'A account', refused(w));
+      m = await load(B);
+      await step(`${k} from the second`, m, gone, up(20, { account: a }), balance, 'A status,B status,B account', refused(w), 'B');
+      await step(`${k} for the second's check`, await load(B), gone, up(20, { status: a }), balance, 'A status,B status', SILENT);
+    }
+    // another chain: the first says so and stays, the second is never used, and neither failed check is kept
+    let m = await load(B);
+    for (const read of [height, balance]) await step('the first on another chain', m, stray, up(20), read, 'A status', OTHER);
+    await step('two reads, one failed check', m, stray, up(20), () => Promise.all([balance(m).catch((e) => e.message), balance(m).catch((e) => e.message)]), 'A status', [OTHER, OTHER]);
+    await step('the first back on this chain', m, up(10), up(20), balance, 'A status,A account', 10);
+    await step('the first leaves this chain', m, stray, up(20), height, 'A status', OTHER);
+    await step('and is checked again', m, stray, up(20), balance, 'A status', OTHER);
+    m = await load(B);
+    for (const read of [height, balance]) await step('the second on another chain', m, gone, stray, read, 'A status,B status', SILENT);
+    await step('the second back on this chain', m, gone, up(20), balance, 'A status,B status,B account', 20, 'B');
+    // no second address: one node, no check before a read, and a cut-off body reads as it always did
+    for (const none of [undefined, '']) {
+      m = await load(none);
+      for (const [k, a] of Object.entries(noAnswer)) await step(`no second address, ${k}`, m, a, up(20), height, 'A status', a === gone || a === slow ? SILENT : refused('?'));
+      await step('no second address, a read', m, stray, up(20), balance, 'A account', 10);
+      await step('no second address, an old node', m, up(10, { history: gone }), up(20), address, 'A status,A account,A history,A status,A history', [10, '10', '287', false]);
+      await step('no second address, held', m, up(10), up(20), () => m.hold(), 'A status', A);
+    }
+    // two reads at once share one check of each node
+    const both = (read) => (x) => Promise.all([read(x, 1), read(x, 2)]), block = async (x, n) => (await x.get('/api/block?height=' + n)).h;
+    await step('two at once', await load(B), up(10, { block: gone }), up(20), both(block), 'A status,A block?height=1,A block?height=2,B status,B block?height=1,B block?height=2', [20, 20], 'B');
+    await step('two status at once', await load(B), gone, up(20), both((x) => height(x)), 'A status,B status', [20, 20], 'B');
+    // two old reads of A fail late: one when reading has moved to B, one when it is back at A. Neither moves it
+    m = await load(B);
+    await step('before the late ones', m, up(10), up(20), height, 'A status', 10);
+    const fails = [];
+    nodes[A] = () => new Promise((_, no) => { fails.push(() => no(new TypeError('late'))); });
+    const old = [height(m), height(m)], fail = (i) => () => { fails[i](); return old[i]; };
+    await step('moved meanwhile', m, gone, up(20), height, 'A status,B status', 20, 'B');
+    await step('late, reading at B', m, up(10), up(21), fail(0), 'B status', 21, 'B');
+    await step('moved back', m, up(11), gone, height, 'B status,A status', 11);
+    await step('late, reading back at A', m, up(11), up(22), fail(1), 'B status', 22);
+    // one node held: asked alone, and it never moves reading; other reads move without it
+    m = await load(B);
+    await step('hold, both silent', m, gone, gone, () => m.hold(), 'A status,B status', SILENT);
+    await step('hold', m, gone, up(20), () => m.hold(), 'A status,B status', B, 'B');
+    for (const [read, call, checked, says] of [[height, 'status', 'B status', 20], [balance, 'account', 'B status,B account', 20], [account, 'account', 'B status,B account', '20']]) {
+      const held = (x) => read(x, B);
+      await step(`held, ${read.name}`, m, up(10), up(20), held, 'B ' + call, says, 'B');
+      await step(`held and silent, ${read.name}`, m, up(10), up(20, { [call]: gone }), held, 'B ' + call, SILENT, 'B');
+      await step(`held and checked again, ${read.name}`, m, up(10), up(20), held, checked, says, 'B');
+      await step(`held, not in use, ${read.name}`, await load(B), up(10), up(20), held, checked, says);
+      await step(`held on another chain, ${read.name}`, await load(B), up(10), stray, held, 'B status', OTHER);
+    }
+    // a node from before 1.0.6 hides its refusal of /api/history: that alone never moves reading, a timeout or a node really gone does
+    await step('an old node', await load(B), up(10, { history: gone }), up(20), address, 'A status,A account,A history,A status,A history', [10, '10', '287', false]);
+    await step('a slow history', await load(B), up(10, { history: slow }), up(20), address, 'A status,A account,A history,B status,B history', [10, '10', '287', true], 'B');
+    let left = 1;
+    await step('gone at its history', await load(B), up(10, { status: () => (left-- > 0 ? up(10).status() : gone()), history: gone }), up(20), address, 'A status,A account,A history,A status,B status,B history', [10, '10', '287', true], 'B');
+    // reading moves between the height and the account: both are asked again, so that all of it is one node's
+    await step('moved at the account', await load(B), up(10, { account: gone }), up(20), address, 'A status,A account,B status,B account,B status,B account,B history', [20, '20', '286', true], 'B');
+    // the same when other reads move it, one for each [A, B] of moves, while A's answer to one call is still on its way
+    const during = (call, then, ...moves) => up(10, { [call]: async () => { for (const [a, b] of moves) { nodes = { [A]: a, [B]: b }; await height(m); } return then(); } });
+    m = await load(B);
+    await step('moved while the account waits', m, during('account', up(10).account, [gone, up(20)]), up(20), address, 'A status,A account,A status,B status,B status,B account,B history', [20, '20', '286', true], 'B');
+    m = await load(B);
+    await step('before the height waits', m, up(10), up(20), height, 'A status', 10);
+    await step('moved while the height waits', m, during('status', up(10).status, [gone, up(20)]), up(20), address, 'A status,A status,B status,B account,B status,B account,B history', [20, '20', '286', true], 'B');
+    m = await load(B);
+    await step('moved and back while the account waits, then B answers it', m, during('account', () => { nodes[B] = up(20); return gone(); }, [gone, up(20)], [up(10), gone]), up(20), address,
+      'A status,A account,A status,B status,B status,A status,B status,B account,A status,A account,A history', [10, '10', '287', true]);
+  } finally { globalThis.fetch = realFetch; rmSync(dir, { recursive: true, force: true }); }
 }
 
 console.log(`web wallet reads: ${ok} checks passed, ${bad} failed`);
