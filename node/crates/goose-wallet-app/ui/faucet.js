@@ -6,6 +6,7 @@
 'use strict';
 const GOOSE_FAUCET = (() => {
   const LAUNCH_HOLD_MS = 2250;
+  const TOO_SLOW = 'The faucet took too long to answer. Try again in a moment.';
   const CLAIM_COOLDOWN_TITLES = [
     'Laying a fresh egg',
     'Next egg incoming',
@@ -1780,6 +1781,7 @@ const GOOSE_FAUCET = (() => {
       INVOICE_CREATE_IN_FLIGHT = false;
       if (isAliveState(st)) {
         st.prepBusy = false;
+        st.lastBackHtml = ''; // the button was switched off by hand: draw it again
         renderBackFace();
         renderRocketCard();
       } else if (ST && isAliveState(ST)) {
@@ -2498,7 +2500,7 @@ const GOOSE_FAUCET = (() => {
         a.attemptToken = r.round;
         a.startResolvedAtMs = resolvedAt;
         if (a.mode === 'live' && a.crossedWatchLine && (resolvedAt - a.sneakStartMs) > 2750) {
-          disarmSneak('Sneak cancelled.');
+          disarmSneak(TOO_SLOW);
           return { ok: false, round: null };
         }
         a.attemptKoLucky = Boolean(r.ko_lucky);
@@ -2759,7 +2761,7 @@ const GOOSE_FAUCET = (() => {
           if (a.startResolvedAtMs > 0) {
             const contactElapsed = Math.max(upSpanMs, Math.max(0, nowMs - a.sneakStartMs));
             if (needClimbMs > maxClimbWaitMs || contactElapsed > Math.max(serverAge, minClimbTargetMs) + 2750) {
-              disarmSneak('Sneak cancelled.');
+              disarmSneak(TOO_SLOW);
               return;
             }
             if (needClimbMs > 0) {
@@ -2986,13 +2988,13 @@ const GOOSE_FAUCET = (() => {
         const clientSpanNow = a.trajNormalized[a.trajNormalized.length - 1].t - a.trajNormalized[0].t;
         return clientSpanNow > serverElapsedNow + 2750;
       };
-      const cancelClaim = () => {
+      const cancelClaim = (why = 'Sneak cancelled.') => {
         if (PENDING_CLAIM.round === round) PENDING_CLAIM = { address: '', round: null };
         a.verifyingClaim = false;
-        disarmSneak('Sneak cancelled.');
+        disarmSneak(why);
       };
       if (isClaimSkewed()) {
-        cancelClaim();
+        cancelClaim(TOO_SLOW);
         return;
       }
       const cfgMinRoundtrip = Number.isFinite(st.sens.minRoundtripMs) ? Math.max(0, st.sens.minRoundtripMs) : 2000;
@@ -3086,7 +3088,7 @@ const GOOSE_FAUCET = (() => {
         });
       }
       if (isClaimSkewed()) {
-        cancelClaim();
+        cancelClaim(TOO_SLOW);
         return;
       }
       if (!isKoClaim && (a.koOccurredThisAttempt || a.koMovementBypassed) && !passesNonKoKinematics(compactTrajectory(a.trajNormalized, 1100), st.sens, a.heldEscapeMult, false)) {

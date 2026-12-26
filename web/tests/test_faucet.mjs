@@ -6,6 +6,7 @@ let ok = 0, bad = 0;
 const check = (cond, what) => { if (cond) ok++; else { bad++; console.error('FAIL', what); } };
 const ME = 'goose1me', TX = 'c'.repeat(64);
 const STATUS = { mode: 'live', cooldown: { active: false }, daily_pool: { cap_goose: '50', remaining_goose: '49', remaining_pct: 98 }, stats: {}, recent_claims: [], odds: [], config: {}, rocket: null };
+const TOO_SLOW = 'The faucet took too long to answer. Try again in a moment.';
 const EGG = { mode: 'live', egg_type: 'white', amount_goose: '0.1', txid: TX, cooldown: { active: true, retry_after_secs: 1200, reason: 'claim' } };
 
 // `answers`: what the wallet says to each command, a value or a function; `calls`: the commands asked
@@ -269,6 +270,15 @@ async function game(answers = {}, settings = { faucet_seen: true }) {
   startResolvers.shift()({ started: true, round: 'r_skew', ko_lucky: false, paid_ko_active: false });
   await p.settle(10);
   check(sceneApp.phase === 'ready' && calls.filter((c) => c[0] === 'faucet.attempt.pickup').length === pickupsBefore, 'extreme /start skew disarms cleanly without doomed /pickup');
+  check(toasts.at(-1).startsWith('Sneak cancelled ' + TOO_SLOW), 'and says the faucet was too slow');
+}
+{ // an order the faucet refuses: the button to buy works again
+  const rocket = { available: true, cost_goose: '0.01', max_launches: 2, launches_used: 0, launches_remaining: 2, credits_ready: 0, credits_usable: 0, credits_banked: 0, credits_next_round: 0, credits_reorg_pending: 0, buyable_remaining: 2, min_confs: 1, pad_broken: false, locked_reason: '', pending_invoice: null };
+  const g = await game({ 'faucet.status': { ...STATUS, payments_ready: true, rocket_payments_ready: true, rocket }, 'faucet.rocket.invoice': () => { throw new Error(TOO_SLOW); } });
+  const click = async (s) => { g.$(s).on.click.forEach((fn) => fn()); await g.p.settle(5); };
+  await click('#gf-rk-buy'); await click('[data-gfqty="1"]'); await click('#gf-mk-inv');
+  check(g.toasts.includes(TOO_SLOW) && g.$('#gf-mk-inv').disabled === false, 'a failed order leaves the buy button on');
+  await click('#gf-mk-inv'); check(g.asked('faucet.rocket.invoice').length === 2, 'and the next press asks again');
 }
 
 { // real faucet-scene.js physics & AI tests: nest halo, KO-wake grace outside halo, edge shoo direction, coalesced batching
@@ -386,7 +396,7 @@ async function game(answers = {}, settings = { faucet_seen: true }) {
   let deferPickup = false;
   let customMinRoundtrip = 2000;
   let clock = 1000;
-  const calls = [], waits = [];
+  const calls = [], waits = [], toasts = [];
   const p = page('', {
     performance: { now: () => clock },
     removeEventListener: () => {},
@@ -422,7 +432,7 @@ async function game(answers = {}, settings = { faucet_seen: true }) {
   };
   let leaveFn = null;
   const px = { S: { tab: 'faucet', info: { address: ME, faucet: { configured: true, dev: false, payments: true } }, settings: { faucet_seen: true } }, call, esc: String, num: String, shortA: String, ago: String, head: () => '', every: () => {},
-    onLeave(fn) { leaveFn = fn; }, openSheet() {}, pullWallet() {}, copyText() {}, toast() {}, oops() {}, openSend() {}, $, RM: false };
+    onLeave(fn) { leaveFn = fn; }, openSheet() {}, pullWallet() {}, copyText() {}, toast: (...t) => toasts.push(t.join(' ')), oops() {}, openSend() {}, $, RM: false };
   const mountTab = async () => { box.innerHTML = F.view(px); F.wire(px); await p.settle(5); };
   await mountTab();
   const key = async (k, n = 1, stepMs = 100) => { while (n--) { clock += stepMs; $('#gf-canvas').on.keydown.forEach((fn) => fn({ key: k, preventDefault() {} })); await p.settle(1); } };
@@ -479,6 +489,7 @@ async function game(answers = {}, settings = { faucet_seen: true }) {
     calls.filter((c) => c[0] === 'faucet.attempt.claim').length === claimsBefore && sceneApp.phase === 'ready',
     'skewed live claim disarms cleanly before calling faucet.attempt.claim'
   );
+  check(toasts.at(-1).startsWith('Sneak cancelled ' + TOO_SLOW), 'and says the faucet was too slow');
 
   // Verify delayed /pickup on a fast KO return (claimQueued at t=1300ms, /pickup resolves at t=2400ms so needMs===0!)
   // still appends the final pad timestamp so client_span_ms >= 2050ms instead of failing server 1500ms floor.
