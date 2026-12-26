@@ -478,6 +478,7 @@ body[data-tab=wallet] .top{position:sticky;top:0;z-index:5}
 .upbar{flex:none;margin:12px 16px 6px;display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px;background:var(--yolk);border-radius:20px;box-shadow:3px 3px 0 var(--yolk-d);padding-block:8px;padding-inline:9px 14px}
 .upbar p{margin:0;flex:1 1 220px;min-width:0;font-size:14px;line-height:1.35}
 .upbar p b{font:700 15.5px/1.2 var(--display);margin-inline-end:4px}
+#poolbar{padding-inline:14px}
 #poolbar p{overflow-wrap:anywhere;text-align:start}
 .upbar .up-g{background:var(--white)}
 .upbar .link{text-decoration-color:var(--ink)}

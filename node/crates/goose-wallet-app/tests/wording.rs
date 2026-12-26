@@ -14,6 +14,12 @@ fn pool_bar_copy() {
 }
 
 #[test]
+fn pool_bar_has_room_at_both_ends() {
+    const CSS: &str = include_str!("../ui/app.css");
+    assert!(CSS.contains("#poolbar{padding-inline:14px}"));
+}
+
+#[test]
 fn the_idle_lock_toast_and_the_switch_use_the_same_words() {
     assert!(APP.contains("minutes without use"));
     assert!(!APP.contains("minutes of no use"));
