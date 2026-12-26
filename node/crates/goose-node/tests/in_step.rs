@@ -704,6 +704,7 @@ fn peers_that_only_state_a_longer_chain_get_one_time_budget_together() {
         let _ = std::fs::remove_dir_all(&d);
     }
     assert_eq!(NetLimits::default().claim_seconds, 60.0);
+    assert_eq!(NetLimits::default().claim_checking_seconds, 600.0);
 }
 
 /// A fork deeper than a page of headers (found by SidGrip, community PR #74). `locate` offers blocks 1, 2, 4, ...
@@ -1152,9 +1153,90 @@ fn a_long_push_to_a_slow_peer_keeps_the_node_hearing_it() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// A peer's claim must stay fresh while its headers are checked, even if a peer at our tip keeps answering.
+#[test]
+fn checking_a_long_page_keeps_the_ahead_peers_claim_fresh() {
+    const BLOCKS: u64 = 224;
+    const SILENCE: f64 = 1.0;
+    let (ahead, da, at) = serving("slow-check-ahead", BLOCKS);
+    let (idle, di, _) = serving("slow-check-idle", 0);
+    let ahead_url = format!("http://127.0.0.1:{}", ahead.port());
+    let idle_url = format!("http://127.0.0.1:{}", idle.port());
+    let dn = dir("slow-check-node");
+    let core = open(&dn);
+    let before_checking = core.pow_checks();
+    let all_checked = before_checking + BLOCKS;
+    let limits = NetLimits { sync_every: 0.05, silence_seconds: SILENCE, starve_seconds: 0.25, ..NetLimits::default() };
+    let n = Node::new(core, limits, opts(vec![], false, at), None).unwrap();
+    n.start();
+    let sync = n.sync.as_ref().unwrap();
+    let end = Instant::now() + Duration::from_secs(8);
+    let mut first_answer = None;
+    let mut checked_past_silence = false;
+    let mut in_step_while_checking = false;
+    std::thread::scope(|scope| {
+        // Keep short Control jobs queued so the Blocks jobs proceed at the queue's starvation interval.
+        for _ in 0..2 {
+            scope.spawn(|| {
+                while Instant::now() < end {
+                    let waiting = n.run(Class::Control, move |c| {
+                        if c.pow_checks() >= all_checked {
+                            return Ok(false);
+                        }
+                        std::thread::sleep(Duration::from_millis(25));
+                        Ok(true)
+                    });
+                    if !matches!(waiting, Ok(true)) {
+                        break;
+                    }
+                }
+            });
+        }
+        n.peers.add_named(&ahead_url).unwrap();
+        sync.wake();
+        while Instant::now() < end {
+            let probe = n.clone();
+            let (checks, sampled_at, heard, in_step) = n
+                .run(Class::Control, move |c| {
+                    Ok((c.pow_checks(), probe.peers.mono(), probe.heard_recently(), probe.in_step()))
+                })
+                .unwrap();
+            if checks >= all_checked {
+                break;
+            }
+            if let Some(answered) = first_answer {
+                if checks > before_checking {
+                    in_step_while_checking |= in_step;
+                    checked_past_silence |= sampled_at - answered > SILENCE && heard;
+                }
+            } else if let Some(answered) = n.peers.with(&ahead_url, |p| p.last_ok).flatten() {
+                // Start the second peer after the ahead claim is known, so it cannot let us mine at startup.
+                first_answer = Some(answered);
+                n.peers.add_named(&idle_url).unwrap();
+                sync.wake();
+            }
+        }
+    });
+
+    let tip = ahead.tip().id;
+    while n.tip().id != tip && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let caught_up = n.tip().id == tip;
+    n.stop();
+    idle.stop();
+    ahead.stop();
+    for d in [&da, &di, &dn] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+    assert!(checked_past_silence, "the second peer must keep the node hearing peers past the first answer's freshness");
+    assert!(!in_step_while_checking, "the node reported in step before it had checked all headers");
+    assert!(caught_up, "the node did not take the longer chain");
+}
+
 /// Issue #53 (item 2): a hostile peer that claims a huge chain and keeps the node stalled inside
 /// header verification (`Checking`) cannot freeze the claim-hold budget forever. After the capped
-/// checking pause (`claim_seconds`) and the claim budget (`claim_seconds`) are spent, the node
+/// checking pause (`claim_checking_seconds`) and the claim budget (`claim_seconds`) are spent, the node
 /// un-gates (`in_step`) even while the stalled check is still in flight.
 #[test]
 fn stalled_header_check_cannot_freeze_claim_budget_forever() {
@@ -1215,6 +1297,7 @@ fn stalled_header_check_cannot_freeze_claim_budget_forever() {
     let lim = NetLimits {
         sync_every: 0.05,
         claim_seconds: 1.0,
+        claim_checking_seconds: 1.0,
         ..NetLimits::default()
     };
     let n = Node::new(c, lim, opts(vec![url], false, GENESIS + 35), None).unwrap();

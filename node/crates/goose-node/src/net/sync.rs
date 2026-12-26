@@ -78,7 +78,7 @@ struct Alarms {
 #[derive(Default)]
 struct Held {
     seconds: f64,
-    /// cumulative time paused while header offers were being checked since the last reset (capped at `claim_seconds` in all)
+    /// cumulative time paused for header checking since the last reset, capped at `claim_checking_seconds`
     checking_seconds: f64,
     /// when it was last counted (`mono`)
     at: f64,
@@ -184,8 +184,8 @@ impl Sync {
     }
 
     /// Counts the time since the last call if a peer states a chain well ahead (`ahead`). Time spent
-    /// checking offered headers is paused up to `claim_seconds` in all since the last reset (this node's
-    /// own work, capped so slow or invalid header offers cannot freeze the budget forever). Each sampled
+    /// checking offered headers is paused up to `claim_checking_seconds` in all since the last reset (this
+    /// node's own work, capped so slow or invalid header offers cannot freeze the budget forever). Each sampled
     /// interval is clamped to at most a second (a computer that slept), with a monotonic timestamp so
     /// out-of-order samples cannot rewind the clock. Returns true when the time has just run out.
     fn count_held(&self, mono: f64, ahead: bool) -> bool {
@@ -195,8 +195,9 @@ impl Sync {
         if !ahead || h.seconds > self.lim.claim_seconds {
             return false;
         }
-        if self.checking.load(Ordering::SeqCst) > 0 && h.checking_seconds < self.lim.claim_seconds {
-            let pause = (self.lim.claim_seconds - h.checking_seconds).min(dt);
+        let checking_limit = self.lim.claim_checking_seconds;
+        if self.checking.load(Ordering::SeqCst) > 0 && h.checking_seconds < checking_limit {
+            let pause = (checking_limit - h.checking_seconds).min(dt);
             h.checking_seconds += pause;
             let rest = dt - pause;
             if rest <= 0.0 {
@@ -915,7 +916,11 @@ fn catch_up(n: &Arc<Node>, url: &str) -> S<()> {
         let now = n.clock.now();
         let peer = Some(url.to_string());
         let checking = Checking::new(&s.checking);
-        let r = n.offer_headers(&peer, hbs.clone(), now, 30.0, None, &|| s.stopping());
+        let r = n.offer_headers(&peer, hbs.clone(), now, 30.0, None, &|| {
+            // This poll is still checking the peer's answer, so keep its claim fresh between jobs.
+            n.peers.with(url, |p| p.last_ok = Some(n.peers.mono()));
+            s.stopping()
+        });
         drop(checking);
         let res = match r {
             Ok(r) => r,
@@ -1325,8 +1330,8 @@ mod tests {
     }
 
     #[test]
-    fn checking_pause_is_capped_at_claim_seconds_and_resets_when_backed() {
-        let lim = NetLimits { claim_seconds: 2.0, ..NetLimits::default() };
+    fn checking_pause_uses_its_own_cap_and_resets_when_backed() {
+        let lim = NetLimits { claim_seconds: 1.0, claim_checking_seconds: 2.0, ..NetLimits::default() };
         let s = Sync::new(&lim);
         assert!(!s.count_held(10.0, false));
         s.checking.store(1, Ordering::SeqCst);
@@ -1341,12 +1346,11 @@ mod tests {
         assert!((s.held.lock().unwrap().checking_seconds - 2.0).abs() < 1e-9);
         assert!((s.held.lock().unwrap().seconds - 0.8).abs() < 1e-9);
 
-        // Remaining checking calls keep charging until the budget is spent (> 2.0s).
-        assert!(!s.count_held(13.8, true));
+        // Remaining checking calls keep charging until the budget is spent (> 1.0s).
         // Exact equality (seconds == claim_seconds) stays unspent until a further positive tick.
-        assert!(!s.count_held(14.0, true));
+        assert!(!s.count_held(13.0, true));
         assert!(!s.claims_spent());
-        assert!(s.count_held(14.1, true));
+        assert!(s.count_held(13.1, true));
         assert!(s.claims_spent());
 
         // Backing work resets both `seconds` and `checking_seconds`; checking on/off/on accumulates cumulatively.
@@ -1363,6 +1367,45 @@ mod tests {
         assert!(!s.count_held(17.5, true));
         assert!((s.held.lock().unwrap().checking_seconds - 2.0).abs() < 1e-9);
         assert!((s.held.lock().unwrap().seconds - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn slow_header_checking_can_finish_a_page_but_cannot_pause_claims_forever() {
+        let lim = NetLimits::default();
+        let s = Sync::new(&lim);
+        let _checking = Checking::new(&s.checking);
+        let page_seconds = HEADER_BATCH / 5;
+
+        for second in 1..=page_seconds {
+            assert!(!s.count_held(second as f64, true));
+        }
+        assert!(!s.claims_spent());
+        {
+            let h = s.held.lock().unwrap();
+            assert_eq!(h.checking_seconds, page_seconds as f64);
+            assert_eq!(h.seconds, 0.0);
+        }
+
+        // If checking continues, the claim budget is charged for every further second.
+        for second in 1..=lim.claim_seconds as u64 {
+            assert!(!s.count_held((page_seconds + second) as f64, true));
+        }
+        assert!(!s.claims_spent());
+        assert!(s.count_held(lim.claim_checking_seconds + lim.claim_seconds + 0.5, true));
+        assert!(s.claims_spent());
+    }
+
+    #[test]
+    fn slow_download_spends_claims_without_using_the_checking_pause() {
+        let lim = NetLimits::default();
+        let s = Sync::new(&lim);
+        for second in 1..=lim.claim_seconds as u64 {
+            assert!(!s.count_held(second as f64, true));
+        }
+        assert!(!s.claims_spent());
+        assert!(s.count_held(lim.claim_seconds + 0.5, true));
+        assert!(s.claims_spent());
+        assert_eq!(s.held.lock().unwrap().checking_seconds, 0.0);
     }
 
     #[test]
