@@ -47,12 +47,13 @@ let active = { address: NET.node };   // a new object on each move, even when mo
 export const inUse = () => active.address;
 export async function hold() { await status(); return inUse(); }
 function checkChain(s) {
-  if (s.chain_id !== NET.chainId) throw fail("this node is on another chain: its CHAIN_ID is not this wallet's");
+  // hidden: false marks a missing answer, so read() tries the other node
+  if (s.chain_id !== NET.chainId) throw Object.assign(fail("this node is on another chain: its CHAIN_ID is not this wallet's"), { hidden: false });
 }
 async function askAt(path, server, check) {
   try {
     const r = await ask(path, 'the node', NODE_MAX, server);
-    if (r.cutOff) throw unanswered('the node', false);
+    if (r.cutOff || [502, 503, 504].includes(r.status)) throw unanswered('the node', false);
     if (path === STATUS && (check.pending || (r.status === 200 && r.o))) {
       checkChain(answer(r));
       check.pending = null;
