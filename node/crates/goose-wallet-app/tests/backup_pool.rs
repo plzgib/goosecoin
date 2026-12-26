@@ -58,6 +58,7 @@ fn on_the_backup_pool_the_numbers_and_a_report_go_to_the_backup() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[track_caller]
 fn wait_for<T>(mut look: impl FnMut() -> Option<T>) -> T {
     let by = Instant::now() + Duration::from_secs(3);
     loop {
@@ -131,8 +132,7 @@ fn pool_health_warns_and_recovers_in_both_modes_with_mining_off() {
         )
         .unwrap();
         b.set_science_port(1);
-        let t = Instant::now();
-        let time = |s| b.set_pool_health_time(t + Duration::from_secs(s));
+        let time = |s: u64| b.set_pool_health_time(1000 + s);
         let health = || b.call("pool.health", &json!({}));
         let clear = json!({"ok": true, "warning": null});
         assert_eq!(health(), clear, "a closed wallet does not probe");
@@ -171,6 +171,17 @@ fn pool_health_warns_and_recovers_in_both_modes_with_mining_off() {
             drop(health_probe(&pool, &b, None));
             time(145);
             wait_for(|| (health()["warning"] == "node").then_some(()));
+            let mut slow = health_probe(&pool, &b, Some("node"));
+            write!(slow, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n").unwrap();
+            std::thread::sleep(Duration::from_millis(5500));
+            slow.write_all(b"{}").unwrap(); // the miner accepts a 200 object without an explicit ok
+            wait_for(|| (health() == clear).then_some(()));
+            time(150);
+            drop(health_probe(&pool, &b, None));
+            time(210);
+            drop(health_probe(&pool, &b, None));
+            time(215);
+            wait_for(|| (health()["warning"] == "node").then_some(()));
             reply(
                 health_probe(&pool, &b, Some("node")),
                 "404 Not Found",
@@ -178,7 +189,7 @@ fn pool_health_warns_and_recovers_in_both_modes_with_mining_off() {
             );
             wait_for(|| (health() == clear).then_some(()));
             assert_eq!(b.call("settings.set", &json!({"pool_url": ""}))["ok"], true);
-            time(200);
+            time(220);
             assert_eq!(health(), clear);
         } else {
             assert_eq!(b.call("wallet.lock", &json!({}))["ok"], true);

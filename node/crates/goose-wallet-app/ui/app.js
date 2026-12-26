@@ -144,7 +144,7 @@
     S.tab = id; S.path = V[tab] ? path : []; closeSheet(); document.body.dataset.tab = id;
     const st = $('#stage'); st.innerHTML = V[id]();
     if (WIRE[id]) WIRE[id](came);
-    paintChain(); upBar(); keyBar(); setBar(); poolBar(); placeToasts(); rbPaint();
+    paintChain(); upBar(); keyBar(); setBar(); placeToasts(); rbPaint();
     $$('[data-tab]').forEach(a => { const on = a.dataset.tab === id; a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
     revealActiveTab();
     if (came) { st.scrollTop = 0; st.classList.remove('in'); void st.offsetWidth; st.classList.add('in'); }

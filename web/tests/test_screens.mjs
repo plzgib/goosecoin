@@ -105,7 +105,7 @@ async function poolWarning() {
   const timers = [], events = {}, calls = [];
   let edition = 'mini', wallet = 'open', chainFails = false, health = async () => ({ warning: null });
   const settings = { own_node: false, pool_url: 'http://localhost:8001' };
-  const p = domPage('', {
+  const mount = () => domPage('', {
     GOOSE_RAID: { createRaid: () => ({ readColors() {}, setLevel() {}, setData() {}, setShown() {}, keepClear() {}, resize() {} }) },
     setInterval: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
     setTimeout: () => 0,
@@ -129,7 +129,12 @@ async function poolWarning() {
       },
     },
   });
-  for (const f of SCRIPTS) if (f !== 'raid.js') p.run(f);
+  const boot = () => {
+    const page = mount();
+    for (const f of SCRIPTS) if (f !== 'raid.js') page.run(f);
+    return page;
+  };
+  const p = boot();
   await p.settle(5);
   const $ = (sel) => p.document.querySelector(sel), bar = $('#poolbar');
   const poll = async () => { timers.find(({ ms }) => ms === 15000).fn(); await p.settle(5); };
@@ -158,8 +163,12 @@ async function poolWarning() {
   check(!bar.hidden && secondLine('Your balance may be out of date.'), 'light pool warning shows after chain.status rejects');
   check(color === 'var(--yolk-d)' && $('#pill-chain').classList.contains('wait') &&
     $('#pill-chain').textContent.includes('42'), 'light warning sets the waiting dot and keeps the last block');
+  const hidden = Object.getOwnPropertyDescriptor(El.prototype, 'hidden');
+  let barWrites = 0;
+  Object.defineProperty(bar, 'hidden', { get: hidden.get, set(value) { barWrites++; hidden.set.call(this, value); } });
   p.go('settings');
-  check(!bar.hidden && $('#stage h1').textContent === 'Settings', 'pool warning stays across tabs');
+  check(!bar.hidden && $('#stage h1').textContent === 'Settings' && barWrites === 0,
+    'tab navigation leaves the existing pool warning in place without repainting it');
   health = bridgeUnavailable;
   await poll();
   check(!bar.hidden && secondLine('Your balance may be out of date.'), 'a failed health call keeps the visible warning');
@@ -192,6 +201,7 @@ async function poolWarning() {
 
   watching('node');
   await poll();
+  check(!bar.hidden && secondLine('Your balance comes from your own node.'), 'the next warning shows after changing proxy');
   const oldPool = await holdReply();
   health = bridgeUnavailable;
   p.go('mine');
@@ -205,6 +215,7 @@ async function poolWarning() {
 
   watching('node');
   await poll();
+  check(!bar.hidden && secondLine('Your balance comes from your own node.'), 'the next warning shows after changing pools');
   const beforeLock = await holdReply();
   wallet = 'locked';
   await events.locked({ why: 'idle' });
@@ -214,6 +225,14 @@ async function poolWarning() {
   await poll();
   check(bar.hidden && $('form[data-form="unlock"]') && !bar.textContent &&
     calls.filter((name) => name === 'pool.health').length === count, 'the lock screen hides the warning, drops late replies and stops polling');
+
+  watching('node');
+  wallet = 'none';
+  const setup = boot();
+  await setup.settle(5);
+  const setupBar = setup.document.querySelector('#poolbar');
+  check(setup.document.querySelector('[data-act="g-new"]') && setupBar.hidden && !setupBar.textContent &&
+    calls.filter((name) => name === 'pool.health').length === count, 'new wallet setup stays clear even when health would warn');
 }
 
 async function mockPoolAndPayout() {
