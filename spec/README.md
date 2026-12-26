@@ -1,8 +1,8 @@
 # GOOSECOIN rulebook: goosecoin-3
 
-**Status: Goose3 is live as a test network** (first block time 2026-12-04 09:30:00 UTC; its coins
-have no value). This folder is its rulebook. Nothing in this folder changes the running goosecoin-2
-chain. A change to these rules needs g's approval and a block height.
+**Status: mainnet goosecoin-main is live** (its values are in file 06; goosecoin-3 was the test
+network, and its coins have no value). This folder is the rulebook of both. Nothing in this folder
+changes the running goosecoin-2 chain. A change to these rules needs g's approval and a block height.
 
 Revision 3 writes in what g decided on 2026-11-30: quantum-safe signatures alone, verified science
 credit from launch day (file 08), and goosecoin-2 balances carried over with no deadline to claim
