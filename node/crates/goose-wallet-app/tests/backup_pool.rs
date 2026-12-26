@@ -70,9 +70,12 @@ fn wait_for<T>(mut look: impl FnMut() -> Option<T>) -> T {
     }
 }
 
-fn health_probe(listener: &TcpListener, b: &Backend) -> TcpStream {
+fn health_probe(listener: &TcpListener, b: &Backend, warning: Option<&str>) -> TcpStream {
     let stream = wait_for(|| {
-        assert_eq!(b.call("pool.health", &json!({})), json!({"ok": true, "warning": null}));
+        assert_eq!(
+            b.call("pool.health", &json!({})),
+            json!({"ok": true, "warning": warning})
+        );
         match listener.accept() {
             Ok((stream, _)) => Some(stream),
             Err(e) if e.kind() == ErrorKind::WouldBlock => None,
@@ -92,6 +95,15 @@ fn health_probe(listener: &TcpListener, b: &Backend) -> TcpStream {
         }
     }
     stream
+}
+
+fn reply(mut stream: TcpStream, status: &str, body: &str) {
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
 }
 
 #[test]
@@ -119,44 +131,60 @@ fn pool_health_warns_and_recovers_in_both_modes_with_mining_off() {
         )
         .unwrap();
         b.set_science_port(1);
-        assert_eq!(b.call("mining.status", &json!({}))["on"], false);
         let t = Instant::now();
         let time = |s| b.set_pool_health_time(t + Duration::from_secs(s));
         let health = || b.call("pool.health", &json!({}));
         let clear = json!({"ok": true, "warning": null});
+        assert_eq!(health(), clear, "a closed wallet does not probe");
+        assert_eq!(b.call("wallet.create", &json!({"password": null}))["ok"], true);
+        assert_eq!(b.call("mining.status", &json!({}))["on"], false);
 
         time(0);
-        health_probe(&pool, &b)
-            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
-            .unwrap();
+        reply(health_probe(&pool, &b, None), "200 OK", r#"{"ok":true,"name":"test"}"#);
         time(5);
-        drop(health_probe(&pool, &b)); // a cut connection
+        drop(health_probe(&pool, &b, None)); // a cut connection
         time(64);
-        let mut held = health_probe(&pool, &b); // 59 seconds silent, keep this read in flight
+        reply(health_probe(&pool, &b, None), "503 Service Unavailable", "");
         time(65);
-        assert_eq!(health(), json!({"ok": true, "warning": warning}));
+        assert_eq!(health(), clear, "the misses span only 59 seconds");
         time(70);
+        let held = health_probe(&pool, &b, None);
+        time(75);
         for _ in 0..20 {
-            assert_eq!(health()["warning"], warning);
+            assert_eq!(health(), clear);
         }
         assert_eq!(b.call("settings.get", &json!({}))["ok"], true);
         assert_eq!(pool.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
-
-        held.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-            .unwrap(); // even a refusal ends the silence
         drop(held);
+        wait_for(|| (health()["warning"] == warning).then_some(()));
+
+        reply(
+            health_probe(&pool, &b, Some(warning)),
+            "503 Service Unavailable",
+            r#"{"ok":false,"error":"busy"}"#,
+        );
         wait_for(|| (health() == clear).then_some(()));
         if edition == Edition::Full {
-            drop(health_probe(&pool, &b));
-            time(129);
-            let old = health_probe(&pool, &b);
-            time(130);
-            assert_eq!(health()["warning"], "node");
+            time(80);
+            drop(health_probe(&pool, &b, None));
+            time(140);
+            drop(health_probe(&pool, &b, None));
+            time(145);
+            wait_for(|| (health()["warning"] == "node").then_some(()));
+            reply(
+                health_probe(&pool, &b, Some("node")),
+                "404 Not Found",
+                r#"{"ok":false,"error":"not_found"}"#,
+            );
+            wait_for(|| (health() == clear).then_some(()));
             assert_eq!(b.call("settings.set", &json!({"pool_url": ""}))["ok"], true);
-            assert_eq!(health(), clear);
-            drop(old);
             time(200);
             assert_eq!(health(), clear);
+        } else {
+            assert_eq!(b.call("wallet.lock", &json!({}))["ok"], true);
+            time(200);
+            assert_eq!(health(), clear);
+            assert_eq!(pool.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
         }
         b.stop_engines();
     }
