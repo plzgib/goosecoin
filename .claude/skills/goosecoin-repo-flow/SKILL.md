@@ -49,8 +49,9 @@ branch protection, dependency bumps, build scripts). This skill only says *how* 
 | Repo | Visibility | What lives there |
 |---|---|---|
 | `4gary/goose3` | public | Code for goosecoin-3 (practice before mainnet). |
+| `plzgib/goosecoin` | public | The coin: chain, node, pools, desktop wallet, the screens and the shared browser code. |
+| `plzgib/goosecoin-web-wallet` | public | The web wallet's page, its tests and its own releases (tags `web-wallet-*`), on a fixed commit of goosecoin. |
 | `4gary/goosecoin-ops` | **private** | Plans (`plans/<slug>/`), `status.json`, handoffs, rehearsal notes, test results, audit notes. Anything that must not be public or that only matters to how we work. |
-| mainnet repo (later) | public | Made from goose3 with `repo-setup.sh` so settings match exactly. |
 | `4gary/goosecoin` | public | Old testnet. Frozen: no new branches; fixes only if g asks. |
 
 Plans and status files never go in the public code repo. Commit them to `goosecoin-ops` so any machine
