@@ -25,8 +25,8 @@
     const hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'), days = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - new Date(n.getFullYear(), n.getMonth(), n.getDate())) / 86400000);
     return (days === 0 ? 'today' : days === 1 ? 'tomorrow' : days < 7 ? 'on ' + DAYS[d.getDay()] : `on ${d.getDate()} ${MONTHS[d.getMonth()]}`) + ' at ' + hm; };
   const hashParts = h => (h = Number(h), !(h > 0)) ? ['0', 'H/s'] : h < 1000 ? [h.toFixed(0), 'H/s'] : h < 1e6 ? [(h / 1e3).toFixed(2), 'kH/s'] : [(h / 1e6).toFixed(2), 'MH/s'];
-  const RUST_WS = /[\t\n\x0b\x0c\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
-  const wordList = w => String(w || '').split(RUST_WS).filter(Boolean);   // the words travel as one string (Rust White_Space)
+  const WORD_GAP = /[\t\n\x0b\x0c\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+/;   // what parts two words, as in words.rs: the White_Space of Rust, and the invisible U+FEFF that a paste can carry
+  const wordList = w => String(w || '').split(WORD_GAP).filter(Boolean);   // the words travel as one string
 
   /* ---------- state ---------- */
   const S = { info: null, bal: null, chain: null, mining: null, settings: null, sci: null, up: null, upKnown: null, items: [], tab: 'wallet', path: [], mode: null, started: false,
