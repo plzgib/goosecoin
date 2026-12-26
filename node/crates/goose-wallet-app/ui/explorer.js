@@ -56,7 +56,7 @@ const GOOSE_EXPLORER = x => {
   const exWhy = e => e && e.message ? String(e.message).slice(0, 300) : 'The node did not answer.';
   // the pages of the tab; those of an explorer server only once one has answered
   function exNav() {
-    const p = EX.r.page, on = more.on(p === 'home' ? EX.d || [] : null), seg = (to, name, on, here = on) => `<a href="#${to}"${on ? ' class="on"' : ''}${here ? ' aria-current="page"' : ''}>${name}</a>`;
+    const p = EX.r.page, on = more.on(), seg = (to, name, on, here = on) => `<a href="#${to}"${on ? ' class="on"' : ''}${here ? ' aria-current="page"' : ''}>${name}</a>`;
     return seg('explorer', 'Overview', p === 'home') + seg('explorer/blocks', 'Blocks', p === 'blocks' || p === 'block' || (p === 'tx' && !on), p === 'blocks')
       + (on ? seg('explorer/sends', 'Sends', ['sends', 'waiting', 'tx'].includes(p), p === 'sends') + seg('explorer/top', 'Holders', p === 'top') + seg('explorer/charts', 'Charts', p === 'charts') : '');
   }
@@ -106,7 +106,7 @@ const GOOSE_EXPLORER = x => {
   function exStats(all) {
     const bs = EX.d || [], n = bs.length, src = x.source(), avg = n > 1 ? (bs[0].time - bs[n - 1].time) / (n - 1) : 0;
     const newest = exStat('Newest block', n ? esc(ago(bs[0].time)) : '…', n ? 'at ' + esc(clock(bs[0].time)) : '&nbsp;');
-    setHTML($('#ex-stats'), more.home(newest, bs, all) || newest
+    setHTML($('#ex-stats'), more.home(newest, all) || newest
       + exStat('Average block', avg > 0 ? avg.toFixed(1) + '<small>s</small>' : '…', `the rules aim for ${src.secs} s`)
       + exStat('Sends', n ? num(bs.reduce((a, b) => a + b.txs, 0)) : '…', n ? `in the newest ${n} blocks` : '&nbsp;')
       + exStat('Read from', src.from, src.sub) + more.chain());
@@ -153,12 +153,12 @@ const GOOSE_EXPLORER = x => {
     pc.hidden = b.miner == null || !(all > 0);   // the first block has no miner and pays no one
     setHTML($('#ex-b-split'), rows(part.slice(0, 25)) + (part.length > 25 ? `<details><summary>Show ${num(part.length - 25)} more</summary>${rows(part.slice(25))}</details>` : ''));
   }
-  async function exPullBlock() {
+  async function exPullBlock(probe) {
     const q = EX.r.q, seq = ++EX.seq; if (q == null) return exBlockPaint();
     EX.busy = true;
     try { const b = await call('chain.block', typeof q === 'number' ? { height: q } : { id: q }); if (seq !== EX.seq) return; if (!b || typeof b !== 'object') throw 0; EX.b = exBlock(b); EX.miss = false; EX.err = ''; }
     catch (e) { if (seq !== EX.seq) return; EX.miss = /^No such block/.test(exWhy(e)); EX.err = EX.miss ? '' : exWhy(e); if (EX.miss) EX.b = null; }   // a block read before stays on show unless the chain dropped it
-    EX.busy = false; exBlockPaint(); more.load(EX.r, false, EX.b);
+    EX.busy = false; exBlockPaint(); more.load(EX.r, false, EX.b, probe);
   }
   /* ---- one address ---- */
   const EX_OWN = new Map([['burn', ['The burn address', 'GOOSE sent here is gone for good: no one can spend it.']], ['pool', ['The goose pool', 'An account of the chain’s own: no one holds a key to it, and the chain’s rules pay it out for GPU science.']],
@@ -191,7 +191,7 @@ const GOOSE_EXPLORER = x => {
       : !a.sends.length ? exNote(top == null ? 'No sends.' : 'No older sends.', 'No block holds a send from or to this address.', '')
       : `<table class="ex-t"><thead><tr><th scope="col">Way</th><th scope="col">Block</th><th scope="col">Age</th><th scope="col">From</th><th scope="col">To</th><th scope="col" class="r">Amount</th><th scope="col">Fee</th></tr></thead><tbody>${rows.map(row).join('')}${exFold(tiny, 7, row)}</tbody></table>`));
   }
-  async function exPullAddr() {
+  async function exPullAddr(probe) {
     const r = EX.r, { q, top } = r, seq = ++EX.seq; if (q == null) return exAddrPaint();
     EX.busy = true;
     let local, complete = false, served = false;
@@ -206,7 +206,7 @@ const GOOSE_EXPLORER = x => {
       }, e => { if (seq === EX.seq && !served) { EX.err = exWhy(e); exAddrPaint(); } });
       return local;
     };
-    const loading = more.load(r);
+    const loading = more.load(r, false, undefined, probe);
     if (top != null) await sends();
     else {
       // Give a quick server the chance to supply history without making the node scan for sends.
@@ -214,7 +214,7 @@ const GOOSE_EXPLORER = x => {
       const ready = await loading;
       clearTimeout(timer);
       if (ready && seq === EX.seq) {
-        await held;
+        await (held || holds());
         // A block may have landed between the two replies. Read the balance once more before doubting the server.
         if (seq === EX.seq && !more.serves(EX.a)) await holds(true);
         served = seq === EX.seq && more.serves(EX.a);
@@ -257,7 +257,7 @@ const GOOSE_EXPLORER = x => {
     catch (e) { if (seq !== EX.seq) return; if (!EX.x) EX.err = exWhy(e); }   // a send already on show stays as it is
     EX.busy = false; exTxPaint();
   }
-  const acts = { 'ex-tiny': () => { EX.tiny = !EX.tiny; exAddrPaint(); $('[data-act="ex-tiny"]').focus(); }, 'ex-copy': t => copyText(t.dataset.copy || '', t), 'ex-again': () => { EX.err = ''; exPaint(); exPull(); }, 'ex-csv': () => more.save() };
+  const acts = { 'ex-tiny': () => { EX.tiny = !EX.tiny; exAddrPaint(); $('[data-act="ex-tiny"]').focus(); }, 'ex-copy': t => copyText(t.dataset.copy || '', t), 'ex-again': () => { EX.err = ''; exPaint(); exPull(true); }, 'ex-csv': () => more.save() };
   acts['ex-open'] = (t, e) => { if (!e.target.closest('a, button') && String(getSelection()) === '') location.hash = t.dataset.to; else if (e.target.closest('a')) location.hash = e.target.closest('a').getAttribute('href').slice(1); };
   const forms = { 'ex-find': () => { const f = $('#ex-q'), t = exTidy(f.value), q = exQ(t), m = $('#ex-q-msg'), addr = t.startsWith('goose');
     if (q == null && !ADDR.test(t)) { m.className = 'hint bad'; m.textContent = !t ? '' : addr ? 'An address is goose1 and 58 more letters and digits.' : 'Type an address (goose1…), a block height, like 1200, or the id of a block or a send (64 letters and digits).'; return f.focus(); }
@@ -270,7 +270,9 @@ const GOOSE_EXPLORER = x => {
   const inputs = { 'ex-q': () => { const m = $('#ex-q-msg'); EX.fseq++; m.textContent = ''; m.className = 'hint bad'; } };
 
   function exPaint() {
-    setHTML($('#ex-seg'), exNav());
+    const seg = $('#ex-seg'), f = document.activeElement, href = seg && seg.contains(f) && f.getAttribute('href');
+    setHTML(seg, exNav());
+    if (href && !f.isConnected) ($$('a', seg).find(a => a.getAttribute('href') === href) || $('a[aria-current], a.on', seg) || $('a', seg))?.focus({ preventScroll: true });
     if (more.paint()) return;
     if (EX.r.page === 'block') return exBlockPaint(); if (EX.r.page === 'tx') return exTxPaint(); if (EX.r.page === 'address') return exAddrPaint();
     const box = $('#ex-list'); if (!box) return;
@@ -281,9 +283,9 @@ const GOOSE_EXPLORER = x => {
     exHead(); if (r.page === 'home') exStats(true); else exPager();
   }
   const exNext = d => d && d.next_before != null && int(d.next_before) > 0 ? int(d.next_before) : null;
-  async function exPull() {
-    if (EX.r.page === 'block') return exPullBlock(); if (EX.r.page === 'address') return exPullAddr();
-    more.load(EX.r); if (EX.r.page === 'tx') return exPullTx(); if (more.owns(EX.r)) return;
+  async function exPull(probe = false) {
+    if (EX.r.page === 'block') return exPullBlock(probe); if (EX.r.page === 'address') return exPullAddr(probe);
+    more.load(EX.r, false, undefined, probe); if (EX.r.page === 'tx') return exPullTx(); if (more.owns(EX.r)) return;
     const seq = ++EX.seq, a = { count: exSize() }; if (EX.r.top != null) a.before = EX.r.top + 1;
     EX.busy = true;
     try { const d = await call('chain.blocks', a); if (seq !== EX.seq) return; EX.d = exList(d); EX.next = exNext(d); EX.err = ''; }
@@ -310,7 +312,7 @@ const GOOSE_EXPLORER = x => {
   function tick() { const r = EX.r, tip = x.tip(); exPaint(); more.follow();
     if (r.page === 'block' && EX.miss && !EX.busy && typeof r.q === 'number' && tip >= r.q) exPullBlock();
     else if (r.page === 'tx' && EX.x && EX.x.status !== 'mined' && !EX.busy && tip !== EX.xTip) { EX.xTip = tip; exPullTx(); }
-    else if (r.page === 'address') { if (more.waits() || (EX.a && exUnused(EX.a) && !EX.busy && tip > EX.a.height)) exPullAddr(); }
+    else if (r.page === 'address') { if (!EX.busy && (more.waits() || (EX.a && exUnused(EX.a) && tip > EX.a.height))) exPullAddr(); }
     else exFollow(); }
   const exAges = () => { $$('[data-ago]').forEach(e => { const t = ago(e.dataset.ago); if (e.textContent !== t) e.textContent = t; }); if (EX.r.page === 'home') exStats(); };
   function wire(came) {
@@ -322,7 +324,7 @@ const GOOSE_EXPLORER = x => {
     // another page of this tab: the top of the page, and its heading gets the keyboard (and is read out)
     if (moved && !came) { x.top(); const h = $('#ex-h, #ex-bl-h, #ex-b-h, #ex-x-h, #ex-a-h, #ex-m-h'); if (h) h.focus({ preventScroll: true }); }
     if (moved || !have) exPull(); else exFollow();
-    every(() => { exAges(); exFollow(); more.follow(true); }, 10000); every(() => { if (!EX.busy && (exLive() || more.owns(EX.r) || EX.b || EX.x || EX.a)) exPull(); }, 300000);
+    every(() => { exAges(); exFollow(); more.follow(true); }, 10000); every(() => { if (!EX.busy && (exLive() || more.owns(EX.r) || EX.b || EX.x || EX.a)) exPull(true); }, 300000);
   }
   const more = GOOSE_EXPLORER_MORE(x, { setHTML, paint: exPaint, exAddr, exEnd, exFold, exId, exKv, exNote, exPage, exStat, exWhy, EX_NEWEST, EX_OWN, TINY });   // what an explorer server adds
   return { view, wire, tick, paint: exPaint, acts, forms, inputs };
