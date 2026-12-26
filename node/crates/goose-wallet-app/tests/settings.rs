@@ -139,7 +139,7 @@ mod run_pool {
         assert_eq!(request, (1, "/api/status".to_string()));
         assert_eq!(a.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
         assert_eq!(status["height"], 42, "{status}");
-        assert_eq!(saved_choice["pool_url"], saved_url);
+        assert_eq!(saved_choice["pool_url"], run_url);
     }
 
     #[test]
@@ -261,8 +261,8 @@ mod run_pool {
     }
 
     #[test]
-    fn switching_to_light_keeps_the_run_pool_and_saves_it_only_if_needed() {
-        for (tag, choice, run, persisted) in [("saved", A, B, A), ("no-pool", "", B, B), ("alone", A, "", C)] {
+    fn switching_to_light_keeps_and_saves_the_run_pool() {
+        for (tag, choice, run, persisted) in [("saved", A, B, B), ("no-pool", "", B, B), ("alone", A, "", C)] {
             let dir = folder(&format!("switch-{tag}"));
             let b = open(&dir, Some(Edition::Full), None);
             set(&b, json!({"pool_url": choice}));
