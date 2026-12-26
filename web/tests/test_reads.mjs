@@ -404,8 +404,10 @@ const extras = (p, mine = null) => R.poolStats({ pool: p }, mine);
   const cut = (e) => () => { let n = 0; return new Response(new ReadableStream({ pull(c) { if (n++) c.error(e); else c.enqueue(new TextEncoder().encode('{"chain_')); } })); };
   const gone = throwing(new TypeError('fetch failed')), late = new DOMException('timed out', 'TimeoutError'), slow = throwing(late), stray = up(10, { status: json({ chain_id: 'bb'.repeat(32), height: '10' }) });
   const SILENT = 'the node did not answer', OTHER = "this node is on another chain: its CHAIN_ID is not this wallet's", refused = (w) => 'the node refused: ' + w;
-  const noAnswer = { silent: gone, slow, 'cut off': cut(new TypeError('terminated')), 'slow half way': cut(late) };
-  const answers = [['429', json({ error: 'busy' }, 429), 'busy'], ['503', json({ error: 'not_ready' }, 503), 'not_ready'], ['404', json({ error: 'not_found' }, 404), 'not_found'], ['not JSON', () => new Response('not-json'), '?'],
+  const gatewayWords = { 502: 'bad_gateway', 503: 'not_ready', 504: 'gateway_timeout' };
+  const noAnswer = { silent: gone, slow, 'cut off': cut(new TypeError('terminated')), 'slow half way': cut(late),
+    ...Object.fromEntries(Object.entries(gatewayWords).map(([st, error]) => [st, json({ error }, +st)])) };
+  const answers = [['429', json({ error: 'busy' }, 429), 'busy'], ['500', json({ error: 'internal_error' }, 500), 'internal_error'], ['404', json({ error: 'not_found' }, 404), 'not_found'], ['not JSON', () => new Response('not-json'), '?'],
     ['too long', () => new Response('x'.repeat((2 << 20) + 1)), '?'], ['too long, as it says', () => new Response('{}', { headers: { 'content-length': `${(2 << 20) + 1}` } }), '?']];
   const height = async (m, at) => (await m.status(at)).height, balance = async (m, at) => +(await m.get(PATH, at)).balance / 1e8, account = async (m, at) => m.show((await m.account(new Uint8Array(32), at)).balance);
   const address = async (m) => { const r = await m.explorer.address({ addr: me }); return [r.height, r.balance_goose, r.locked_goose, r.history]; };
@@ -442,20 +444,24 @@ const extras = (p, mine = null) => R.poolStats({ pool: p }, mine);
       await step(`${k} from the second`, m, gone, up(20, { account: a }), balance, 'A status,B status,B account', refused(w), 'B');
       await step(`${k} for the second's check`, await load(B), gone, up(20, { status: a }), balance, 'A status,B status', SILENT);
     }
-    // another chain: the first says so and stays, the second is never used, and neither failed check is kept
+    // another chain: try the other node and check its chain before using its answers
+    await step('the first status on another chain', await load(B), stray, up(20), height, 'A status,B status', 20, 'B');
+    await step('the first check on another chain', await load(B), stray, up(20), balance, 'A status,B status,B account', 20, 'B');
     let m = await load(B);
-    for (const read of [height, balance]) await step('the first on another chain', m, stray, up(20), read, 'A status', OTHER);
-    await step('two reads, one failed check', m, stray, up(20), () => Promise.all([balance(m).catch((e) => e.message), balance(m).catch((e) => e.message)]), 'A status', [OTHER, OTHER]);
-    await step('the first back on this chain', m, up(10), up(20), balance, 'A status,A account', 10);
-    await step('the first leaves this chain', m, stray, up(20), height, 'A status', OTHER);
-    await step('and is checked again', m, stray, up(20), balance, 'A status', OTHER);
+    await step('two reads, one check per node', m, stray, up(20), (x) => Promise.all([balance(x), balance(x)]), 'A status,B status,B account,B account', [20, 20], 'B');
+    await step('the first back on this chain', m, up(10), stray, height, 'B status,A status', 10);
+    await step('the first leaves this chain', m, stray, up(20), height, 'A status,B status', 20, 'B');
+    await step('held on the first after it leaves', m, stray, up(20), (x) => height(x, A), 'A status', OTHER, 'B');
     m = await load(B);
+    await step('both on another chain', m, stray, stray, balance, 'A status,B status', OTHER);
+    await step('the first on another chain, the second silent', m, stray, gone, height, 'A status,B status', OTHER);
     for (const read of [height, balance]) await step('the second on another chain', m, gone, stray, read, 'A status,B status', SILENT);
     await step('the second back on this chain', m, gone, up(20), balance, 'A status,B status,B account', 20, 'B');
     // no second address: one node, no check before a read, and a cut-off body reads as it always did
     for (const none of [undefined, '']) {
       m = await load(none);
-      for (const [k, a] of Object.entries(noAnswer)) await step(`no second address, ${k}`, m, a, up(20), height, 'A status', a === gone || a === slow ? SILENT : refused('?'));
+      for (const [k, a] of Object.entries(noAnswer)) await step(`no second address, ${k}`, m, a, up(20), height, 'A status', a === gone || a === slow ? SILENT : refused(gatewayWords[k] ?? '?'));
+      await step('no second address, another chain', m, stray, up(20), height, 'A status', OTHER);
       await step('no second address, a read', m, stray, up(20), balance, 'A account', 10);
       await step('no second address, an old node', m, up(10, { history: gone }), up(20), address, 'A status,A account,A history,A status,A history', [10, '10', '287', false]);
       await step('no second address, held', m, up(10), up(20), () => m.hold(), 'A status', A);
@@ -475,6 +481,7 @@ const extras = (p, mine = null) => R.poolStats({ pool: p }, mine);
     await step('moved back', m, up(11), gone, height, 'B status,A status', 11);
     await step('late, reading back at A', m, up(11), up(22), fail(1), 'B status', 22);
     // one node held: asked alone, and it never moves reading; other reads move without it
+    await step('held with a 503', await load(B), json({ error: 'busy' }, 503), up(20), (x) => height(x, A), 'A status', SILENT);
     m = await load(B);
     await step('hold, both silent', m, gone, gone, () => m.hold(), 'A status,B status', SILENT);
     await step('hold', m, gone, up(20), () => m.hold(), 'A status,B status', B, 'B');
@@ -486,9 +493,10 @@ const extras = (p, mine = null) => R.poolStats({ pool: p }, mine);
       await step(`held, not in use, ${read.name}`, await load(B), up(10), up(20), held, checked, says);
       await step(`held on another chain, ${read.name}`, await load(B), up(10), stray, held, 'B status', OTHER);
     }
-    // a node from before 1.0.6 hides its refusal of /api/history: that alone never moves reading, a timeout or a node really gone does
+    // An old node's hidden /api/history refusal alone keeps the current node.
     await step('an old node', await load(B), up(10, { history: gone }), up(20), address, 'A status,A account,A history,A status,A history', [10, '10', '287', false]);
     await step('a slow history', await load(B), up(10, { history: slow }), up(20), address, 'A status,A account,A history,B status,B history', [10, '10', '287', true], 'B');
+    await step('a 502 on history', await load(B), up(10, { history: noAnswer[502] }), up(20), address, 'A status,A account,A history,B status,B history', [10, '10', '287', true], 'B');
     let left = 1;
     await step('gone at its history', await load(B), up(10, { status: () => (left-- > 0 ? up(10).status() : gone()), history: gone }), up(20), address, 'A status,A account,A history,A status,B status,B history', [10, '10', '287', true], 'B');
     // reading moves between the height and the account: both are asked again, so that all of it is one node's
