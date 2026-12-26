@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as W from '../src/wallet-core.js';
 import { argon2id } from '@noble/hashes/argon2.js';
+import { UI } from './dom.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SPEC = join(HERE, '..', '..', 'spec', 'vectors', 'prim');
@@ -98,7 +99,18 @@ throws(() => W.fromWords('abandon '.repeat(24)), 'bad checksum');
 {
   const w0 = W.toWords(new Uint8Array(32));
   check(W.hex(W.fromWords(w0.replace(/ /g, '\u0085'))) === '00'.repeat(32), 'words split on U+0085 like Rust');
-  throws(() => W.fromWords('\ufeff' + w0), 'U+FEFF is not Rust whitespace');
+  // pasted words can carry the invisible U+FEFF. It is a blank, as in words.rs and on the screens: their own two lines
+  // (ui/app.js) are run here on the same text, so the same paste gives the same wallet everywhere
+  const wordList = new Function(/const WORD_GAP = .*\n *const wordList = .*/.exec(readFileSync(join(UI, 'app.js'), 'utf8'))[0] + '\nreturn wordList;')();
+  const read = (t) => { try { return W.hex(W.fromWords(t)); } catch (e) { return e.message; } };
+  for (const [where, pasted] of [['at the start', '\ufeff' + w0], ['at the end', w0 + '\ufeff'], ['between two words', w0.replace(' ', '\ufeff')],
+    ['among blanks', w0.replace(' ', ' \ufeff ')], ['everywhere', '\ufeff' + w0.replace(/ /g, '\ufeff') + '\ufeff']]) {
+    check(read(pasted) === '00'.repeat(32), `words pasted with U+FEFF ${where}: ${read(pasted)}`);
+    check(wordList(pasted).join(' ') === w0, `the screens read U+FEFF ${where} as a blank`);
+  }
+  // inside a word it breaks the word in two, as it always did: 25 words are refused
+  const broken = w0.replace('art', 'a\ufeffrt');
+  check(read(broken) === '24 words are needed, not 25' && wordList(broken).length === 25, `U+FEFF inside a word: ${read(broken)}`);
 }
 throws(() => W.passphraseOk(''), 'empty passphrase');
 throws(() => W.newPassphraseOk(''), 'new empty passphrase');

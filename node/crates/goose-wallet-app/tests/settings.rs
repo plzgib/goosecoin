@@ -2155,6 +2155,38 @@ fn a_new_passphrase_needs_ten_characters_but_an_older_short_one_still_restores_a
     let _ = std::fs::remove_dir_all(&d_comb);
 }
 
+/// Words pasted with the invisible U+FEFF (at the start, at the end and between words) bring back the same wallet
+/// as the clean words, by `wallet.restore` and by `wallet.recover`. A passphrase is never cleaned that way: one that
+/// begins with U+FEFF opens its own wallet (both addresses are in web/tests/vectors/passphrases.json).
+#[test]
+fn pasted_words_lose_an_invisible_mark_and_a_passphrase_keeps_it() {
+    let words = goose_wallet::words::to_words(&[7u8; 32]);
+    let pasted = format!("\u{feff}{}\u{feff}", words.replacen(' ', "\u{feff}", 1).replacen(' ', " \u{feff} ", 1));
+    // inside a word the mark breaks it in two
+    let broken = format!("{}\u{feff}{}", &words[..1], &words[1..]);
+    for (i, (pp, want)) in [
+        ("x", "goose1nl3adz5gqklxa0fs4gxp9paysq5u3uvylflcfval6zg3709vwllqw9v9fl"),
+        ("\u{feff}x", "goose1gk7sdnvau253zfdck68625nqeeq9es65wl8lra0emhv6xhlxe0dqfhm3ue"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = std::env::temp_dir().join(format!("goose-app-pasted-{}-{i}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let w = mini(&dir);
+        let no = w.call("wallet.restore", &json!({"words": broken, "password": "hunter-pass-22", "passphrase": pp}));
+        assert_eq!(no["error"].as_str(), Some("24 words are needed, not 25"));
+        assert!(!dir.join("wallet.key").exists());
+        let r = w.call("wallet.restore", &json!({"words": pasted, "password": "hunter-pass-22", "passphrase": pp}));
+        assert_eq!(r["address"].as_str(), Some(want), "{pp:?}: {}", r["error"]);
+        w.call("wallet.lock", &json!({}));
+        let rec = w.call("wallet.recover", &json!({"words": pasted, "password": "second-pass-99", "passphrase": pp}));
+        assert_eq!(rec["address"].as_str(), Some(want), "{pp:?}: {}", rec["error"]);
+        w.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[test]
 fn unlock_removes_an_old_versions_leftover_wallet_new_safely() {
     let dir = std::env::temp_dir().join(format!("goose-app-unlock-leftover-{}", std::process::id()));

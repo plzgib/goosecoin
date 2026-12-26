@@ -70,9 +70,11 @@ pub fn to_words(secret: &[u8; 32]) -> Zeroizing<String> {
 }
 
 /// The 32 bytes of 24 words (spaces, case and extra blanks do not matter). An error says what is wrong.
+/// The invisible U+FEFF that pasted text or a saved file can carry is a blank too, as on the wallet's screens
+/// (ui/app.js) and in the web wallet (wallet-core.js): the same text gives the same wallet everywhere.
 pub fn from_words(text: &str) -> Result<Zeroizing<[u8; 32]>, String> {
     let mut norm = Zeroizing::new(String::with_capacity(2 * text.len()));   // a small letter can be longer than its capital
-    norm.extend(text.chars().flat_map(char::to_lowercase));
+    norm.extend(text.chars().map(|c| if c == '\u{feff}' { ' ' } else { c }).flat_map(char::to_lowercase));
     let n = norm.split_whitespace().count();
     if n != 24 {
         return Err(format!("24 words are needed, not {n}"));

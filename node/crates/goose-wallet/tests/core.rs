@@ -196,11 +196,29 @@ fn a_passphrase() {
     msg.extend_from_slice(&s.core());
     assert!(crypto::verify(&lk.pk, &msg, &p.ctx_tx, &s.sig));
 
-    // Rust White_Space splitting on 24 words: U+0085 splits, U+FEFF does not
+    // Rust White_Space splitting on 24 words: U+0085 splits (U+FEFF: pasted_words_may_carry_the_invisible_mark)
     let nel = k.words().replace(' ', "\u{0085}");
     assert_eq!(*words::from_words(&nel).unwrap(), [0u8; 32]);
-    let bom = format!("\u{feff}{}", k.words().as_str());
-    assert!(words::from_words(&bom).unwrap_err().contains("word 1"));
+}
+
+/// Words pasted from an editor or read from a saved file can carry the invisible U+FEFF. It is a blank, as on the
+/// wallet's screens (ui/app.js) and in the web wallet (wallet-core.js): the same pasted text gives the same wallet
+/// everywhere. A passphrase is never cleaned this way (passphrases.json has one that begins with U+FEFF).
+#[test]
+fn pasted_words_may_carry_the_invisible_mark() {
+    let w = words::to_words(&[0u8; 32]); // BIP-39's own vector
+    for (place, pasted) in [
+        ("at the start", format!("\u{feff}{}", *w)),
+        ("at the end", format!("{}\u{feff}", *w)),
+        ("between two words", w.replacen(' ', "\u{feff}", 1)),
+        ("among blanks", w.replacen(' ', " \u{feff} ", 1)),
+        ("everywhere", format!("\u{feff}{}\u{feff}", w.replace(' ', "\u{feff}"))),
+    ] {
+        assert_eq!(words::from_words(&pasted).map(|s| *s), Ok([0u8; 32]), "{place}");
+    }
+    // inside a word it breaks the word in two, as it always did on the screens: 25 words are refused
+    let broken = w.replacen("art", "a\u{feff}rt", 1);
+    assert_eq!(words::from_words(&broken).unwrap_err(), "24 words are needed, not 25");
 }
 
 /// Passphrases as 1.0.5 takes them, the short and the odd ones too: each still gives the same key, and so does a key

@@ -75,11 +75,13 @@ export const PASSPHRASE_MIN = 10;
 export const PASSPHRASE_MAX = 256;
 const SEED_TAG = enc.encode('goosecoin|bip39-seed|');
 
+/** The words of a text as words.rs takes them: Rust's blanks part them, and so does the invisible U+FEFF of a paste. */
 function rustSplitWords(s) {
   const out = [];
   let cur = '';
   for (const ch of s) {
-    if (isRustSpace(ch.codePointAt(0))) {
+    const c = ch.codePointAt(0);
+    if (isRustSpace(c) || c === 0xfeff) {
       if (cur) { out.push(cur); cur = ''; }
     } else {
       cur += ch;
