@@ -2973,7 +2973,7 @@ const GOOSE_FAUCET = (() => {
     a.hand.visible = false;
     if (a.goose.koLeft <= 0) a.goose.speech = 'HEY! MY EGG!';
     let isKoClaim = isKoEligibleAt(st, performance.now());
-    PENDING_CLAIM = { address: currentAddress(), round };
+    PENDING_CLAIM = { address: currentAddress(), round, busy: true }; // busy: being prepared or on its way
     st.claimCheckErrors = 0;
     updateMeterUI();
     syncOverlayAndHud();
@@ -3060,7 +3060,8 @@ const GOOSE_FAUCET = (() => {
         if (needMs > 0) {
           waitedAny = true;
           await new Promise(resolve => setTimeout(resolve, needMs));
-          if (!isAliveState(st) || a.attemptGen !== gen || a.phase !== 'grabbed') {
+          // The egg is back: the claim goes out also when the tab was left meanwhile.
+          if (PENDING_CLAIM.round !== round || a.attemptGen !== gen || a.phase !== 'grabbed') {
             if (PENDING_CLAIM.round === round) PENDING_CLAIM = { address: '', round: null };
             return;
           }
@@ -3097,15 +3098,17 @@ const GOOSE_FAUCET = (() => {
       }
     }
     const claim = { round, trajectory: compactTrajectory(a.trajNormalized, 1100), goose_ko: isKoClaim };
-    PENDING_CLAIM = { address: currentAddress(), round, claim };
+    PENDING_CLAIM.claim = claim;
     submitClaim(st, claim);
   }
 
   async function submitClaim(st, claim) {
     const a = st.app, gen = a.attemptGen, round = claim.round;
     a.verifyingClaim = true;
+    if (PENDING_CLAIM.round === round) PENDING_CLAIM.busy = true;
     try {
       const r = await PX.call('faucet.attempt.claim', claim);
+      if (PENDING_CLAIM.round === round) PENDING_CLAIM.busy = false;
       const isPending = r.outcome === 'pending' || Boolean(r.pending_verification);
       if (!isPending && PENDING_CLAIM.round === round) {
         PENDING_CLAIM = { address: '', round: null };
@@ -3147,6 +3150,7 @@ const GOOSE_FAUCET = (() => {
       }
       finishClaim(st, r, round);
     } catch (e) {
+      if (PENDING_CLAIM.round === round) PENDING_CLAIM.busy = false;
       if (!isAliveState(st) || a.attemptGen !== gen) return;
       a.verifyingClaim = false;
       const msg = String((e && e.message) || e || '').toLowerCase();
@@ -3180,6 +3184,7 @@ const GOOSE_FAUCET = (() => {
     const st = ST;
     if (!isAliveState(st) || !st.app.attemptToken || st.app.verifyingClaim) return;
     const round = st.app.attemptToken;
+    if (PENDING_CLAIM.round === round && PENDING_CLAIM.busy) { scheduleClaimCheck(1000); return; } // sent before the tab was left
     try {
       const r = await PX.call('faucet.attempt.check', { round });
       const terminal = (r.outcome === 'claim' && r.claim) || r.outcome === 'bite' || r.outcome === 'payout_failed' || r.outcome === 'expired';

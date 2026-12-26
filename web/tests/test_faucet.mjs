@@ -12,21 +12,24 @@ const EGG = { mode: 'live', egg_type: 'white', amount_goose: '0.1', txid: TX, co
 // `answers`: what the wallet says to each command, a value or a function; `calls`: the commands asked
 async function game(answers = {}, settings = { faucet_seen: true }) {
   const calls = [], toasts = [], sheets = [], waits = [], regular = [];
-  let clock = 0;
-  const p = page('', { performance: { now: () => clock }, setTimeout: (fn, ms) => waits.push({ fn, ms }), clearTimeout: (n) => { if (n) waits[n - 1] = null; }, CSS: { escape: String } });
+  let clock = 0, leave = null;
+  const p = page('', { removeEventListener() {}, performance: { now: () => clock }, setTimeout: (fn, ms) => waits.push({ fn, ms }), clearTimeout: (n) => { if (n) waits[n - 1] = null; }, CSS: { escape: String } });
   p.run('base.js'); p.run('faucet-scene.js'); p.run('faucet.js');
   const F = p.window.GOOSE_FAUCET, box = p.document.querySelector('#root'), $ = (s) => p.document.querySelector(s);
   p.window.GOOSE_FAUCET_SCENE.mount = () => new Proxy({}, { get: (o, k) => () => (k === 'getPickupReactionState' ? { inDelay: false, rampT: 1 } : undefined) });
   const say = { 'faucet.status': STATUS, 'faucet.attempt.start': { started: true, round: 'r_1' }, 'faucet.attempt.pickup': { egg_type: 'white', escape_mult: 1.12 }, ...answers };
   const call = async (name, args = {}) => { calls.push([name, JSON.parse(JSON.stringify(args))]); const a = say[name]; return typeof a === 'function' ? a(args) : a && JSON.parse(JSON.stringify(a)); };
   const px = { S: { tab: 'faucet', info: { address: ME, faucet: { configured: true, dev: false, payments: true } }, settings }, call, esc: String, num: String, shortA: String, ago: String, head: () => '', every: (fn, ms) => regular.push({ fn, ms }),
-    onLeave() {}, openSheet: (title, html) => sheets.push(title + ' ' + html), pullWallet() {}, copyText() {}, toast: (...t) => toasts.push(t.join(' ')), oops: (e) => toasts.push(e.message), openSend() {}, $, RM: false };
+    onLeave: (fn) => { leave = fn; }, openSheet: (title, html) => sheets.push(title + ' ' + html), pullWallet() {}, copyText() {}, toast: (...t) => toasts.push(t.join(' ')), oops: (e) => toasts.push(e.message), openSend() {}, $, RM: false };
   const show = async () => { box.innerHTML = F.view(px); F.wire(px); await p.settle(5); };
   px.show = show;
   px.setSet = async (args) => { calls.push(['settings.set', args]); Object.assign(px.S.settings, args); return true; };
   await show();
+  p.document.removeEventListener = () => {};
   const key = async (k, n = 1) => { while (n--) { clock += 100; $('#gf-canvas').on.keydown.forEach((fn) => fn({ key: k, preventDefault() {} })); await p.settle(1); } };
-  return { p, $, box, calls, toasts, sheets, say, show, px,
+  return { p, $, box, calls, toasts, sheets, say, show, px, leave: () => leave(), waiting: () => waits.filter(Boolean),
+    // every wait passes, and the clock with it
+    passAll: async () => { const due = waits.splice(0).filter(Boolean); clock += Math.max(0, ...due.map((w) => w.ms)); due.forEach((w) => w.fn()); await p.settle(5); },
     asked: (name) => calls.filter((c) => c[0] === name).map((c) => c[1]),
     // the hand goes from the box to the egg and back
     grab: async () => { await key('Enter'); await key('ArrowUp', 30); await key('ArrowDown', 30); await p.settle(5); },
@@ -65,6 +68,18 @@ async function game(answers = {}, settings = { faucet_seen: true }) {
   const h = await game({ 'faucet.attempt.claim': lost, 'faucet.attempt.check': { outcome: 'active', claim: null } });
   await h.grab(); h.say['faucet.attempt.claim'] = { outcome: 'claim', confirmed: false, ...EGG }; await h.pass(2500);
   check(h.sheets.length === 1 && h.asked('faucet.attempt.claim').length === 2, 'a second claim that arrives pays the egg');
+}
+{ // the tab is left and opened again while the egg's claim waits for its moment, and while it is on its way: one claim, and it pays
+  let give;
+  const g = await game({ 'faucet.status': { ...STATUS, config: { sensitivity: { min_roundtrip_ms: 8000 } } }, 'faucet.attempt.claim': () => new Promise((r) => { give = () => r({ outcome: 'claim', confirmed: false, ...EGG }); }), 'faucet.attempt.check': { outcome: 'active', claim: null } }), sent = () => g.asked('faucet.attempt.claim').length;
+  await g.grab();
+  check(sent() === 0 && g.waiting().length > 0, 'a round over sooner than the faucet allows waits before the claim');
+  g.leave(); await g.show(); await g.pass(500);
+  check(!g.toasts.some((t) => t.startsWith('Claim did not complete')) && g.asked('faucet.attempt.check').length === 0, 'the new visit waits for it');
+  await g.passAll(); check(sent() === 1, 'the claim goes out');
+  await g.pass(1000); await g.pass(1000); check(sent() === 1 && g.asked('faucet.attempt.check').length === 0, 'and only once while it is on its way');
+  give(); await g.p.settle(5); g.say['faucet.attempt.check'] = { outcome: 'claim', confirmed: false, claim: { ...EGG, confirmed: false } };
+  await g.pass(1000); check(g.sheets.length === 1, 'then the egg is paid');
 }
 { // a payout is called confirmed once the wallet's own node or pool has it in a block, to this address, with this amount
   const told = (g) => g.toasts.some((t) => t.includes('Payout confirmed on-chain'));
