@@ -143,7 +143,9 @@ export const explorer = R.explorer({ net: NET.net, chainId: NET.chainId, genesis
   getOrNone: (path) => (path.startsWith('/api/history') ? history(path) : getOrNone(path)),
   tip: async () => (await status()).height, status, show,
   account: async (addr) => {
-    const st = await status(), a = await account(addr);
+    let st = await status();
+    const node = inUse(), a = await account(addr);
+    if (inUse() !== node) st = await status(inUse());
     return { height: st.height, balance: a.balance, sends: a.nonce, locked: vaultHeld(a.raw, st.height, st.drip) + vesting(a.raw) };
   } });
 /** explorer.read (reads.js) over an explorer server (goosenode --explorer), when the page was built with one. */
