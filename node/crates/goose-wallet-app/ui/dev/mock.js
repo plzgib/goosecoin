@@ -56,6 +56,7 @@
    Like the app, the mock looks by itself a little after it starts (1.5 s here) and sends the update event; update.check
    starts a look at most once a minute, a look takes 1.2 s, and update.now installs in 4 s.
    gooseMock.update(name, withdrawn) switches to another of the states above while the page is open.
+   gooseMock.poolDown(true) cuts the pool; poolDown(false) restores it. The warning starts after 60 seconds.
    The mock password of a ready-made wallet is "goose". */
 'use strict';
 (() => {
@@ -178,6 +179,7 @@
     throw err('what is one of overview, address, history, days, blocks, block, sends, top, waiting');
   }
   const POOL = 'the RandomX pool', POOL_URL = 'https://pool.goosecoin.test'; st.settings.pool_url = O.mode === 'alone' ? '' : POOL_URL;
+  let poolDownAt = null;
 
   const subs = {};
   const emit = (ev, data) => (subs[ev] || []).forEach(fn => { try { fn(JSON.parse(JSON.stringify(data))); } catch (e) { console.error(e); } });
@@ -265,7 +267,7 @@
   if (O.update === 'off') upOff(); else setTimeout(() => { if (!upd.last) upLook(); }, 1500);   // the first look, a little after start
   function upSwitch(name, withdrawn) { clearTimeout(upd.timer); O.update = name; O.withdrawn = !!withdrawn; Object.assign(upd, { busy: false, done: false, last: 0 }); if (name === 'off') { upOff(); emit('update', upStatus()); } else upLook(); }
   /* ---- mock faucet state machine (matches Rust faucet.rs IPC contract) ---- */
-  const FAUCET_A = fakeAddr(77), masked = a => a.slice(0, 12) + '…' + a.slice(-6);
+  const FAUCET_A = fakeAddr(77);
   const F_TIERS = [
     { egg_type: 'white', chance_pct: 52.0, pct_label: '52%', range: '0.01 – 0.14 GOOSE', min_goose: '0.01', max_goose: '0.14', mult: 1.12 },
     { egg_type: 'brown', chance_pct: 28.0, pct_label: '28%', range: '0.15 – 0.30 GOOSE', min_goose: '0.15', max_goose: '0.30', mult: 1.26 },
@@ -308,7 +310,6 @@
     koUntil: 0,
     padBroken: false,
   };
-  for (const r of fst.recent) r.address_masked = masked(r.address_masked);
   if (O.faucet === 'grace') {
     const h = 'i_mock_grace1';
     fst.invoices.set(h, { handle: h, quantity: 1, amountBase: 1000420n, amountGoose: '0.0100042', expiresAt: now() - 20, inGrace: true, paidTx: null, settled: false });
@@ -656,7 +657,7 @@
       fst.usedCents = Math.min(fst.capCents, fst.usedCents + rd.amountCents);
       fst.stats.total_claims++; if (rd.egg.egg_type === 'golden') fst.stats.golden_claims++;
       fst.stats.total_cents += rd.amountCents;
-      fst.recent.unshift({ address_masked: masked(st.address || others[0]), egg_type: rd.egg.egg_type, amount_goose: amtStr, txid, ts: now() });
+      fst.recent.unshift({ address_masked: st.address || others[0], egg_type: rd.egg.egg_type, amount_goose: amtStr, txid, ts: now() });
       fst.recent = fst.recent.slice(0, 25);
       fst.launchesUsed = 0; fst.koUntil = 0; fst.padBroken = false;
       fst.cooldownUntil = now() + 1200; fst.cooldownReason = 'claim';
@@ -749,7 +750,10 @@
       return { kind: 'rocket', to: FAUCET_A, amount_goose: inv.amountGoose, amount_base: inv.amountBase.toString(), review_id: rid, expires_at: exp };
     },
     'mining.set': a => { if (a.on && st.unread) throw err('your settings could not be read, so the wallet is offline: look at Settings first'); if (typeof a.on !== 'boolean') throw err('mining.set needs on: true or false.'); if (!a.on && st.mining.on && st.sci && st.sci.gpu === 'on') throw err('Mining stays on while GPU science is on: your science is paid only in blocks this wallet helps mine. Switch science off or pause it first.'); st.mining.on = a.on; if (a.threads != null) st.mining.threads = Math.max(1, Math.min(st.mining.max_threads, a.threads | 0)); return mining(); },
-    'chain.status': () => { if (mini()) offline(); return nodeOff() ? { height: null, synced: false, peers: 0, source: 'your node', block_seconds: 30, tip_time: null, trouble: trouble() } : ({ trouble: mini() ? null : trouble(), height: st.height, synced: !syncing(), peers: mini() ? null : syncing() ? 3 : 8, source: mini() ? POOL_URL : 'your node', block_seconds: 30, tip_time: st.tip }); },
+    'pool.health': () => ({ warning: st.wallet === 'open' && !st.unread && st.mining.mode === 'pool' &&
+      poolDownAt !== null && performance.now() - poolDownAt >= 60000 ? (mini() ? 'light' : 'node') : null }),
+    'chain.status': () => { if (mini()) { offline(); if (poolDownAt !== null) throw err('the goose pool did not answer'); }
+      return nodeOff() ? { height: null, synced: false, peers: 0, source: 'your node', block_seconds: 30, tip_time: null, trouble: trouble() } : ({ trouble: mini() ? null : trouble(), height: st.height, synced: !syncing(), peers: mini() ? null : syncing() ? 3 : 8, source: mini() ? POOL_URL : 'your node', block_seconds: 30, tip_time: st.tip }); },
     // the Explorer's reads: made-up blocks, the same shapes as the real wallet (UI-CONTRACT.md "The chain")
     'chain.blocks': a => { const n = a.count == null ? 10 : a.count; if (a.before != null && !(Number.isInteger(a.before) && a.before >= 1)) throw err('before is a height above 0: the blocks under it are listed.'); const top = a.before != null ? a.before - 1 : st.height;
       if (!Number.isInteger(n) || n < 1 || n > 20) throw err('count is a whole number from 1 to 20.');
@@ -765,6 +769,8 @@
       const id = a.id.toLowerCase(), h = parseInt(id.slice(0, 8), 16), i = parseInt(id.slice(63), 16), b = Number.isInteger(h) && h >= 1 && h <= st.height ? mockBlock(h) : null;
       const got = st.items.find(x => x.id === id && x.other === FAUCET_A && x.kind === 'received');   // a payout of the made-up faucet
       if (got) return { id, kind: 'send', from: got.other, to: st.address, amount_goose: got.amount_goose, fee_goose: '0.01', height: got.height, block: hexOf(got.height), status: 'mined', time: got.time, confirmations: st.height - got.height + 1, place: 1, tx_count: 1 };
+      const recent = fst.recent.find(x => x.txid === id);
+      if (recent && b) return { id, kind: 'send', from: FAUCET_A, to: recent.address_masked, amount_goose: recent.amount_goose, fee_goose: '0.01', height: h, block: hexOf(h), status: 'mined', time: recent.ts, confirmations: st.height - h + 1, place: 1, tx_count: 1 };
       if (!b || i >= b.tx_count || mockTx(h, i).id !== id) return { id, status: id.endsWith('ee') ? 'waiting' : 'unknown' };
       return Object.assign(mockTx(h, i), { status: 'mined', time: b.time, confirmations: st.height - h + 1, place: i + 1, tx_count: b.tx_count }); },
     // an address: the made-up people and this wallet have sends (those of the made-up blocks), any other was never used
@@ -882,7 +888,8 @@
     const add = (kind, amt) => { st.items.unshift({ kind, amount_goose: amt, other: null, id: null, height: st.height, time: now(), status: 'in block ' + st.height }); st.balance += toBase(amt); changed = true; };
     if (live && m.mode === 'alone' && st.height % 4 === 0) { m.blocks++; add('mined', '2.1748'); }
     if (live && m.mode === 'pool' && st.height % 5 === 0) { add('payout', '0.1748'); add('pool', (3 + Math.random() * .3).toFixed(4)); add('vault', (1.7 + Math.random() * .2).toFixed(4)); }
-    emit('block', { height: st.height, time: st.tip }); if (changed && st.wallet === 'open') emit('balance', balance());
+    if (!mini() || poolDownAt === null) emit('block', { height: st.height, time: st.tip });
+    if (changed && st.wallet === 'open') emit('balance', balance());
   }, O.fast ? 6000 : 30000);
   setInterval(() => { const m = st.mining; if (!m.on) return; if (m.mode === 'pool' && mstate() === 'mining' && Math.random() < .45) m.shares++; emit('mining', mining()); }, 3000);
 
@@ -893,6 +900,7 @@
     bar.innerHTML = `<summary style="cursor:pointer">dev mock</summary><form>${sel('edition', ['full', 'mini'])}${sel('wallet', ['open', 'locked', 'none'])}${sel('protected', ['1', '0'])}${sel('mode', ['pool', 'alone'])}${sel('gpu', ['on', 'off', 'paused'])}${sel('battery', ['0', '1'])}${sel('link', ['none', 'waiting', 'linked', 'move', 'switch'])}${sel('faucet', ['ready', 'off', 'empty', 'cooldown', 'offline', 'mismatch', 'grace', 'uncertain'])}${sel('egg', ['random', 'white', 'brown', 'speckled', 'bronze', 'silver', 'golden'])}${sel('rocket', ['random', 'ko', 'miss', 'pad'])}${sel('fast', ['0', '1'])}${sel('fee', ['normal', 'high'])}${sel('refuse', ['0', '1'])}${sel('pending', ['0', '16'])}${sel('nodefail', ['0', '1'])}${sel('update', ['uptodate', 'off', 'waiting', 'keymove', 'installing', 'installed', 'offline', 'failed', 'refused', 'withdrawn'])}${sel('withdrawn', ['0', '1'])}<button style="margin:4px 0;width:100%">Reload with these</button></form><p style="margin:4px 0">Password: <b>goose</b>. An address to send to:</p><p style="margin:0 0 4px;word-break:break-all;user-select:all;font-family:monospace">${others[0]}</p>`;
     const b2 = (t, fn) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = t; b.style.cssText = 'margin:0 4px 4px 0'; b.addEventListener('click', fn); bar.append(b); };
     b2('Lock from outside', () => window.gooseMock.lock());
+    b2('Cut pool', () => window.gooseMock.poolDown(true)); b2('Restore pool', () => window.gooseMock.poolDown(false));
     const toRes = a => { document.querySelector('[data-act="send"]').click(); const f = document.getElementById('s-to'); f.value = a; f.dispatchEvent(new Event('input', { bubbles: true })); };
     b2('Send to burn', () => toRes(BURN_A)); b2('Send to pool', () => toRes(POOL_A)); b2('Refuse a send', () => window.gooseMock.refuse());
     b2('Kessler: link shows', () => window.gooseMock.linkShows()); b2('Kessler: move asked', () => window.gooseMock.move()); b2('Kessler: move gone', () => window.gooseMock.moveGone());
@@ -900,6 +908,7 @@
     document.body.append(bar);
   });
   window.gooseMock = { addresses: others, burn: BURN_A, pool: POOL_A, state: st, opened, update: upSwitch, linkShows, proof: (text, address = others[0]) => armor(msgText(text), address), move: linkMove, moveGone: () => { st.sci.moveTo = null; },
+    poolDown: down => { poolDownAt = down ? (poolDownAt ?? performance.now()) : null; },
     lock: () => { if (st.wallet === 'open') st.wallet = 'locked'; },
     forget: () => { st.wallet = 'none'; st.address = null; st.protected = false; st.passphrase = false; st.items = []; st.balance = st.held = st.drip = 0n; },
     refuse: (code = 'BAD_NONCE') => refuse(waiting().filter(x => !x._stuck).pop() || waiting().pop(), code) };
