@@ -1861,11 +1861,8 @@ impl Backend {
             let mut i = lock(&self.inner);
             let old = (i.settings.own_node, i.settings.pool_url.clone(), i.settings.solo);
             i.settings.own_node = own_node;
-            let pool_to_save = i
-                .run_pool
-                .as_ref()
-                .filter(|_| ed == Edition::Mini && i.settings.pool_url.is_empty());
-            if let Some(url) = pool_to_save {
+            // as at a light start with --pool: a restart goes on with the pool this wallet reads and sends through
+            if let Some(url) = i.run_pool.as_ref().filter(|_| ed == Edition::Mini) {
                 i.settings.pool_url = url.clone();
                 i.settings.solo = false;
             }

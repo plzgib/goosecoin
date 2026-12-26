@@ -786,7 +786,7 @@ mod pool_default_tests {
         const C: &str = "http://127.0.0.2:9";
         for (tag, change, saved_pool) in [
             ("settings", json!({"pool_url": C}), C),
-            ("switch", json!({"own_node": false}), A),
+            ("switch", json!({"own_node": false}), B),
         ] {
             let dir = std::env::temp_dir().join(format!("goose-shell-restart-{tag}-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
