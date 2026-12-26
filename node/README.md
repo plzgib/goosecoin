@@ -1,7 +1,7 @@
 # GOOSECOIN node (Rust)
 
-goosecoin-3 is being built in Rust (the maintainer, 2026-12-02). The Python library in `chain3/goose3` is the
-reference and the test oracle: every Rust piece must give its answer on every vector in `spec/vectors`.
+This is the Rust code of the live coin, goosecoin-main. The Python library in `chain3/goose3` is the reference
+and the test oracle: every Rust piece must give its answer on every vector in `spec/vectors`.
 
 | Crate | What |
 |---|---|
@@ -94,8 +94,8 @@ without `--proxy 127.0.0.1` every visitor looks like one address, and the node s
 
 ## Public services
 
-goosecoin-3's seed nodes are https://seed.goose3.plzgib.info and https://seed2.goose3.plzgib.info (on another host; both are built into the wallet) and its goose pool https://pool.goose3.plzgib.info (the
-wallet's default pool); the three fetchers are https://fetcher-a.goose3.plzgib.info, `fetcher-b` and `fetcher-c`.
+goosecoin-main's seed nodes are https://seeds.plzgib.info and https://seeds.gary.is (each name served by hosts at different providers; both are built into the wallet) and its goose pool https://pool.plzgib.info (the
+wallet's default pool; backup https://pool2.plzgib.info); the three fetchers are https://fetcher-a.plzgib.info, `fetcher-b` and `fetcher-c`.
 They are started with `deploy/start.sh` and `../fetchers/deploy/start.py`.
 
 ## Deliberately not here yet
