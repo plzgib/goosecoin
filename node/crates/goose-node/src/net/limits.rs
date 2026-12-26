@@ -60,6 +60,8 @@ pub struct NetLimits {
     pub claim_tries: u32,
     /// what peers state can hold the node back for this long in all before one of them has to back it
     pub claim_seconds: f64,
+    /// total time header checking can pause the claim budget
+    pub claim_checking_seconds: f64,
     /// an "other chain" warning stays this long after a peer last showed it
     pub alarm_keep_seconds: f64,
     pub sync_every: f64,
@@ -124,6 +126,7 @@ impl Default for NetLimits {
             peer_rest_seconds: 60.0,
             claim_tries: 3,
             claim_seconds: 60.0,
+            claim_checking_seconds: 600.0,
             alarm_keep_seconds: 3600.0,
             sync_every: 5.0,
             announce_soon: 120.0,

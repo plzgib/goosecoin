@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use goose_node::core::Core;
 use goose_node::limits::Limits;
+use goose_node::net::jobs::Class;
 use goose_node::net::limits::NetLimits;
 use goose_node::net::node::{Node, Options, BEHIND_BLOCKS};
 use goose_node::testnet::test_values;
@@ -703,6 +704,7 @@ fn peers_that_only_state_a_longer_chain_get_one_time_budget_together() {
         let _ = std::fs::remove_dir_all(&d);
     }
     assert_eq!(NetLimits::default().claim_seconds, 60.0);
+    assert_eq!(NetLimits::default().claim_checking_seconds, 600.0);
 }
 
 /// A fork deeper than a page of headers (found by SidGrip, community PR #74). `locate` offers blocks 1, 2, 4, ...
@@ -1149,4 +1151,266 @@ fn a_long_push_to_a_slow_peer_keeps_the_node_hearing_it() {
     assert!(!lost_while_pushing, "the node lost its peer while it was posting blocks to it");
     n.stop();
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Keep short Control jobs queued so the Blocks jobs proceed at the queue's starvation interval.
+fn slow_block_jobs<'scope>(
+    scope: &'scope std::thread::Scope<'scope, '_>,
+    n: &'scope Node,
+    end: Instant,
+    done: impl Fn(&Core) -> bool + Copy + Send + 'static,
+) {
+    for _ in 0..2 {
+        scope.spawn(move || {
+            while Instant::now() < end {
+                let waiting = n.run(Class::Control, move |c| {
+                    if done(c) {
+                        return Ok(false);
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                    Ok(true)
+                });
+                if !matches!(waiting, Ok(true)) {
+                    break;
+                }
+            }
+        });
+    }
+}
+
+/// A peer's claim must stay fresh while its headers are checked, even if a peer at our tip keeps answering.
+#[test]
+fn checking_a_long_page_keeps_the_ahead_peers_claim_fresh() {
+    const BLOCKS: u64 = 224;
+    const SILENCE: f64 = 1.0;
+    let (ahead, da, at) = serving("slow-check-ahead", BLOCKS);
+    let (idle, di, _) = serving("slow-check-idle", 0);
+    let ahead_url = format!("http://127.0.0.1:{}", ahead.port());
+    let idle_url = format!("http://127.0.0.1:{}", idle.port());
+    let dn = dir("slow-check-node");
+    let core = open(&dn);
+    let before_checking = core.pow_checks();
+    let all_checked = before_checking + BLOCKS;
+    let limits = NetLimits { sync_every: 0.05, silence_seconds: SILENCE, starve_seconds: 0.25, ..NetLimits::default() };
+    let n = Node::new(core, limits, opts(vec![], false, at), None).unwrap();
+    n.start();
+    let sync = n.sync.as_ref().unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    let mut first_answer = None;
+    let mut checked_past_silence = false;
+    let mut in_step_while_checking = false;
+    std::thread::scope(|scope| {
+        slow_block_jobs(scope, &n, end, move |c| c.pow_checks() >= all_checked);
+        n.peers.add_named(&ahead_url).unwrap();
+        sync.wake();
+        while Instant::now() < end {
+            let probe = n.clone();
+            let (checks, sampled_at, heard, in_step) = n
+                .run(Class::Control, move |c| {
+                    Ok((c.pow_checks(), probe.peers.mono(), probe.heard_recently(), probe.in_step()))
+                })
+                .unwrap();
+            if checks >= all_checked {
+                break;
+            }
+            if let Some(answered) = first_answer {
+                if checks > before_checking {
+                    in_step_while_checking |= in_step;
+                    checked_past_silence |= sampled_at - answered > SILENCE && heard;
+                }
+            } else if let Some(answered) = n.peers.with(&ahead_url, |p| p.last_ok).flatten() {
+                // Start the second peer after the ahead claim is known, so it cannot let us mine at startup.
+                first_answer = Some(answered);
+                n.peers.add_named(&idle_url).unwrap();
+                sync.wake();
+            }
+        }
+    });
+
+    let tip = ahead.tip().id;
+    while n.tip().id != tip && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let caught_up = n.tip().id == tip;
+    n.stop();
+    idle.stop();
+    ahead.stop();
+    for d in [&da, &di, &dn] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+    assert!(checked_past_silence, "the second peer must keep the node hearing peers past the first answer's freshness");
+    assert!(!in_step_while_checking, "the node reported in step before it had checked all headers");
+    assert!(caught_up, "the node did not take the longer chain");
+}
+
+/// A peer's claim must stay fresh while its blocks are taken, even if a peer at our tip keeps answering.
+#[test]
+fn taking_blocks_keeps_the_ahead_peers_claim_fresh() {
+    const BLOCKS: u64 = 36;
+    const SILENCE: f64 = 1.0;
+    let (ahead, da, at) = serving("slow-blocks-ahead", BLOCKS);
+    let (idle, di, _) = serving("slow-blocks-idle", 0);
+    let ahead_url = format!("http://127.0.0.1:{}", ahead.port());
+    let idle_url = format!("http://127.0.0.1:{}", idle.port());
+    let dn = dir("slow-blocks-node");
+    let core = open(&dn);
+    let start = core.tip.height;
+    let top = ahead.tip().height;
+    let limits = NetLimits { sync_every: 0.05, silence_seconds: SILENCE, starve_seconds: 0.06, ..NetLimits::default() };
+    let n = Node::new(core, limits, opts(vec![], false, at), None).unwrap();
+    n.start();
+    let sync = n.sync.as_ref().unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    let mut idle_started = false;
+    let mut first_block = None;
+    let mut took_past_silence = false;
+    let mut premature = None;
+    std::thread::scope(|scope| {
+        slow_block_jobs(scope, &n, end, move |c| c.tip.height >= top);
+        n.peers.add_named(&ahead_url).unwrap();
+        sync.wake();
+        while Instant::now() < end {
+            let probe = n.clone();
+            let (h, sampled_at, heard, in_step) = n
+                .run(Class::Control, move |c| {
+                    Ok((c.tip.height, probe.peers.mono(), probe.heard_recently(), probe.in_step()))
+                })
+                .unwrap();
+            if h + BEHIND_BLOCKS <= top && in_step {
+                premature.get_or_insert(h);
+            }
+            if h == top {
+                break;
+            }
+            // The second peer can start answering once the ahead peer has made its claim.
+            if !idle_started && n.peers.with(&ahead_url, |p| p.claim.is_some()) == Some(true) {
+                n.peers.add_named(&idle_url).unwrap();
+                idle_started = true;
+                sync.wake();
+            }
+            if h > start {
+                // Time starts after header checking, once the first body has been accepted.
+                let began = *first_block.get_or_insert(sampled_at);
+                took_past_silence |= h + BEHIND_BLOCKS <= top && sampled_at - began > SILENCE && heard;
+            }
+        }
+    });
+    let caught_up = n.tip().id == ahead.tip().id;
+    n.stop();
+    idle.stop();
+    ahead.stop();
+    for d in [&da, &di, &dn] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+    assert!(took_past_silence, "blocks must still be coming past the silence limit while the node hears peers");
+    assert!(premature.is_none(), "in step at height {premature:?} of {top}");
+    assert!(caught_up, "the node did not take the longer chain");
+}
+
+/// Issue #53 (item 2): the checking pause and claim budget expire while a header page is still
+/// mid-check, so the node can report in step even with the check stalled.
+#[test]
+fn stalled_header_check_cannot_freeze_claim_budget_forever() {
+    use std::sync::mpsc;
+
+    use goose_node::net::jobs::CoreHooks;
+    use goose_node::Fault;
+
+    struct HoldCheck {
+        node: Arc<Node>,
+        partial: std::ops::Range<u64>,
+        held: mpsc::Sender<bool>,
+        release: Mutex<Option<mpsc::Receiver<()>>>,
+    }
+
+    impl CoreHooks for HoldCheck {
+        fn on_tick(&self, _: &mut Core) -> Result<(), Fault> {
+            Ok(())
+        }
+
+        fn on_refresh(&self, _: &mut Core) {}
+
+        fn after_job(&self, core: &mut Core) {
+            if !self.partial.contains(&core.pow_checks()) {
+                return;
+            }
+            let Some(release) = self.release.lock().unwrap().take() else {
+                return;
+            };
+            let started_held = self.node.heard_recently() && self.node.behind_peers();
+            if self.held.send(started_held).is_ok() {
+                let _ = release.recv_timeout(Duration::from_secs(25));
+            }
+        }
+
+        fn on_fault(&self, fault: &Fault) {
+            self.node.on_fault(fault);
+        }
+    }
+
+    const BLOCKS: u64 = 64;
+    let (ahead, da, at) = serving("stalled-check-ahead", BLOCKS);
+    let url = format!("http://127.0.0.1:{}", ahead.port());
+    let dn = dir("stalled-check-node");
+    let core = open(&dn);
+    let before = core.pow_checks();
+    let limits = NetLimits {
+        sync_every: 0.05,
+        claim_seconds: 3.0,
+        claim_checking_seconds: 1.0,
+        ..NetLimits::default()
+    };
+    let minimum = Duration::from_secs_f64(limits.claim_seconds + limits.claim_checking_seconds);
+    let initial = open(&dn.join("initial"));
+    let start = Instant::now();
+    let end = start + Duration::from_secs(20);
+    let n = Node::new(initial, limits, opts(vec![url], false, at), None).unwrap();
+    let sync = n.sync.as_ref().unwrap();
+
+    let (held_tx, held_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::sync_channel(0);
+    let hooks = Arc::new(HoldCheck {
+        node: n.clone(),
+        partial: before + 1..before + BLOCKS,
+        held: held_tx,
+        release: Mutex::new(Some(release_rx)),
+    });
+    // Keep the node's initial genesis view and drive its jobs with a hook that runs between every pair of jobs.
+    // The hook holds the core before the next header slice can run, even if that slice is already queued.
+    let worker = n.clone();
+    let thread = std::thread::spawn(move || worker.jobs.run(core, hooks));
+    sync.start(&n);
+    sync.wake();
+
+    let started_held = held_rx.recv_timeout(end.saturating_duration_since(Instant::now()));
+    let spent_at = if matches!(started_held, Ok(true)) {
+        loop {
+            if Instant::now() >= end {
+                break None;
+            }
+            if sync.claims_spent() {
+                break Some(start.elapsed());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    } else {
+        None
+    };
+    let in_step = n.in_step();
+
+    // A successful rendezvous confirms the hook was still holding the core when we sampled in_step.
+    let released = started_held.is_ok() && release_tx.send(()).is_ok();
+    drop(release_tx);
+    n.stop();
+    let joined = thread.join().is_ok();
+    ahead.stop();
+    for d in [&da, &dn] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    assert!(joined && released, "the core did not stay held between header slices");
+    assert!(matches!(started_held, Ok(true)), "the ahead claim should initially hold the node back");
+    let elapsed = spent_at.expect("stalled header check froze the claim budget past its cap");
+    assert!(in_step, "node was still out of step after the claim budget expired");
+    assert!(elapsed >= minimum, "claim budget expired before the checking pause could be honored ({elapsed:?})");
 }
