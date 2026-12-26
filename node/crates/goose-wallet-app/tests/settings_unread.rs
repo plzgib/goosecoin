@@ -295,6 +295,31 @@ fn the_window_opens_on_the_networks_own_pool_and_with_no_settings_at_all_as_ever
 }
 
 #[test]
+fn the_run_pool_is_used_while_unread_and_the_fallback_is_saved_after_the_look() {
+    let _turn = turn();
+    let dir = tmp("run-pool");
+    let file = dir.join("settings.json");
+    std::fs::write(&file, "{").unwrap();
+    let run = "http://127.0.0.1:9";
+    let c = Config {
+        edition: Some(Edition::Full),
+        peers: vec![run.into()],
+        ..cfg(&dir, "goosecoin-main", None)
+    };
+    let b = quiet(Backend::open_with_run_pool(c, true, None, Some(run.into())).unwrap());
+    assert!(client::closed() && get(&b)["unread"].is_string());
+    assert_eq!(get(&b)["pool_url"], run);
+    assert_eq!(std::fs::read(&file).unwrap(), b"{");
+    let r = b.call("settings.set", &json!({"checked": true}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(r["unread"].is_null());
+    assert_eq!(r["pool_url"], run);
+    assert_eq!(goose_wallet_app::store::Settings::load(&dir).pool_url, MAIN_POOL);
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn while_closed_only_this_machine_is_reached() {
     let _turn = turn();
     let (px, calls) = proxy();

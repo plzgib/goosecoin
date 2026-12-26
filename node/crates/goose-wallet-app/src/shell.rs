@@ -199,7 +199,7 @@ fn test_net_defaults(cfg: &mut Config) {
     }
 }
 
-fn parse(argv: &[String]) -> Result<(Config, Start, Option<crate::faucet::DevOverride>), String> {
+fn parse(argv: &[String]) -> Result<(Config, Start, Option<crate::faucet::DevOverride>, Option<String>), String> {
     let mut cfg = Config {
         edition: None,
         data: PathBuf::new(),
@@ -211,6 +211,7 @@ fn parse(argv: &[String]) -> Result<(Config, Start, Option<crate::faucet::DevOve
         allow_private_peers: false,
     };
     let (mut data, mut start) = (None, Start::Window);
+    let mut run_pool = None;
     let mut dev_test_net = false;
     let mut faucet_url: Option<String> = None;
     let mut faucet_address: Option<String> = None;
@@ -224,7 +225,7 @@ fn parse(argv: &[String]) -> Result<(Config, Start, Option<crate::faucet::DevOve
         match f {
             "--data" => data = Some(PathBuf::from(val()?)),
             "--net" => cfg.net = val()?,
-            "--pool" => cfg.pool_url = Some(val()?),
+            "--pool" => run_pool = Some(val()?),
             "--peer" => cfg.peers.push(val()?),
             "--test-param" => cfg.test_params.push(val()?),
             "--genesis-time" => {
@@ -256,7 +257,7 @@ fn parse(argv: &[String]) -> Result<(Config, Start, Option<crate::faucet::DevOve
     crate::backend::check_net(default_net(), &cfg.net, dev_test_net)?;
     let faucet_override = crate::faucet::validate_dev_override(&cfg.net, dev_test_net, faucet_url, faucet_address)?;
     cfg.data = data.unwrap_or_else(|| default_data(&cfg.net));
-    Ok((cfg, start, faucet_override))
+    Ok((cfg, start, faucet_override, run_pool))
 }
 
 fn asset(req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
@@ -311,7 +312,7 @@ pub fn main() -> i32 {
         std::env::set_var("WEBKIT_SKIA_MSAA_SAMPLE_COUNT", "0");
     }
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let (mut cfg, start, faucet_override) = match parse(&argv) {
+    let (mut cfg, start, faucet_override, run_pool) = match parse(&argv) {
         Ok(x) => x,
         Err(e) => {
             eprintln!("{e}");
@@ -334,8 +335,8 @@ pub fn main() -> i32 {
             Err(e) => return cannot_start(&e, start == Start::Window),
         }
     }
-    // --check writes no setting (Backend::open_to_look)
-    let opened = Backend::open_with_faucet(cfg, start != Start::Check, faucet_override);
+    // --check writes no setting
+    let opened = Backend::open_with_run_pool(cfg, start != Start::Check, faucet_override, run_pool);
     let backend = match opened {
         Ok(b) => b,
         Err(e) => return cannot_start(&e, start == Start::Window),
@@ -744,6 +745,44 @@ mod pool_default_tests {
     use super::*;
 
     #[test]
+    fn the_run_pool_flag_leaves_the_first_starts_default_saved() {
+        const RUN: &str = "http://127.0.0.1:9";
+        for net in ["goosecoin-3-test", "goosecoin-main"] {
+            for with_flag in [false, true] {
+                let dir =
+                    std::env::temp_dir().join(format!("goose-shell-pool-{net}-{with_flag}-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&dir);
+                let args: Vec<String> = ["--net", net, "--dev-test-net", "--own-node", "--peer", RUN, "--data"]
+                    .into_iter()
+                    .map(str::to_string)
+                    .chain([dir.to_str().unwrap().to_string()])
+                    .collect();
+                let mut first = args.clone();
+                if with_flag {
+                    first.extend(["--pool".into(), RUN.into()]);
+                }
+                let default = crate::backend::default_pool(net).unwrap();
+                for (argv, expected_pool) in [(first, with_flag.then_some(RUN)), (args, None)] {
+                    let (mut cfg, _, faucet, run_pool) = parse(&argv).unwrap();
+                    assert_eq!(cfg.pool_url, None);
+                    assert_eq!(run_pool.as_deref(), expected_pool);
+                    test_net_defaults(&mut cfg);
+                    launch_defaults(&mut cfg);
+                    let b = Backend::open_with_run_pool(cfg, true, faucet, run_pool).unwrap();
+                    b.set_science_port(9);
+                    assert_eq!(
+                        b.call("settings.get", &json!({}))["pool_url"],
+                        expected_pool.unwrap_or(default)
+                    );
+                    assert_eq!(crate::store::Settings::load(&dir).pool_url, default);
+                    b.close();
+                }
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+    }
+
+    #[test]
     fn the_default_pool_fills_in_on_a_first_start_but_not_after_mining_solo() {
         let dir = std::env::temp_dir().join(format!("goose-shell-solo-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -823,7 +862,7 @@ mod origin_tests {
             "--faucet-address", &addr
         ])).is_err());
         // Complete valid test-net override succeeds.
-        let (cfg, _, ov) = parse(&s(&[
+        let (cfg, _, ov, _) = parse(&s(&[
             "--net", "goosecoin-3-test", "--dev-test-net",
             "--faucet-url", "http://127.0.0.1:8787", "--faucet-address", &addr
         ])).unwrap();

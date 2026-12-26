@@ -1088,7 +1088,7 @@ impl Backend {
         save: bool,
         updater: impl FnOnce(&std::path::Path, bool) -> Arc<crate::update::Updater>,
     ) -> Result<Arc<Backend>, String> {
-        Self::open_from_with_faucet(cfg, save, updater, None, false)
+        Self::open_from_with_faucet(cfg, save, updater, None, None, false)
     }
 
     #[cfg(test)]
@@ -1097,7 +1097,7 @@ impl Backend {
         save: bool,
         faucet_override: Option<crate::faucet::DevOverride>,
     ) -> Result<Arc<Backend>, String> {
-        Self::open_from_with_faucet(cfg, save, Self::default_updater, faucet_override, true)
+        Self::open_from_with_faucet(cfg, save, Self::default_updater, faucet_override, None, true)
     }
 
     pub fn open_with_faucet(
@@ -1105,7 +1105,17 @@ impl Backend {
         save: bool,
         faucet_override: Option<crate::faucet::DevOverride>,
     ) -> Result<Arc<Backend>, String> {
-        Self::open_from_with_faucet(cfg, save, Self::default_updater, faucet_override, false)
+        Self::open_with_run_pool(cfg, save, faucet_override, None)
+    }
+
+    /// Opens with the pool from `--pool`. A saving start in light mode makes it the saved choice.
+    pub fn open_with_run_pool(
+        cfg: Config,
+        save: bool,
+        faucet_override: Option<crate::faucet::DevOverride>,
+        run_pool: Option<String>,
+    ) -> Result<Arc<Backend>, String> {
+        Self::open_from_with_faucet(cfg, save, Self::default_updater, faucet_override, run_pool, false)
     }
 
     fn open_from_with_faucet(
@@ -1113,6 +1123,7 @@ impl Backend {
         save: bool,
         updater: impl FnOnce(&std::path::Path, bool) -> Arc<crate::update::Updater>,
         faucet_override: Option<crate::faucet::DevOverride>,
+        mut run_pool: Option<String>,
         test_http_payments: bool,
     ) -> Result<Arc<Backend>, String> {
         make_data_dir(&cfg.data)?;
@@ -1145,12 +1156,22 @@ impl Backend {
         if after_crash && (!settings.open_alone || settings.on_trial) {
             settings.mining_waits = true;
         }
-        if let Some(u) = &cfg.pool_url {
-            settings.pool_url = u.clone();
-            settings.solo = false;
-        }
         if let Some(ed) = cfg.edition {
             settings.own_node = ed == Edition::Full;
+        }
+        let edition = if settings.own_node {
+            Edition::Full
+        } else {
+            Edition::Mini
+        };
+        let saved_pool = if edition == Edition::Mini {
+            run_pool.take()
+        } else {
+            None
+        };
+        if let Some(u) = saved_pool.or_else(|| cfg.pool_url.clone()) {
+            settings.pool_url = u;
+            settings.solo = false;
         }
         // the settings could not be read: the window opens all the same, on the network's own pool, so that the person
         // can look at them. Until then nothing goes out and nothing is saved (`Settings::unread`)
@@ -1174,7 +1195,6 @@ impl Backend {
         if settings.fetchers.is_empty() && cfg.net == "goosecoin-main" {
             settings.fetchers = MAIN_FETCHERS.iter().map(|s| s.to_string()).collect();
         }
-        let edition = if settings.own_node { Edition::Full } else { Edition::Mini };
         if edition == Edition::Mini && settings.pool_url.is_empty() {
             return Err("without its own node the wallet needs a goose pool: start it with --pool URL".into());
         }
@@ -1189,7 +1209,8 @@ impl Backend {
         crate::proxy::set(&settings.proxy)?;
         // an own node that cannot start does not keep the wallet from opening: it opens without one and says why
         // (`chain.status`). A look (--check) is there to find out, so it fails
-        let (engine, trouble) = match start_engine(&cfg, &p, edition, &settings.pool_url) {
+        let pool = run_pool.as_deref().unwrap_or(&settings.pool_url);
+        let (engine, trouble) = match start_engine(&cfg, &p, edition, pool) {
             Ok(e) => (e, None),
             Err(t) if !save => return Err(t.text),
             Err(t) => {
@@ -1227,7 +1248,7 @@ impl Backend {
                 keys: None,
                 key_kept: None,
                 settings,
-                run_pool: None,
+                run_pool,
                 activity: Activity::load(&cfg.data),
                 contacts: crate::contacts::Book::load(&cfg.data),
                 mining_on: false,
@@ -1475,8 +1496,22 @@ impl Backend {
         {
             let mut i = lock(&self.inner);
             let was = std::mem::replace(&mut i.settings.own_node, own_node);
+            let solo = i.settings.solo;
+            let pool_to_save = i
+                .run_pool
+                .as_ref()
+                .filter(|_| ed == Edition::Mini && i.settings.pool_url.is_empty());
+            let saved_run_pool = pool_to_save.is_some();
+            if let Some(url) = pool_to_save {
+                i.settings.pool_url = url.clone();
+                i.settings.solo = false;
+            }
             if let Err(e) = i.settings.save(&self.cfg.data) {
                 i.settings.own_node = was;
+                if saved_run_pool {
+                    i.settings.pool_url.clear();
+                    i.settings.solo = solo;
+                }
                 drop(i);
                 stop_engine(&new);
                 return Err(e);
@@ -3827,8 +3862,8 @@ impl Backend {
         self.pool_text_ok(url)?;
         let old = {
             let mut i = lock(&self.inner);
-            let old = (i.settings.pool_url.clone(), i.settings.solo, i.pool_name.take());
-            i.settings.pool_url = url.to_string();
+            let saved = std::mem::replace(&mut i.settings.pool_url, url.to_string());
+            let old = (saved, i.settings.solo, i.run_pool.take(), i.pool_name.take());
             i.settings.solo = url.is_empty();
             old
         };
@@ -3844,7 +3879,8 @@ impl Backend {
                 let mut i = lock(&self.inner);
                 i.settings.pool_url = old.0;
                 i.settings.solo = old.1;
-                i.pool_name = old.2;
+                i.run_pool = old.2;
+                i.pool_name = old.3;
             }
             if lock(&self.inner).mining_on && self.keys().is_ok() {
                 let _ = self.apply_mining(true, None);
@@ -5758,6 +5794,40 @@ mod lock_tests {
     pub(super) fn done(b: &Backend, dir: &Path) {
         b.stop_engines();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_pool_save_restores_the_run_pool_and_the_saved_choice() {
+        let dir = std::env::temp_dir().join(format!("goose-app-pool-save-failed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        std::fs::write(&file, r#"{"own_node": true, "solo": true}"#).unwrap();
+        let run = "http://127.0.0.1:9";
+        let cfg = Config {
+            edition: None,
+            data: dir.clone(),
+            net: "goosecoin-3-test".into(),
+            test_params: vec![],
+            genesis_time: None,
+            peers: vec![run.into()],
+            pool_url: None,
+            allow_private_peers: false,
+        };
+        let b = Backend::open_with_run_pool(cfg, true, None, Some(run.into())).unwrap();
+        lock(&b.inner).pool_name = Some("old-pool".into());
+        std::fs::rename(&file, dir.join("settings.before")).unwrap();
+        std::fs::create_dir(&file).unwrap();
+
+        assert!(b.set_pool("http://localhost:9").unwrap_err().contains("cannot write"));
+        assert!(b.switch(false).unwrap_err().contains("cannot write"));
+        let i = lock(&b.inner);
+        assert!(i.settings.own_node && i.settings.solo && i.settings.pool_url.is_empty());
+        assert_eq!(i.run_pool.as_deref(), Some(run));
+        assert_eq!(i.pool_name.as_deref(), Some("old-pool"));
+        drop(i);
+        assert_eq!(b.edition(), Edition::Full);
+        done(&b, &dir);
     }
 
     /// A mining start that waits for the gate while the wallet locks must find no keys. Not left to luck: the
