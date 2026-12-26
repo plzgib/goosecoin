@@ -80,19 +80,17 @@ fn wallet(ed: Edition, dir: &Path, genesis: i128, pool: Option<String>, peers: V
     std::fs::create_dir_all(dir).unwrap();
     // no fetchers: this test is about the pool, and must not call the project's real fetchers
     std::fs::write(dir.join("settings.json"), json!({"fetchers": []}).to_string()).unwrap();
-    quiet(
-        Backend::open(Config {
-            edition: Some(ed),
-            data: dir.to_path_buf(),
-            net: NET.into(),
-            test_params: test_params(),
-            genesis_time: Some(genesis),
-            peers,
-            pool_url: pool,
-            allow_private_peers: false,
-        })
-        .unwrap(),
-    )
+    let cfg = Config {
+        edition: Some(ed),
+        data: dir.to_path_buf(),
+        net: NET.into(),
+        test_params: test_params(),
+        genesis_time: Some(genesis),
+        peers,
+        pool_url: None,
+        allow_private_peers: false,
+    };
+    quiet(Backend::open_with_run_pool(cfg, true, None, pool).unwrap())
 }
 
 fn ok(v: Value) -> Value {
