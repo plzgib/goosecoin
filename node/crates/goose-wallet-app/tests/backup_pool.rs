@@ -83,6 +83,7 @@ fn health_probe(listener: &TcpListener, b: &Backend, warning: Option<&str>) -> T
             Err(e) => panic!("{e}"),
         }
     });
+    stream.set_nonblocking(false).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
     let mut read = BufReader::new(&stream);
     let mut line = String::new();

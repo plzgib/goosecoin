@@ -194,6 +194,8 @@ one background `GET /pool/info`. It uses the miner's time limits and counts a va
 answer. To show the warning, repeated misses must span a minute of wall-clock time, with no gap over a minute or
 last miss older than a minute. While the miner reports silence from the built-in main pool, a backup move must
 also fail in that silence. Before a warning or failed move, the end of miner silence clears earlier misses.
+If mining is on but the miner is making no pool calls because its own node is down or still syncing, there is no
+backup move and a minute of probe misses decides when to warn.
 A successful move starts a fresh check of the backup. The warning stays on after mining stops if the source is the
 same. An answer or a source change clears the warning. A locked wallet or a wallet without a pool gives `null`.
 The screen supplies the words for `"light"` and `"node"`.
