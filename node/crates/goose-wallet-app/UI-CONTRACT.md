@@ -44,8 +44,8 @@ be unlocked first), "no_wallet" (there is none yet), or null.
 | name | args | answer |
 |---|---|---|
 | `wallet.create` | `password` (string or null; a password is at least 10 characters), `passphrase` (string or null; a new passphrase is at least 10 characters — Unicode scalar values — and at most 256 UTF-8 bytes) | `address`, `words` (one string: 24 words with spaces between, shown once; the screen must make the person write them down), `warnings` (list of plain sentences to show) |
-| `wallet.restore` | `words` (one string, the words with spaces between; capitals, other blanks and the invisible U+FEFF that pasted text can carry do not matter), `password` (or null; at least 10 characters), `passphrase` (or null; any non-empty passphrase up to 256 UTF-8 bytes, including older shorter ones) | `address`, `warnings` |
-| `wallet.unlock` | `password` (null for a file without one) | `address`. Opening the wallet (also at the start by itself) removes a `wallet.new` that versions up to 1.0.4 left behind when it is a key file, key included, for the same address and network; any other `wallet.new` stays, and so does this one while `wallet.key` on this PC is gone or not the file that was opened |
+| `wallet.restore` | `words` (one string, case-insensitive, split on whitespace or U+FEFF), `password` (or null; at least 10 characters), `passphrase` (or null; any non-empty passphrase up to 256 UTF-8 bytes, including older shorter ones) | `address`, `warnings` |
+| `wallet.unlock` | `password` (null for a file without one) | `address`. Desktop unlock, including automatic startup unlock, removes a legacy `wallet.new` (through 1.0.4) only if its header matches the address and network, it has a key field, and `wallet.key` still matches the file just opened. Otherwise `wallet.new` stays. |
 | `wallet.lock` | | |
 | `wallet.words` | `password` (needed when the file has one) | `words`, `passphrase` (bool), `warnings` |
 | `wallet.backup` | | `path` (where the copy went; it was read back and is the same), `can_show` (`wallet.show_copy` can open its folder; the web wallet leaves it out). Needs an open wallet with a password, and the key file must be the open wallet's. A copy of the sealed key file, byte for byte, in the person's Documents folder, the one Windows itself names (it can be in OneDrive or on another drive), or in their home folder when Documents is missing or cannot be written, named `goose3-key-copy-<8 letters of the address>.key` (then `-2`, `-3`, ...): never over another file. A wallet without a password is refused (the copy would hold the key in plain sight) |
@@ -457,12 +457,10 @@ wallet has no network listener for any of this.
 - In light mode ("mini") every balance is labeled "reported by the pool"; before the pool has told one, a "–" stands there. Settings has a plain "Run my own node" switch (`own_node`) that says what each side means: light and quick but trusting the goose pool, or checking everything itself with more disk and memory. The window title is "GOOSE" and the running version, for example "GOOSE 1.0.4".
 - Settings order, top to bottom: Your wallet (Backup, Sign a message, Check a proof, three tiles), the Kessler@Home setup steps,
   Mining intensity, "Everything else looks after itself", Security with Updates, then Advanced. Only the order moved: each button keeps its command.
-- A passphrase is an advanced choice at setup, off by default, typed twice, with the warning from
-  `wallet.create` shown plainly. Newly created passphrases require at least 10 characters (Unicode scalar values, up to
-  256 UTF-8 bytes); restoring or recovering an older wallet still accepts any non-empty shorter passphrase. The setup
-  screen refuses a shorter new one in the passphrase's own words, the ones `wallet.create` answers ("A passphrase needs
-  at least 10 characters: a short one can be guessed quickly if the 24 words are found."), not in the password's. A
-  passphrase goes to the wallet as it was typed: it is never trimmed or cleaned, since a changed one opens another wallet.
-- The 24 words typed or pasted on the screens are parted at blanks (Rust's White_Space) and at the invisible U+FEFF that
-  pasted text can carry, as `wallet.restore` itself reads them; a U+FEFF inside a word breaks it in two, and 25 words
-  are refused.
+- A passphrase is an advanced choice at setup, off by default and typed twice. The screen shows the warning from
+  `wallet.create`. A new passphrase needs at least 10 Unicode scalar values. Restore and recovery also accept shorter
+  non-empty passphrases. All three have a 256 UTF-8 byte limit. Create shows the same short-passphrase message as the
+  wallet ("A passphrase needs at least 10 characters: a short one can be guessed quickly if the 24 words are found.").
+  The screen passes the passphrase through exactly as typed, including leading and trailing spaces.
+- The screens and `wallet.restore` split recovery words at Rust whitespace and invisible U+FEFF. A U+FEFF inside a
+  word splits it in two. The screen requires exactly 24 words.

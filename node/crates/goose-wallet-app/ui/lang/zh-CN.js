@@ -2005,6 +2005,7 @@ GOOSE_I18N.pack('zh-CN', {
     "updates come only from GitHub over https, not {*}": "更新只通过 https 从 GitHub 获取，而不是 {1}",
     "updates come only over https": "更新只通过 https 获取",
     "Use at least {*} characters. Three or four words in a row work well.": "至少使用 {1} 个字符。连着三四个词效果很好。",
+    "Use at least # characters for a new passphrase.": "新的附加密码短语至少要有 {1} 个字符。",
     "Use it the next time you unlock.": "下次解锁时使用它。",
     "Use light mode": "使用轻量模式",
     "Use my BOINC account": "使用我的 BOINC 账户",

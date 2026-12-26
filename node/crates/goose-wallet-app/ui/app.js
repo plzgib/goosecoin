@@ -2191,7 +2191,7 @@
         <details class="adv"><summary>Advanced</summary><div class="adv-in">
           <label class="sw-t"><input type="checkbox" id="g-pp-on"><span>${restore ? 'These words have a passphrase' : 'Add a passphrase to the 24 words'}</span></label>
           <div id="g-pp-box" class="adv-in" hidden><p class="warn"><b>${restore ? 'Type it exactly as it was.' : 'Forget the passphrase and the wallet is gone for good.'}</b>${restore ? 'A different passphrase opens a different, empty wallet. Nobody can look it up for you.' : 'It is an extra secret on top of the 24 words. Nobody can reset it or look it up, and the words alone will not open the wallet.'}</p>
-            <div class="pair"><div><label class="lab" for="g-pp">Passphrase</label><input class="field" type="password" id="g-pp" ${FIELD_OFF}></div><div><label class="lab" for="g-pp2">Passphrase, again</label><input class="field" type="password" id="g-pp2" ${FIELD_OFF}></div></div>${restore ? '' : `<p class="hint">At least ${PP_MIN} characters.</p>`}</div>
+            <div class="pair"><div><label class="lab" for="g-pp">Passphrase</label><input class="field" type="password" id="g-pp" ${FIELD_OFF}></div><div><label class="lab" for="g-pp2">Passphrase, again</label><input class="field" type="password" id="g-pp2" ${FIELD_OFF}></div></div>${restore ? '' : `<p class="hint">Use at least ${PP_MIN} characters for a new passphrase.</p>`}</div>
         </div></details>
         <p class="err" id="g-err" role="alert"></p>
         <div class="acts"><button type="button" class="link" data-act="g-back">Back</button><button class="btn go big" id="g-go">${restore ? 'Bring my wallet back' : 'Make my wallet'}</button></div>

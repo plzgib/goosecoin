@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as W from '../src/wallet-core.js';
 import { argon2id } from '@noble/hashes/argon2.js';
-import { UI } from './dom.mjs';
+import { page, SCRIPTS, UI } from './dom.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SPEC = join(HERE, '..', '..', 'spec', 'vectors', 'prim');
@@ -119,6 +119,61 @@ throws(() => W.fromWords('abandon '.repeat(24)), 'bad checksum');
   const broken = w0.replace('art', 'a\ufeffrt');
   check(read(broken) === '24 words are needed, not 25' && wordList(broken).length === 25, `U+FEFF inside a word: ${read(broken)}`);
 }
+
+// ---- setup submits through the real screen, with a stand-in for the wallet
+{
+  const words = Array(24).fill('word').join(' ');
+  const setup = async (passphrase, { restore = false, password = 'test password' } = {}) => {
+    const calls = [];
+    const goose = { call: async (name, args) => {
+      if (name === 'app.info') return { wallet: 'none', net: 'goosecoin-3-test', version: 'test' };
+      if (name === 'wallet.create' || name === 'wallet.restore') {
+        calls.push({ name, args });
+        return { words, warnings: restore ? ['Test restore warning.'] : [] };
+      }
+      return {};
+    } };
+    const p = page('', { goose, setTimeout: () => 0 });
+    const find = (s) => p.document.querySelector(s);
+    for (const f of SCRIPTS) p.run(f);
+    await p.settle();
+    p.click(find(restore ? '[data-act="g-restore"]' : '[data-act="g-new"]'));
+    if (restore) {
+      p.type(find('#g-rw'), words);
+      p.submit(find('[data-form="g-rwords"]'));
+    }
+    const toggle = find('#g-pp-on');
+    toggle.checked = true;
+    for (const change of p.document.on.change) change({ target: toggle });
+    const hint = find('#g-pp-box .hint')?.textContent;
+    for (const id of ['#g-pw', '#g-pw2']) p.type(find(id), password);
+    for (const id of ['#g-pp', '#g-pp2']) p.type(find(id), passphrase);
+    p.submit(find('[data-form="g-pass"]'));
+    await p.settle();
+    return { calls, hint, error: find('#g-err')?.textContent };
+  };
+
+  const short = await setup('123456789');
+  check(short.hint === 'Use at least 10 characters for a new passphrase.', 'create shows the new passphrase minimum');
+  check(short.error === 'A passphrase needs at least 10 characters: a short one can be guessed quickly if the 24 words are found.',
+    'a 9-character passphrase gets the passphrase message');
+  check(short.calls.length === 0, 'a 9-character passphrase never reaches wallet.create');
+
+  const exact = ' 12345678 ';
+  const made = await setup(exact);
+  check(made.calls.length === 1 && made.calls[0].name === 'wallet.create' && made.calls[0].args.passphrase === exact,
+    'create sends the 10-character passphrase once, preserving both spaces');
+
+  const restored = await setup('x', { restore: true });
+  check(restored.hint === undefined, 'restore omits the new passphrase minimum');
+  check(restored.calls.length === 1 && restored.calls[0].name === 'wallet.restore' && restored.calls[0].args.passphrase === 'x',
+    'restore sends the one-character passphrase once');
+
+  const shortPassword = await setup(exact, { password: 'short' });
+  check(shortPassword.error === 'Use at least 10 characters. Three or four words in a row work well.' && shortPassword.calls.length === 0,
+    'a short password gets the password message and stops setup');
+}
+
 throws(() => W.passphraseOk(''), 'empty passphrase');
 throws(() => W.newPassphraseOk(''), 'new empty passphrase');
 for (const short of ['x', ' ', 'pp', 'TREZOR', '123456789', 'äöüäöüäöü']) {
