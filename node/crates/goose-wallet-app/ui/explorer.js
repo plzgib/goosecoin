@@ -197,9 +197,10 @@ const GOOSE_EXPLORER = x => {
     let local, complete = false, served = false;
     // the sends can take 25 block reads. What the address holds takes none ("before 1" lists nothing), so it shows first
     const holds = (refresh = false) => call('chain.address', { addr: q, before: 1 }).then(d => { if (seq === EX.seq && (!complete || refresh)) { const { sends = null, next = null } = EX.a || {}; EX.a = { ...exHeld(d), sends, next }; exAddrPaint(); } }).catch(() => {});
-    const held = !EX.a || more.on() ? holds() : null;
+    const held = !EX.a || reuse || more.on() ? holds() : null;
+    const cached = reuse && EX.a?.sends && !EX.err;
     const sends = () => {
-      if (seq !== EX.seq || local || (reuse && EX.a?.sends && !EX.err)) return local;
+      if (seq !== EX.seq || local || (cached && !more.on())) return local;
       local = call('chain.address', top == null ? { addr: q } : { addr: q, before: top }).then(d => {
         if (seq !== EX.seq || served) return;
         complete = true; EX.a = exHeld(d); EX.err = ''; exAddrPaint();
@@ -210,7 +211,7 @@ const GOOSE_EXPLORER = x => {
     if (top != null) await sends();
     else {
       // Give a quick server the chance to supply history without making the node scan for sends.
-      const timer = setTimeout(sends, 150);
+      const timer = cached ? null : setTimeout(sends, 150);
       const ready = await loading;
       clearTimeout(timer);
       if (ready && seq === EX.seq) {
