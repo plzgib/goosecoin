@@ -405,7 +405,7 @@ wallet has no network listener for any of this.
 - The Wallet tab fits its first window (1100 x 720) with no scrolling: the balance with Send, Receive and Copy address,
   a status card that only shows (it has no mining button: the bar has the switch), four tiles (unlocking, science vault,
   earned today, miner) and activity, one line a row, which scrolls inside its card. "Earned today" is summed in the page
-  from `wallet.activity` (mined, pool and vault lines since local midnight). A phone scrolls the page as one.
+  from `wallet.activity` (mined, payout, pool and vault lines since local midnight). A phone scrolls the page as one.
 - The address book is a sheet. Settings, Advanced, "Your address" has an "Address book" button: the list (name and short
   address, Edit and Delete with a one-line "Delete NAME?" check), "Add an address" and a form with Name and Address
   (`contacts.save`; the wallet's words show under the form). The Send sheet has "Pick from the address book" under the
@@ -415,8 +415,11 @@ wallet has no network listener for any of this.
   `ui/vendor/qrcode.js` (qrcode-generator, MIT; its version, checksum and license are in `ui/vendor/`): byte mode, error
   correction M, no network. It holds only the address, no amount and no link format.
 - "See all" on the Wallet tab opens a sheet with every activity line and a filter row: All, Received (a line that came in
-  while the wallet was closed counts as received), Sent, Mined, Pool, Vault. One pick at a time; the sheet opens on All.
-  Payouts of one block (mined, pool, vault, and a receipt with no sender) show as one "Block payouts" line with the total; it opens to its parts. A send, or a receipt with a sender, is always its own line (and opens the Explorer). The filter only chooses which `wallet.activity` lines show; the "Not spendable yet" lines under it stay.
+  while the wallet was closed counts as received), Sent, Mined (mined and payout lines), Pool, Vault. The sheet opens
+  on All and allows one pick at a time. Payouts of one block (mined, payout, pool and vault) show as one "Block payouts"
+  line with the total and open to their parts. A receipt with no sender or send link joins that line only when the block
+  also has a pool or vault line. Other receipts and sends have their own lines and open the Explorer when they have a
+  send link. The filter chooses which `wallet.activity` lines show. The "Not spendable yet" lines under it stay.
 - Science and Mine share one layout of three top panels: the scene card (the picture, Full view, "What am I looking
   at?", and a "Right now on this PC's ..." caption under it), the numbers card (one big number, four tiles, and the
   effort slider as its last row: CPU threads on Mine, GPU effort on Science), and a controls band of four cells whose
@@ -426,7 +429,7 @@ wallet has no network listener for any of this.
   Stop mining, which sends `mining.set` as the bar's switch does, so the two always agree; "Start with the wallet", the
   `start_mining` setting; where it mines, goose pool with its address or solo), the chain strip with the newest blocks,
   and a goose pool card from `pool.stats` (what mining brought this wallet today, this week and all time is summed in
-  the page from `wallet.activity`, mined and pool lines). It has no science card.
+  the page from `wallet.activity`, mined, payout and pool lines). It has no science card.
 - The Science tab is Kessler@Home only: while a setup step is left, one strip of four dots (client, account, team,
   linked) with "Finish setup", which opens the steps in Settings; the GPU now (the scene, the task's progress, the GPU's
   temperature, tasks an hour), the science vault for this wallet, the GPU effort slider (`gpu_pct`, 30 to 100, with

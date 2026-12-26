@@ -67,13 +67,13 @@
     const html = `<b>${esc(title)}</b>${sub ? `<span>${esc(sub)}</span>` : ''}`; if (t.el.dataset.h !== html) { t.el.dataset.h = html; t.el.innerHTML = html; }
     clearTimeout(t.timer); Object.assign(t, tally); t.timer = setTimeout(() => dropToast(t, true), ms); placeToasts();
   }
-  // payouts from mining, the goose pool and the science vault (a receipt with no sender and no send id is the block reward) only pop a toast when the person asked for it in Settings
+  // mining and science payouts only pop a toast when the person asked for it in Settings
   const mtoasts = () => !!(S.settings && S.settings.mining_toasts);
-  const QUIET = new Set(['pool', 'vault', 'rpay']);
+  const QUIET = new Set(['payout', 'pool', 'vault', 'rpay']);
   // a receipt with no sender counts as the block reward only when the same block also paid the pool or the vault; otherwise it may be a real receipt and keeps its toast
   const isPay = (a, items) => a.kind === 'received' && !actGo(a) && !a.other && a.height != null && items.some(x => (x.kind === 'pool' || x.kind === 'vault') && x.height != null && int(x.height) === int(a.height));
   // GOOSE that came in: one toast for each kind. More of the same kind while it shows is counted into it.
-  const MANY = new Map([['received', n => `Received ${n} times`], ['pool', n => `${n} goose pool payouts`], ['vault', n => `${n} science vault releases`]]);
+  const MANY = new Map([['received', n => `Received ${n} times`], ['payout', n => `${n} RandomX pool payouts`], ['pool', n => `${n} goose pool payouts`], ['vault', n => `${n} science vault releases`]]);
   function gotToast(kind, n, base, one, other, h) {
     const t = liveToast('got ' + kind); if (t) { n += t.n; base += t.base; }
     if (S.tab === 'faucet' && kind === 'received' && n === 1 && other && !mq.matches) {
@@ -282,9 +282,9 @@
   }
 
   /* ================= WALLET: the balance, the status card, what is not spendable yet, activity ================= */
-  const KINDS = new Map([['sent', 'var(--faint)'], ['received', 'var(--ink)'], ['closed', 'var(--ink)'], ['mined', 'var(--clay)'], ['pool', 'var(--mint)'], ['vault', 'var(--yolk)']]);
+  const KINDS = new Map([['sent', 'var(--faint)'], ['received', 'var(--ink)'], ['closed', 'var(--ink)'], ['mined', 'var(--clay)'], ['payout', 'var(--clay)'], ['pool', 'var(--mint)'], ['vault', 'var(--yolk)']]);
   const kindC = a => KINDS.get(a.kind) || K;
-  const actLabel = a => a.kind === 'sent' ? 'Sent to ' + shortA(a.other) : a.kind === 'received' ? (a.other ? 'From ' + shortA(a.other) : 'Received') : a.kind === 'closed' ? 'Received while the wallet was closed' : a.kind === 'mined' ? 'Mined a block' : a.kind === 'pool' ? 'Goose pool payout' : a.kind === 'vault' ? 'Science vault release' : String(a.kind);
+  const actLabel = a => a.kind === 'sent' ? 'Sent to ' + shortA(a.other) : a.kind === 'received' ? (a.other ? 'From ' + shortA(a.other) : 'Received') : a.kind === 'closed' ? 'Received while the wallet was closed' : a.kind === 'mined' ? 'Mined a block' : a.kind === 'payout' ? 'RandomX pool payout' : a.kind === 'pool' ? 'Goose pool payout' : a.kind === 'vault' ? 'Science vault release' : String(a.kind);
   // these three give markup-safe text: every word that came from the wallet, the node or a pool goes through esc()
   const dust = b => b > 0n && b < 10000n;   // under 0.0001 GOOSE: fmt would print "0.00"
   const amtW = (b, s) => dust(b) ? '<0.0001' : fmt(s != null ? s : fromBase(b));
@@ -334,14 +334,12 @@
     const [i] = balParts(), box = a.parentElement.clientWidth;
     a.style.fontSize = Math.max(30, Math.min(56, Math.floor((box - 110) / (i.length * .56 + 1.4)))) + 'px';
   }
-  // Mining brings up to three payouts for one block (the block reward, the goose pool, the science vault). They are one
-  // line a block with the total; its breakdown opens under it. A send, or a receipt from another wallet (its id opens the
-  // Explorer), is always its own line.
-  const isReward = a => a.height != null && (a.kind === 'mined' || a.kind === 'pool' || a.kind === 'vault');
-  // a receipt whose sender the wallet could not read joins a block's line only when a payout shares its block
+  // Mining and science payouts in one block share a line. Its breakdown opens under the total.
+  const isReward = a => a.height != null && PAYK.has(a.kind);
+  // a receipt with no sender or send link joins a block's line only beside a goose pool or science vault payout
   const isPayout = (a, heights) => isReward(a) || (a.height != null && a.kind === 'received' && !actGo(a) && !a.other && heights.has(int(a.height)));
   function actEntries(list, merge = true) {
-    const out = [], at = new Map(), heights = new Set(list.filter(isReward).map(a => int(a.height)));
+    const out = [], at = new Map(), heights = new Set(list.filter(a => a.height != null && (a.kind === 'pool' || a.kind === 'vault')).map(a => int(a.height)));
     for (const a of list) {
       if (!isPayout(a, heights)) { out.push({ a }); continue; }
       const h = int(a.height); let g = at.get(h);
@@ -363,7 +361,7 @@
     }
     return res;
   }
-  const payLabel = a => a.kind === 'pool' ? 'Goose pool payout' : a.kind === 'vault' ? 'Science vault release' : a.kind === 'received' ? 'Received' : 'Block reward';
+  const payLabel = a => a.kind === 'payout' ? 'RandomX pool payout' : a.kind === 'pool' ? 'Goose pool payout' : a.kind === 'vault' ? 'Science vault release' : a.kind === 'received' ? 'Received' : 'Block reward';
   const grpOpen = h => !!(S.actOpen && S.actOpen.has(h));
   // a run is open while a height remembered at its click lies in it: new payouts and the oldest lines falling off the
   // end of the list (the wallet keeps 200) move its ends, so its own key changes, but the remembered block stays inside
@@ -376,9 +374,9 @@
   const grpSub = (g, cls) => grpOpen(g.h) ? `<div class="gsub">${g.items.map(a => `<div class="${cls}"><i${cls === 'row' ? ' class="dot"' : ''} style="--c:${kindC(a)}"></i><div class="l"><b>${esc(payLabel(a))}</b></div><div class="r">${cls === 'row' ? actAmt(a) + '<span>GOOSE</span>' : `<span class="amt-s">${actAmt(a)}</span><span class="when"></span>`}</div></div>`).join('')}</div>` : '';
   const feedHTML = n => S.items.length ? actEntries(S.items).slice(0, n).map(e => e.run ? runHead(e, 'item', g => `<span class="r"><span class="amt-s">+${esc(amtW(g.base))}</span><span class="when">${esc(ago(g.time))}</span></span>`) + runSub(e, 'item') : e.items ? grpHead(e, 'item', g => `<span class="r"><span class="amt-s">+${esc(amtW(g.base))}</span><span class="when">${esc(ago(g.time))}</span></span>`) + grpSub(e, 'item') : (a => `<div class="item${a._new ? ' new' : ''}${actNo(a)}"><i style="--c:${kindC(a)}"></i><div class="l"><b>${actTitle(a)}</b><span>${actStatus(a, true)}</span></div><div class="r"><span class="amt-s">${actAmt(a)}</span><span class="when">${actAgo(a)}</span></div></div>`)(e.a)).join('')
     : '<p class="none">Nothing yet. GOOSE you mine, receive or send shows up here.</p>';
-  // what mining, the pool and the science vault brought in since local midnight, as far as the activity list goes back
+  // what mining and science brought in since local midnight, as far as the activity list goes back
   const earnedToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); const t0 = d.getTime() / 1000;
-    return S.items.reduce((n, a) => (a.kind === 'mined' || a.kind === 'pool' || a.kind === 'vault') && int(a.time) >= t0 ? n + toBase(a.amount_goose) : n, 0n); };
+    return S.items.reduce((n, a) => PAYK.has(a.kind) && int(a.time) >= t0 ? n + toBase(a.amount_goose) : n, 0n); };
   // The status card: what this PC is doing now, in two lines. It only shows: mining and science are switched in the
   // bar at the bottom, and nothing on this tab ever turns science on.
   function paintRun() {
@@ -419,7 +417,7 @@
 
   // the filter on the "See all" sheet: one pick at a time; a line that came in while the wallet was closed counts as received
   const ACT_F = [['all', 'All'], ['received', 'Received'], ['sent', 'Sent'], ['mined', 'Mined'], ['pool', 'Pool'], ['vault', 'Vault']];
-  const actFits = a => S.actF === 'all' || (S.actF === 'received' ? a.kind === 'received' || a.kind === 'closed' : a.kind === S.actF);
+  const actFits = a => S.actF === 'all' || a.kind === S.actF || (S.actF === 'received' && a.kind === 'closed') || (S.actF === 'mined' && a.kind === 'payout');
   const actFilterHTML = () => `<div class="filt" role="group" aria-label="Show">${ACT_F.map(([k, w]) => `<button type="button" class="fbtn" data-act="act-filter" data-f="${k}" aria-pressed="${S.actF === k}">${w}</button>`).join('')}</div>`;
   const actRows = () => { const list = S.items.filter(actFits); return list.length ? actEntries(list, S.actF === 'all').map(e => e.run ? runHead(e, 'row', g => `<span class="r">+${esc(amtW(g.base))}<span>GOOSE · ${esc(ago(g.time))}</span></span>`) + runSub(e, 'row') : e.items ? grpHead(e, 'row', g => `<span class="r">+${esc(amtW(g.base))}<span>GOOSE · ${esc(ago(g.time))}</span></span>`) + grpSub(e, 'row') : (a => `<div class="row${actNo(a)}"><i class="dot" style="--c:${kindC(a)}"></i><div class="l"><b>${actTitle(a)}</b><span>${actStatus(a)} · ${actAgo(a)}</span></div><div class="r">${actAmt(a)}<span>GOOSE</span></div></div>`)(e.a)).join('') : S.items.length ? `<p>No ${esc(ACT_F.find(f => f[0] === S.actF)[1].toLowerCase())} lines yet.</p>` : '<p>Nothing yet. GOOSE you mine, receive or send shows up here.</p>'; };
   const ACT = Object.create(null), FORMS = Object.create(null), IN = Object.create(null), CH = Object.create(null);
@@ -696,7 +694,7 @@
      science runs, and stops to honk at every block the chain finds. Bites out of the campus are the science task's
      progress, when the wallet knows it. The two cards on the scene and the tape under them carry the numbers and
      the controls. Nothing on this tab turns GPU science on. */
-  const PAYK = new Set(['mined', 'pool', 'vault']);   // what mining and science bring in
+  const PAYK = new Set(['mined', 'payout', 'pool', 'vault']);   // what mining and science bring in
   const SES = { earned: 0n, paid: 0 };                // GOOSE they brought to this wallet since the app opened
   const MINE = { canvas: null, scene: null, rates: [], blocks: [], heights: null, prog: 0 };
   const rng = (cls, id, attrs) => `<div class="rng ${cls}"><span class="bar"></span><span class="fill"></span><input type="range" id="${id}" ${attrs}></div>`;
@@ -783,7 +781,7 @@
   function paidIn(kind, g) {
     SES.earned += g.base; SES.paid += g.n;
     const amt = '+' + esc(fmt(fromBase(g.base), 4, 4));
-    mineCallout(kind === 'pool' ? `Goose pool payout ${amt} <small>GOOSE</small>` : kind === 'vault' ? `Science vault release ${amt} <small>GOOSE</small>` : `${amt} <small>GOOSE${g.h != null ? ' · block ' + num(g.h) : ''}</small>`, kind === 'mined' ? 'earned' : kind === 'pool' ? 'pool' : 'sci');
+    mineCallout(kind === 'pool' ? `Goose pool payout ${amt} <small>GOOSE</small>` : kind === 'vault' ? `Science vault release ${amt} <small>GOOSE</small>` : `${amt} <small>GOOSE${g.h != null ? ' · block ' + num(g.h) : ''}</small>`, kind === 'pool' ? 'pool' : kind === 'vault' ? 'sci' : 'earned');
   }
   // what the scene acts out. The last progress the wallet told is kept while no task runs, so a pause never reads as a fresh task.
   function mineFeed() {
@@ -813,8 +811,8 @@
     const html = '<span class="tape-lbl">Blocks</span>' + cells + (B.length < 3 ? `<span class="tape-none">${B.length ? 'New blocks land here as the chain finds them.' : 'No blocks yet. They show up here as the chain finds them.'}</span>` : '');
     if (box.dataset.h !== html) { box.dataset.h = html; box.innerHTML = html; }
   }
-  // GOOSE that mining brought in (mined blocks and goose pool payouts) since a time, as far as the activity list goes back
-  const minedSince = t0 => S.items.reduce((n, a) => (a.kind === 'mined' || a.kind === 'pool') && int(a.time) >= t0 ? n + toBase(a.amount_goose) : n, 0n);
+  // GOOSE from mined blocks, RandomX pool payouts and goose pool payouts since a time
+  const minedSince = t0 => S.items.reduce((n, a) => (a.kind === 'mined' || a.kind === 'payout' || a.kind === 'pool') && int(a.time) >= t0 ? n + toBase(a.amount_goose) : n, 0n);
   const dayStart = (back = 0) => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - back); return d.getTime() / 1000; };
   const g4 = b => '+' + fmt(fromBase(b), 4, 4);
   // the goose pool's own numbers (pool.stats): asked once a minute while the Mine tab is open

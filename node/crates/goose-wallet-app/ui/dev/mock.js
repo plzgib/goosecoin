@@ -114,7 +114,7 @@
     wallet: O.wallet, protected: fresh ? false : O.protected, passphrase: false, password: 'goose', words: null, address: fresh ? null : fakeAddr(3),
     height: 48212, balance: fresh ? 0n : toBase('2173.2494'), held: fresh ? 0n : toBase('131.82'), drip: fresh ? 0n : toBase('204.37'), nonce: fresh ? 0 : 14,
     items: fresh ? [] : [
-      ...Array.from({ length: 14 }, (_, i) => ({ kind: 'pool', amount_goose: '0.00003', other: null, id: null, height: 48210 - i, time: now() - 30 - i * 30, status: 'in block ' + (48210 - i) })),
+      ...Array.from({ length: 14 }, (_, i) => ({ kind: O.mode === 'pool' && i < 3 ? 'payout' : 'pool', amount_goose: '0.00003', other: null, id: null, height: 48210 - i, time: now() - 30 - i * 30, status: 'in block ' + (48210 - i) })),
       { kind: 'mined', amount_goose: '0.0017', other: null, id: null, height: 48205, time: now() - 180, status: 'in block 48205' },
       { kind: 'received', amount_goose: '1', other: others[0], id: 'tx-aa11', height: 48195, time: now() - 500, status: 'in block 48195' },
       { kind: 'pool', amount_goose: '3.184', other: null, id: null, height: 48120, time: now() - 2760, status: 'in block 48120' },
@@ -875,7 +875,7 @@
     const m = st.mining, live = st.wallet !== 'none' && m.on && mstate() === 'mining';
     const add = (kind, amt) => { st.items.unshift({ kind, amount_goose: amt, other: null, id: null, height: st.height, time: now(), status: 'in block ' + st.height }); st.balance += toBase(amt); changed = true; };
     if (live && m.mode === 'alone' && st.height % 4 === 0) { m.blocks++; add('mined', '2.1748'); }
-    if (live && m.mode === 'pool' && st.height % 5 === 0) { add('pool', (3 + Math.random() * .3).toFixed(4)); add('vault', (1.7 + Math.random() * .2).toFixed(4)); }
+    if (live && m.mode === 'pool' && st.height % 5 === 0) { add('payout', '0.1748'); add('pool', (3 + Math.random() * .3).toFixed(4)); add('vault', (1.7 + Math.random() * .2).toFixed(4)); }
     emit('block', { height: st.height, time: st.tip }); if (changed && st.wallet === 'open') emit('balance', balance());
   }, O.fast ? 6000 : 30000);
   setInterval(() => { const m = st.mining; if (!m.on) return; if (m.mode === 'pool' && mstate() === 'mining' && Math.random() < .45) m.shares++; emit('mining', mining()); }, 3000);
