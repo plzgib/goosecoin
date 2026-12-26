@@ -56,7 +56,7 @@ const GOOSE_EXPLORER = x => {
   const exWhy = e => e && e.message ? String(e.message).slice(0, 300) : 'The node did not answer.';
   // the pages of the tab; those of an explorer server only once one has answered
   function exNav() {
-    const p = EX.r.page, on = more.on(), seg = (to, name, on, here = on) => `<a href="#${to}"${on ? ' class="on"' : ''}${here ? ' aria-current="page"' : ''}>${name}</a>`;
+    const p = EX.r.page, on = more.on(p === 'home' ? EX.d || [] : null), seg = (to, name, on, here = on) => `<a href="#${to}"${on ? ' class="on"' : ''}${here ? ' aria-current="page"' : ''}>${name}</a>`;
     return seg('explorer', 'Overview', p === 'home') + seg('explorer/blocks', 'Blocks', p === 'blocks' || p === 'block' || (p === 'tx' && !on), p === 'blocks')
       + (on ? seg('explorer/sends', 'Sends', ['sends', 'waiting', 'tx'].includes(p), p === 'sends') + seg('explorer/top', 'Holders', p === 'top') + seg('explorer/charts', 'Charts', p === 'charts') : '');
   }
@@ -194,15 +194,35 @@ const GOOSE_EXPLORER = x => {
   async function exPullAddr() {
     const r = EX.r, { q, top } = r, seq = ++EX.seq; if (q == null) return exAddrPaint();
     EX.busy = true;
+    let local, complete = false, served = false;
     // the sends can take 25 block reads. What the address holds takes none ("before 1" lists nothing), so it shows first
-    const holds = () => call('chain.address', { addr: q, before: 1 }).then(d => { if (seq === EX.seq) { const { sends = null, next = null } = EX.a || {}; EX.a = { ...exHeld(d), sends, next }; exAddrPaint(); } }).catch(() => {});
+    const holds = (refresh = false) => call('chain.address', { addr: q, before: 1 }).then(d => { if (seq === EX.seq && (!complete || refresh)) { const { sends = null, next = null } = EX.a || {}; EX.a = { ...exHeld(d), sends, next }; exAddrPaint(); } }).catch(() => {});
     const held = !EX.a || more.on() ? holds() : null;
-    // the node is asked for the sends only where no explorer server has the whole history. A block that came between the
-    // two answers makes them differ, so what it holds is read once more before the server is doubted
-    if (top != null || more.down()) more.load(r); else if (await more.load(r)) { await held; if (seq === EX.seq && !more.serves(EX.a)) await holds(); if (seq === EX.seq && more.serves(EX.a)) { EX.busy = false; EX.err = ''; return exAddrPaint(); } }
+    const sends = () => {
+      if (seq !== EX.seq || local) return local;
+      local = call('chain.address', top == null ? { addr: q } : { addr: q, before: top }).then(d => {
+        if (seq !== EX.seq || served) return;
+        complete = true; EX.a = exHeld(d); EX.err = ''; exAddrPaint();
+      }, e => { if (seq === EX.seq && !served) { EX.err = exWhy(e); exAddrPaint(); } });
+      return local;
+    };
+    const loading = more.load(r);
+    if (top != null) await sends();
+    else {
+      // Give a quick server the chance to supply history without making the node scan for sends.
+      const timer = setTimeout(sends, 150);
+      const ready = await loading;
+      clearTimeout(timer);
+      if (ready && seq === EX.seq) {
+        await held;
+        // A block may have landed between the two replies. Read the balance once more before doubting the server.
+        if (seq === EX.seq && !more.serves(EX.a)) await holds(true);
+        served = seq === EX.seq && more.serves(EX.a);
+      }
+      if (!served) await sends();
+    }
     if (seq !== EX.seq) return;
-    try { const d = await call('chain.address', top == null ? { addr: q } : { addr: q, before: top }); if (seq !== EX.seq) return; EX.a = exHeld(d); EX.err = ''; }
-    catch (e) { if (seq !== EX.seq) return; EX.err = exWhy(e); }   // what was read before stays on show, under a note
+    if (served) EX.err = '';
     EX.busy = false; exAddrPaint();
   }
   /* ---- one send ---- */
@@ -250,7 +270,7 @@ const GOOSE_EXPLORER = x => {
   const inputs = { 'ex-q': () => { const m = $('#ex-q-msg'); EX.fseq++; m.textContent = ''; m.className = 'hint bad'; } };
 
   function exPaint() {
-    const seg = $('#ex-seg'); if (seg && more.on() && $$('a', seg).length === 2) seg.innerHTML = exNav();
+    setHTML($('#ex-seg'), exNav());
     if (more.paint()) return;
     if (EX.r.page === 'block') return exBlockPaint(); if (EX.r.page === 'tx') return exTxPaint(); if (EX.r.page === 'address') return exAddrPaint();
     const box = $('#ex-list'); if (!box) return;
