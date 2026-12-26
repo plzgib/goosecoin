@@ -2838,3 +2838,89 @@ fn a_number_that_is_free_again_at_the_tip_is_used_again() {
     ok(r.w.call("wallet.send", &json!({"to": to, "amount": "0.7"})));
     assert_eq!(last_number(&r), "0");
 }
+
+// ---- saved mining totals ----
+
+impl Rig {
+    /// `all.mining` and `week.mining` of wallet.activity are both this many base units.
+    fn mined_is(&self, n: u64) {
+        let a = ok(self.w.call("wallet.activity", &json!({})));
+        let want = goose_wallet::send::show_amount(n, self.p.coin);
+        assert_eq!((&a["totals"]["all"]["mining"], &a["totals"]["week"]["mining"]), (&json!(want), &json!(want)), "{a}");
+    }
+}
+
+#[test]
+fn a_replaced_block_is_not_in_the_totals_and_returns_once() {
+    let mut r = rig_at("totals-replaced", false, 100);
+    r.mined_is(0);
+    r.income_at(101, 1050, "mined", 0);
+    r.mined_is(50);
+    r.income_at(101, 1000, "fork", 0);
+    r.mined_is(0);
+    reopen(&mut r);
+    r.w.tick();
+    r.mined_is(0);
+    r.income_at(102, 1050, "payout", 0); // the money is back: no new line
+    r.income_is(&[("mined", 50)]);
+    r.mined_is(50);
+}
+
+#[test]
+fn mining_after_a_debt_has_lapsed_counts_once() {
+    let r = rig_at("totals-lapsed", false, 100);
+    r.income_at(101, 1050, "mined", 0);
+    r.income_at(101, 1000, "fork", 0);
+    r.income_at(201, 1000, "plain", 0);
+    r.income_at(202, 1050, "mined", 0); // "received": it stands for the old line
+    r.income_is(&[("mined", 50), ("received", 50)]);
+    r.mined_is(50);
+    r.income_at(203, 1100, "mined", 0);
+    r.mined_is(100);
+}
+
+/// A node that still syncs shows old mining as new: its lines are written, but they are not in the totals.
+#[test]
+fn mining_seen_at_an_old_tip_is_not_in_the_totals() {
+    let r = rig_at("totals-old-tip", false, 100);
+    r.pool.tip_age.store(90_000, Ordering::SeqCst);
+    r.income_at(101, 1050, "mined", 0);
+    r.mined_is(0);
+    r.pool.tip_age.store(0, Ordering::SeqCst);
+    r.income_at(102, 1100, "mined", 0); // from the old tip on: still not known how old
+    r.mined_is(0);
+    r.income_at(103, 1150, "mined", 0);
+    r.mined_is(50);
+    // a tip of two hours ago may be yesterday's: what comes after it is not today's
+    r.pool.tip_age.store(7_200, Ordering::SeqCst);
+    r.income_at(104, 1200, "mined", 0);
+    r.income_at(105, 1250, "mined", 0);
+    r.income_is(&[("mined", 50); 5]);
+    r.mined_is(150);
+    let a = ok(r.w.call("wallet.activity", &json!({})));
+    assert_ne!(a["totals"]["today"]["mining"], a["totals"]["all"]["mining"]);
+}
+
+#[test]
+fn a_drip_is_in_the_totals_beside_mining() {
+    let r = rig_at("totals-drip", false, 100);
+    r.vesting(Some(1000));
+    r.income_at(101, 1050, "mined", 0);
+    r.vesting(Some(970));
+    r.income_at(102, 1080, "plain", 0);
+    r.income_is(&[("mined", 50), ("pool", 30)]);
+    r.mined_is(50);
+    let a = ok(r.w.call("wallet.activity", &json!({})));
+    assert_eq!(a["totals"]["all"]["pool"], json!(goose_wallet::send::show_amount(30, r.p.coin)));
+}
+
+#[test]
+fn a_payout_of_a_restart_is_in_the_totals() {
+    let mut r = rig_at("totals-closed", false, 100);
+    r.income_at(101, 1050, "mined", 0);
+    r.income_tip(102, 1100, "payout", 0);
+    reopen(&mut r);
+    r.w.tick();
+    r.income_is(&[("mined", 50), ("payout", 50)]);
+    r.mined_is(100);
+}

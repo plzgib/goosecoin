@@ -1745,4 +1745,251 @@ mod tests {
         assert_eq!(b.items[0].status, Status::InBlock(5), "the newer copy of a line wins");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    // ---- saved mining totals ----
+
+    fn line_of(kind: &str, amount: u64, n: u64) -> Item {
+        Item {
+            kind: kind.into(), amount, fee: 0, other: None, id: None, nonce: None, height: Some(n), time: n,
+            status: Status::InBlock(n), raw: None, absorbed: false, faucet_invoice: None, faucet_invoice_expires_at: None,
+        }
+    }
+
+    /// Today, week and all, after a look on `day`.
+    fn shown(a: &Activity, me: &str, day: i64) -> [[u64; 3]; 3] {
+        a.totals_at(me, day).unwrap().1
+    }
+
+    #[test]
+    fn totals_hold_more_than_the_list_and_are_kept_on_disk() {
+        let dir = tmp("totals-300");
+        let mut a = Activity::default();
+        assert_eq!(a.totals_at("me", 100), None);
+        assert!(a.looked("me", false, 100, 7), "a new entry is saved");
+        assert!(!a.looked("me", false, 100, 8), "nothing new the same day");
+        for n in 0..300 {
+            a.push(line_of("payout", 2, n));
+            a.count("me", "payout", 2, 100);
+        }
+        for (kind, amount) in [("mined", 5), ("pool", 3), ("vault", 1), ("received", 50), ("closed", 50), ("sent", 50)] {
+            a.count("me", kind, amount, 100);
+        }
+        assert_eq!(a.items.len(), ACTIVITY_MAX);
+        assert_eq!(shown(&a, "me", 100), [[605, 3, 1]; 3]);
+        a.save(&dir).unwrap();
+        let b = Activity::load(&dir);
+        assert_eq!(b.totals, a.totals);
+        assert_eq!((b.totals_at("me", 100).unwrap().0, shown(&b, "me", 100)), (7, [[605, 3, 1]; 3]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn totals_go_by_address_and_by_day() {
+        let mut a = Activity::default();
+        a.looked("me", false, 100, 1);
+        a.count("me", "mined", 5, 100);
+        a.looked("other", false, 100, 2);
+        a.count("other", "payout", 9, 100);
+        assert_eq!(shown(&a, "me", 100)[2], [5, 0, 0]);
+        assert_eq!(shown(&a, "other", 100)[2], [9, 0, 0]);
+        // the next day
+        assert!(a.looked("me", false, 101, 3));
+        a.count("me", "payout", 7, 101);
+        assert_eq!(shown(&a, "me", 101).map(|t| t[0]), [7, 12, 12]);
+        // a week later the first day has left the week
+        assert_eq!(shown(&a, "me", 106).map(|t| t[0]), [0, 12, 12]);
+        assert_eq!(shown(&a, "me", 107).map(|t| t[0]), [0, 7, 12]);
+        // a line written after a gap counts for the day the gap began, not for today
+        a.count("me", "payout", 11, 104);
+        assert_eq!(shown(&a, "me", 104).map(|t| t[0]), [0, 23, 23]);
+        a.looked("me", false, 104, 4);
+        a.count("me", "payout", 1, 104);
+        assert_eq!(shown(&a, "me", 104).map(|t| t[0]), [1, 24, 24]);
+        // the clock goes back: the later days are dropped, "all" keeps them
+        a.count("me", "mined", 2, 100);
+        assert_eq!(shown(&a, "me", 100).map(|t| t[0]), [7, 7, 26]);
+        assert_eq!(a.totals["me"].days.keys().copied().collect::<Vec<_>>(), [100]);
+        // no look yet, or one at an old block: the money may be older than the start, so it is not counted
+        let mut b = Activity::default();
+        b.count("me", "mined", 5, 100);
+        assert_eq!(b.totals_at("me", 100), None);
+        b.looked("me", false, 0, 1);
+        b.count("me", "mined", 5, 100);
+        assert_eq!(shown(&b, "me", 100), [[0; 3]; 3]);
+        assert!(b.looked("me", false, 100, 2));
+        b.count("me", "mined", 5, 100);
+        assert_eq!(shown(&b, "me", 100), [[5, 0, 0]; 3]);
+    }
+
+    #[test]
+    fn totals_keep_eight_days_and_eight_addresses_and_never_overflow() {
+        let dir = tmp("totals-full");
+        let mut a = Activity::default();
+        for n in 0..20u64 {
+            let me = format!("goose1{n:058}");
+            a.looked(&me, false, 100 + n as i64, n);
+            for d in 0..20 {
+                a.looked(&me, false, 100 + n as i64 + d, n);
+                for kind in ["mined", "pool", "vault"] {
+                    a.count(&me, kind, u64::MAX, 100 + n as i64 + d);
+                    a.count(&me, kind, u64::MAX, 100 + n as i64 + d);
+                }
+            }
+        }
+        assert_eq!(a.totals.len(), TOTALS_MAX);
+        assert!(a.totals.values().all(|t| t.days.len() == TOTALS_MAX && t.all == [u64::MAX; 3]));
+        let last = format!("goose1{:058}", 19);
+        assert!(a.totals.contains_key(&last), "the one in use stays");
+        assert_eq!(shown(&a, &last, 138), [[u64::MAX; 3]; 3]);
+        a.save(&dir).unwrap();
+        assert!(std::fs::metadata(dir.join("activity.json")).unwrap().len() < 20_000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_without_totals_or_with_a_bad_one_loads_without_them() {
+        let dir = tmp("totals-bad");
+        let path = dir.join("activity.json");
+        // as every wallet before this one writes it: nothing is made up from the lines
+        std::fs::write(&path, r#"{"items":[{"kind":"payout","amount":"5"}],"seen":null}"#).unwrap();
+        let a = Activity::load(&dir);
+        assert!(a.totals.is_empty() && a.items.len() == 1 && a.notice.is_none());
+        std::fs::write(&path, r#"{"items":[],"totals":7}"#).unwrap();
+        let a = Activity::load(&dir);
+        assert!(a.totals.is_empty() && a.notice.is_none());
+        std::fs::write(&path, r#"{"items":[],"totals":{
+            "good":{"since":"5","at":"10","all":["1","2","3"],"days":{"10":["1","2","3"]}},
+            "no-at":{"since":"5","all":["1","2","3"],"days":{}},
+            "since":{"since":"x","all":["1","2","3"],"days":{}},
+            "short":{"since":"5","all":["1","2"],"days":{}},
+            "number":{"since":"5","all":[1,2,3],"days":{}},
+            "negative":{"since":"5","all":["-1","2","3"],"days":{}},
+            "day":{"since":"5","all":["1","2","3"],"days":{"x":["0","0","0"]}},
+            "value":{"since":"5","all":["1","2","3"],"days":{"10":["0","0"]}}}}"#).unwrap();
+        let a = Activity::load(&dir);
+        assert_eq!(a.totals.keys().map(String::as_str).collect::<Vec<_>>(), ["good", "no-at"]);
+        assert_eq!(a.totals["no-at"].at, 0);
+        assert_eq!(shown(&a, "good", 10), [[1, 2, 3]; 3]);
+        assert!(a.notice.is_none() && damaged(&dir).is_empty());
+        // a bad line in the list costs that line only: the totals stay
+        std::fs::write(&path, r#"{"items":[{"kind":7}],"totals":{"good":{"since":"5","at":"10","all":["1","2","3"],"days":{}}}}"#).unwrap();
+        let a = Activity::load(&dir);
+        assert!(a.items.is_empty() && a.notice.is_some());
+        assert_eq!(shown(&a, "good", 10), [[0; 3], [0; 3], [1, 2, 3]]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_held_file_merged_twice_counts_nothing_twice() {
+        let dir = tmp("totals-held");
+        let mut file = Activity::default();
+        file.looked("me", false, 100, 1);
+        file.count("me", "mined", 50, 100);
+        file.save(&dir).unwrap();
+        let main = std::fs::read(dir.join("activity.json")).unwrap();
+        let mut held = Activity::default();
+        held.looked("me", false, 101, 9);
+        held.count("me", "mined", 30, 101);
+        held.count("me", "pool", 4, 101);
+        held.save(&dir).unwrap();
+        std::fs::rename(dir.join("activity.json"), dir.join(HELD_FILE)).unwrap();
+        std::fs::write(dir.join("activity.json"), main).unwrap();
+        let mut a = Activity::load(&dir);
+        // the larger "all", the older start, the days of the copy that goes further: never a sum, never days mixed
+        assert_eq!(a.totals_at("me", 101).unwrap(), (1, [[30, 4, 0], [30, 4, 0], [50, 4, 0]]));
+        let once = a.totals.clone();
+        a.merge_totals(once.clone());
+        a.merge_totals(once.clone());
+        assert_eq!(a.totals, once);
+        a.save(&dir).unwrap();
+        assert_eq!(Activity::load(&dir).totals, once);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A save that can read a file again (the main one, then the held one) joins its totals with this run's.
+    #[test]
+    fn a_save_that_reads_a_file_again_joins_its_totals() {
+        for late in ["activity.json", HELD_FILE] {
+            let dir = tmp(&format!("totals-late-{late}"));
+            let (main, held) = (dir.join("activity.json"), dir.join(HELD_FILE));
+            let mut old = Activity::default();
+            old.looked("me", false, 100, 1);
+            old.count("me", "mined", 50, 100);
+            let mut new = Activity::default();
+            new.looked("me", false, 101, 9);
+            new.count("me", "mined", 30, 101);
+            // a folder in its place: the file cannot be read as the wallet starts
+            std::fs::create_dir(dir.join(late)).unwrap();
+            let mut a = if late == HELD_FILE {
+                write(&main, &old.to_json()).unwrap();
+                Activity::load(&dir)
+            } else {
+                let mut a = Activity::load(&dir);
+                a.looked("me", false, 101, 9);
+                a.count("me", "mined", 30, 101);
+                a
+            };
+            std::fs::remove_dir(dir.join(late)).unwrap();
+            if late == HELD_FILE {
+                write(&held, &new.to_json()).unwrap();
+            } else {
+                write(&main, &old.to_json()).unwrap();
+            }
+            a.save(&dir).unwrap();
+            let want = (1, [[30, 0, 0], [30, 0, 0], [50, 0, 0]]);
+            assert_eq!(a.totals_at("me", 101), Some(want), "{late}");
+            assert_eq!(Activity::load(&dir).totals_at("me", 101), Some(want), "{late}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Two copies of the last look joined: the part of the debt that was mining is not lost, whichever copy is kept.
+    #[test]
+    fn joining_two_last_looks_keeps_the_mining_debt() {
+        for (h40, h50) in [(9, 10), (10, 9)] {
+            let forty = Seen { addr: "me".into(), height: h40, owed: 40, owed_at: 8, owed_mined: 40, ..Seen::default() };
+            let fifty = Seen { addr: "me".into(), height: h50, owed: 50, owed_at: 9, owed_mined: 0, ..Seen::default() };
+            for (mine, other) in [(forty.clone(), fifty.clone()), (fifty, forty)] {
+                let mut a = Activity::default();
+                a.looked("me", false, 100, 1);
+                a.count("me", "mined", 100, 100);
+                a.seen = Some(mine);
+                a.merge(vec![], Some(other));
+                let s = a.seen.as_ref().unwrap();
+                assert_eq!((s.owed, s.owed_at, s.owed_mined), (50, 9, 40));
+                assert_eq!(shown(&a, "me", 100)[2][0], 60);
+            }
+        }
+    }
+
+    #[test]
+    fn money_a_replaced_block_took_back_is_left_out_of_the_totals() {
+        let seen = |addr: &str, owed, owed_mined, doubt| Seen { addr: addr.into(), owed, owed_mined, doubt, ..Seen::default() };
+        let mut a = Activity::default();
+        a.looked("me", false, 100, 1);
+        a.count("me", "mined", 50, 100);
+        a.count("me", "pool", 8, 100);
+        a.looked("me", false, 101, 2);
+        a.count("me", "payout", 30, 101);
+        // what is owed counts only as far as it can have been mining; doubt counts whole
+        for (owed, owed_mined, doubt, left) in [(0, 0, 0, 80), (50, 50, 0, 30), (50, 10, 0, 70), (0, 0, 40, 40), (90, 90, 40, 0)] {
+            a.seen = Some(seen("me", owed, owed_mined, doubt));
+            assert_eq!(shown(&a, "me", 101).map(|t| t[0]), [30u64.saturating_sub(80 - left), left, left]);
+            assert_eq!(shown(&a, "me", 101)[2][1], 8, "drips are not mining");
+        }
+        assert_eq!(a.totals["me"].all[0], 80, "nothing stored is changed");
+        // another wallet's debt is not this one's
+        a.seen = Some(seen("other", 50, 50, 0));
+        assert_eq!(shown(&a, "me", 101)[2][0], 80);
+        // the address changes and the debt is forgotten with the last look: taken off for good, once
+        a.seen = Some(seen("me", 50, 50, 0));
+        assert!(a.looked("other", false, 101, 3));
+        a.seen = Some(seen("other", 0, 0, 0));
+        a.looked("me", false, 101, 4);
+        assert_eq!(a.totals["me"].all, [30, 8, 0]);
+        assert_eq!(a.totals["me"].days[&100], [0, 8, 0]);
+        // a chain that started again: the totals start again
+        assert!(a.looked("me", true, 101, 9));
+        assert_eq!(a.totals_at("me", 101).unwrap(), (9, [[0; 3]; 3]));
+    }
 }

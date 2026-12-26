@@ -313,3 +313,34 @@ fn a_payout_in_a_gap_too_long_to_read_is_listed_once() {
     assert_eq!(lines[0].1, goose_wallet::send::show_amount(w.balance(), COIN));
     assert_eq!(lines[0].0, "received");
 }
+
+/// The wallet says what mining has paid it, apart from the list: payments are not in it, and a restart keeps it.
+#[test]
+fn mining_totals_are_saved_and_payments_are_not_in_them() {
+    let mut w = world("totals");
+    let mining = |w: &World| {
+        let a = ok(w.w.call("wallet.activity", &json!({})));
+        (a["totals"]["all"]["mining"].clone(), a["totals"]["week"]["mining"].clone(), a["totals"]["since"].clone())
+    };
+    let goose = |n: u64| Value::from(goose_wallet::send::show_amount(n, COIN));
+    let alone = w.block(w.me, &[]);
+    w.w.tick();
+    let pool = w.pool_block();
+    w.w.tick();
+    let paid = share(&w, alone, 1, 1) + share(&w, pool, 1, 4);
+    let first = mining(&w);
+    assert_eq!((&first.0, &first.1), (&goose(paid), &goose(paid)));
+    assert!(first.2.as_u64().is_some_and(|t| t <= now()));
+    let (payer, _) = w.payer();
+    ok(payer.call("wallet.send", &json!({"to": my_address(&w), "amount": "0.01"})));
+    w.block(MEMBER, &[]);
+    w.w.tick();
+    payer.stop_engines();
+    assert!(w.lines().iter().any(|l| l.0 == "received"));
+    assert_eq!(mining(&w), first, "a payment is not mining");
+    w.w.stop_engines();
+    w.w = light(&w.tmp.join("w"), w.genesis, &w.node);
+    ok(w.w.call("wallet.unlock", &json!({"password": null})));
+    w.w.tick();
+    assert_eq!(mining(&w), first);
+}
