@@ -200,6 +200,15 @@ fn an_explorer_server_is_asked_only_when_there_is_one() {
     pages.lock().unwrap().insert("/api/explorer/top".into(), (200, json!({"ok": true, "height": "7", "top": []}).to_string()));
     assert_eq!(ok(w.call("explorer.read", &top))["off"], json!(true));
     assert_eq!(w.explorer_read(&url, &top), Ok(json!({"height": "7", "top": []})));
+    for (what, list) in [("sends", "sends"), ("waiting", "sends"), ("top", "top"), ("days", "days")] {
+        let mut reply = json!({"ok": true});
+        reply[list] = json!([]);
+        if what == "sends" {
+            reply["next"] = Value::Null;
+        }
+        pages.lock().unwrap().insert(format!("/api/explorer/{what}"), (200, reply.to_string()));
+        assert_eq!(w.explorer_read(&url, &json!({"what": what})), Err("the explorer server's answer does not read".into()), "{what}");
+    }
     for success in [None, Some(json!(false)), Some(json!("true"))] {
         let mut reply = json!({"height": "7", "top": []});
         if let Some(value) = success {

@@ -20,9 +20,9 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
   const LATE = 10;   // blocks: a server further from the page's node than this is not shown
   const KINDS = new Map([['all', 'All'], ['in', 'Received'], ['out', 'Sent'], ['mined', 'Mined'], ['science', 'Science']]);
   const PAGES = new Map([['sends', 'All sends'], ['waiting', 'Waiting sends'], ['top', 'Top holders'], ['charts', 'Charts']]), owns = r => PAGES.has(r.page);
-  const AGAIN = '<button class="btn sm" data-act="ex-again">Try again</button>';
-  // state: '' before probing, 'off' without a server, 'on' after an answer, or 'failed' after an error.
-  const S = { r: {}, b: null, state: '', got: {}, why: '', seq: 0, done: -1, busy: false, tip: null, statsSeq: -1 };
+  const AGAIN = '<button class="btn sm" data-act="ex-again">Try again</button>', OLD = 'this page of the list is too old: open its first page', MISSING = 'the explorer server has no such block', UNREAD = 'the explorer server’s answer does not read';
+  // The overview and its chain check survive page changes. The page can fail on its own.
+  const S = { r: {}, b: null, state: '', overview: null, check: '', got: {}, why: '', seq: 0, done: -1, busy: false, tip: null, statsSeq: -1 };
 
   const big = v => /^\d{1,30}$/.test(v) ? BigInt(v) : null, goose = v => (v = big(v)) == null ? '?' : fmt(fromBase(v), 2, 8), count = v => big(v) == null ? '?' : num(v);
   const rows = l => (Array.isArray(l) ? l : []).filter(r => r && typeof r === 'object'), end = a => exEnd(exAddr(a)), cursor = t => /^\d{1,19}$/.test(t) ? t : null;
@@ -33,56 +33,77 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
     const h = d && d.height;
     return typeof h === 'string' && /^\d+$/.test(h) && Number.isSafeInteger(Number(h)) ? Number(h) : null;
   };
-  const serverHeight = d => height(d) ?? height(S.got.overview);
-  const behind = d => x.tip() == null || serverHeight(d) == null ? 0 : x.tip() - serverHeight(d);
-  const readTo = d => `which has read every block up to ${count(serverHeight(d))}`;
+  const behind = d => x.tip() == null || height(d) == null ? 0 : x.tip() - height(d);
+  const readTo = d => `which has read every block up to ${count(height(d))}`;
   // the words for a server too far from the node, or ''
   const apart = d => { const n = behind(d); return n > LATE ? `The explorer server is ${some(n, 'block')} behind the chain.` : n < -LATE ? `The explorer server is ${some(-n, 'block')} ahead of the node.` : ''; };
+  const blocked = () => S.state === 'on' ? apart(S.overview) || S.check : '';
+  const on = () => S.state === 'on' && !blocked();
 
   const route = p => PAGES.has(p[0]) ? { page: p[0], before: p[0] === 'sends' ? cursor(p[1]) : null } : null, hash = r => 'explorer/' + r.page + (r.before ? '/' + r.before : '');
 
   /* ---- reading ---- */
   // the calls a page needs; brief: not the daily numbers again, which hardly move with one block
   function needs(r, brief) {
-    const all = r.page === 'home' ? [['overview'], ['sends'], ['days']] : r.page === 'blocks' ? [['blocks', r.top == null ? {} : { before: r.top + 1 }]] : r.page === 'block' ? S.b && S.b.miner != null ? [['block', { height: S.b.height }]] : []
+    const all = r.page === 'home' ? [['sends'], ['days']] : r.page === 'blocks' ? [['blocks', r.top == null ? {} : { before: r.top + 1 }]] : r.page === 'block' ? S.b && S.b.miner != null ? [['block', { height: S.b.height }]] : []
       : owns(r) ? [[r.page === 'charts' ? 'days' : r.page, r.before ? { before: r.before } : {}]] : r.page === 'address' ? [['address', { addr: r.q }], ['waiting', { addr: r.q }], ['days', { addr: r.q }], ...r.top == null ? [['history', { addr: r.q, kind: r.kind, ...(r.before && { before: r.before }) }]] : []] : [];
     return all.filter(n => !brief || n[0] !== 'days' || !S.got.days);
   }
-  const read = async (what, args) => { const d = await call('explorer.read', { what, ...args }); if (!d || typeof d !== 'object') throw new Error('the explorer server’s answer does not read'); return d; };
-  // Read the overview once per probe. A block's height is the block requested, so it needs the overview's height.
-  async function load(r, brief, b = S.b) {
+  const read = async (what, args) => { const d = await call('explorer.read', { what, ...args }); if (!d || typeof d !== 'object') throw new Error(UNREAD); return d; };
+  async function checkOverview(d) {
+    const far = apart(d), tip = x.tip(), remote = height(d), unread = 'The block could not be read.';
+    if (far) return far;
+    if (tip == null || remote == null) return unread;
+    const at = Math.min(tip, remote);
+    try {
+      const [node, server] = await Promise.all([call('chain.block', { height: at }), at === remote ? d : read('block', { height: at })]);
+      const mine = exId(node?.id), theirs = exId(server?.id);
+      if (!mine || !theirs || node.height !== at || height(server) !== at) return unread;
+      if (mine !== theirs) return 'The explorer server’s newest block is not the node’s.';
+    } catch { return unread; }
+    const [mined, burned, circulating] = [d.mined, d.burned, d.circulating].map(v => typeof v === 'string' ? big(v) : null);
+    // The node subtracts the burn account balance, capped at the total mined.
+    return mined == null || burned == null || circulating !== mined - (burned < mined ? burned : mined)
+      ? 'The explorer server’s totals don’t fit what the node says.' : '';
+  }
+  async function load(r, brief, b = S.b, probe = false) {
     if (r.q === null) return false; S.b = b;
     const seq = ++S.seq;
+    let probing = S.state !== 'on' || r.page === 'home' || x.tip() !== S.tip || probe;
     S.busy = true; S.tip = x.tip();
     try {
-      let overview = S.state !== 'on' || r.page === 'home' || (r.page === 'block' && b && b.miner != null)
-        ? await read('overview') : null;
-      if (seq !== S.seq) return false;
-      const want = overview?.off ? [] : needs(r, brief).filter(([what]) => what !== 'overview');
+      if (probing) {
+        const overview = await read('overview');
+        if (seq !== S.seq) return false;
+        const check = overview.off ? '' : await checkOverview(overview);
+        if (seq !== S.seq) return false;
+        S.overview = overview.off ? null : overview;
+        S.check = check;
+        S.state = overview.off ? 'off' : 'on';
+        probing = false;
+      }
+      const want = on() ? needs(r, brief) : [];
       const data = await Promise.all(want.map(n => read(...n)));
       if (seq !== S.seq) return false;
-      if (!overview && owns(r) && data[0] && !data[0].off && height(data[0]) == null) overview = await read('overview');
-      if (seq !== S.seq) return false;
-      S.state = overview?.off || data.some(d => d.off) ? 'off' : 'on';
+      if (data.some(d => d.off)) throw new Error(UNREAD);
       S.why = '';
-      if (S.state === 'on') {
-        if (overview) S.got.overview = overview;
-        want.forEach(([what], i) => { S.got[what] = data[i]; });
-      }
+      want.forEach(([what], i) => { S.got[what] = data[i]; });
     } catch (e) {
       if (seq !== S.seq) return false;
       S.why = exWhy(e);
-      if (!/^(the explorer server has no such block|this page of the list is too old: open its first page)$/.test(S.why)) S.state = 'failed';
+      if (probing) { S.state = 'failed'; S.overview = null; }
     }
-    if (S.state !== 'on' || S.why) S.got = { stats: S.got.stats };
+    if (!on() || S.why) S.got = { stats: S.got.stats, why: S.got.why };
     S.busy = false; S.done = seq;
-    ui.paint(); return S.state === 'on' && !S.why;
+    ui.paint(); return on() && !S.why;
   }
   // The chain moved: a page that shows its newest part is read again. `again`: some seconds passed, and it is read again
   // when the server had not come to the newest block yet
   function follow(again) {
-    const r = S.r, live = r.page === 'block' ? S.b && S.b.miner != null && !S.got.block : ['home', 'blocks', 'sends', 'waiting', 'top'].includes(r.page) && r.top == null && !r.before, d = live && S.got[needs(r)[0][0]], gap = d ? behind(d) : 0;
-    if (live && (S.state === 'on' || r.page === 'home') && !S.busy && (x.tip() !== S.tip || (again && gap > 0 && gap <= LATE))) load(r, true);
+    const r = S.r, live = r.page === 'block' ? S.b && S.b.miner != null && !S.got.block : ['home', 'blocks', 'sends', 'waiting', 'top'].includes(r.page) && r.top == null && !r.before;
+    const gap = behind(r.page === 'home' ? S.overview : S.got[needs(r)[0]?.[0]]), moved = x.tip() !== S.tip;
+    if (!S.busy && r.page !== 'address' && ((moved && blocked()) ||
+      (live && (S.state === 'on' || r.page === 'home') && (moved || (again && gap > 0 && gap <= LATE))))) load(r, true, S.b, !!again);
   }
   // another page is on show; one more page of the same address keeps its totals
   function enter(r) {
@@ -100,16 +121,6 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
     return `<tr${id ? ` class="click" data-act="ex-open" data-to="${to}"` : ''}>${list && h ? `<td class="wide">${block(h)}</td>` : ''}${h ? `<td class="ex-age" data-ago="${int(t.time)}" title="${esc(clock(t.time))}">${esc(ago(t.time))}</td>` : ''}
       <td class="ex-end"><span>${end(t.from)}</span> <i role="img" aria-label="to">→</i> <span>${end(t.to)}</span></td><td class="r">${id ? `<a href="#${to}"><b>${goose(t.amount)}</b></a>` : `<b>${goose(t.amount)}</b>`}</td>${list ? `<td class="fee">${goose(t.fee)}</td>` : ''}</tr>`; };
   const sends = (l, list, blocks = true) => `<table class="ex-t ex-m"><thead><tr>${list && blocks ? '<th scope="col" class="wide">Block</th>' : ''}${blocks ? '<th scope="col">Age</th>' : ''}<th scope="col">From and to</th><th scope="col" class="r">Amount</th>${list ? '<th scope="col" class="fee">Fee</th>' : ''}</tr></thead><tbody>${l.map(t => send(t, list)).join('')}</tbody></table>`;
-  function homeWhy(bs) {
-    const d = S.got.overview;
-    if (!d) return S.why ? `The explorer server could not be read (${S.why}).` : '';
-    const same = bs.find(b => b.height === height(d));
-    const [mined, burned, circulating] = [d.mined, d.burned, d.circulating].map(v => typeof v === 'string' ? big(v) : null);
-    // The node subtracts the burn account balance, capped at the total mined.
-    return apart(d) || (same && same.id !== exId(String(d.id)) ? 'The explorer server’s newest block is not the node’s.' : '')
-      || (mined == null || burned == null || circulating !== mined - (burned < mined ? burned : mined)
-        ? 'The explorer server’s totals don’t fit what the node says.' : '');
-  }
   async function homeStats() {
     const seq = S.seq;
     if (S.done !== seq || S.statsSeq === seq) return;
@@ -125,15 +136,17 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
     ui.paint();
   }
   // paints what the server adds to the overview and gives the eight numbers, or '' to leave the page as a node alone shows it;
-  // newest: the first of the eight, bs: the node's newest blocks, all: not the numbers alone
-  function home(newest, bs, all) {
-    const d = S.got.overview, days = rows(S.got.days && S.got.days.days), list = rows(S.got.sends && S.got.sends.sends).slice(0, 8), src = $('#ex-m-src');
-    const why = homeWhy(bs);
-    const ok = !!d && !why, box = $('#ex-m-days'), out = $('#ex-m-sends');
+  // newest: the first of the eight, all: not the numbers alone
+  function home(newest, all) {
+    const d = S.overview, days = rows(S.got.days && S.got.days.days), list = rows(S.got.sends && S.got.sends.sends).slice(0, 8), src = $('#ex-m-src');
+    const why = blocked() || (S.why ? `The explorer server could not be read (${S.why}).` : '');
+    const ok = on() && !why, box = $('#ex-m-days'), out = $('#ex-m-sends');
     if (why || S.state === 'off') homeStats();
     $('.ex-bar').classList.toggle('lead', ok); $('#ex-two').classList.toggle('ex-two', ok); box.hidden = !ok || !days.length; out.hidden = !ok;
-    setHTML(src, why ? `<b>${esc(why)}</b> So only what the node itself can tell is here.` : ok ? (S.why ? `<b>The explorer server could not be read just now (${esc(S.why)}).</b> ` : '') + `The totals and the sends come from the explorer server, ${readTo(d)}. The blocks come from the node.` : S.got.why ? `The chain’s totals could not be read just now (${esc(S.got.why)}).`
-      : S.got.stats && !(S.got.stats.today || {}).complete ? S.got.stats.today ? 'Today’s totals are short: the node could not read every block of the day.' : 'The node gave no totals for today, or they don’t add up.' : '');
+    const note = S.got.why ? `The chain’s totals could not be read just now (${esc(S.got.why)}).`
+      : S.got.stats && !S.got.stats.today?.complete ? S.got.stats.today ? 'Today’s totals are short: the node could not read every block of the day.' : 'The node gave no totals for today, or they don’t add up.' : '';
+    setHTML(src, ok ? `The totals and the sends come from the explorer server, ${readTo(d)}. The blocks come from the node.`
+      : why ? `<b>${esc(why)}</b> So only what the node itself can tell is here.` + (note ? ` <span>${note}</span>` : '') : note);
     if (!ok) { setHTML(box, ''); setHTML(out, ''); return ''; }
     if (all && days.length) draw(box, GOOSE_CHART.bars(x, { title: 'Sends a day, the last 14 days (UTC)', days: days.slice(-14), key: 'sends' }) + '<p class="mut">The last bar is today so far.</p>');
     if (all) setHTML(out, '<h3 id="ex-m-sh">Newest sends<a class="link" href="#explorer/sends">See all <span>→</span></a></h3>' + (list.length ? sends(list) : '<p class="ex-wait">No send is in a block yet.</p>'));
@@ -156,7 +169,7 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
   // the columns an explorer server adds to the list of blocks, for the block the node gave and its number of sends (null: the heads); '' without one
   function row(b, n) {
     const l = S.r.page === 'blocks' ? rows(S.got.blocks && S.got.blocks.blocks) : [], d = b && l.find(o => o.id === b.id), v = f => d ? f(d) : '<span class="ex-faint">–</span>';
-    if (!l.length || apart(S.got.blocks)) return '';
+    if (!on() || !l.length || apart(S.got.blocks)) return '';
     if (!b) return '<th scope="col" class="r wide">Miners paid</th><th scope="col" class="r wide">Sends</th><th scope="col" class="r">Reward</th><th scope="col" class="r fee">Fees</th>';
     return `<td class="r wide">${v(d => count(d.paid))}</td><td class="r wide">${n}</td><td class="r">${v(d => goose(d.reward))}</td><td class="r fee">${v(d => goose(d.fees))}</td>`;
   }
@@ -167,13 +180,14 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
   function paint() {
     const r = S.r, box = $('#ex-m-list'), src = $('#ex-m-src'), d = S.got[r.page === 'charts' ? 'days' : r.page];
     if (r.page === 'blocks' && src) setHTML(src, row(null) ? `Miners paid, reward and fees come from the explorer server, ${readTo(S.got.blocks)}.`
-      : esc(apart(S.got.blocks)) || (S.why ? `The explorer server could not be read (${esc(S.why)}).` : ''));
+      : esc(blocked() || apart(S.got.blocks)) || (S.why ? `The explorer server could not be read (${esc(S.why)}).` : ''));
     if (!owns(r) || !box) return false;
-    const why = d && (apart(d) || (serverHeight(d) == null && 'the explorer server’s answer does not read'));
+    const why = blocked() || apart(d);
     if (!d || why) {
       for (const el of [src, $('#ex-m-kinds'), $('#ex-m-pg')]) setHTML(el, '');
       setHTML(box, S.state === 'off' ? exNote('This page needs an explorer server.', 'There is none to ask yet. Blocks, sends and addresses can be looked up without one.', EX_NEWEST)
-        : why ? exNote(esc(why), '', AGAIN) : S.why ? exNote('The explorer server could not be read.', esc(S.why), AGAIN) : '<p class="ex-wait">Reading…</p>');
+        : why ? exNote(esc(why), '', AGAIN) : S.why ? exNote('The explorer server could not be read.', esc(S.why),
+          S.why === OLD && r.page === 'sends' && r.before ? exPage('explorer/sends', '‹ Newest', 'The newest sends') + AGAIN : AGAIN) : '<p class="ex-wait">Reading…</p>');
       return true;
     }
     if (r.page === 'charts') { setHTML(src, `From the explorer server, ${readTo(d)}. A day is a UTC day. The last bar is today so far; the two lines leave out today and the chain’s first day, which are not whole days.`); draw(box, charts(rows(d.days))); return true; }
@@ -209,10 +223,10 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
   // paints where the reward and the fees of the node's block went; gives what each miner got, by address, or null
   function reward(b) {
     const card = $('#ex-b-rw'), d = S.got.block, head = '<h3 id="ex-b-rh">Where the reward went</h3>';
-    const why = d && (apart(S.got.overview) || (height(S.got.overview) == null && 'the explorer server’s answer does not read'));
+    const why = blocked();
     if (why) { card.hidden = false; setHTML(card, head + `<p class="mut">${esc(why)}</p>`); return null; }
-    const other = d && d.id !== b.id ? 'The explorer server has another block at this height' : d || !S.why ? '' : /no such block$/.test(S.why) ? 'The explorer server has not reached this block yet' : `The explorer server could not be read (${S.why})`;
-    if (other) setHTML(card, head + `<p class="mut">${esc(other)}, so this is not shown.</p>`);
+    const other = d && d.id !== b.id ? 'The explorer server has another block at this height' : d || !S.why ? '' : S.why === MISSING ? 'The explorer server has not reached this block yet' : `The explorer server could not be read (${S.why})`;
+    if (other) setHTML(card, head + `<p class="mut">${esc(other)}, so this is not shown.</p>` + (S.why === MISSING ? AGAIN : ''));
     card.hidden = !d && !other; if (card.hidden) setHTML(card, '');
     if (!d || other) return null;
     const n = Object.fromEntries(['reward', 'to_pool', 'to_vault', 'fees', 'fees_burned', 'fees_to_pool', 'granted_pool', 'granted_vault'].map(k => [k, big(d[k])])), l = rows(d.miners), all = l.reduce((s, m) => s == null || big(m.amount) == null ? null : s + big(m.amount), 0n);
@@ -230,6 +244,8 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
   // why the server's word on this address cannot stand beside what the node says it holds (a): '' when it can, null while it is not known
   function doubt(a) {
     const d = S.got.address, n = d && Object.fromEntries(['balance', 'received', 'sent', 'fees', 'mined', 'unlocked'].map(k => [k, big(d[k])]));
+    const why = blocked();
+    if (why) return why;
     if (S.why && !d) return `The explorer server could not be read (${S.why}).`;
     if (!d || !a) return null;
     return apart(d) || (Object.values(n).includes(null) || (d.name == null && n.received + n.mined + n.unlocked - n.sent - n.fees !== n.balance) || (int(d.height) === a.height && n.balance !== toBase(a.balance))
@@ -291,7 +307,7 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
     setHTML($('#ex-a-pg'), exPage(r.before && base + (r.kind === 'all' ? '' : '/' + r.kind), '‹ Newest', 'The newest lines') + exPage(next && `${base}/${r.kind}/${next}`, 'Older ›', 'Older lines')
       + (x.saves && lines.length ? '<button class="btn sm" data-act="ex-csv" aria-label="Save these lines as a CSV file">Save as CSV</button>' : ''));
     setHTML($('#ex-a-how'), `The totals and these lines come from the explorer server, ${readTo(d.address)}. What the address holds is the node’s word.`);
-    setHTML($('#ex-a-sends'), (S.why ? exNote('The explorer server could not be read just now.', esc(S.why), AGAIN) : '') + (!d.history ? S.why ? '' : '<p class="ex-wait">Reading its history…</p>'
+    setHTML($('#ex-a-sends'), (!d.history ? '<p class="ex-wait">Reading its history…</p>'
       : !lines.length && !waits.length ? exNote('Nothing here.', 'No block holds a line of this kind for this address.', '')
       : (twins.size ? exNote('Some addresses here look alike.', 'They begin and end the same, but they are not the same. One may be made to be mistaken for the other: compare every letter before you send.', '') : '') + `<table class="ex-t ex-h"><thead><tr><th scope="col">What</th><th scope="col">When</th><th scope="col">Details</th><th scope="col" class="r">Amount</th><th scope="col">Fee</th></tr></thead><tbody>${waits.concat(show).map(row).join('')}${exFold(tiny, 5, row)}</tbody></table>`));
     return true;
@@ -299,9 +315,10 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
   // the words over the list of sends a node alone gives, when there is a server that should have given more
   const instead = a => { const why = S.r.top == null && doubt(a); return why ? `<b>${esc(why)}</b> <span>So only what the node itself can list is here.</span> ` : ''; };
   // the sends of this address that wait for a block, and whether there is a new block they may be in
-  const due = () => rows(S.got.waiting && S.got.waiting.sends).filter(t => [t.from, t.to].includes(S.r.q)), waits = () => S.r.page === 'address' && !S.busy && x.tip() !== S.tip && due().length > 0;
+  const due = () => on() ? rows(S.got.waiting && S.got.waiting.sends).filter(t => [t.from, t.to].includes(S.r.q)) : [];
+  const waits = () => !S.busy && x.tip() !== S.tip && (blocked() || apart(S.got.address) || due().length > 0);
 
   return { route, hash, owns, view, paint, load, follow, enter, home, chain, row, reward,
-    on: bs => S.state === 'on' && (!bs || !homeWhy(bs)), serves, address, save, instead, due, waits,
+    on, serves, address, save, instead, due, waits,
     kind: k => KINDS.has(k) ? k : 'all', cursor };
 };
