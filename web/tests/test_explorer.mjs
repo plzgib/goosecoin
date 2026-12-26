@@ -16,17 +16,17 @@ const ME = g1(2), OTHER = g1(3), EVIL = '<img src=x onerror=alert(1)>"\'';
 // ---- explorer.js alone, with the helpers a page without a wallet has: `answer(name, args)` is the backend, `server(what,
 // args)` the explorer server behind explorer.read (none: off). `calls` are those of the node, `asked` those of the server
 function explorer(answer, more = {}, server = null) {
-  const p = page(), calls = [], asked = [];
+  const p = page(), calls = [], asked = [], timers = new Map();
   p.run('base.js'); p.run('vendor', 'qrcode.js'); p.run('qr.js'); p.run('art.js'); p.run('chart.js'); p.run('proof.js'); p.run('explorer-more.js'); p.run('explorer.js');
   p.window.call = (name, { ...args } = {}) => { if (name === 'explorer.read') { const { what, ...a } = args; asked.push([what, a]); return Promise.resolve().then(() => (server ? server(what, a) : { off: true })); }
     calls.push([name, args]); return Promise.resolve().then(() => answer(name, args)); };
-  p.window.more = more;
+  p.window.more = { every: (fn, ms) => timers.set(ms, fn), ...more };
   const X = runInContext(`(() => {
     return GOOSE_EXPLORER({ ...GOOSE_BASE, call, head: () => '', every() {}, copyText() {}, top() {}, me: () => null, book: () => '', devShare: () => false, tip: () => 100,
       source: () => ({ line: 'The chain.', from: 'The node', sub: '', secs: 30 }), ...more }); })()`, p.window);
   const box = p.document.querySelector('#root'), seen = () => box.textContent.replace(/\s+/g, ' ');
   const go = async (path) => { box.innerHTML = X.view(path.split('/')); X.wire(false); await p.settle(4); return seen(); };
-  return { X, p, box, go, seen, calls, asked, $: (s) => box.querySelector(s), $$: (s) => box.querySelectorAll(s) };
+  return { X, p, box, go, seen, calls, asked, refresh: () => timers.get(300000)(), $: (s) => box.querySelector(s), $$: (s) => box.querySelectorAll(s) };
 }
 const send = (n, from, to, amount = '1.5', height = 40) => ({ id: id(n), kind: 'send', from, to, amount_goose: amount, fee_goose: '0.01', height, block: id(200), time: 1700000000, confirmations: 3 });
 const holds = (o = {}) => ({ address: ME, name: null, balance_goose: '12.5', locked_goose: '3.25', sends_made: 4, height: 100, history: true, sends: [], next_before: null, ...o });
@@ -157,9 +157,24 @@ const cells = (e, sel) => e.$$(sel + ' tbody tr').map((r) => r.children.map((c) 
   e = bent({ days: last, height: '35999' }); await e.go('address/' + A); check(!!e.$('.chart'), 'days read up to another block are no such sign');
   e = explorer(its(), at36, real()); await e.go('address/' + A + '/40'); check(e.asked.length > 3 && !e.asked.some(([w]) => w === 'history'), 'the node\'s page of sends needs no history');
   e = explorer(its(), at36, (w, a) => { if (w === 'history') throw new Error('too old'); return real()(w, a); }); await e.go('address/' + A + '/all/5'); check(e.$('#ex-a-pg a')?.getAttribute('href') === '#explorer/address/' + A, 'a page that is too old: a way to the first');
-  // it went away while the page is on show: what was read stays, under a note
+  // it went away while the page is on show: the node takes over
   let up = true; e = explorer(its(), at36, (w, a) => { if (!up) throw new Error('gone'); return real()(w, a); }); await e.go('address/' + A); up = false; e.X.acts['ex-again'](); await e.p.settle(4);
-  check(e.seen().includes('The explorer server could not be read just now. gone') && e.seen().includes('Earned from science') && e.$$('#ex-a-sends tr').length > 5, 'gone meanwhile');
+  check(e.seen().includes('The explorer server could not be read (gone).') && !e.seen().includes('Earned from science') && e.$$('#ex-a-sends tr.click').length === 1, 'gone meanwhile');
+}
+{ // a slow history leaves time to show the node's sends, without letting a late answer redraw another page
+  let finish;
+  const delayed = (w, a) => w === 'history' ? new Promise(resolve => { finish = () => resolve(real()(w, a)); }) : real()(w, a);
+  const e = explorer(its(), at36, delayed);
+  await e.go('address/' + A);
+  await new Promise(resolve => setTimeout(resolve, 300));
+  await e.p.settle(4);
+  check(e.$('#ex-a-sh').textContent === 'Newest sends' && e.$$('#ex-a-sends tr.click').length === 1, 'slow history: show the node sends first');
+  finish(); await e.p.settle(4);
+  check(e.$('#ex-a-sh').textContent === 'History' && e.$$('#ex-a-sends tr.click').length > 1, 'slow history: replace the node sends');
+  await e.go('address/' + A + '/mined');
+  await e.go('blocks');
+  finish(); await e.p.settle(4);
+  check(!!e.$('#ex-bl-h') && !e.$('#ex-a-sends'), 'late history leaves the new page alone');
 }
 // the node's list of blocks for the overview and the block list: made up, but for the ids and miners the server names too
 const chain = (tip = 36000) => (name, a) => { if (name !== 'chain.blocks') throw new Error('not asked for'); const top = a.before ? a.before - 1 : tip;
@@ -197,6 +212,22 @@ const bend = (o) => (Array.isArray(o) ? o.map(bend) : o && typeof o === 'object'
   say = () => ({ ...S, today: { ...S.today, complete: false } }); e = open(); await e.go('explorer'); check(stats(e).length === 8 && said(e) === 'Today’s totals are short: the node could not read every block of the day.', 'a day cut short');
   say = () => bend(S); e = open(); await e.go('explorer'); check(!e.$('img') && stats(e).slice(0, 4).every((s) => s.includes('?')), 'hostile numbers: ' + stats(e));
   tip = 36000; e = open(real()); await e.go('explorer'); check(asks(e) === 0, 'with a server the node is not asked'); e = open(); await e.go('blocks'); check(asks(e) === 0, 'nor on another page');
+  say = () => S;
+  for (const [server, reason] of [
+    [() => { throw new Error('the explorer server did not answer'); }, 'did not answer'],
+    [() => { throw new Error('the explorer server is still reading the chain'); }, 'still reading the chain'],
+    [() => null, 'does not read'],
+    [real({ overview: { ...REAL.overview, height: '35989' } }), '11 blocks behind'],
+    [real({ overview: { ...REAL.overview, id: id(9) } }), 'newest block is not the node’s'],
+  ]) {
+    e = open(server); await e.go('explorer');
+    check(asks(e) === 1 && stats(e).length === 8 && said(e).includes(reason) && e.$$('#ex-seg a').length === 2, 'first probe falls back to today’s totals: ' + reason);
+  }
+  const amounts = { mined: '9007199254740993', burned: '2', circulating: '9007199254740991' };
+  for (const [totals, good] of [[amounts, true], [{ ...amounts, circulating: '9007199254740990' }, false], [{ mined: '2', burned: '3', circulating: '0' }, true]]) {
+    e = open(real({ overview: { ...REAL.overview, ...totals } })); await e.go('explorer');
+    check(good ? asks(e) === 0 && e.seen().includes('Circulating') : asks(e) === 1 && said(e).includes('totals don’t fit'), 'exact circulating total: ' + JSON.stringify(totals));
+  }
 }
 { // the list of blocks: the node's, with what the server knows of each
   const e = explorer(chain(), at36, real()), t = await e.go('explorer/blocks'.slice(9)), l = cells(e, '#ex-list');
@@ -205,6 +236,11 @@ const bend = (o) => (Array.isArray(o) ? o.map(bend) : o && typeof o === 'object'
   check(e.$$('#ex-seg a').map((a) => a.textContent).join() === 'Overview,Blocks,Sends,Holders,Charts' && e.$('#ex-seg [aria-current]').textContent === 'Blocks', 'the server\'s own pages are linked');
   await e.go('blocks/35000'); check(e.asked.at(-1)[1].before === 35001, 'an older page asks for its own blocks');
   const off = explorer(chain(), at36); await off.go('blocks'); check(!!off.$('.ex-id') && off.$$('#ex-seg a').length === 2, 'without a server the list is as it was');
+  for (const delta of [-11, 11]) {
+    const far = explorer(chain(), at36, real({ blocks: { ...REAL.blocks, height: String(36000 + delta) } }));
+    await far.go('blocks');
+    check(!!far.$('.ex-id') && far.$('#ex-m-src').textContent.includes(delta < 0 ? '11 blocks behind' : '11 blocks ahead'), 'block list omits extras and gives the height reason: ' + delta);
+  }
 }
 { // a block: the whole reward, where it went and what each miner got
   const B = REAL['block-split'], P = REAL['block-payout'], blk = (o) => (n) => { if (n !== 'chain.block') throw new Error('not asked for'); return { id: B.id, height: 36000, time: 1798080000, miner: OTHER, tx_count: 0, prev: id(199), confirmations: 1, size_bytes: 900, txs: [], split: B.miners.map((m, i) => ({ address: m.addr, weight: 23 - i })), ...o }; };
@@ -223,6 +259,10 @@ const bend = (o) => (Array.isArray(o) ? o.map(bend) : o && typeof o === 'object'
   none(await explorer(blk(), dev, (w, a) => { if (w === 'block') throw new Error('the explorer server has no such block'); return real()(w, a); }).go('block/36000'), 'The explorer server has not reached this block yet, so this is not shown.', 'not read yet');
   t = await explorer(blk(), dev).go('block/36000'); check(!t.includes('reward went') && !t.includes('explorer server'), 'no server, no word of it');
   e = explorer(blk({ miner: null, height: 0, split: [] }), dev, real()); await e.go('block/0'); check(e.asked.every(([w]) => w !== 'block') && e.$('#ex-b-rw').hidden, 'the first block has no reward');
+  for (const delta of [-11, -10, 10, 11]) {
+    t = await explorer(blk({ id: P.id, height: 34560 }), dev, real({ overview: { ...REAL.overview, height: String(36000 + delta) }, block: P })).go('block/34560');
+    check(Math.abs(delta) <= 10 ? t.includes('The whole reward') : !t.includes('The whole reward') && t.includes('11 blocks'), 'old block uses the overview tip: ' + delta);
+  }
 }
 { // the server's own pages
   let e = explorer(chain(), at36, real()), t = await e.go('sends');
@@ -241,7 +281,27 @@ const bend = (o) => (Array.isArray(o) ? o.map(bend) : o && typeof o === 'object'
     e = explorer(chain(), at36, real({ [p]: { height: '36000', [p === 'top' ? 'top' : 'sends']: [], next: null } })); t = await e.go(p); check(t.includes('Nothing here.'), p + ': empty');
     e = explorer(chain(), at36, real({ [p]: bend(REAL[p]) })); await e.go(p); check(!e.box.querySelector('img') && e.$$('#ex-m-list tbody tr').length > 0 && !e.$$('#ex-m-list a').length, p + ': hostile');
   }
-  e = explorer(chain(), { tip: () => 36500 }, real()); t = await e.go('top'); check(t.includes('up to 36,000: 500 blocks behind the chain.'), 'a list that is behind says so');
+  for (const [p, what] of [['sends', 'sends'], ['waiting', 'waiting'], ['top', 'top'], ['charts', 'days']]) {
+    for (const delta of [-11, -10, 10, 11]) {
+      e = explorer(chain(), at36, real({ [what]: { ...REAL[what], height: String(36000 + delta) } })); t = await e.go(p);
+      check(Math.abs(delta) <= 10 ? !!e.$('#ex-m-list table, #ex-m-list .chart') : !e.$('#ex-m-list table, #ex-m-list .chart') && t.includes(delta < 0 ? '11 blocks behind' : '11 blocks ahead'), p + ' uses its own tip: ' + delta);
+    }
+    e = explorer(chain(), at36, real({ [what]: { ...REAL[what], height: undefined }, overview: { ...REAL.overview, height: '36011' } })); t = await e.go(p);
+    check(t.includes('11 blocks ahead') && !e.$('#ex-m-list table, #ex-m-list .chart'), p + ' falls back to overview height');
+  }
+  let outage;
+  e = explorer(chain(), at36, (what, args) => {
+    if (outage === '404') return { off: true };
+    if (outage) throw new Error(outage);
+    return real()(what, args);
+  });
+  await e.go('sends');
+  for (const fault of ['404', '503: still reading the chain', 'connection refused']) {
+    outage = fault; e.refresh(); await e.p.settle(4);
+    check(!e.$('#ex-m-list table, #ex-m-kinds a, #ex-m-pg a') && !e.$('#ex-m-src').textContent && e.$$('#ex-seg a').length === 2, 'outage clears the open page: ' + fault);
+    outage = null; e.refresh(); await e.p.settle(4);
+    check(!!e.$('#ex-m-list table') && !!e.$('#ex-m-kinds a') && !!e.$('#ex-m-pg a') && !!e.$('#ex-m-src').textContent && e.$$('#ex-seg a').length === 5, 'open page recovers: ' + fault);
+  }
   // a new block: the newest page is read again, an older one is not
   let tip = 36000; e = explorer(chain(), { tip: () => tip }, real()); await e.go('sends'); let n = e.asked.length; tip++; e.X.tick(); await e.p.settle(4); check(e.asked.length === n + 1, 'the newest sends follow the chain');
   await e.go('sends/9'); n = e.asked.length; tip++; e.X.tick(); await e.p.settle(4); check(e.asked.length === n, 'an older page stays');
@@ -282,14 +342,14 @@ const bend = (o) => (Array.isArray(o) ? o.map(bend) : o && typeof o === 'object'
   check(t.includes('The last bar is today so far') && t.includes('The rules aim for 30 s.'), 'what is not a whole day is said');
   e = explorer(chain(), at36, real({ days: { height: '36000', days: [{ ...REAL.days.days[0], science: '0' }] } })); t = await e.go('charts');
   check((t.match(/This shows after the chain’s first whole day\./g) || []).length === 2 && t.includes('No science was paid yet.') && e.$$('.chart-line').length === 0, 'the chain\'s first day says so');
-  t = await explorer(chain(), at36, real({ days: { height: '0', days: [] } })).go('charts'); check(t.includes('No send is in a block yet.') && !/NaN|undefined|null/.test(t), 'no days at all');
+  t = await explorer(chain(), at36, real({ days: { height: '36000', days: [] } })).go('charts'); check(t.includes('No send is in a block yet.') && !/NaN|undefined|null/.test(t), 'no days at all');
   e = explorer(chain(), at36, real({ days: bend(REAL.days) })); t = await e.go('charts'); check(!e.box.querySelector('img') && !e.$('.chart svg') && t.includes('cannot be read'), 'hostile days draw nothing');
 }
 { // hostile answers stay text, wherever they are
   const e = explorer(its(), at36, real({ history: { ...bend(REAL.history), lines: [...bend(REAL.history.lines), null, 7, { ...bend(REAL.history.lines[1]), kind: EVIL }, { kind: 'toString', amount: '5' }] }, waiting: bend(REAL.waiting), 'days-address': bend(REAL['days-address']),
     address: { ...REAL.address, sends_in: EVIL, first: bend(REAL.address.first), last: EVIL, first_from: { kind: 'send', addr: EVIL, id: EVIL }, science_pool: EVIL } }));
   const t = await e.go('address/' + A);
-  { const h = explorer(chain(), at36, real({ overview: { ...bend(REAL.overview), height: '36000', id: REAL.overview.id }, sends: bend(REAL.sends), days: bend(REAL.days) })), u = await h.go('explorer'); check(!h.box.querySelector('img') && u.includes('Holders?') && u.includes('These numbers cannot be read'), 'a hostile overview'); }
+  { const h = explorer(chain(), at36, real({ overview: { ...bend(REAL.overview), height: '36000', id: REAL.overview.id }, sends: bend(REAL.sends), days: bend(REAL.days) })), u = await h.go('explorer'); check(!h.box.querySelector('img') && u.includes('totals don’t fit') && h.$('#ex-m-sends').hidden, 'a hostile overview'); }
   check(!e.box.querySelector('img') && t.includes('Earned from science') && t.includes(EVIL.slice(0, 12)) && !e.$$('a').some((a) => /[<"]/.test(a.getAttribute('href'))) && !e.$$('[data-to]').some((r) => r.dataset.to.includes('<')), 'hostile lines of an address');
 }
 
