@@ -103,6 +103,13 @@ throws(() => W.fromWords('abandon '.repeat(24)), 'bad checksum');
   // (ui/app.js) are run here on the same text, so the same paste gives the same wallet everywhere
   const wordList = new Function(/const WORD_GAP = .*\n *const wordList = .*/.exec(readFileSync(join(UI, 'app.js'), 'utf8'))[0] + '\nreturn wordList;')();
   const read = (t) => { try { return W.hex(W.fromWords(t)); } catch (e) { return e.message; } };
+  const gaps = '\t\n\x0b\x0c\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000';
+  for (const gap of gaps) {
+    const pasted = gap + w0.toUpperCase().replaceAll(' ', gap) + gap;
+    const label = `U+${gap.codePointAt(0).toString(16).toUpperCase()}`;
+    check(read(pasted) === '00'.repeat(32), `web recovery words split on ${label}`);
+    check(wordList(pasted.toLowerCase()).join(' ') === w0, `screen recovery words split on ${label}`);
+  }
   for (const [where, pasted] of [['at the start', '\ufeff' + w0], ['at the end', w0 + '\ufeff'], ['between two words', w0.replace(' ', '\ufeff')],
     ['among blanks', w0.replace(' ', ' \ufeff ')], ['everywhere', '\ufeff' + w0.replace(/ /g, '\ufeff') + '\ufeff']]) {
     check(read(pasted) === '00'.repeat(32), `words pasted with U+FEFF ${where}: ${read(pasted)}`);
@@ -122,6 +129,14 @@ for (const short of ['x', ' ', 'pp', 'TREZOR', '123456789', 'äöüäöüäöü'
 W.newPassphraseOk('ÄÖÜäöüßéèê');
 W.newPassphraseOk('a'.repeat(256));
 throws(() => W.newPassphraseOk('a'.repeat(257)), 'new passphrase over 256 bytes');
+{
+  const astral = '\u{1f600}';
+  throws(() => W.newPassphraseOk(astral.repeat(9)), 'nine astral characters are below the floor');
+  W.newPassphraseOk(astral.repeat(10));
+  W.newPassphraseOk(astral.repeat(64));
+  throws(() => W.passphraseOk(astral.repeat(64) + 'x'), 'legacy passphrase over 256 UTF-8 bytes');
+  throws(() => W.newPassphraseOk(astral.repeat(64) + 'x'), 'new passphrase over 256 UTF-8 bytes');
+}
 // pinned 5e404a7 golden vectors (lengths 1..=9, spaces, NFC/NFD, NFKD) and short-pw + short-pp keyfile
 {
   const w7 = new Uint8Array(32).fill(7);

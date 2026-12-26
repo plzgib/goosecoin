@@ -2291,6 +2291,63 @@ fn unlock_removes_an_old_versions_leftover_wallet_new_safely() {
 }
 
 #[test]
+fn unlock_cleans_copied_leftover_only_while_the_live_key_is_good() {
+    let dir = std::env::temp_dir().join(format!("goose-app-unlock-copy-{}", std::process::id()));
+    let b = mini(&dir);
+    let words = goose_wallet::words::to_words(&[0u8; 32]);
+    let made = b.call("wallet.restore", &json!({"words": words.as_str(), "password": "first password"}));
+    assert_eq!(made["ok"], true);
+    let (file, left) = (dir.join("wallet.key"), dir.join("wallet.new"));
+    let unlock = || b.call("wallet.unlock", &json!({"password": "first password"}));
+
+    b.call("wallet.lock", &json!({}));
+    std::fs::copy(&file, &left).unwrap();
+    let good = std::fs::read(&left).unwrap();
+    let mut live: Value = serde_json::from_slice(&good).unwrap();
+    let reformatted = serde_json::to_vec(&live).unwrap();
+    std::fs::write(&file, &reformatted).unwrap();
+    assert_eq!(unlock()["address"], made["address"]);
+    assert!(!left.exists());
+    assert!(std::fs::read(&file).unwrap() == reformatted, "unlock changed wallet.key");
+
+    std::fs::copy(&file, &left).unwrap();
+    live["sealed"] = Value::Null;
+    std::fs::write(&file, serde_json::to_vec(&live).unwrap()).unwrap();
+    b.call("wallet.lock", &json!({}));
+    assert_eq!(unlock()["address"], made["address"]);
+    assert!(std::fs::read(&left).unwrap() == reformatted, "unlock changed the copy after damage");
+
+    std::fs::remove_file(&file).unwrap();
+    b.call("wallet.lock", &json!({}));
+    assert_eq!(unlock()["address"], made["address"]);
+    assert!(std::fs::read(&left).unwrap() == reformatted, "unlock changed the only copy");
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unlock_keeps_an_incomplete_wallet_new() {
+    let dir = std::env::temp_dir().join(format!("goose-app-incomplete-leftover-{}", std::process::id()));
+    let b = mini(&dir);
+    let words = goose_wallet::words::to_words(&[0u8; 32]);
+    let made = b.call("wallet.restore", &json!({"words": words.as_str(), "password": null}));
+    assert_eq!(made["ok"], true);
+    let (file, left) = (dir.join("wallet.key"), dir.join("wallet.new"));
+    let mut header: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    header.as_object_mut().unwrap().remove("secret");
+    let incomplete = serde_json::to_vec(&header).unwrap();
+    std::fs::write(&left, &incomplete).unwrap();
+
+    b.call("wallet.lock", &json!({}));
+    let opened = b.call("wallet.unlock", &json!({"password": null}));
+    let kept = std::fs::read(&left).is_ok_and(|bytes| bytes == incomplete);
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(opened["address"], made["address"]);
+    assert!(kept, "unlock removed an incomplete wallet.new that only had a matching header");
+}
+
+#[test]
 fn a_forgotten_password_comes_back_with_the_words_and_a_password_can_change() {
     let dir = std::env::temp_dir().join(format!("goose-app-rekey-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -2406,6 +2463,35 @@ fn a_new_password_removes_an_old_versions_left_over_key_file() {
     std::fs::copy(&file, &left).unwrap();
     assert_eq!(b.call("wallet.password", &json!({"password": "nope", "new_password": "third password"}))["ok"], false);
     assert!(left.exists());
+    b.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn password_change_and_recovery_clean_copied_leftovers_after_success() {
+    let dir = std::env::temp_dir().join(format!("goose-app-rekey-copy-{}", std::process::id()));
+    let b = mini(&dir);
+    let words = goose_wallet::words::to_words(&[0u8; 32]);
+    let made = b.call("wallet.restore", &json!({"words": words.as_str(), "password": null}));
+    assert_eq!(made["ok"], true);
+    let (file, left) = (dir.join("wallet.key"), dir.join("wallet.new"));
+    std::fs::copy(&file, &left).unwrap();
+    assert_eq!(b.call("wallet.password", &json!({"new_password": "first password"}))["protected"], true);
+    assert!(!left.exists());
+
+    std::fs::copy(&file, &left).unwrap();
+    let before = std::fs::read(&left).unwrap();
+    let refused = b.call("wallet.password", &json!({"password": "wrong password", "new_password": "second password"}));
+    assert_eq!(refused["ok"], false);
+    assert!(std::fs::read(&left).unwrap() == before, "refused password change changed the copy");
+
+    b.call("wallet.lock", &json!({}));
+    let recovered = b.call("wallet.recover", &json!({"words": words.as_str(), "password": "second password"}));
+    assert_eq!(recovered["address"], made["address"]);
+    assert!(!left.exists());
+    b.close();
+    let b = mini(&dir);
+    assert_eq!(b.call("wallet.unlock", &json!({"password": "second password"}))["address"], made["address"]);
     b.close();
     let _ = std::fs::remove_dir_all(&dir);
 }
