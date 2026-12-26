@@ -296,6 +296,23 @@ mod run_pool {
         }
     }
 
+    #[test]
+    fn a_mistyped_run_pool_never_replaces_the_saved_one() {
+        let dir = folder("switch-mistyped");
+        let b = open(&dir, Some(Edition::Full), None);
+        set(&b, json!({"pool_url": A}));
+        b.close();
+        for run in ["http://pool.example.org", "https://pool.example.org/x", "pool"] {
+            let b = open(&dir, None, Some(run));
+            let r = b.call("settings.set", &json!({"own_node": false}));
+            assert_eq!(r["ok"], false, "{run}: {r}");
+            assert_eq!(b.edition(), Edition::Full);
+            assert_eq!((&saved(&dir)["pool_url"], &saved(&dir)["own_node"]), (&json!(A), &json!(true)));
+            b.close();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(feature = "gui")]
     #[test]
     fn a_check_with_a_run_pool_leaves_settings_byte_for_byte() {
