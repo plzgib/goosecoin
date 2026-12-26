@@ -14,5 +14,6 @@ node tests/test_words.mjs
 node tests/test_explorer.mjs
 node tests/test_proof.mjs
 node tests/test_chart.mjs
+node tests/test_round.mjs
 node tests/test_faucet.mjs
 node tests/test_site.mjs
