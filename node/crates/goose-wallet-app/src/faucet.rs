@@ -485,6 +485,7 @@ struct State {
     invoice_by_remote: HashMap<String, String>,
     drafts: HashMap<String, PaymentDraft>,
     provisional_watches: Vec<ProvisionalWatch>,
+    status_seen: u64,
     pending_fire_key: Option<String>,
     last_mode_live: bool,
     last_donation_ok: bool,
@@ -506,6 +507,7 @@ pub struct Faucet {
     gen: AtomicU64,
     cancel_seq: AtomicU64,
     invoice_seq: AtomicU64,
+    status_seq: AtomicU64,
     in_flight_invoice_creates: std::sync::atomic::AtomicUsize,
     start_lock: Mutex<()>,
     invoice_lock: Mutex<()>,
@@ -541,6 +543,7 @@ impl Faucet {
             gen: AtomicU64::new(1),
             cancel_seq: AtomicU64::new(0),
             invoice_seq: AtomicU64::new(0),
+            status_seq: AtomicU64::new(0),
             in_flight_invoice_creates: std::sync::atomic::AtomicUsize::new(0),
             start_lock: Mutex::new(()),
             invoice_lock: Mutex::new(()),
@@ -1312,6 +1315,7 @@ impl Faucet {
     pub fn status(&self, ticket: &SessionTicket, args: &Value) -> Result<Value, String> {
         reject_unknown_keys(args, &[])?;
         let ep = self.endpoint()?;
+        let status_seq = self.status_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let cancel_seq_before = self.cancel_seq.load(Ordering::SeqCst);
         let invoice_seq_before = self.invoice_seq.load(Ordering::SeqCst);
         let target = format!("/api/status?address={}", ticket.wallet_address);
@@ -1330,9 +1334,11 @@ impl Faucet {
 
         let mut st = lock(&self.state);
         self.verify_ticket_state(&st, ticket)?;
-        if st.cookie_seq != accepted_cookie_seq {
+        // An older status never overwrites what a newer one said.
+        if st.cookie_seq != accepted_cookie_seq || status_seq < st.status_seen {
             return Err("the faucet session changed while talking to the faucet; try again".into());
         }
+        st.status_seen = status_seq;
         st.last_mode_live = is_live;
         st.last_address_mismatch = false;
 
@@ -2072,7 +2078,8 @@ impl Faucet {
         if ok_true || definitive_4xx {
             let mut st = lock(&self.state);
             self.verify_ticket_state(&st, ticket)?;
-            if st.pending_fire_key.is_some() {
+            // An answer to an earlier launch leaves the key of a newer one alone.
+            if st.pending_fire_key.as_deref() == Some(fire_key.as_str()) {
                 st.pending_fire_key = None;
                 self.persist_state(&mut st, ep, &ticket.wallet_address);
             }
@@ -2422,6 +2429,10 @@ impl Faucet {
             return false;
         }
         let now = now_secs();
+        // The round is already over: a late claim answer needs no watch.
+        if !txid.is_empty() && !st.rounds.contains_key(handle) {
+            return true;
+        }
         if let Some(tr) = st.rounds.get_mut(handle) {
             tr.claiming = true;
         }
@@ -2639,7 +2650,7 @@ impl Faucet {
             st.invoices
                 .values()
                 .filter(|tr| {
-                    tr.expires_at > now
+                    (tr.expires_at > now || tr.in_grace || st.paid_invoices.iter().any(|p| p.invoice_id == tr.invoice_id))
                         && tr.cookie_seq == st.cookie_seq
                         && !st.cancelled_invoices.contains_key(&tr.invoice_id)
                 })
@@ -2667,8 +2678,8 @@ impl Faucet {
                 None => Value::Null,
                 Some(inv_obj) => {
                     let inv_id_opt = inv_obj.get("invoice_id").and_then(Value::as_str);
-                    let skip_cancelled = inv_id_opt
-                        .is_some_and(|id| st.cancelled_invoices.contains_key(id) || st.cancelling_invoices.contains(id));
+                    // An order still being cancelled stays: the cancel can fail, and it can't be paid meanwhile.
+                    let skip_cancelled = inv_id_opt.is_some_and(|id| st.cancelled_invoices.contains_key(id));
                     if skip_cancelled {
                         Value::Null
                     } else {
@@ -7050,5 +7061,219 @@ mod tests {
         assert_eq!(cleaned[1]["address_masked"], "goose1abcd…wxyz");
         assert_eq!(cleaned[2]["address_masked"], "goose1jmme6j…3w8vu2");
         assert_eq!(cleaned[3]["address_masked"], "goose1…");
+    }
+
+    // ------------------------------------------------------------------ answers that overlap
+
+    type Later = Arc<std::sync::OnceLock<Arc<Faucet>>>;
+
+    /// A wallet's faucet with payments on, and a server that answers each request by `answer(path, faucet)`.
+    /// `None` closes the connection without an answer. The first status sets the session cookie.
+    fn overlap_faucet(
+        name: &str,
+        answer: impl Fn(&str, &Faucet) -> Option<(u16, Value)> + Send + Sync + 'static,
+    ) -> (Arc<Faucet>, SessionTicket, TempDir) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let later: Later = Arc::default();
+        let (seen, answer) = (later.clone(), Arc::new(answer));
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { continue };
+                let (seen, answer) = (seen.clone(), answer.clone());
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 8192];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let path = req.split(' ').nth(1).unwrap_or("").split('?').next().unwrap_or("").to_string();
+                    let Some((status, body)) = answer(&path, seen.get().unwrap()) else { return };
+                    let cookie = if req.contains("Cookie: gf_id=") { "" } else {
+                        "Set-Cookie: gf_id=overlap123456789.0123456789abcdef01234567; Path=/; HttpOnly; Max-Age=86400\r\n"
+                    };
+                    let body = body.to_string();
+                    let _ = s.write_all(format!(
+                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{cookie}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    ).as_bytes());
+                });
+            }
+        });
+        let dir = TempDir::new(name);
+        let params = goose_wallet::params_for("goosecoin-3-test", &[], Some(1_800_000_000)).unwrap();
+        let ov = DevOverride { origin: format!("http://127.0.0.1:{port}"), address: test_addr(71), rocket_unit_base: None };
+        let mut f = Faucet::new(dir.0.clone(), "goosecoin-3-test".into(), &params, &[], Some(1_800_000_000), Some(&ov)).unwrap();
+        f.enable_test_http_payments();
+        let f = Arc::new(f);
+        assert!(later.set(f.clone()).is_ok());
+        f.on_open(&test_addr(72), &[], &[]);
+        let ticket = f.capture_session(&test_addr(72)).unwrap();
+        (f, ticket, dir)
+    }
+
+    fn order(expires_in: u64, in_grace: bool) -> Value {
+        json!({
+            "ok": true, "mode": "live", "invoice_id": "inv_overlap_01", "pay_to": test_addr(71), "quantity": 1,
+            "amount_atomic": 1_000_050u64, "amount_goose": "0.0100005", "expires_in_secs": expires_in, "in_grace": in_grace, "min_confs": 1
+        })
+    }
+
+    fn status_with(pending: Value) -> Option<(u16, Value)> {
+        Some((200, json!({
+            "ok": true, "mode": "live", "donation": { "address": test_addr(71), "is_demo_placeholder": false },
+            "rocket": { "available": true, "cost_atomic": 1_000_000u64, "pending_invoice": pending }
+        })))
+    }
+
+    #[test]
+    fn an_order_being_cancelled_stays_when_the_cancel_fails() {
+        let (f, s, _dir) = overlap_faucet("cancel-overlap", |path, f| match path {
+            "/api/status" => status_with(order(600, false)),
+            // A status comes and goes while the cancel is under way, and then the cancel gets no answer.
+            _ => {
+                let s = f.capture_session(&test_addr(72)).unwrap();
+                let during = f.status(&s, &json!({})).unwrap();
+                let handle = during["rocket"]["pending_invoice"]["invoice"].as_str().expect("the order is still shown").to_string();
+                assert!(f.prepare(&s, &json!({ "kind": "rocket", "invoice": handle })).is_err(), "not payable while it is being cancelled");
+                None
+            }
+        });
+        let st = f.status(&s, &json!({})).unwrap();
+        let handle = st["rocket"]["pending_invoice"]["invoice"].as_str().unwrap().to_string();
+        assert!(f.rocket_cancel(&s, &json!({ "invoice": handle })).is_err());
+        assert!(lock(&f.state).invoices.contains_key(&handle), "the order is still known");
+        assert!(f.prepare(&s, &json!({ "kind": "rocket", "invoice": handle })).is_err(), "and not payable before a fresh status");
+        f.status(&s, &json!({})).unwrap();
+        assert!(f.prepare(&s, &json!({ "kind": "rocket", "invoice": handle })).is_ok(), "the same order, payable again");
+    }
+
+    #[test]
+    fn a_paid_or_late_order_stays_in_a_status_that_overlapped_a_change() {
+        let bump = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let b = bump.clone();
+        let (f, s, _dir) = overlap_faucet("paid-overlap", move |_, f| {
+            if b.load(Ordering::SeqCst) {
+                f.invoice_seq.fetch_add(1, Ordering::SeqCst);
+            }
+            status_with(order(600, false))
+        });
+        let first = f.status(&s, &json!({})).unwrap();
+        let handle = first["rocket"]["pending_invoice"]["invoice"].as_str().unwrap().to_string();
+        bump.store(true, Ordering::SeqCst);
+        let shown = |f: &Faucet| f.status(&s, &json!({})).unwrap()["rocket"]["pending_invoice"].clone();
+        lock(&f.state).invoices.get_mut(&handle).unwrap().expires_at = 1;
+        assert!(shown(&f).is_null(), "out of time and not paid");
+        lock(&f.state).invoices.get_mut(&handle).unwrap().in_grace = true;
+        assert_eq!(shown(&f)["in_grace"], true);
+        lock(&f.state).invoices.get_mut(&handle).unwrap().in_grace = false;
+        lock(&f.state).paid_invoices.push(PaidInvoice {
+            invoice_id: "inv_overlap_01".into(), txid: "d".repeat(64), amount_base: 1_000_050, created_at: now_secs(),
+        });
+        assert_eq!(shown(&f)["paid_txid"], json!("d".repeat(64)));
+    }
+
+    #[test]
+    fn a_status_during_a_payment_keeps_its_order() {
+        let paying = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let p = paying.clone();
+        let (f, s, _dir) = overlap_faucet("status-in-payment", move |_, _| {
+            status_with(if p.load(Ordering::SeqCst) { Value::Null } else { order(600, false) })
+        });
+        let first = f.status(&s, &json!({})).unwrap();
+        let handle = first["rocket"]["pending_invoice"]["invoice"].as_str().unwrap().to_string();
+        let draft = f.prepare(&s, &json!({ "kind": "rocket", "invoice": handle })).unwrap();
+        let rid = draft["review_id"].as_str().unwrap().to_string();
+        let to = f.endpoint.as_ref().unwrap().address_bytes;
+        let held = f.reserve_draft(&rid, &test_addr(72), &to, 1_000_050).unwrap();
+        paying.store(true, Ordering::SeqCst);
+        f.status(&s, &json!({})).unwrap();
+        assert!(lock(&f.state).invoices.contains_key(&handle) && lock(&f.state).drafts.contains_key(&rid));
+        assert!(f.reserve_draft(&rid, &test_addr(72), &to, 1_000_050).is_err(), "and it can't be paid a second time");
+        assert!(f.rocket_cancel(&s, &json!({ "invoice": handle })).is_err(), "nor cancelled");
+        drop(held);
+        f.status(&s, &json!({})).unwrap();
+        assert!(lock(&f.state).invoices.is_empty(), "once it is over, the faucet's word counts");
+    }
+
+    #[test]
+    fn an_older_status_changes_nothing() {
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let (entered, inside) = std::sync::mpsc::channel::<()>();
+        let (wait, entered, n) = (StdMutex::new(wait), StdMutex::new(entered), AtomicUsize::new(0));
+        let (f, s, _dir) = overlap_faucet("status-order", move |_, _| {
+            if n.fetch_add(1, Ordering::SeqCst) != 1 {
+                return status_with(Value::Null);
+            }
+            entered.lock().unwrap().send(()).unwrap();
+            wait.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
+            Some((200, json!({ "ok": true, "mode": "demo" })))
+        });
+        f.status(&s, &json!({})).unwrap();
+        let (f1, s1) = (f.clone(), s.clone());
+        let old = std::thread::spawn(move || f1.status(&s1, &json!({})));
+        inside.recv_timeout(Duration::from_secs(5)).unwrap();
+        f.status(&s, &json!({})).unwrap();
+        go.send(()).unwrap();
+        assert!(old.join().unwrap().is_err());
+        assert!(lock(&f.state).last_mode_live && lock(&f.state).last_donation_ok);
+    }
+
+    #[test]
+    fn a_late_claim_answer_brings_no_finished_round_back() {
+        let me = test_addr(72);
+        let (f, s, dir) = overlap_faucet("late-claim", move |path, f| {
+            let claim = |confirmed: bool| json!({
+                "ok": true, "egg_type": "white", "amount_goose": "0.05", "txid": "c".repeat(64), "address": me, "mode": "live", "confirmed": confirmed
+            });
+            match path {
+                "/api/attempt/start" => Some((200, json!({ "ok": true, "attempt_token": "tok_late_claim_0001" }))),
+                "/api/attempt/check" => Some((200, json!({ "ok": true, "outcome": "claim", "confirmed": true, "claim": claim(true) }))),
+                _ => {
+                    // The check finishes first and finds the payout confirmed.
+                    let s = f.capture_session(&me).unwrap();
+                    let round = lock(&f.state).rounds.keys().next().unwrap().clone();
+                    assert_eq!(f.attempt_check(&s, &json!({ "round": round })).unwrap()["confirmed"], true);
+                    Some((200, claim(false)))
+                }
+            }
+        });
+        // The session cookie first: only then do calls overlap.
+        let round = f.attempt_start(&s, &json!({})).unwrap()["round"].as_str().unwrap().to_string();
+        let path = json!([{"x": 0.5, "y": 0.85, "t": 0}, {"x": 0.5, "y": 0.27, "t": 1500}, {"x": 0.5, "y": 0.85, "t": 3000}]);
+        let r = f.attempt_claim(&s, &json!({ "round": round, "trajectory": path })).unwrap();
+        assert_eq!((&r["outcome"], &r["storage_warning"]), (&json!("claim"), &json!(false)));
+        assert!(lock(&f.state).provisional_watches.is_empty());
+        let left = std::fs::read_dir(&dir.0).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("faucet-watch-")).count();
+        assert_eq!(left, 0, "no watch file is left behind");
+    }
+
+    #[test]
+    fn a_session_change_drops_the_answer_but_not_the_claim_or_the_launch_key() {
+        let (f, s, _dir) = overlap_faucet("cookie-change", |path, f| {
+            if path == "/api/attempt/start" {
+                return Some((200, json!({ "ok": true, "attempt_token": "tok_cookie_change_01" })));
+            }
+            lock(&f.state).cookie_seq += 1;
+            Some((200, json!({ "ok": true, "fired": true })))
+        });
+        let round = f.attempt_start(&s, &json!({})).unwrap()["round"].as_str().unwrap().to_string();
+        let path = json!([{"x": 0.5, "y": 0.85, "t": 0}, {"x": 0.5, "y": 0.27, "t": 1500}, {"x": 0.5, "y": 0.85, "t": 3000}]);
+        assert!(f.attempt_claim(&s, &json!({ "round": round, "trajectory": path })).is_err());
+        assert_eq!(lock(&f.state).provisional_watches.len(), 1, "the claim is still watched");
+        assert!(f.rocket_fire(&s, &json!({})).is_err());
+        assert!(lock(&f.state).pending_fire_key.is_some(), "a retry uses the same launch key");
+    }
+
+    #[test]
+    fn a_late_launch_answer_keeps_a_newer_launch_key() {
+        let (f, s, _dir) = overlap_faucet("late-fire", |path, f| {
+            if path == "/api/status" {
+                return status_with(Value::Null);
+            }
+            lock(&f.state).pending_fire_key = Some("wf_newer".into());
+            Some((200, json!({ "ok": true, "fired": true })))
+        });
+        f.status(&s, &json!({})).unwrap();
+        f.rocket_fire(&s, &json!({})).unwrap();
+        assert_eq!(lock(&f.state).pending_fire_key.as_deref(), Some("wf_newer"));
     }
 }
