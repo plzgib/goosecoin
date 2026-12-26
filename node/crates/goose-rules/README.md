@@ -1,6 +1,6 @@
 # goose-rules
 
-The goosecoin-3 chain rules in Rust: a module-for-module port of the Python reference
+The Goosecoin chain rules in Rust (goosecoin-main, and the test network goosecoin-3): a module-for-module port of the Python reference
 `chain3/goose3`, checked against the rulebook in `spec/` and every vector in `spec/vectors`.
 
 | Module | Rulebook | Python |

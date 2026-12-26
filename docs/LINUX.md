@@ -77,7 +77,7 @@ The wallet is `target/release/goosecoin-wallet`.
 ```
 
 Its files are in `~/.local/share/goosecoin/` on mainnet (`~/.local/share/goosecoin-3/` on the testnets) (the key file and settings) and
-`~/.local/share/GOOSECOIN-3/science/` (BOINC's own folder). If `XDG_DATA_HOME` is set, both are under it
+`~/.local/share/GOOSECOIN-MAIN/science/` (BOINC's own folder; `GOOSECOIN-3` on the testnets). If `XDG_DATA_HOME` is set, both are under it
 instead.
 
 ## GPU science

@@ -85,5 +85,5 @@ proof that someone holds it.
 3. The member pastes it to the bot (`/verify-proof` with the file Discord makes from the paste).
 4. The bot checks the proof, then that the text is the one it gave this Discord user, not used
    before and not expired. Then it stores `discord user -> address` and forgets the code.
-5. The bot reads the address's balance from a goosecoin-3 node and gives roles by its own thresholds,
+5. The bot reads the address's balance from a Goosecoin node and gives roles by its own thresholds,
    re-reading balances on new blocks or on a timer. `/unlink` removes the address.
