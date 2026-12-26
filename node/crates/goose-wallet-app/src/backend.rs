@@ -1495,23 +1495,18 @@ impl Backend {
         // saved before the switch: a save that fails leaves the old engine running and the setting as it was
         {
             let mut i = lock(&self.inner);
-            let was = std::mem::replace(&mut i.settings.own_node, own_node);
-            let solo = i.settings.solo;
+            let old = (i.settings.own_node, i.settings.pool_url.clone(), i.settings.solo);
+            i.settings.own_node = own_node;
             let pool_to_save = i
                 .run_pool
                 .as_ref()
                 .filter(|_| ed == Edition::Mini && i.settings.pool_url.is_empty());
-            let saved_run_pool = pool_to_save.is_some();
             if let Some(url) = pool_to_save {
                 i.settings.pool_url = url.clone();
                 i.settings.solo = false;
             }
             if let Err(e) = i.settings.save(&self.cfg.data) {
-                i.settings.own_node = was;
-                if saved_run_pool {
-                    i.settings.pool_url.clear();
-                    i.settings.solo = solo;
-                }
+                (i.settings.own_node, i.settings.pool_url, i.settings.solo) = old;
                 drop(i);
                 stop_engine(&new);
                 return Err(e);
@@ -5488,6 +5483,12 @@ impl Backend {
             (i.activity.items.iter().any(|x| x.kind == "sent" && x.status.is_pending()), i.keys.is_some())
         };
         restart_ok(true, sending, open && self.key_protected()).then_some(no_send)
+    }
+
+    /// Whether the original `--pool` still applies on restart.
+    #[cfg(feature = "gui")]
+    pub(crate) fn keep_run_pool_on_restart(&self) -> bool {
+        self.edition() == Edition::Full && lock(&self.inner).run_pool.is_some()
     }
 
     /// The program a restart starts: where the update was put.
