@@ -459,7 +459,10 @@ wallet has no network listener for any of this.
   Mining intensity, "Everything else looks after itself", Security with Updates, then Advanced. Only the order moved: each button keeps its command.
 - A passphrase is an advanced choice at setup, off by default, typed twice, with the warning from
   `wallet.create` shown plainly. Newly created passphrases require at least 10 characters (Unicode scalar values, up to
-  256 UTF-8 bytes); restoring or recovering an older wallet still accepts any non-empty shorter passphrase.
+  256 UTF-8 bytes); restoring or recovering an older wallet still accepts any non-empty shorter passphrase. The setup
+  screen refuses a shorter new one in the passphrase's own words, the ones `wallet.create` answers ("A passphrase needs
+  at least 10 characters: a short one can be guessed quickly if the 24 words are found."), not in the password's. A
+  passphrase goes to the wallet as it was typed: it is never trimmed or cleaned, since a changed one opens another wallet.
 - The 24 words typed or pasted on the screens are parted at blanks (Rust's White_Space) and at the invisible U+FEFF that
   pasted text can carry, as `wallet.restore` itself reads them; a U+FEFF inside a word breaks it in two, and 25 words
   are refused.

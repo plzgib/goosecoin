@@ -1936,6 +1936,8 @@
     catch (e) { if (!f.isConnected) return; const m = $('#w-err'); if (m) m.textContent = e.message; btn.disabled = false; } };
   /* the shortest password a new one may be (the backend refuses a shorter one too: PASSWORD_MIN in backend.rs) */
   const PW_MIN = 10, PW_SHORT = `Use at least ${PW_MIN} characters. Three or four words in a row work well.`;
+  /* the shortest passphrase a NEW wallet may get, refused as the wallet itself refuses it (PASSPHRASE_MIN and new_passphrase_ok in words.rs); an older, shorter one still restores */
+  const PP_MIN = 10, PP_SHORT = `A passphrase needs at least ${PP_MIN} characters: a short one can be guessed quickly if the 24 words are found.`;
   /* a copy of the sealed key file (wallet.backup): it opens only with the password; the 24 words stay the main way back */
   ACT['kf-save'] = () => openSheet('Save a key file copy', `<p>This saves a copy of the wallet’s sealed key file. It opens only with your password. Move it to a USB stick or another safe place.</p><p class="mut">If it is saved in a folder that syncs to a cloud drive, the sealed copy goes there too, and it is only as strong as your password.</p>
     <p class="mut">Your 24 words stay the main way back: they work even if the password is forgotten.</p><p class="err" id="kf-err" role="alert"></p><button class="btn go big" type="button" data-act="kf-go">Save the copy</button>`);
@@ -2189,7 +2191,7 @@
         <details class="adv"><summary>Advanced</summary><div class="adv-in">
           <label class="sw-t"><input type="checkbox" id="g-pp-on"><span>${restore ? 'These words have a passphrase' : 'Add a passphrase to the 24 words'}</span></label>
           <div id="g-pp-box" class="adv-in" hidden><p class="warn"><b>${restore ? 'Type it exactly as it was.' : 'Forget the passphrase and the wallet is gone for good.'}</b>${restore ? 'A different passphrase opens a different, empty wallet. Nobody can look it up for you.' : 'It is an extra secret on top of the 24 words. Nobody can reset it or look it up, and the words alone will not open the wallet.'}</p>
-            <div class="pair"><div><label class="lab" for="g-pp">Passphrase</label><input class="field" type="password" id="g-pp" ${FIELD_OFF}></div><div><label class="lab" for="g-pp2">Passphrase, again</label><input class="field" type="password" id="g-pp2" ${FIELD_OFF}></div></div>${restore ? '' : `<p class="hint">At least ${PW_MIN} characters.</p>`}</div>
+            <div class="pair"><div><label class="lab" for="g-pp">Passphrase</label><input class="field" type="password" id="g-pp" ${FIELD_OFF}></div><div><label class="lab" for="g-pp2">Passphrase, again</label><input class="field" type="password" id="g-pp2" ${FIELD_OFF}></div></div>${restore ? '' : `<p class="hint">At least ${PP_MIN} characters.</p>`}</div>
         </div></details>
         <p class="err" id="g-err" role="alert"></p>
         <div class="acts"><button type="button" class="link" data-act="g-back">Back</button><button class="btn go big" id="g-go">${restore ? 'Bring my wallet back' : 'Make my wallet'}</button></div>
@@ -2254,7 +2256,7 @@
     gateMake(a); };
   async function gateMake(password) {
     let passphrase = null;
-    if ($('#g-pp-on').checked) { const a = $('#g-pp').value, b = $('#g-pp2').value; if (!a) return gateErr('Type the passphrase, or switch it off under Advanced.'); if (GATE.mode === 'create' && [...a].length < PW_MIN) return gateErr(PW_SHORT); if (a !== b) return gateErr('The two passphrases are not the same. Type them again.'); passphrase = a; }
+    if ($('#g-pp-on').checked) { const a = $('#g-pp').value, b = $('#g-pp2').value; if (!a) return gateErr('Type the passphrase, or switch it off under Advanced.'); if (GATE.mode === 'create' && [...a].length < PP_MIN) return gateErr(PP_SHORT); if (a !== b) return gateErr('The two passphrases are not the same. Type them again.'); passphrase = a; }
     gateErr(''); const btn = $('#g-go'); $$('.gate-in button').forEach(x => { x.disabled = true; }); btn.textContent = 'Sealing the key file…';
     try {
       if (GATE.mode === 'restore') { const r = await call('wallet.restore', { words: GATE.rwords, password, passphrase }); GATE.rwords = ''; GATE.warnings = Array.isArray(r.warnings) ? r.warnings : []; if (GATE.warnings.length) gate('restored'); else enterFresh(); }
