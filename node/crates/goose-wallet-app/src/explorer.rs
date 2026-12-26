@@ -269,9 +269,9 @@ pub fn read_server(a: &Value, ask: impl FnOnce(&str) -> Result<(u16, Option<Valu
         (_, Some("explorer_stopped")) => return Err("the explorer server stopped: its own check of the numbers failed".into()),
         _ => return Err("the explorer server is busy: try again in a moment".into()),
     }
-    let out = o.and_then(|o| shaped(&o, call[2], ' ')).ok_or(UNREAD)?;
+    let out = o.filter(|o| o["ok"] == true).and_then(|o| shaped(&o, call[2], ' ')).ok_or(UNREAD)?;
     // about something else than was asked
-    if out.get("addr").is_some_and(|x| Some(x.as_str().unwrap_or("")) != args.get("addr").map(String::as_str))
+    if ((what == "days" || out.get("addr").is_some()) && out["addr"].as_str() != args.get("addr").map(String::as_str))
         || (what == "block" && out["height"] != args["height"])
     {
         return Err(UNREAD.into());

@@ -200,6 +200,28 @@ fn an_explorer_server_is_asked_only_when_there_is_one() {
     pages.lock().unwrap().insert("/api/explorer/top".into(), (200, json!({"ok": true, "height": "7", "top": []}).to_string()));
     assert_eq!(ok(w.call("explorer.read", &top))["off"], json!(true));
     assert_eq!(w.explorer_read(&url, &top), Ok(json!({"height": "7", "top": []})));
+    for success in [None, Some(json!(false)), Some(json!("true"))] {
+        let mut reply = json!({"height": "7", "top": []});
+        if let Some(value) = success {
+            reply["ok"] = value;
+        }
+        pages.lock().unwrap().insert("/api/explorer/top".into(), (200, reply.to_string()));
+        assert_eq!(w.explorer_read(&url, &top), Err("the explorer server's answer does not read".into()));
+    }
+    let addr = goose_wallet::addr::encode(&[1; 32]);
+    let other = goose_wallet::addr::encode(&[2; 32]);
+    let path = format!("/api/explorer/days?addr={addr}");
+    let mut reply = json!({"ok": true, "height": "7", "days": []});
+    pages.lock().unwrap().insert("/api/explorer/days".into(), (200, reply.to_string()));
+    assert_eq!(w.explorer_read(&url, &json!({"what": "days"})), Ok(json!({"height": "7", "days": []})));
+    for named in [None, Some(other)] {
+        if let Some(named) = named {
+            reply["addr"] = json!(named);
+        }
+        pages.lock().unwrap().insert(path.clone(), (200, reply.to_string()));
+        assert_eq!(w.explorer_read(&url, &json!({"what": "days", "addr": addr})),
+            Err("the explorer server's answer does not read".into()));
+    }
     // a node without --explorer, one that is not ready, and one that is not there
     pages.lock().unwrap().remove("/api/explorer/top");
     assert_eq!(w.explorer_read(&url, &top), Ok(json!({"off": true})));
