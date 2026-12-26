@@ -5816,6 +5816,7 @@ mod lock_tests {
             allow_private_peers: false,
         };
         let b = Backend::open_with_run_pool(cfg, true, None, Some(run.into())).unwrap();
+        b.set_science_port(9);
         lock(&b.inner).pool_name = Some("old-pool".into());
         std::fs::rename(&file, dir.join("settings.before")).unwrap();
         std::fs::create_dir(&file).unwrap();

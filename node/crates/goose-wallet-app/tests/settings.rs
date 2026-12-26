@@ -303,22 +303,26 @@ mod run_pool {
         let file = dir.join("settings.json");
         let before = b"{\n  \"own_node\": true, \"pool_url\": \"\", \"solo\": true\n}\n";
         std::fs::write(&file, before).unwrap();
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_goosecoin-wallet"))
-            .args([
-                "--check",
-                "--light",
-                "--net",
-                "goosecoin-3-test",
-                "--dev-test-net",
-                "--pool",
-                B,
-                "--data",
-            ])
-            .arg(&dir)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        assert_eq!(std::fs::read(&file).unwrap(), before);
+        for mode in ["--light", "--own-node"] {
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_goosecoin-wallet"))
+                .args([
+                    "--check",
+                    mode,
+                    "--net",
+                    "goosecoin-3-test",
+                    "--dev-test-net",
+                    "--peer",
+                    "http://127.0.0.1:9",
+                    "--pool",
+                    B,
+                    "--data",
+                ])
+                .arg(&dir)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{mode}: {}", String::from_utf8_lossy(&output.stderr));
+            assert_eq!(std::fs::read(&file).unwrap(), before, "{mode}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

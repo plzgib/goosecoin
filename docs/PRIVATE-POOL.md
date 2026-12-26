@@ -77,7 +77,7 @@ Check it from anywhere:
 ## Pointing wallets at it
 
 - **Wallet with its own node:** Mine tab, "RandomX pool address": type `https://pool.example.org` and Save. Mining
-  moves over at once.
+  moves over at once. If you start with `--pool`, the choice counts for that run only.
 - **Light (Mini) wallet:** the box is hidden in light mode. Start the wallet once with
   `--pool https://pool.example.org` (on Windows, add it to the shortcut's Target). The choice is saved and kept.
 
