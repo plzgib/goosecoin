@@ -763,6 +763,7 @@ fn poll(n: &Arc<Node>, url: &str) -> S<()> {
 /// that is expected because showing that much valid work is costly.
 fn gave(n: &Arc<Node>, url: &str, headers: u64, blocks: u64) {
     let backed = n.peers.with(url, |p| {
+        p.last_ok = Some(n.peers.mono());
         p.gave.0 += headers;
         p.gave.1 += blocks;
         let backed = p.gave.0.max(p.gave.1) >= BEHIND_BLOCKS;
