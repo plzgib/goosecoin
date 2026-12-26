@@ -7,4 +7,5 @@ description = "The goosecoin-3 chain rules (spec/ 01 to 08), ported from the Pyt
 
 [dependencies]
 goose-ffi = { path = "../goose-ffi" }
-sha3 = { version = "0.10", default-features = false }
+sha3 = { version = "0.10", default-features = false, features = ["zeroize"] }
+zeroize = "1"

@@ -3,6 +3,7 @@
 
 use goose_ffi::mldsa44;
 use sha3::{Digest, Sha3_256};
+use zeroize::{Zeroize, Zeroizing};
 
 pub use goose_ffi::mldsa44::SecretKey;
 
@@ -12,7 +13,13 @@ pub const SIG_BYTES: usize = mldsa44::SIGNATURE_BYTES;
 
 /// 01 §4: xi = SHA3-256("goosecoin|mldsa44|" || secret); (pk, sk) = ML-DSA.KeyGen_internal(xi).
 pub fn wallet_keys(secret: &[u8; 32]) -> (Vec<u8>, SecretKey) {
-    let xi = Sha3_256::new().chain_update(b"goosecoin|mldsa44|").chain_update(secret).finalize().into();
+    let mut digest = Sha3_256::new()
+        .chain_update(b"goosecoin|mldsa44|")
+        .chain_update(secret)
+        .finalize();
+    let mut xi = Zeroizing::new([0u8; 32]);
+    xi.copy_from_slice(&digest);
+    digest.as_mut_slice().zeroize();
     let (pk, sk) = mldsa44::keypair_from_seed(&xi);
     (pk.0.to_vec(), sk)
 }
