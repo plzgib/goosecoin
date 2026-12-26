@@ -1480,9 +1480,10 @@
   }
 
   /* ================= EXPLORER: the chain's blocks and sends (explorer.js) ================= */
-  const EXPL = GOOSE_EXPLORER({ $, $$, call, esc, put, num, int, fmt, toBase, fromBase, ago, clock, head, every, copyText, tip: tipHeight, me: () => S.info.address, saves: document.documentElement.classList.contains('web'), book: bkName, devShare: () => !/^goosecoin-main/.test(S.info.net || ''), top: () => { $('#stage').scrollTop = 0; },
+  const web = document.documentElement.classList.contains('web');
+  const EXPL = GOOSE_EXPLORER({ $, $$, call, esc, put, num, int, fmt, toBase, fromBase, ago, clock, head, every, copyText, tip: tipHeight, me: () => S.info.address, saves: web, book: bkName, devShare: () => !/^goosecoin-main/.test(S.info.net || ''), top: () => { $('#stage').scrollTop = 0; },
     source: () => { const c = S.chain, n = int(c && c.peers); return { secs: int(c && c.block_seconds) || 30, from: mini() ? 'The goose pool' : 'Your node',
-      line: !c ? 'Asking for the chain…' : mini() ? 'Every block of the chain, as the goose pool’s node reports it. With “Run my own node” in Settings, this wallet checks each one itself.'
+      line: !c ? 'Asking for the chain…' : web ? 'Chain from the goose pool' : mini() ? 'Every block of the chain, as the goose pool’s node reports it. With “Run my own node” in Settings, this wallet checks each one itself.'
         : nodeDown() ? 'Your own node is not running, so the wallet cannot read the chain. The Wallet tab says why.' : c.synced ? 'Every block of the chain, checked by your own node.' : 'Your node is still catching up with the chain. The list fills in as it goes.',
       sub: !c ? '&nbsp;' : c.peers == null ? 'light mode' : num(n) + (n === 1 ? ' peer' : ' peers') + (c.synced ? '' : ', catching up') }; } });
   V.explorer = () => EXPL.view(S.path);
@@ -1580,7 +1581,7 @@
       <div class="st-sec" id="st-security">
         <section class="card key st-seccard" aria-labelledby="st-sec-h">
           <h3><span class="st-h3l" id="st-sec-h">Security <span class="st-h3s">${i.protected ? 'Unlocked' : 'Not protected'}</span></span><span class="st-padwrap">${A.padlock()}</span></h3>
-          ${i.protected ? `<div class="st-box"><p class="eyebrow">Lock</p><p class="st-sub">The key file is sealed with your password. Lock the wallet when you step away: locking stops mining, and the wallet asks for the password again.</p>
+          ${i.protected ? `<div class="st-box"><p class="eyebrow">Lock</p><p class="st-sub">${web ? 'The key file is sealed with your password.' : 'The key file is sealed with your password. Lock the wallet when you step away: locking stops mining, and the wallet asks for the password again.'}</p>
             <div class="btns"><button class="btn ink big" type="button" data-act="lock">Lock now</button></div>
             ${sw('st-idle', `Lock the wallet after ${s.idle_lock_minutes} minutes without use`, s.idle_lock)}</div>
             <div class="st-box"><p class="eyebrow">Password</p><p class="st-sub">Change the password that seals the key file. Your 24 words stay the same.</p>
@@ -1599,7 +1600,7 @@
       </div>
 
       <details class="st-adv" id="st-adv"${ST.adv ? ' open' : ''}>
-        <summary><span class="st-adv-t"><span class="st-adv-h">Advanced</span><span class="st-adv-s">Run my own node, a proxy, start-up, your address, and plain facts about this wallet.</span></span>
+        <summary><span class="st-adv-t"><span class="st-adv-h">Advanced</span><span class="st-adv-s">${web ? '<span>Your address</span> · <span>About this wallet</span>' : 'Run my own node, a proxy, start-up, your address, and plain facts about this wallet.'}</span></span>
           <span class="st-adv-chev" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></span></summary>
         <div class="st-adv-body">
           <div class="st-cols">

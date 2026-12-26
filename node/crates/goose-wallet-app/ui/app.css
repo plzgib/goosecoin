@@ -1145,7 +1145,8 @@ body[data-tab=science] .top{position:sticky;top:0;z-index:5;box-shadow:8px 0 0 v
   /* a send of an address takes two lines: the way, the other side and the amount; then its block and age */
   #ex-a-sends :is(thead,.self,.fee){display:none}
   #ex-a-sends :is(table,tbody){display:block}
-  #ex-a-sends tr{display:grid;grid-template-columns:36px minmax(0,1fr) auto;gap:2px 10px;padding:9px 0;border-top:2px solid var(--line)}
+  #ex-a-sends tr{display:grid;grid-template-columns:78px minmax(0,1fr) auto;gap:2px 10px;padding:9px 0;border-top:2px solid var(--line)}
+  #ex-a-sends .ex-t:not(.ex-h) .chip{max-width:100%;white-space:normal;overflow-wrap:anywhere}
   #ex-a-sends td{grid-area:1/2;width:auto;max-width:none;padding:0;border:0}
   #ex-a-sends td:nth-child(1){grid-column:1}
   #ex-a-sends td:nth-child(2){grid-row:2}
@@ -1458,6 +1459,7 @@ header.top .lang-btn{margin-top:10px}
 [dir="rtl"] :is(.amt,.lb-num,.poolview .lr:not(.gw) .ad){justify-content:flex-end}
 [dir="rtl"] .lb-cr{text-align:start}
 [dir="rtl"] :is(.scene,.psc,.lb-sky,.lb-chart,.spark,.rng,.st-rng,.st-ticks,.meter,.sw,.rb-tr,canvas){direction:ltr}
+[dir="rtl"] .lb-chart .lb-note{direction:rtl;text-align:start}
 [dir="rtl"] :is(.stepper,input[type=range]){direction:ltr}   /* a slider fills from the left, so its low end and its minus stay there */
 [dir="rtl"] ul.warn li::before{left:auto;right:0}
 [dir="rtl"] .st-note{padding:14px 40px 14px 18px}
