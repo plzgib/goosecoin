@@ -23,7 +23,7 @@ use goose_wallet::{addr, send, signin, words};
 use crate::full::Trouble;
 use crate::income;
 use crate::pool_switch::{self, Step};
-use crate::store::{Activity, Item, Seen, Settings};
+use crate::store::{Activity, Item, Seen, Settings, OWED_BLOCKS};
 use crate::tracker::{self, Status};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -384,6 +384,7 @@ struct Inner {
     /// The wallet locked but its own node did not take the stop: the address it mines to, for `stop_again`.
     stop_owed: Option<goose_rules::hash::Addr>,
     last: Option<(u64, u64)>, // balance and nonce at the last tick
+    last_tip: Option<String>, // the block of `last`
     closed_check: bool, // the first whole look after a start has not yet compared with what was saved on disk
     catching_up: bool, // the node had not reached the block of the last look: nothing is measured until it does
     drips: Option<income::Snapshot>, // the account's drips at the same tick: set and kept with `last`
@@ -1222,6 +1223,7 @@ impl Backend {
                 mining_on: false,
                 stop_owed: None,
                 last: None,
+                last_tip: None,
                 closed_check: true,
                 catching_up: false,
                 drips: None,
@@ -1477,6 +1479,7 @@ impl Backend {
         {
             let mut i = lock(&self.inner);
             i.last = None; // the other source's balance is not a change to report
+            i.last_tip = None;
             i.height = None;
         }
         // mining that is on moves over (also mining that was switched on while the node was not running)
@@ -2088,6 +2091,7 @@ impl Backend {
             i.key_kept = Some(text);
             self.last_touch.store(now(), Ordering::SeqCst);
             i.last = None;
+            i.last_tip = None;
             i.signin_until = 0;
             let recovered: Vec<crate::faucet::RecoveredPayment> = i
                 .activity
@@ -2680,7 +2684,7 @@ impl Backend {
     }
 
     fn activity(&self) -> R {
-        self.keys()?;
+        let me = self.keys()?.address();
         let coin = self.p.coin;
         let i = lock(&self.inner);
         let items: Vec<Value> = i
@@ -2695,7 +2699,14 @@ impl Backend {
             })
             .collect();
         let notice: Vec<&str> = [&self.save_note, &i.activity.notice].into_iter().flatten().map(String::as_str).collect();
-        Ok(json!({"items": items, "notice": (!notice.is_empty()).then(|| notice.join(" "))}))
+        let totals = i.activity.totals_at(&me, crate::store::today(now())).map(|(since, [today, week, all])| {
+            let amounts = |[mining, pool, vault]: [u64; 3]| json!({
+                "mining": send::show_amount(mining, coin), "pool": send::show_amount(pool, coin),
+                "vault": send::show_amount(vault, coin),
+            });
+            json!({"since": since, "today": amounts(today), "week": amounts(week), "all": amounts(all)})
+        });
+        Ok(json!({"items": items, "notice": (!notice.is_empty()).then(|| notice.join(" ")), "totals": totals}))
     }
 
     // ------------------------------------------------------------------ mining
@@ -4678,12 +4689,19 @@ impl Backend {
         // the drips are worked out from the account at a known block: when a block came between the two
         // answers, the next tick asks again
         let dripping = ["vesting", "held"].iter().any(|k| acc.raw.get(*k).and_then(Value::as_array).is_some_and(|a| !a.is_empty()));
-        // the same for the blocks that are read for senders, whenever the balance changed
-        let stirred = lock(&self.inner).last.is_some_and(|l| l.0 != acc.balance);
-        if (dripping || stirred) && c.status().ok().and_then(|s| s.get("tip").cloned()) != st.get("tip").cloned() {
+        let drips = height.map(|h| income::Snapshot::of(&acc.raw, h));
+        let (stirred, paid) = {
+            let i = lock(&self.inner);
+            let paid = match (&i.drips, &drips) {
+                (Some(a), Some(b)) if i.last.is_some() => a.paid_until(b, self.p.vault_drip_blocks),
+                _ => (0, 0, false),
+            };
+            (i.last.is_none_or(|l| l != (acc.balance, acc.nonce)), paid)
+        };
+        // a change in the account or its drips must belong to the same tip as the blocks read below
+        if (dripping || stirred || paid != (0, 0, false)) && c.status().ok().and_then(|s| s.get("tip").cloned()) != st.get("tip").cloned() {
             return;
         }
-        let drips = height.map(|h| income::Snapshot::of(&acc.raw, h));
         // where the sends on their way are, by the node's own lookup by id (crate::tracker): once for each
         // new block, and again after a look that left something undecided
         if let Some(h) = height {
@@ -4760,21 +4778,53 @@ impl Backend {
                 }
             }
         }
-        // the sends to this wallet in the blocks since the last look, each with its sender, and whether it mined one of
-        // these blocks alone (outside the lock: the node is asked). None when nothing changed, or when the blocks could
-        // not all be read
-        let since = {
-            let i = lock(&self.inner);
-            let looked = i.drips.as_ref().map(|d| d.height);
-            i.last.filter(|l| l.0 != acc.balance || l.1 != acc.nonce).and(looked)
+        // the sends and mining rewards since the last look (outside the lock: the node is asked)
+        let tip = height.and(st.get("tip").and_then(Value::as_str)).filter(|id| crate::store::valid_tip(id));
+        let me = addr::encode(&keys.addr);
+        let today = crate::store::today(now());
+        let day = match tip_time(&st).map(|t| now().saturating_sub(t)) {
+            Some(0..=3_600) => today,
+            Some(3_601..=86_400) => today.saturating_sub(1),
+            _ => 0,
         };
-        let (receipts, mined) = match (undecided, since, height) {
-            (false, Some(a), Some(b)) => income::receipts(&eyes, &keys.addr, a, b),
+        let moved = moves.changed;
+        let should_look = |i: &Inner, behind: bool, has_seen| {
+            !undecided && !behind && if i.last.is_none() { has_seen }
+                else { stirred || paid != (0, 0, false) || moved }
+        };
+        let closed_gain = |i: &Inner, previous: Option<&Seen>, looking| {
+            previous.filter(|s| looking && i.last.is_none() && (i.closed_check || i.catching_up)
+                && s.nonce == acc.nonce && height.is_some_and(|h| h >= s.height) && acc.balance > s.balance)
+                .map(|s| acc.balance - s.balance)
+        };
+        let (read_from, last, link_from, since, check_fork) = {
+            let i = lock(&self.inner);
+            let behind = self.behind_last_look(&i.activity, &keys.addr, &st);
+            let previous = i.activity.seen.as_ref().filter(|s| s.addr == me);
+            let last_height = i.last.and(i.drips.as_ref()).map(|d| d.height).or(previous.map(|s| s.height));
+            let link_from = if i.last.is_some() { i.last_tip.as_deref() } else { previous.map(|s| s.tip.as_str()) }
+                .filter(|id| !id.is_empty());
+            let looking = should_look(&i, behind, previous.is_some());
+            let closed_gain = closed_gain(&i, previous, looking);
+            let check_fork = looking && !matches!((height, last_height), (Some(h), Some(was)) if h < was)
+                && (last_height.is_some_and(|h| i.activity.mined_near(h, tracker::DEEP) > 0)
+                    || previous.is_some_and(|s| s.trail.iter().any(|m| m.mining > 0)));
+            let since = i.last.filter(|_| looking).and(i.drips.as_ref()).map(|d| d.height)
+                .or(last_height.filter(|_| closed_gain.is_some() && link_from.is_some()));
+            (previous.cloned(), i.last, link_from.map(str::to_owned), since, check_fork)
+        };
+        let look = match (since, height) {
+            (Some(a), Some(b)) => income::receipts(&eyes, &keys.addr, a, link_from.as_deref(), b, tip),
             _ => None,
         }
         .unwrap_or_default();
+        let trail = read_from.as_ref().map_or(&[][..], |s| s.trail.as_slice());
+        let fork = if check_fork {
+            income::fork(|h| eyes.block_at(h), &self.p, trail, link_from.as_deref(), &look, height.unwrap_or(0), tip)
+        } else {
+            income::Fork::At(trail.len())
+        };
         let landed = std::mem::take(&mut moves.landed);
-        let moved = moves.changed;
         let changed;
         let mut seen_changed = false;
         {
@@ -4804,13 +4854,43 @@ impl Backend {
             }
             // a node that is behind the last look (a wallet's own node that starts empty, a pool that lags): what
             // its balance gains until it gets there was listed already, so nothing is measured from it
-            let me = addr::encode(&keys.addr);
             let behind = self.behind_last_look(&i.activity, &keys.addr, &st);
-            let balance_was = i.last.map(|l| l.0);
+            let last_was = i.last;
+            let balance_was = last_was.map(|l| l.0);
             if behind {
                 i.last = None;
+                i.last_tip = None;
                 i.catching_up = true;
             }
+            let previous = i.activity.seen.as_ref().filter(|s| s.addr == me);
+            let (look, fork) = if last_was != last
+                || previous.map(|s| (s.height, &s.tip, &s.trail))
+                    != read_from.as_ref().map(|s| (s.height, &s.tip, &s.trail))
+            {
+                (income::Look { sends: look.sends, ..income::Look::default() }, income::Fork::Unknown)
+            } else {
+                (look, fork)
+            };
+            let looking = should_look(&i, behind, previous.is_some());
+            let closed_gain = closed_gain(&i, previous, looking);
+            let last_height = i.last.and(i.drips.as_ref()).map(|d| d.height).or(previous.map(|s| s.height));
+            let last_nonce = i.last.map(|l| l.1).or(previous.map(|s| s.nonce));
+            let reset = matches!((height, last_height), (Some(h), Some(was)) if h < was);
+            let sure = matches!((height, last_height), (Some(h), Some(was)) if h >= was)
+                && last_nonce.is_some_and(|n| i128::from(acc.nonce) - i128::from(n) == landed.len() as i128 - moves.undone.len() as i128);
+            let near = |a: &Activity, blocks| last_height.map_or(0, |h| a.mined_near(h, blocks));
+            let mut seen = previous.cloned().unwrap_or_default();
+            if !undecided && !behind {
+                if reset {
+                    (seen.owed, seen.owed_at, seen.owed_mined, seen.doubt) = (0, 0, 0, 0);
+                    seen.trail.clear();
+                } else if seen.owed > 0 && height.is_some_and(|h| h > seen.owed_at.saturating_add(OWED_BLOCKS)) {
+                    seen.doubt = seen.doubt.saturating_add(seen.owed.min(seen.owed_mined));
+                    (seen.owed, seen.owed_mined) = (0, 0);
+                }
+            }
+            let mut mining = 0;
+            let mut lines = [("pool", 0), ("vault", 0), ("payout", 0), ("mined", 0), ("received", 0)];
             if let Some((bal, _)) = i.last {
                 // what came in: the change in balance that the sends which landed do not explain. While a
                 // look is undecided nothing is written and the balance it is measured from stays.
@@ -4820,13 +4900,14 @@ impl Backend {
                 let unexplained = nonce_was.is_some_and(|n| n != acc.nonce) && !looked_whole;
                 // a line for each send to this wallet, with its sender, id and block. The blocks say them,
                 // whatever the balance sums to
-                let mut named = 0u64;
-                for r in &receipts {
-                    named = named.saturating_add(r.amount);
+                let (mut named, mut again) = (0i128, 0u64);
+                for r in &look.sends {
                     // listed already: its block was replaced and it is in a later one
                     if i.activity.items.iter().any(|x| x.kind == "received" && x.id.as_ref() == Some(&r.id)) {
+                        again = again.saturating_add(r.amount);
                         continue;
                     }
+                    named += i128::from(r.amount);
                     i.activity.push(Item {
                         kind: "received".into(),
                         amount: r.amount,
@@ -4843,22 +4924,54 @@ impl Backend {
                         faucet_invoice_expires_at: None,
                     });
                 }
-                if came > 0 && !undecided && !unexplained {
-                    // what the two drips paid gets its own line each; the rest is what was received
-                    let came = u64::try_from(came).unwrap_or(u64::MAX).saturating_sub(named);
-                    let (mut pool, mut vault) = match (&i.drips, &drips) {
-                        (Some(a), Some(b)) => a.paid_until(b, self.p.vault_drip_blocks),
-                        _ => (0, 0),
+                let (pool, vault, went) = paid;
+                let lost_tranche = !look.linked && went;
+                let (mut pool, mut vault) = if lost_tranche { (0, 0) } else { (pool, vault) };
+                let x = came - named;
+                let rest = x - i128::from(pool) - i128::from(vault);
+                let fall = if !unexplained && !lost_tranche && !look.linked && sure { income::base_units(-rest) } else { 0 };
+                if looking && !reset {
+                    income::account_for_fork(&mut seen, fork, fall, height.unwrap_or(0), |n| near(&i.activity, n));
+                }
+                if !undecided && !unexplained {
+                    let (payout, mined, received) = if rest >= 0 {
+                        mining = look.counted(rest);
+                        look.after_drips(rest, again, &mut seen)
+                    } else if lost_tranche || fall > 0 {
+                        (0, 0, 0)
+                    } else {
+                        (pool, vault) = (0, 0);
+                        (0, 0, income::base_units(x))
                     };
-                    if pool.saturating_add(vault) > came {
-                        (pool, vault) = (0, 0); // the answers do not add up: one line, as it is
-                    }
-                    // the rest, with a block this wallet mined alone among those read: the block rewards
-                    let rest = if mined { "mined" } else { "received" };
-                    for (kind, amount) in [("pool", pool), ("vault", vault), (rest, came - pool - vault)] {
-                        if amount == 0 {
-                            continue;
-                        }
+                    lines = [
+                        ("pool", pool), ("vault", vault), ("payout", payout), ("mined", mined), ("received", received),
+                    ];
+                }
+                changed = bal != acc.balance;
+            } else {
+                changed = !behind || balance_was.is_some_and(|b| b != acc.balance);
+                if looking && !reset {
+                    let came = i128::from(acc.balance) - i128::from(seen.balance) + moves.out;
+                    let fall = if sure { income::base_units(-came) } else { 0 };
+                    income::account_for_fork(&mut seen, fork, fall, height.unwrap_or(0), |n| near(&i.activity, n));
+                }
+                // After a start or catch-up, what came in is one plain line if the blocks do not join.
+                // The account's number must stay the same, so a send made elsewhere is not taken for a receipt.
+                if let Some(gain) = closed_gain {
+                    let gain = i128::from(gain);
+                    let (payout, mined, rest) = if look.linked {
+                        mining = look.counted(gain);
+                        look.after_drips(gain, 0, &mut seen)
+                    } else {
+                        (0, 0, income::base_units(gain))
+                    };
+                    let kind = if i.closed_check { "closed" } else { "received" };
+                    lines[2..].copy_from_slice(&[("payout", payout), ("mined", mined), (kind, rest)]);
+                }
+            }
+            if !undecided {
+                for (kind, amount) in lines {
+                    if amount != 0 {
                         i.activity.push(Item {
                             kind: kind.into(),
                             amount,
@@ -4874,45 +4987,25 @@ impl Backend {
                             faucet_invoice: None,
                             faucet_invoice_expires_at: None,
                         });
-                    }
-                }
-                changed = bal != acc.balance;
-            } else {
-                changed = !behind || balance_was.is_some_and(|b| b != acc.balance);
-                // the first look after a start: what came in while the wallet was closed is one plain line
-                // (only for the same address, and only when the account's number did not move, so that no
-                // send made elsewhere is taken for a receipt). The same for what came in while a node that was
-                // behind caught up
-                if !undecided && (i.closed_check || i.catching_up) {
-                    if let Some(s) = i.activity.seen.clone().filter(|s| s.addr == me && s.nonce == acc.nonce && height.is_some_and(|h| h >= s.height)) {
-                        if acc.balance > s.balance {
-                            let kind = if i.closed_check { "closed" } else { "received" };
-                            i.activity.push(Item {
-                                kind: kind.into(),
-                                amount: acc.balance - s.balance,
-                                fee: 0,
-                                other: None,
-                                id: None,
-                                nonce: None,
-                                height,
-                                time: now(),
-                                status: Status::InBlock(height.unwrap_or(0)),
-                                raw: None,
-                                absorbed: false,
-                                faucet_invoice: None,
-                                faucet_invoice_expires_at: None,
-                            });
+                        if day > 0 {
+                            i.activity.count(&me, kind, amount, today);
                         }
                     }
                 }
-            }
-            if !undecided {
+                if !reset && (looking || !behind && last_height.is_none()) {
+                    seen.mark(height.unwrap_or(0), tip, mining);
+                }
                 // a look from a node that is behind does not replace a later one
+                if !behind {
+                    seen_changed |= i.activity.looked(&me, reset, day, now());
+                }
                 let seen = Seen {
                     addr: me,
                     balance: acc.balance,
                     nonce: acc.nonce,
                     height: height.unwrap_or(0),
+                    tip: tip.unwrap_or("").into(),
+                    ..seen
                 };
                 if !behind && i.activity.seen.as_ref() != Some(&seen) {
                     i.activity.seen = Some(seen);
@@ -4932,10 +5025,11 @@ impl Backend {
                     i.closed_check = false;
                     i.catching_up = false;
                     i.last = Some((acc.balance, acc.nonce));
+                    i.last_tip = tip.map(str::to_owned);
                     i.drips = drips;
                 }
             }
-            if moved || changed || seen_changed || !receipts.is_empty() {
+            if moved || changed || seen_changed || !look.sends.is_empty() {
                 let _ = i.activity.save(&self.cfg.data);
             }
         }

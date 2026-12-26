@@ -63,6 +63,8 @@ struct Pool {
     asked: Arc<AtomicU64>,
     /// Another chain's block at the same height: the tip's id changes.
     tip_id: Arc<AtomicU64>,
+    /// The tip's block id when the test links blocks itself.
+    tip_text: Arc<Mutex<Option<String>>>,
     /// How old the tip is, in seconds (a node that is syncing has an old one).
     tip_age: Arc<AtomicU64>,
     /// The next lookups: the first `skip` are answered, then `lose` are lost (503).
@@ -130,6 +132,7 @@ fn pool(p: &Params) -> Pool {
         post: Arc::new(Mutex::new(json!({"ok": true, "status": "known"}))),
         asked: Arc::new(AtomicU64::new(0)),
         tip_id: Arc::new(AtomicU64::new(1)),
+        tip_text: Arc::new(Mutex::new(None)),
         tip_age: Arc::new(AtomicU64::new(0)),
         skip: Arc::new(AtomicU64::new(0)),
         lose: Arc::new(AtomicU64::new(0)),
@@ -156,6 +159,7 @@ fn pool(p: &Params) -> Pool {
     let (blocks, history) = (f.blocks.clone(), f.history.clone());
     let meanwhile = f.meanwhile.clone();
     let tip_age = f.tip_age.clone();
+    let tip_text = f.tip_text.clone();
     let (tx_for, asked_ids) = (f.tx_for.clone(), f.asked_ids.clone());
     let (tip_id, skip, lose, posts, blocks_asked) = (
         f.tip_id.clone(),
@@ -173,6 +177,7 @@ fn pool(p: &Params) -> Pool {
             let (blocks, history) = (blocks.clone(), history.clone());
             let meanwhile = meanwhile.clone();
             let tip_age = tip_age.clone();
+            let tip_text = tip_text.clone();
             let params = params.clone();
             let (tx_for, asked_ids) = (tx_for.clone(), asked_ids.clone());
             let (tip_id, skip, lose, posts, blocks_asked) = (
@@ -195,12 +200,13 @@ fn pool(p: &Params) -> Pool {
                 let Some((m, t, body)) = read_request(&s) else { return };
                 let tip = height.load(Ordering::SeqCst);
                 if t.starts_with("/api/status") {
+                    let id = tip_text.lock().unwrap().clone().unwrap_or_else(|| format!("{:064x}", tip_id.load(Ordering::SeqCst)));
                     answer(
                         s,
                         200,
                         &json!({"ok": true, "chain_id": chain, "height": tip.to_string(),
                                 "time": (now() - tip_age.load(Ordering::SeqCst)).to_string(),
-                                "tip": format!("{:064x}", tip_id.load(Ordering::SeqCst))}),
+                                "tip": id}),
                     );
                 } else if t.starts_with("/api/account") {
                     let mut a = json!({"ok": true, "balance": balance.load(Ordering::SeqCst).to_string(), "nonce": nonce.load(Ordering::SeqCst).to_string()});
@@ -326,11 +332,16 @@ fn rig(name: &str) -> Rig {
 
 /// The same, with or without that first send.
 fn rig_n(name: &str, first_send: bool) -> Rig {
+    rig_at(name, first_send, 5000)
+}
+
+fn rig_at(name: &str, first_send: bool, height: u64) -> Rig {
     let tmp = std::env::temp_dir().join(format!("goose-track-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let genesis = now() as i128 - 120;
     let p = Arc::new(goose_wallet::params_for(NET, &tp(), Some(genesis)).unwrap());
     let pool = pool(&p);
+    pool.height.store(height, Ordering::SeqCst);
     let w = open(&tmp.join("w"), genesis, &pool.url);
     ok(w.call("wallet.create", &json!({"password": null, "passphrase": null})));
     w.tick(); // the balance it measures changes from
@@ -1321,16 +1332,16 @@ fn block_with(p: &Params, height: u64, to: [u8; 32], sends: &[(u8, u64)]) -> Str
             })
         })
         .collect();
-    block_of(p, height, [9; 32], Body::new(vec![], vec![], txs))
+    block_of(p, height, [0; 32], [9; 32], Body::new(vec![], vec![], txs))
 }
 
 /// A block at `height` holding this body, its header naming `miner` and that body.
-fn block_of(p: &Params, height: u64, miner: [u8; 32], body: goose_rules::codec::Body) -> String {
+fn block_of(p: &Params, height: u64, prev: [u8; 32], miner: [u8; 32], body: goose_rules::codec::Body) -> String {
     use goose_rules::codec::Header;
     let head = Header {
         version: 1,
         height,
-        prev: [0; 32],
+        prev,
         time: now(),
         target: [255; 32],
         miner,
@@ -1418,7 +1429,7 @@ fn a_block_whose_sends_are_not_the_ones_its_header_names_gives_no_sender() {
 }
 
 #[test]
-fn the_reward_of_a_block_mined_alone_is_mined_and_a_send_in_it_or_a_pools_split_is_received() {
+fn income_from_unlinked_blocks_is_received_with_a_sender_for_the_send() {
     use goose_rules::codec::Body;
     let r = rig_n("mined-alone", false);
     let me = r.w.call("app.info", &json!({}))["address"].as_str().unwrap().to_string();
@@ -1426,7 +1437,7 @@ fn the_reward_of_a_block_mined_alone_is_mined_and_a_send_in_it_or_a_pools_split_
     let sent = goose_rules::codec::from_hex(&block_with(&r.p, 5001, me, &[(2, 100)])).unwrap();
     let txs = goose_rules::block::decode_block(&r.p, &sent).unwrap().1.txs;
     let look = |height: u64, body: Body, pays: u64| {
-        r.pool.blocks.lock().unwrap().insert(height, block_of(&r.p, height, me, body));
+        r.pool.blocks.lock().unwrap().insert(height, block_of(&r.p, height, [0; 32], me, body));
         r.pool.balance.fetch_add(pays, Ordering::SeqCst);
         r.block();
         r.w.tick();
@@ -1439,8 +1450,104 @@ fn the_reward_of_a_block_mined_alone_is_mined_and_a_send_in_it_or_a_pools_split_
         (text("kind"), text("amount_goose"), x["other"].is_string())
     };
     let got: Vec<_> = a["items"].as_array().unwrap().iter().map(line).collect();
-    let want = [("received", "0.0000007", false), ("mined", "0.0000005", false), ("received", "0.000001", true)];
+    let want = [("received", "0.0000007", false), ("received", "0.0000005", false), ("received", "0.000001", true)];
     assert_eq!(got, want.map(|(k, v, o)| (k.to_string(), v.to_string(), o)), "{a}");
+}
+
+#[test]
+fn a_pool_block_after_a_replaced_tip_does_not_explain_the_balance_change() {
+    use goose_rules::codec::{self, Body};
+    let r = rig_at("payout-replaced-tip", false, 101);
+    let a = ok(r.w.call("app.info", &json!({})));
+    let me = goose_wallet::addr::decode(a["address"].as_str().unwrap()).unwrap();
+    let id = |b: &str| {
+        let raw = codec::from_hex(b).unwrap();
+        codec::block_id(&r.p, &raw[..r.p.header_len()])
+    };
+    // The balance the wallet starts from already includes the old block's 50.
+    let old = block_with(&r.p, 101, me, &[(2, 50)]);
+    *r.pool.tip_text.lock().unwrap() = Some(codec::to_hex(&id(&old)));
+    r.pool.blocks.lock().unwrap().insert(101, old);
+    r.w.tick(); // the account is the same, but the tip is remembered all the same
+
+    let replaced = block_with(&r.p, 101, me, &[(2, 70)]);
+    let next = block_of(&r.p, 102, id(&replaced), [9; 32], Body::new(vec![(me, 1)], vec![], vec![]));
+    *r.pool.tip_text.lock().unwrap() = Some(codec::to_hex(&id(&next)));
+    r.pool.blocks.lock().unwrap().extend([(101, replaced), (102, next)]);
+    r.pool.balance.fetch_add(70 + 50 - 50, Ordering::SeqCst);
+    r.block();
+    r.w.tick();
+
+    let a = ok(r.w.call("wallet.activity", &json!({})));
+    let lines = a["items"].as_array().unwrap();
+    assert_eq!(lines.len(), 1, "{a}");
+    assert_eq!(lines[0]["kind"], "received", "{a}");
+    assert_eq!(lines[0]["amount_goose"], "0.0000007", "{a}");
+    assert!(lines[0]["other"].is_null(), "{a}");
+}
+
+#[test]
+fn a_linked_payout_is_listed_after_the_drips_when_they_fit() {
+    use goose_rules::block::{miners_part, step_a};
+    use goose_rules::codec::{self, Body};
+    let r = rig_at("payout-and-drips", false, 101);
+    let a = ok(r.w.call("app.info", &json!({})));
+    let me = goose_wallet::addr::decode(a["address"].as_str().unwrap()).unwrap();
+    let mut other = me;
+    other[0] ^= 1; // The split requires two distinct addresses.
+    let split = || {
+        let mut entries = vec![(me, 1), (other, 3)];
+        entries.sort();
+        Body::new(entries, vec![], vec![])
+    };
+    let set_tip = |height, prev, body| {
+        let block = block_of(&r.p, height, prev, [9; 32], body);
+        let raw = codec::from_hex(&block).unwrap();
+        let id = codec::block_id(&r.p, &raw[..r.p.header_len()]);
+        r.pool.blocks.lock().unwrap().insert(height, block);
+        *r.pool.tip_text.lock().unwrap() = Some(codec::to_hex(&id));
+        id
+    };
+    let gross = r.p.vault_drip_blocks.to_string();
+    let set_drips = |left: u64| {
+        let v = json!({"vesting": [{"orig": "1000", "left": left.to_string()}],
+                       "held": [{"gross": gross, "release": "102"}]});
+        *r.pool.drips.lock().unwrap() = v.as_object().unwrap().clone();
+    };
+    let prev = set_tip(101, [0; 32], Body::new(vec![], vec![], vec![]));
+    set_drips(1000);
+    r.w.tick();
+
+    let mut state = r.p.genesis_state().unwrap();
+    for h in r.p.genesis_height + 1..102 {
+        state.mined += step_a(&r.p, &state, h).reward;
+    }
+    let payout = miners_part(step_a(&r.p, &state, 102).reward, r.p.dev_share) / 4;
+    let prev = set_tip(102, prev, split());
+    set_drips(993);
+    r.pool.balance.fetch_add(7 + 1 + payout, Ordering::SeqCst);
+    r.block();
+    r.w.tick();
+    let a = ok(r.w.call("wallet.activity", &json!({})));
+    let before = a["items"].as_array().unwrap();
+    let amount = goose_wallet::send::show_amount(payout, r.p.coin);
+    assert_eq!(before.len(), 3, "{a}");
+    for (kind, amount) in [("pool", "0.00000007"), ("vault", "0.00000001"), ("payout", amount.as_str())] {
+        assert!(before.iter().any(|x| x["kind"] == kind && x["amount_goose"] == amount), "{a}");
+    }
+
+    // The pool and vault drip another 8 between them, but the balance rises by only 7.
+    set_tip(103, prev, split());
+    set_drips(986);
+    r.pool.balance.fetch_add(7, Ordering::SeqCst);
+    r.block();
+    r.w.tick();
+    let a = ok(r.w.call("wallet.activity", &json!({})));
+    let lines = a["items"].as_array().unwrap();
+    assert_eq!(lines.len(), 4, "{a}");
+    assert_eq!(lines[0]["kind"], "received", "{a}");
+    assert_eq!(lines[0]["amount_goose"], "0.00000007", "{a}");
+    assert_eq!(&lines[1..], before.as_slice(), "{a}");
 }
 
 /// The wallet's first send, as the body of a block would hold it.
@@ -1461,7 +1568,7 @@ fn an_older_pools_block_with_other_sends_than_its_header_names_does_not_show_a_s
     let tip = r.pool.height.load(Ordering::SeqCst);
     // the tip block holds the wallet's send, but its header names an empty body
     let empty = block_with(&r.p, tip, [7; 32], &[]);
-    let honest = block_of(&r.p, tip, [9; 32], first_send_body(&r));
+    let honest = block_of(&r.p, tip, [0; 32], [9; 32], first_send_body(&r));
     r.pool.blocks.lock().unwrap().insert(tip, spliced(&r.p, &empty, &honest));
     for _ in 0..6 {
         r.w.tick();
@@ -1507,7 +1614,7 @@ fn block_sends(p: &Params, height: u64, sends: &[(u8, u8, u64)]) -> String {
     let send = |&(from, to, amount): &(u8, u8, u64)| {
         Tx::Send(Send { from: at(from), to: at(to), amount, fee: p.min_fee, nonce: 1, pk: None, sig: vec![0; SIG_LEN] })
     };
-    block_of(p, height, [9; 32], Body::new(vec![], vec![], sends.iter().map(send).collect()))
+    block_of(p, height, [0; 32], [9; 32], Body::new(vec![], vec![], sends.iter().map(send).collect()))
 }
 
 #[test]
@@ -1612,6 +1719,386 @@ fn reopened(r: &mut Rig) {
     r.w = open(&r.tmp.join("w"), r.genesis, &r.pool.url);
     ok(r.w.call("wallet.unlock", &json!({"password": null})));
     r.w.take_events();
+}
+
+impl Rig {
+    fn income_tip(&self, height: u64, balance: u64, kind: &str, payment: u64) {
+        use goose_rules::codec::{self, Body};
+        let a = ok(self.w.call("app.info", &json!({})));
+        let me = goose_wallet::addr::decode(a["address"].as_str().unwrap()).unwrap();
+        let tip = self.pool.tip_text.lock().unwrap().clone();
+        let prev = tip.unwrap_or_else(|| format!("{:064x}", self.pool.tip_id.load(Ordering::SeqCst)));
+        let prev = if kind == "fork" { [0; 32] } else { codec::from_hex(&prev).unwrap().try_into().unwrap() };
+        let mut split = if kind == "payout" { vec![(me, 1), ([9; 32], 1)] } else { vec![] };
+        split.sort();
+        let txs = if payment == 0 { vec![] } else {
+            let raw = codec::from_hex(&block_with(&self.p, height, me, &[(2, payment)])).unwrap();
+            goose_rules::block::decode_block(&self.p, &raw).unwrap().1.txs
+        };
+        let miner = if kind == "mined" { me } else { [9; 32] };
+        let block = block_of(&self.p, height, prev, miner, Body::new(split, vec![], txs));
+        let raw = codec::from_hex(&block).unwrap();
+        *self.pool.tip_text.lock().unwrap() = Some(codec::to_hex(&codec::block_id(&self.p, &raw[..self.p.header_len()])));
+        self.pool.blocks.lock().unwrap().insert(height, block);
+        self.pool.height.store(height, Ordering::SeqCst);
+        self.pool.balance.store(10 * self.p.coin - 1000 + balance, Ordering::SeqCst);
+    }
+
+    fn income_at(&self, height: u64, balance: u64, kind: &str, payment: u64) {
+        self.income_tip(height, balance, kind, payment);
+        self.w.tick();
+    }
+
+    fn vesting(&self, left: Option<u64>) {
+        let tranches: Vec<_> = left.into_iter().map(|n| json!({"orig": "1000", "left": n.to_string()})).collect();
+        self.pool.drips.lock().unwrap().insert("vesting".into(), json!(tranches));
+    }
+
+    fn income_is(&self, expected: &[(&str, u64)]) {
+        let a = ok(self.w.call("wallet.activity", &json!({})));
+        let got: Vec<_> = a["items"].as_array().unwrap().iter().rev().filter(|x| x["kind"] != "sent")
+            .map(|x| (x["kind"].as_str().unwrap(), x["amount_goose"].as_str().unwrap().to_owned())).collect();
+        let want: Vec<_> = expected.iter().map(|&(k, n)| (k, goose_wallet::send::show_amount(n, self.p.coin))).collect();
+        assert_eq!(got, want, "{a}");
+    }
+
+    fn seen(&self) -> Value {
+        let v: Value = serde_json::from_slice(&std::fs::read(self.tmp.join("w/activity.json")).unwrap()).unwrap();
+        v["seen"].clone()
+    }
+}
+
+#[test]
+fn mining_that_returns_is_listed_once_even_when_the_wallet_was_closed_or_locked() {
+    for mode in ["open", "restarted", "unlocked"] {
+        let mut r = rig_at(mode, false, 100);
+        r.income_at(101, 1050, "mined", 0);
+        r.income_tip(101, 1000, "fork", 0);
+        if mode == "restarted" {
+            reopen(&mut r);
+        } else if mode == "unlocked" {
+            ok(r.w.call("wallet.lock", &json!({})));
+            ok(r.w.call("wallet.unlock", &json!({"password": null})));
+        }
+        r.w.tick();
+        let seen = r.seen();
+        assert_eq!((&seen["owed"], &seen["owed_at"], &seen["owed_mined"], &seen["doubt"]), (&json!("50"), &json!("101"), &json!("50"), &json!("0")));
+        r.w.tick();
+        assert_eq!(r.seen(), seen);
+        r.income_at(102, 1050, "payout", 0);
+        r.income_is(&[("mined", 50)]);
+        assert_eq!(r.seen()["owed_mined"], "0");
+    }
+}
+
+#[test]
+fn a_drip_is_listed_even_when_mining_is_lost_or_pays_back_listed_money() {
+    for (dip_height, dip_balance, dip_left, after, owed) in [(101, 1000, 1000, 1070, "10"), (102, 1030, 970, 1080, "0")] {
+        let r = rig_at(&format!("dip-drip-{dip_height}"), false, 100);
+        r.vesting(Some(1000));
+        r.income_at(101, 1050, "mined", 0);
+        r.vesting(Some(dip_left));
+        r.income_at(dip_height, dip_balance, "fork", 0);
+        r.vesting(Some(970));
+        r.income_at(dip_height + 1, after, "payout", 0);
+        r.income_is(&[("mined", 50), ("pool", 30)]);
+        assert_eq!(r.lines_of("pool")[0]["height"].as_u64(), Some(102));
+        assert_eq!(r.seen()["owed"], owed);
+    }
+}
+
+#[test]
+fn a_payment_that_lands_again_beside_a_payout_keeps_its_one_named_line() {
+    for saw_dip in [false, true] {
+        let r = rig_at(&format!("payment-again-{saw_dip}"), false, 100);
+        r.income_at(101, 1050, "plain", 50);
+        if saw_dip {
+            r.income_at(101, 1000, "fork", 0);
+        } else {
+            r.income_tip(101, 1000, "fork", 0);
+        }
+        r.income_at(102, 1100, "payout", 50);
+        r.income_is(&[("received", 50), (if saw_dip { "payout" } else { "received" }, 50)]);
+        assert_eq!(r.lines_of("received").iter().filter(|x| x["id"].is_string()).count(), 1);
+    }
+}
+
+#[test]
+fn another_wallets_send_casts_doubt_only_when_the_blocks_do_not_link() {
+    for (watched, restart, linked) in [(false, false, false), (true, false, false), (false, true, false), (true, true, false), (false, false, true)] {
+        let mut r = rig_at(&format!("other-send-{watched}-{restart}-{linked}"), watched, 100);
+        r.income_at(101, 1050, "mined", 0);
+        r.pool.nonce.store(1, Ordering::SeqCst);
+        let (h, b, kind) = if linked { (102, 1040, "plain") } else { (101, 990, "fork") };
+        r.income_tip(h, b, kind, 0);
+        if restart {
+            reopen(&mut r);
+        }
+        r.w.tick();
+        assert_eq!(r.seen()["owed"], "0");
+        assert_eq!(r.seen()["doubt"], if linked { "0" } else { "50" });
+        r.income_at(h + 1, b + 50, "payout", 0);
+        r.income_at(h + 2, b + 100, "payout", 0);
+        r.income_is(&[("mined", 50), (if linked { "payout" } else { "received" }, 50), ("payout", 50)]);
+    }
+}
+
+#[test]
+fn income_while_closed_leaves_the_owed_amount_for_later_mining() {
+    let mut r = rig_at("closed-while-owed", false, 100);
+    r.income_at(101, 1050, "mined", 0);
+    r.income_at(101, 1000, "fork", 0);
+    r.income_tip(102, 1050, "plain", 0);
+    reopen(&mut r);
+    r.w.tick();
+    assert_eq!(r.seen()["owed"], "50");
+    r.income_at(103, 1100, "payout", 0);
+    r.income_is(&[("mined", 50), ("closed", 50)]);
+}
+
+#[test]
+fn linked_payouts_keep_their_own_line_after_a_restart_or_lag() {
+    use goose_rules::block::{miners_part, step_a};
+    for (lag, payment, long) in [(false, 0, false), (false, 70, false), (true, 0, false), (true, 70, false), (false, 70, true)] {
+        let mut r = rig_at(&format!("payout-gap-{lag}-{payment}-{long}"), false, 101);
+        let mut state = r.p.genesis_state().unwrap();
+        let mut payout = 0;
+        for h in r.p.genesis_height + 1..=103 {
+            let reward = step_a(&r.p, &state, h).reward;
+            state.mined += reward;
+            if h >= 102 {
+                payout += miners_part(reward, r.p.dev_share) / 2;
+                r.income_tip(h, 1000 + payout + payment, "payout", if h == 102 { payment } else { 0 });
+            }
+        }
+        if long {
+            r.income_tip(142, 1000 + payout + payment, "plain", 0);
+        }
+        if lag {
+            let tip = r.pool.tip_text.lock().unwrap().take();
+            r.pool.height.store(100, Ordering::SeqCst);
+            r.w.tick();
+            assert_eq!(r.seen()["height"], "101");
+            r.pool.height.store(103, Ordering::SeqCst);
+            *r.pool.tip_text.lock().unwrap() = tip;
+        } else {
+            reopen(&mut r);
+        }
+        let before = r.pool.blocks_asked.load(Ordering::SeqCst);
+        r.w.tick();
+        let kind = if lag { "received" } else { "closed" };
+        if long {
+            r.income_is(&[(kind, payout + payment)]);
+        } else if payment > 0 {
+            r.income_is(&[("payout", payout), (kind, payment)]);
+        } else {
+            r.income_is(&[("payout", payout)]);
+        }
+        assert_eq!(r.pool.blocks_asked.load(Ordering::SeqCst) - before, if long { 0 } else { 2 });
+    }
+}
+
+#[test]
+fn a_payment_hiding_a_mining_loss_is_found_even_across_a_gap() {
+    for restart in [true, false] {
+        let mut r = rig_at(&format!("hidden-gap-{restart}"), false, 100);
+        r.income_at(101, 1050, "mined", 0);
+        r.income_tip(101, 1000, "fork", 0);
+        let h = if restart { 102 } else { 142 };
+        r.income_tip(h, 1070, "plain", 70);
+        if restart {
+            reopen(&mut r);
+        }
+        r.w.tick();
+        assert_eq!(r.seen()["doubt"], "50");
+        r.income_at(h + 1, 1120, "payout", 0);
+        r.income_at(h + 2, 1170, "payout", 0);
+        r.income_is(&[("mined", 50), (if restart { "closed" } else { "received" }, 20), ("received", 50), ("payout", 50)]);
+    }
+}
+
+#[test]
+fn an_equal_balance_fork_is_checked_at_the_next_change() {
+    for replacement in ["payment", "mining"] {
+        let r = rig_at(replacement, false, 100);
+        r.income_at(101, 1050, "mined", 0);
+        assert_eq!(r.seen()["trail"][1]["mining"], "50");
+        let before = r.pool.blocks_asked.load(Ordering::SeqCst);
+        let (kind, payment) = if replacement == "payment" { ("fork", 50) } else { ("mined", 0) };
+        *r.pool.tip_text.lock().unwrap() = Some("00".repeat(32));
+        r.income_at(101, 1050, kind, payment);
+        assert_eq!(r.pool.blocks_asked.load(Ordering::SeqCst), before);
+        assert_eq!(r.seen()["doubt"], "0");
+        r.income_is(&[("mined", 50)]);
+        r.income_at(102, 1100, "payout", 0);
+        r.income_at(103, 1150, "payout", 0);
+        r.income_is(&[("mined", 50), ("received", 50), ("payout", 50)]);
+    }
+}
+
+#[test]
+fn mining_that_paid_back_a_visible_fall_is_tracked_after_a_restart() {
+    let mut r = rig_at("lost-repayment", false, 100);
+    r.income_at(101, 1050, "mined", 0);
+    r.income_at(101, 1000, "fork", 0);
+    assert_eq!((r.seen()["owed"].clone(), r.seen()["doubt"].clone()), (json!("50"), json!("0")));
+    r.income_tip(102, 1050, "payout", 0);
+    reopen(&mut r);
+    r.w.tick();
+    assert_eq!(r.seen()["owed"], "0");
+    r.income_is(&[("mined", 50)]);
+    r.income_at(102, 1070, "fork", 70);
+    assert_eq!(r.seen()["doubt"], "50");
+}
+
+#[test]
+fn the_fork_walk_checks_the_old_marks_and_then_the_tip() {
+    use goose_rules::codec::{self, Body};
+    use goose_wallet_app::income::{fork, Fork, Look};
+    use goose_wallet_app::store::{Mark, TRAIL};
+    let p = goose_wallet::params_for(NET, &tp(), Some(1_700_000_000)).unwrap();
+    let block = |h, parent| codec::from_hex(&block_of(&p, h, [parent; 32], [9; 32], Body::new(vec![], vec![], vec![]))).unwrap();
+    let id = |b: &[u8]| codec::to_hex(&codec::block_id(&p, &b[..p.header_len()]));
+    let end = TRAIL as u64 + 1;
+    let old: Vec<_> = (1..=end).map(|h| block(h, 0)).collect();
+    let new: Vec<_> = (1..=end).map(|h| block(h, 1)).collect();
+    let trail: Vec<_> = old.iter().take(TRAIL).enumerate().map(|(i, b)| Mark { height: i as u64 + 1, id: id(b), mining: 50 }).collect();
+    let tip = id(&new[TRAIL]);
+    let last = trail.last().unwrap().id.as_str();
+    let no_read = |_: u64| -> Option<Vec<u8>> { panic!("the tips already answer this") };
+    assert_eq!(fork(no_read, &p, &[], None, &Look::default(), end, Some(&tip)), Fork::Unknown);
+    assert_eq!(fork(no_read, &p, &trail, Some(last), &Look::default(), end, None), Fork::Unknown);
+    assert_eq!(fork(no_read, &p, &trail, None, &Look::default(), end - 1, Some(last)), Fork::At(TRAIL));
+    let linked = Look { linked: true, ..Look::default() };
+    assert_eq!(fork(no_read, &p, &trail, Some(last), &linked, end, Some(&tip)), Fork::At(TRAIL));
+    // Requests that fail are counted from one, across the marks and the final tip.
+    for (keep, apart, fails, wrong_tip, expected, reads) in [
+        (0, false, &[][..], false, Fork::Deeper, 5),
+        (2, false, &[1][..], false, Fork::At(2), 5),
+        (0, false, &[1, 2][..], false, Fork::Unknown, 2),
+        (0, false, &[1, 3][..], false, Fork::Unknown, 3),
+        (0, false, &[][..], true, Fork::Unknown, 5),
+        (4, true, &[][..], false, Fork::Unknown, 1),
+        (0, false, &[1, 6][..], false, Fork::Deeper, 7),
+    ] {
+        let mut asked = 0;
+        let read = |h| {
+            asked += 1;
+            let blocks = if h <= keep || h == end && wrong_tip { &old } else { &new };
+            (!fails.contains(&asked)).then(|| blocks[h as usize - 1].clone())
+        };
+        assert_eq!(fork(read, &p, &trail, Some(last), &Look { apart, ..Look::default() }, end, Some(&tip)), expected);
+        assert_eq!(asked, reads);
+    }
+}
+
+#[test]
+fn a_payment_that_lands_again_cannot_pay_back_mining_debt() {
+    let r = rig_at("mining-and-payment-debt", false, 100);
+    r.income_at(101, 1120, "mined", 70);
+    r.income_at(101, 1050, "fork", 50);
+    assert_eq!(r.seen()["owed"], "70");
+    r.income_at(102, 1120, "plain", 70);
+    assert_eq!(r.seen()["owed"], "50");
+    r.income_at(103, 1170, "payout", 0);
+    r.income_is(&[("received", 70), ("mined", 50)]);
+    assert_eq!(r.seen()["owed"], "0");
+}
+
+#[test]
+fn a_fork_accounts_for_the_hidden_and_visible_parts_of_the_loss() {
+    use goose_wallet_app::income::{account_for_fork, Fork, Look};
+    use goose_wallet_app::store::{Mark, Seen};
+    for (fork, fall, owed_mined, doubt, kept) in [
+        (Fork::At(1), 20, 20, 37, 1),
+        (Fork::At(2), 20, 0, 7, 2),
+        (Fork::Deeper, 20, 20, 80, 0),
+        (Fork::Unknown, 20, 20, 77, 2),
+        (Fork::Unknown, 200, 100, 7, 2),
+    ] {
+        let mut seen = Seen { doubt: 7, ..Seen::default() };
+        seen.trail = (1..=2).map(|height| Mark { height, id: format!("{height:064x}"), mining: if height == 1 { 40 } else { 50 } }).collect();
+        account_for_fork(&mut seen, fork, fall, 3, |n| if n == DEEP { 100 } else { 75 });
+        assert_eq!((seen.owed, seen.owed_mined, seen.doubt, seen.trail.len()), (fall, owed_mined, doubt, kept));
+        if fork == Fork::Unknown {
+            assert!(seen.trail.iter().all(|m| m.mining == 0));
+        }
+    }
+    let mut seen = Seen { owed: 70, owed_mined: 50, ..Seen::default() };
+    let look = Look { payout: 30, linked: true, ..Look::default() };
+    assert_eq!(look.after_drips(70, 40, &mut seen), (0, 0, 0));
+    assert_eq!((seen.owed, seen.owed_mined), (20, 20));
+}
+
+#[test]
+fn the_newest_four_distinct_marks_are_kept() {
+    use goose_wallet_app::store::{Seen, TRAIL};
+    let mut seen = Seen::default();
+    let h = TRAIL as u64 + 1;
+    for height in 1..=h {
+        seen.mark(height, Some(&format!("{height:064x}")), 50);
+    }
+    seen.mark(h, Some(&format!("{h:064x}")), 20);
+    assert_eq!((seen.trail.len(), seen.trail[0].height, seen.trail.last().unwrap().mining), (TRAIL, 2, 70));
+    seen.mark(h, None, 0);
+    assert!(seen.trail.is_empty());
+}
+
+#[test]
+fn a_wallet_without_mining_lines_does_not_walk_the_trail() {
+    let r = rig_at("no-mining-to-lose", false, 100);
+    r.income_at(101, 1050, "plain", 50);
+    let before = r.pool.blocks_asked.load(Ordering::SeqCst);
+    r.income_at(102, 1070, "fork", 0);
+    assert_eq!(r.pool.blocks_asked.load(Ordering::SeqCst), before + 1);
+}
+
+#[test]
+fn expired_debt_casts_doubt_only_for_the_mining_it_remembered() {
+    for mode in ["mined", "older-mined", "dropped", "payment"] {
+        let mut r = rig_at(&format!("owed-expired-{mode}"), false, 100);
+        if mode == "payment" {
+            r.income_at(101, 2000, "plain", 1000);
+        } else {
+            r.income_at(101, 1050, "mined", 0);
+        }
+        let fall = if mode == "older-mined" {
+            r.income_at(250, 1050, "plain", 0);
+            r.income_tip(101, 1050, "fork", 0);
+            251
+        } else {
+            101
+        };
+        r.income_at(fall, 1000, "fork", 0);
+        if mode == "dropped" {
+            edit_activity(&r, |items| items.retain(|x| x["kind"] != "mined"));
+            reopen(&mut r);
+            r.w.tick();
+        }
+        r.income_at(fall + 100, 1000, "plain", 0);
+        r.income_at(fall + 101, 1050, "mined", 0);
+        r.income_at(fall + 102, 1100, "mined", 0);
+        match mode {
+            "payment" => r.income_is(&[("received", 1000), ("mined", 50), ("mined", 50)]),
+            "dropped" => r.income_is(&[("received", 50), ("mined", 50)]),
+            _ => r.income_is(&[("mined", 50), ("received", 50), ("mined", 50)]),
+        }
+    }
+}
+
+#[test]
+fn a_vanished_tranche_in_unlinked_blocks_is_not_a_drip_or_a_debt() {
+    for balance in [1040, 1100] {
+        let r = rig_at(&format!("tranche-gone-{balance}"), false, 100);
+        r.vesting(Some(1000));
+        r.income_at(101, 1050, "mined", 0);
+        r.vesting(None);
+        r.income_at(102, balance, "fork", 0);
+        let expected = [("mined", 50), ("received", 50)];
+        r.income_is(&expected[..if balance < 1050 { 1 } else { 2 }]);
+        assert_eq!(r.seen()["owed"], "0");
+        assert_eq!(r.seen()["doubt"], "50");
+    }
 }
 
 #[test]
@@ -2350,4 +2837,90 @@ fn a_number_that_is_free_again_at_the_tip_is_used_again() {
     let to = Keys::from_secret(&[3u8; 32]).address();
     ok(r.w.call("wallet.send", &json!({"to": to, "amount": "0.7"})));
     assert_eq!(last_number(&r), "0");
+}
+
+// ---- saved mining totals ----
+
+impl Rig {
+    /// `all.mining` and `week.mining` of wallet.activity are both this many base units.
+    fn mined_is(&self, n: u64) {
+        let a = ok(self.w.call("wallet.activity", &json!({})));
+        let want = goose_wallet::send::show_amount(n, self.p.coin);
+        assert_eq!((&a["totals"]["all"]["mining"], &a["totals"]["week"]["mining"]), (&json!(want), &json!(want)), "{a}");
+    }
+}
+
+#[test]
+fn a_replaced_block_is_not_in_the_totals_and_returns_once() {
+    let mut r = rig_at("totals-replaced", false, 100);
+    r.mined_is(0);
+    r.income_at(101, 1050, "mined", 0);
+    r.mined_is(50);
+    r.income_at(101, 1000, "fork", 0);
+    r.mined_is(0);
+    reopen(&mut r);
+    r.w.tick();
+    r.mined_is(0);
+    r.income_at(102, 1050, "payout", 0); // the money is back: no new line
+    r.income_is(&[("mined", 50)]);
+    r.mined_is(50);
+}
+
+#[test]
+fn mining_after_a_debt_has_lapsed_counts_once() {
+    let r = rig_at("totals-lapsed", false, 100);
+    r.income_at(101, 1050, "mined", 0);
+    r.income_at(101, 1000, "fork", 0);
+    r.income_at(201, 1000, "plain", 0);
+    r.income_at(202, 1050, "mined", 0); // "received": it stands for the old line
+    r.income_is(&[("mined", 50), ("received", 50)]);
+    r.mined_is(50);
+    r.income_at(203, 1100, "mined", 0);
+    r.mined_is(100);
+}
+
+/// A node that still syncs shows old mining as new: its lines are written, but they are not in the totals.
+#[test]
+fn mining_seen_at_an_old_tip_is_not_in_the_totals() {
+    let r = rig_at("totals-old-tip", false, 100);
+    r.pool.tip_age.store(90_000, Ordering::SeqCst);
+    r.income_at(101, 1050, "mined", 0);
+    r.mined_is(0);
+    r.pool.tip_age.store(0, Ordering::SeqCst);
+    r.income_at(102, 1100, "mined", 0); // from the old tip on: still not known how old
+    r.mined_is(0);
+    r.income_at(103, 1150, "mined", 0);
+    r.mined_is(50);
+    // a tip of two hours ago may be yesterday's: what comes after it is not today's
+    r.pool.tip_age.store(7_200, Ordering::SeqCst);
+    r.income_at(104, 1200, "mined", 0);
+    r.income_at(105, 1250, "mined", 0);
+    r.income_is(&[("mined", 50); 5]);
+    r.mined_is(150);
+    let a = ok(r.w.call("wallet.activity", &json!({})));
+    assert_ne!(a["totals"]["today"]["mining"], a["totals"]["all"]["mining"]);
+}
+
+#[test]
+fn a_drip_is_in_the_totals_beside_mining() {
+    let r = rig_at("totals-drip", false, 100);
+    r.vesting(Some(1000));
+    r.income_at(101, 1050, "mined", 0);
+    r.vesting(Some(970));
+    r.income_at(102, 1080, "plain", 0);
+    r.income_is(&[("mined", 50), ("pool", 30)]);
+    r.mined_is(50);
+    let a = ok(r.w.call("wallet.activity", &json!({})));
+    assert_eq!(a["totals"]["all"]["pool"], json!(goose_wallet::send::show_amount(30, r.p.coin)));
+}
+
+#[test]
+fn a_payout_of_a_restart_is_in_the_totals() {
+    let mut r = rig_at("totals-closed", false, 100);
+    r.income_at(101, 1050, "mined", 0);
+    r.income_tip(102, 1100, "payout", 0);
+    reopen(&mut r);
+    r.w.tick();
+    r.income_is(&[("mined", 50), ("payout", 50)]);
+    r.mined_is(100);
 }

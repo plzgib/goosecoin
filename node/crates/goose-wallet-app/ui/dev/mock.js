@@ -114,7 +114,7 @@
     wallet: O.wallet, protected: fresh ? false : O.protected, passphrase: false, password: 'goose', words: null, address: fresh ? null : fakeAddr(3),
     height: 48212, balance: fresh ? 0n : toBase('2173.2494'), held: fresh ? 0n : toBase('131.82'), drip: fresh ? 0n : toBase('204.37'), nonce: fresh ? 0 : 14,
     items: fresh ? [] : [
-      ...Array.from({ length: 14 }, (_, i) => ({ kind: 'pool', amount_goose: '0.00003', other: null, id: null, height: 48210 - i, time: now() - 30 - i * 30, status: 'in block ' + (48210 - i) })),
+      ...Array.from({ length: 14 }, (_, i) => ({ kind: O.mode === 'pool' && i < 3 ? 'payout' : 'pool', amount_goose: '0.00003', other: null, id: null, height: 48210 - i, time: now() - 30 - i * 30, status: 'in block ' + (48210 - i) })),
       { kind: 'mined', amount_goose: '0.0017', other: null, id: null, height: 48205, time: now() - 180, status: 'in block 48205' },
       { kind: 'received', amount_goose: '1', other: others[0], id: 'tx-aa11', height: 48195, time: now() - 500, status: 'in block 48195' },
       { kind: 'pool', amount_goose: '3.184', other: null, id: null, height: 48120, time: now() - 2760, status: 'in block 48120' },
@@ -131,6 +131,12 @@
       acct: O.client === 'bundled' && O.kessler !== 'none' ? 'signed in' : 'none', acctName: O.client === 'bundled' && O.kessler !== 'none' ? 'goose-fan' : null, team: O.kessler === 'in' ? 'joined' : 'not joined', setup: '' },
     nextTx: 1, tip: now() - O.tip, refuseNext: O.refuse, syncUntil: 0,
   };
+  // the totals the wallet keeps (wallet.activity's totals), here summed from the made-up list; counting began three days ago
+  const counted = now() - 3 * 86400;
+  const totals = () => { const sum = back => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (back || 0)); const t0 = back == null ? 0 : d.getTime() / 1000, n = { mining: 0n, pool: 0n, vault: 0n };
+    for (const a of st.items) { const k = a.kind === 'mined' || a.kind === 'payout' ? 'mining' : a.kind; if (k in n && a.time >= t0) n[k] += toBase(a.amount_goose); }
+    return { mining: goose(n.mining), pool: goose(n.pool), vault: goose(n.vault) }; };
+    return { since: counted, today: sum(0), week: sum(6), all: sum(null) }; };
   if (O.pending && !fresh) for (let i = 0; i < 16; i++) st.items.unshift({ kind: 'sent', amount_goose: '0.25', other: others[i % 3], id: 'tx-wait-' + (i + 1), height: null, time: now() - 40 - i, status: 'on its way', _at: Date.now(), _stuck: true });
   const LINKS = { kessler_team: 'https://kessler.example/team/79', source: 'https://code.example/goosecoin/goosecoin', explorer: 'https://explorer.goosecoin.example/', kessler_signup: 'https://kessler.example/signup' };
   const opened = [];
@@ -434,7 +440,7 @@
         if (d && d.invHandle && fst.invoices.has(d.invHandle)) fst.invoices.get(d.invHandle).paidTx = id;
       }
       emit('balance', balance()); return Object.assign({ id, status: 'on its way', warnings: [] }, qv); },
-    'wallet.activity': () => { need('open'); return { items: st.items.map(({ _at, _total, _refuse, _stuck, ...x }) => x) }; },
+    'wallet.activity': () => { need('open'); return { items: st.items.map(({ _at, _total, _refuse, _stuck, ...x }) => x), totals: totals() }; },
     'message.sign': a => { need('open'); const text = msgText(a.text); return { address: st.address, message: text, proof: armor(text, st.address) }; },
     'report.send': a => { const tidy = v => String(v || '').replace(/\t/g, ' ').replace(/\u00ad/g, '').trim(), t = tidy(a.text), n = [...t].length; if (n < 5 || n > 1000) throw err('Write between 5 and 1,000 characters.');
       const doing = tidy(a.doing), contact = tidy(a.contact); if ([...doing].length > 500) throw err('Say what you were doing in 500 characters or fewer.');
@@ -875,7 +881,7 @@
     const m = st.mining, live = st.wallet !== 'none' && m.on && mstate() === 'mining';
     const add = (kind, amt) => { st.items.unshift({ kind, amount_goose: amt, other: null, id: null, height: st.height, time: now(), status: 'in block ' + st.height }); st.balance += toBase(amt); changed = true; };
     if (live && m.mode === 'alone' && st.height % 4 === 0) { m.blocks++; add('mined', '2.1748'); }
-    if (live && m.mode === 'pool' && st.height % 5 === 0) { add('pool', (3 + Math.random() * .3).toFixed(4)); add('vault', (1.7 + Math.random() * .2).toFixed(4)); }
+    if (live && m.mode === 'pool' && st.height % 5 === 0) { add('payout', '0.1748'); add('pool', (3 + Math.random() * .3).toFixed(4)); add('vault', (1.7 + Math.random() * .2).toFixed(4)); }
     emit('block', { height: st.height, time: st.tip }); if (changed && st.wallet === 'open') emit('balance', balance());
   }, O.fast ? 6000 : 30000);
   setInterval(() => { const m = st.mining; if (!m.on) return; if (m.mode === 'pool' && mstate() === 'mining' && Math.random() < .45) m.shares++; emit('mining', mining()); }, 3000);

@@ -29,7 +29,7 @@
 
   /* ---------- state ---------- */
   const S = { info: null, bal: null, chain: null, mining: null, settings: null, sci: null, up: null, upKnown: null, items: [], tab: 'wallet', path: [], mode: null, started: false,
-    tip: null, seen: null, pend: new Set(), landed: new Set(), refused: new Set(), thLock: 0, miningAt: 0, moved: null };
+    tip: null, seen: null, pend: new Set(), landed: new Set(), refused: new Set(), thLock: 0, miningAt: 0, moved: null, totals: null };
   // one app, two ways to run it: light ("mini", the goose pool reports the balance) or with its own node ("full").
   // The edition can change while the app is open (Settings, "Run my own node"), so it is read each time, never kept.
   const mini = () => !!S.info && S.info.edition === 'mini';
@@ -67,13 +67,13 @@
     const html = `<b>${esc(title)}</b>${sub ? `<span>${esc(sub)}</span>` : ''}`; if (t.el.dataset.h !== html) { t.el.dataset.h = html; t.el.innerHTML = html; }
     clearTimeout(t.timer); Object.assign(t, tally); t.timer = setTimeout(() => dropToast(t, true), ms); placeToasts();
   }
-  // payouts from mining, the goose pool and the science vault (a receipt with no sender and no send id is the block reward) only pop a toast when the person asked for it in Settings
+  // mining and science payouts only pop a toast when the person asked for it in Settings
   const mtoasts = () => !!(S.settings && S.settings.mining_toasts);
-  const QUIET = new Set(['pool', 'vault', 'rpay']);
+  const QUIET = new Set(['payout', 'pool', 'vault', 'rpay']);
   // a receipt with no sender counts as the block reward only when the same block also paid the pool or the vault; otherwise it may be a real receipt and keeps its toast
   const isPay = (a, items) => a.kind === 'received' && !actGo(a) && !a.other && a.height != null && items.some(x => (x.kind === 'pool' || x.kind === 'vault') && x.height != null && int(x.height) === int(a.height));
   // GOOSE that came in: one toast for each kind. More of the same kind while it shows is counted into it.
-  const MANY = new Map([['received', n => `Received ${n} times`], ['pool', n => `${n} goose pool payouts`], ['vault', n => `${n} science vault releases`]]);
+  const MANY = new Map([['received', n => `Received ${n} times`], ['payout', n => `${n} RandomX pool payouts`], ['pool', n => `${n} goose pool payouts`], ['vault', n => `${n} science vault releases`]]);
   function gotToast(kind, n, base, one, other, h) {
     const t = liveToast('got ' + kind); if (t) { n += t.n; base += t.base; }
     if (S.tab === 'faucet' && kind === 'received' && n === 1 && other && !mq.matches) {
@@ -90,6 +90,12 @@
     const was = Math.max(MINED.found, MINED.got); MINED.found += found; MINED.got += got; MINED.base += base; MINED.at = Date.now();
     const n = Math.max(MINED.found, MINED.got); if (n === was && !liveToast('mined')) return;   // this block was told already
     toast(n === 1 ? 'You found a block' : `You found ${n} blocks`, MINED.got ? '+' + fmt(fromBase(MINED.base)) + ' GOOSE' : 'The reward is on its way to your wallet.', 6000, '', 'mined');
+  }
+  // mining for a pool: the pool's node took a block this PC found. It can still be replaced, so no reward is promised
+  function poolBlockToast(n) {
+    if (!mtoasts()) return;
+    const t = liveToast('pool block'); if (t) n += t.n;
+    toast(n === 1 ? 'This PC found a block for the pool' : `This PC found ${n} blocks for the pool`, 'If a block stays in the chain, the pool’s miners share its reward.', 6000, '', 'pool block', { n });
   }
   const oops = e => { if (!coded(e)) toast('That did not work', e && e.message ? e.message : 'Try again in a moment.', 7000, 'calm'); };
 
@@ -202,11 +208,16 @@
   async function pullChain() { try { const c = await call('chain.status'); if (c.height != null) c.height = int(c.height); c.block_seconds = int(c.block_seconds) || 30; S.chain = c; if (c.tip_time != null) S.tip = int(c.tip_time); noteBlock(c.height, S.tip); paintChain(); if (S.tab === 'mine') mineUpd(); else if (S.tab === 'settings') setUpd(); else if (S.tab === 'explorer') EXPL.tick(); } catch (e) {} }
   let wPulling = false, wSeq = 0;
   async function pullWallet(force) {
-    if ((wPulling && !force) || S.mode !== 'app') return; wPulling = true; const seq = ++wSeq;
+    if ((wPulling && !force) || S.mode !== 'app') return; wPulling = true; const seq = ++wSeq, day = dayStart();
     try { const [b, a] = await Promise.all([call('wallet.balance').catch(e => { if (coded(e)) throw e; return S.bal; }), call('wallet.activity')]);   // the list shows also while the chain cannot be asked
-      if (seq !== wSeq) return; S.bal = b; S.actNote = typeof a.notice === 'string' ? a.notice.slice(0, 600) : ''; setItems(Array.isArray(a.items) ? a.items.filter(x => x && typeof x === 'object') : []); paintWallet(); if (S.tab === 'science') sciUpd(); else if (S.tab === 'mine') mineUpd(); }
+      if (seq !== wSeq) return; S.bal = b; S.totals = tidyTotals(a.totals); S.totalsDay = day; S.actNote = typeof a.notice === 'string' ? a.notice.slice(0, 600) : ''; setItems(Array.isArray(a.items) ? a.items.filter(x => x && typeof x === 'object') : []); paintWallet(); if (S.tab === 'science') sciUpd(); else if (S.tab === 'mine') mineUpd(); }
     catch (e) {} finally { if (seq === wSeq) wPulling = false; }
   }
+  // the totals the wallet keeps of what mining and science brought (wallet.activity's totals). null when they are not
+  // there or not whole: the activity list is summed then
+  const tidyTotals = t => t && int(t.since) > 0 && ['today', 'week', 'all'].every(p => t[p] && ['mining', 'pool', 'vault'].every(k => typeof t[p][k] === 'string')) ? t : null;
+  // the kept totals, only on the day they were asked for: after midnight their sums of today and this week are too high
+  const totalsNow = () => S.totals && S.totalsDay === dayStart() ? S.totals : null;
   async function pullMining() { try { setMining(await call('mining.status')); } catch (e) {} }
   async function pullScience() { const seq = ++sciSeq; try { const s = await call('science.status'); if (seq !== sciSeq) return; S.sci = tidyScience(s); S.moved = null; if (S.tab === 'science') sciUpd(); else if (S.tab === 'wallet') paintRun(); else if (S.tab === 'mine') mineUpd(); else if (S.tab === 'settings') setUpd(); rbPaint(); } catch (e) {} }
   async function pullSettings() { try { S.settings = tidySettings(await call('settings.get')); if (S.tab === 'settings') setUpd(); else if (S.tab === 'mine') mineUpd(); } catch (e) {} }
@@ -273,7 +284,7 @@
     if (prev && Date.now() < S.thLock) m = Object.assign({}, m, { threads: prev.threads });
     S.mining = m; S.miningAt = Date.now();
     MINE.rates.push(m.on && m.state === 'mining' ? m.hashrate : 0); if (MINE.rates.length > 140) MINE.rates.shift();
-    if (prev && m.blocks > prev.blocks) { minedToast(m.blocks - prev.blocks, 0, 0n); }
+    if (prev && m.blocks > prev.blocks) { const n = m.blocks - prev.blocks; if (m.mode === 'alone') minedToast(n, 0, 0n); else poolBlockToast(n); }
     if (prev && m.shares > prev.shares && S.tab === 'mine' && MINE.scene) MINE.scene.shares(m.shares - prev.shares);
     if (S.tab === 'mine') mineUpd();
     if (S.tab === 'wallet') paintRun();
@@ -282,9 +293,9 @@
   }
 
   /* ================= WALLET: the balance, the status card, what is not spendable yet, activity ================= */
-  const KINDS = new Map([['sent', 'var(--faint)'], ['received', 'var(--ink)'], ['closed', 'var(--ink)'], ['mined', 'var(--clay)'], ['pool', 'var(--mint)'], ['vault', 'var(--yolk)']]);
+  const KINDS = new Map([['sent', 'var(--faint)'], ['received', 'var(--ink)'], ['closed', 'var(--ink)'], ['mined', 'var(--clay)'], ['payout', 'var(--clay)'], ['pool', 'var(--mint)'], ['vault', 'var(--yolk)']]);
   const kindC = a => KINDS.get(a.kind) || K;
-  const actLabel = a => a.kind === 'sent' ? 'Sent to ' + shortA(a.other) : a.kind === 'received' ? (a.other ? 'From ' + shortA(a.other) : 'Received') : a.kind === 'closed' ? 'Received while the wallet was closed' : a.kind === 'mined' ? 'Mined a block' : a.kind === 'pool' ? 'Goose pool payout' : a.kind === 'vault' ? 'Science vault release' : String(a.kind);
+  const actLabel = a => a.kind === 'sent' ? 'Sent to ' + shortA(a.other) : a.kind === 'received' ? (a.other ? 'From ' + shortA(a.other) : 'Received') : a.kind === 'closed' ? 'Received while the wallet was closed' : a.kind === 'mined' ? 'Mined a block' : a.kind === 'payout' ? 'RandomX pool payout' : a.kind === 'pool' ? 'Goose pool payout' : a.kind === 'vault' ? 'Science vault release' : String(a.kind);
   // these three give markup-safe text: every word that came from the wallet, the node or a pool goes through esc()
   const dust = b => b > 0n && b < 10000n;   // under 0.0001 GOOSE: fmt would print "0.00"
   const amtW = (b, s) => dust(b) ? '<0.0001' : fmt(s != null ? s : fromBase(b));
@@ -334,14 +345,12 @@
     const [i] = balParts(), box = a.parentElement.clientWidth;
     a.style.fontSize = Math.max(30, Math.min(56, Math.floor((box - 110) / (i.length * .56 + 1.4)))) + 'px';
   }
-  // Mining brings up to three payouts for one block (the block reward, the goose pool, the science vault). They are one
-  // line a block with the total; its breakdown opens under it. A send, or a receipt from another wallet (its id opens the
-  // Explorer), is always its own line.
-  const isReward = a => a.height != null && (a.kind === 'mined' || a.kind === 'pool' || a.kind === 'vault');
-  // a receipt whose sender the wallet could not read joins a block's line only when a payout shares its block
+  // Mining and science payouts in one block share a line. Its breakdown opens under the total.
+  const isReward = a => a.height != null && PAYK.has(a.kind);
+  // a receipt with no sender or send link joins a block's line only beside a goose pool or science vault payout
   const isPayout = (a, heights) => isReward(a) || (a.height != null && a.kind === 'received' && !actGo(a) && !a.other && heights.has(int(a.height)));
   function actEntries(list, merge = true) {
-    const out = [], at = new Map(), heights = new Set(list.filter(isReward).map(a => int(a.height)));
+    const out = [], at = new Map(), heights = new Set(list.filter(a => a.height != null && (a.kind === 'pool' || a.kind === 'vault')).map(a => int(a.height)));
     for (const a of list) {
       if (!isPayout(a, heights)) { out.push({ a }); continue; }
       const h = int(a.height); let g = at.get(h);
@@ -363,7 +372,7 @@
     }
     return res;
   }
-  const payLabel = a => a.kind === 'pool' ? 'Goose pool payout' : a.kind === 'vault' ? 'Science vault release' : a.kind === 'received' ? 'Received' : 'Block reward';
+  const payLabel = a => a.kind === 'payout' ? 'RandomX pool payout' : a.kind === 'pool' ? 'Goose pool payout' : a.kind === 'vault' ? 'Science vault release' : a.kind === 'received' ? 'Received' : 'Block reward';
   const grpOpen = h => !!(S.actOpen && S.actOpen.has(h));
   // a run is open while a height remembered at its click lies in it: new payouts and the oldest lines falling off the
   // end of the list (the wallet keeps 200) move its ends, so its own key changes, but the remembered block stays inside
@@ -376,9 +385,9 @@
   const grpSub = (g, cls) => grpOpen(g.h) ? `<div class="gsub">${g.items.map(a => `<div class="${cls}"><i${cls === 'row' ? ' class="dot"' : ''} style="--c:${kindC(a)}"></i><div class="l"><b>${esc(payLabel(a))}</b></div><div class="r">${cls === 'row' ? actAmt(a) + '<span>GOOSE</span>' : `<span class="amt-s">${actAmt(a)}</span><span class="when"></span>`}</div></div>`).join('')}</div>` : '';
   const feedHTML = n => S.items.length ? actEntries(S.items).slice(0, n).map(e => e.run ? runHead(e, 'item', g => `<span class="r"><span class="amt-s">+${esc(amtW(g.base))}</span><span class="when">${esc(ago(g.time))}</span></span>`) + runSub(e, 'item') : e.items ? grpHead(e, 'item', g => `<span class="r"><span class="amt-s">+${esc(amtW(g.base))}</span><span class="when">${esc(ago(g.time))}</span></span>`) + grpSub(e, 'item') : (a => `<div class="item${a._new ? ' new' : ''}${actNo(a)}"><i style="--c:${kindC(a)}"></i><div class="l"><b>${actTitle(a)}</b><span>${actStatus(a, true)}</span></div><div class="r"><span class="amt-s">${actAmt(a)}</span><span class="when">${actAgo(a)}</span></div></div>`)(e.a)).join('')
     : '<p class="none">Nothing yet. GOOSE you mine, receive or send shows up here.</p>';
-  // what mining, the pool and the science vault brought in since local midnight, as far as the activity list goes back
-  const earnedToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); const t0 = d.getTime() / 1000;
-    return S.items.reduce((n, a) => (a.kind === 'mined' || a.kind === 'pool' || a.kind === 'vault') && int(a.time) >= t0 ? n + toBase(a.amount_goose) : n, 0n); };
+  // what mining and science brought in since local midnight: the wallet's total, else as far as the activity list goes back
+  const earnedToday = () => { const s = totalsNow(), t = s && s.today; if (t) return toBase(t.mining) + toBase(t.pool) + toBase(t.vault); const d = new Date(); d.setHours(0, 0, 0, 0); const t0 = d.getTime() / 1000;
+    return S.items.reduce((n, a) => PAYK.has(a.kind) && int(a.time) >= t0 ? n + toBase(a.amount_goose) : n, 0n); };
   // The status card: what this PC is doing now, in two lines. It only shows: mining and science are switched in the
   // bar at the bottom, and nothing on this tab ever turns science on.
   function paintRun() {
@@ -419,7 +428,7 @@
 
   // the filter on the "See all" sheet: one pick at a time; a line that came in while the wallet was closed counts as received
   const ACT_F = [['all', 'All'], ['received', 'Received'], ['sent', 'Sent'], ['mined', 'Mined'], ['pool', 'Pool'], ['vault', 'Vault']];
-  const actFits = a => S.actF === 'all' || (S.actF === 'received' ? a.kind === 'received' || a.kind === 'closed' : a.kind === S.actF);
+  const actFits = a => S.actF === 'all' || a.kind === S.actF || (S.actF === 'received' && a.kind === 'closed') || (S.actF === 'mined' && a.kind === 'payout');
   const actFilterHTML = () => `<div class="filt" role="group" aria-label="Show">${ACT_F.map(([k, w]) => `<button type="button" class="fbtn" data-act="act-filter" data-f="${k}" aria-pressed="${S.actF === k}">${w}</button>`).join('')}</div>`;
   const actRows = () => { const list = S.items.filter(actFits); return list.length ? actEntries(list, S.actF === 'all').map(e => e.run ? runHead(e, 'row', g => `<span class="r">+${esc(amtW(g.base))}<span>GOOSE · ${esc(ago(g.time))}</span></span>`) + runSub(e, 'row') : e.items ? grpHead(e, 'row', g => `<span class="r">+${esc(amtW(g.base))}<span>GOOSE · ${esc(ago(g.time))}</span></span>`) + grpSub(e, 'row') : (a => `<div class="row${actNo(a)}"><i class="dot" style="--c:${kindC(a)}"></i><div class="l"><b>${actTitle(a)}</b><span>${actStatus(a)} · ${actAgo(a)}</span></div><div class="r">${actAmt(a)}<span>GOOSE</span></div></div>`)(e.a)).join('') : S.items.length ? `<p>No ${esc(ACT_F.find(f => f[0] === S.actF)[1].toLowerCase())} lines yet.</p>` : '<p>Nothing yet. GOOSE you mine, receive or send shows up here.</p>'; };
   const ACT = Object.create(null), FORMS = Object.create(null), IN = Object.create(null), CH = Object.create(null);
@@ -696,7 +705,7 @@
      science runs, and stops to honk at every block the chain finds. Bites out of the campus are the science task's
      progress, when the wallet knows it. The two cards on the scene and the tape under them carry the numbers and
      the controls. Nothing on this tab turns GPU science on. */
-  const PAYK = new Set(['mined', 'pool', 'vault']);   // what mining and science bring in
+  const PAYK = new Set(['mined', 'payout', 'pool', 'vault']);   // what mining and science bring in
   const SES = { earned: 0n, paid: 0 };                // GOOSE they brought to this wallet since the app opened
   const MINE = { canvas: null, scene: null, rates: [], blocks: [], heights: null, prog: 0 };
   const rng = (cls, id, attrs) => `<div class="rng ${cls}"><span class="bar"></span><span class="fill"></span><input type="range" id="${id}" ${attrs}></div>`;
@@ -783,7 +792,7 @@
   function paidIn(kind, g) {
     SES.earned += g.base; SES.paid += g.n;
     const amt = '+' + esc(fmt(fromBase(g.base), 4, 4));
-    mineCallout(kind === 'pool' ? `Goose pool payout ${amt} <small>GOOSE</small>` : kind === 'vault' ? `Science vault release ${amt} <small>GOOSE</small>` : `${amt} <small>GOOSE${g.h != null ? ' · block ' + num(g.h) : ''}</small>`, kind === 'mined' ? 'earned' : kind === 'pool' ? 'pool' : 'sci');
+    mineCallout(kind === 'pool' ? `Goose pool payout ${amt} <small>GOOSE</small>` : kind === 'vault' ? `Science vault release ${amt} <small>GOOSE</small>` : `${amt} <small>GOOSE${g.h != null ? ' · block ' + num(g.h) : ''}</small>`, kind === 'pool' ? 'pool' : kind === 'vault' ? 'sci' : 'earned');
   }
   // what the scene acts out. The last progress the wallet told is kept while no task runs, so a pause never reads as a fresh task.
   function mineFeed() {
@@ -813,10 +822,14 @@
     const html = '<span class="tape-lbl">Blocks</span>' + cells + (B.length < 3 ? `<span class="tape-none">${B.length ? 'New blocks land here as the chain finds them.' : 'No blocks yet. They show up here as the chain finds them.'}</span>` : '');
     if (box.dataset.h !== html) { box.dataset.h = html; box.innerHTML = html; }
   }
-  // GOOSE that mining brought in (mined blocks and goose pool payouts) since a time, as far as the activity list goes back
-  const minedSince = t0 => S.items.reduce((n, a) => (a.kind === 'mined' || a.kind === 'pool') && int(a.time) >= t0 ? n + toBase(a.amount_goose) : n, 0n);
+  // GOOSE from mined blocks, RandomX pool payouts and goose pool payouts since a time
+  const minedSince = t0 => S.items.reduce((n, a) => (a.kind === 'mined' || a.kind === 'payout' || a.kind === 'pool') && int(a.time) >= t0 ? n + toBase(a.amount_goose) : n, 0n);
   const dayStart = (back = 0) => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - back); return d.getTime() / 1000; };
   const g4 = b => '+' + fmt(fromBase(b), 4, 4);
+  // what mining brought in a period ('today', 'week' or 'all') that began at t0: the wallet's total, else the list's lines
+  const minedIn = (p, t0) => { const s = totalsNow(); return s ? toBase(s[p].mining) + toBase(s[p].pool) : minedSince(t0); };
+  // the words under that total: since when the wallet counts, when that is later than the period began, else `plain`
+  const sinceWords = (t0, plain) => { const s = totalsNow(), t = s && int(s.since); if (!t || t <= t0) return plain; const d = new Date(t * 1000); return `GOOSE since ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`; };
   // the goose pool's own numbers (pool.stats): asked once a minute while the Mine tab is open
   async function pullPoolStats() {
     try { S.pstats = await call('pool.stats'); S.pErr = ''; } catch (e) { S.pErr = e.message || 'The goose pool is not answering.'; }
@@ -863,9 +876,8 @@
       + st('Your shares today', me ? num(me.shares.day) : '0', me && p.shares.day ? (me.shares.day / p.shares.day * 100).toFixed(1) + '% of the pool\'s' : 'none today')
       + st('Your uptime', me ? pct(me.uptime.day) : '–', me ? pct(me.uptime.week) + ' over 7 days' : 'today') + st('Next pool block pays you', nextCut(p) != null ? nextCut(p) : '–', 'GOOSE, your part of a block');
     if (box.dataset.h !== html) { box.dataset.h = html; box.innerHTML = html; }
-    put('p-day', g4(minedSince(dayStart()))); put('p-week', g4(minedSince(dayStart(6)))); put('p-all', g4(minedSince(0)));
-    ['p-day', 'p-week', 'p-all'].forEach(k => put(k + '-d', 'GOOSE'));
-    put('p-src', 'Mined blocks and goose pool payouts in this wallet\'s activity' + (src() ? ', ' + src() : '') + '.');
+    [['p-day', 'today', dayStart()], ['p-week', 'week', dayStart(6)], ['p-all', 'all', 0]].forEach(([k, p, t0]) => { put(k, g4(minedIn(p, t0))); put(k + '-d', sinceWords(t0, 'GOOSE')); });
+    put('p-src', 'What mining and the goose pool paid this wallet' + (src() ? ', ' + src() : '') + '.');
   }
   function mineUpd() {
     if (S.tab !== 'mine' || !$('#raid')) return;
@@ -878,9 +890,9 @@
     const alone = !!m && m.mode === 'alone';
     mineCtl(m, live, alone);
     put('m-sh', !m ? '…' : alone ? '–' : num(m.shares)); put('m-sh-d', !m ? '' : alone ? 'mining alone: no shares' : 'accepted by the RandomX pool');
-    put('m-bl', !m ? '…' : num(m.blocks)); put('m-bl-d', alone ? 'found alone, this session' : 'alone only: the pool finds its own');
+    put('m-bl', !m ? '…' : num(m.blocks)); put('m-bl-d', !m ? '' : alone ? 'found alone, this session' : 'found by this PC for the pool');
     put('m-earn', g4(SES.earned)); put('m-earn-d', SES.paid === 1 ? '1 payout reached you' : `${SES.paid} payouts reached you`);
-    put('m-day', g4(minedSince(dayStart()))); put('m-day-d', 'GOOSE since midnight');
+    put('m-day', g4(minedIn('today', dayStart()))); put('m-day-d', sinceWords(dayStart(), 'GOOSE since midnight'));
     if (m) { const r = $('#th'); r.max = Math.max(1, m.max_threads); if (document.activeElement !== r || Date.now() > S.thLock) r.value = m.threads; paintRng(r); put('thk', `${m.threads} of ${m.max_threads}`); }
     // the chain strip
     const B = MINE.blocks, top = B[0], h = tipHeight();
@@ -2367,7 +2379,7 @@
     const w = S.info.wallet;
     if (w === 'open') return enterApp();
     while (TOASTS.length) dropToast(TOASTS[0]);   // they can hold amounts and addresses: none stays on the lock screen
-    S.seen = null; S.items = []; S.bal = null; S.pend.clear(); S.moved = null; LK.err = LK.mvErr = ''; SES.earned = 0n; SES.paid = 0; S.pstats = null; S.pErr = ''; S.pAt = 0; S.sci = null; S.mining = null; S.thLock = 0; S.miningAt = 0;
+    S.seen = null; S.items = []; S.totals = null; S.bal = null; wSeq++; wPulling = false; S.pend.clear(); S.moved = null; LK.err = LK.mvErr = ''; SES.earned = 0n; SES.paid = 0; S.pstats = null; S.pErr = ''; S.pAt = 0; S.sci = null; S.mining = null; S.thLock = 0; S.miningAt = 0;
     gate(w === 'locked' ? 'unlock' : 'welcome');
   }
   async function boot() {

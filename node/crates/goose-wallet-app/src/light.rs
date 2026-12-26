@@ -380,12 +380,14 @@ fn run(
                 let reached = answered(&r);
                 match r {
                     Ok(r) => {
+                        // counted only when the pool says its node took the block: a winning hash alone is no block
+                        let taken = r.get("block") == Some(&Value::Bool(true));
                         let mut s = lock(seen);
                         s.shares += 1;
-                        if block || r.get("block") == Some(&Value::Bool(true)) {
-                            s.blocks += 1;
-                            drop(s);
-                            break 'work; // a new block: new work at once
+                        s.blocks += u64::from(taken);
+                        drop(s);
+                        if block || taken {
+                            break 'work; // a winning hash: new work at once
                         }
                     }
                     Err(e) => {
@@ -685,6 +687,49 @@ mod tests {
         assert_eq!(first, json!("j2"));
         assert_eq!(works.load(Ordering::SeqCst), 2, "a share for j1 ended the round of j2");
         l.stop();
+    }
+
+    /// Every hash wins here and the pool answers `answer` to each: what was counted once three were answered.
+    fn after_winning_hashes(answer: Value) -> Seen {
+        let works = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let asked = works.clone();
+        let url = fake_pool(move |path, _| match path {
+            "/pool/hello" => (200, json!({"session": "s"})),
+            "/pool/work" => {
+                asked.fetch_add(1, Ordering::SeqCst);
+                (200, work(&ALL))
+            }
+            _ => (200, answer.clone()),
+        });
+        let (l, _) = mine(&url);
+        let end = Instant::now() + Duration::from_secs(30);
+        while l.seen().shares == 0 {
+            assert!(Instant::now() < end, "no share was answered");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // a winning hash ends the round, counted or not: three rounds come well inside one of 15 seconds
+        let end = Instant::now() + Duration::from_secs(10);
+        while l.seen().shares < 3 || works.load(Ordering::SeqCst) < 3 {
+            assert!(Instant::now() < end, "a winning hash did not end the round");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        l.stop();
+        l.seen()
+    }
+
+    #[test]
+    fn only_a_block_the_pool_says_it_took_is_counted() {
+        // not taken, not said, and not the word the interface gives
+        for answer in [
+            json!({"ok": true, "block": false}),
+            json!({"ok": true}),
+            json!({"ok": true, "block": "true"}),
+        ] {
+            let s = after_winning_hashes(answer.clone());
+            assert_eq!(s.blocks, 0, "{answer}");
+        }
+        let s = after_winning_hashes(json!({"ok": true, "block": true}));
+        assert_eq!(s.blocks, s.shares);
     }
 
     #[test]

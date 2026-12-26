@@ -62,6 +62,8 @@ export class El {
   get outerHTML() { const t = this.tagName.toLowerCase(), a = Object.entries(this.attrs).filter(([k]) => k !== 'data-h').map(([k, v]) => ` ${k}="${coded(v)}"`).join(''); return `<${t}${a}>` + (VOID.test(t) ? '' : `${this.innerHTML}</${t}>`); }
   fill(kids) { for (const k of this.kids) if (k instanceof El) k.parentElement = null; this.kids = []; this.append(...kids); }
   append(...kids) { this.insert(this.kids.length, kids); }
+  prepend(...kids) { this.insert(0, kids); }
+  appendChild(k) { this.append(k); return k; }
   insert(at, kids) { for (const k of kids) if (k instanceof El) { k.remove(); k.parentElement = this; } this.kids.splice(at, 0, ...kids); }
   insertAdjacentHTML(where, h) {
     const kids = parse(h, this.doc), up = this.parentElement;

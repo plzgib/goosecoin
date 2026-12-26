@@ -342,6 +342,36 @@ fn mini_and_full_wallets_mine_and_send() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// A light wallet that really mines for a goose pool: what the pool's blocks pay it is listed as "payout".
+#[test]
+#[ignore]
+fn what_a_mini_wallet_mines_for_a_pool_is_a_payout() {
+    let tmp = std::env::temp_dir().join(format!("goose-app-payout-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let genesis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i128 - 120;
+    let pool = pool_node(&tmp.join("pool"), genesis);
+    let mini = wallet(Edition::Mini, &tmp.join("mini"), genesis, Some(format!("http://127.0.0.1:{}", pool.port())), vec![]);
+    let made = ok(mini.call("wallet.create", &json!({"password": null, "passphrase": null})));
+    mini.tick(); // the balance it measures changes from
+    assert_eq!(base(&mini), 0);
+    ok(mini.call("mining.set", &json!({"on": true, "threads": 2})));
+    let lines = || ok(mini.call("wallet.activity", &json!({})))["items"].as_array().unwrap().clone();
+    until("the pool pays the wallet", 240, &[&mini], || !lines().is_empty());
+    ok(mini.call("mining.set", &json!({"on": false})));
+    let first = lines().last().unwrap().clone();
+    // the chain says it: a block up to the line's own one has this wallet in its split
+    let paid_by = (1..=first["height"].as_u64().unwrap()).any(|h| {
+        let b = ok(mini.call("chain.block", &json!({"height": h})));
+        b["split"].as_array().unwrap().iter().any(|m| m["address"] == made["address"])
+    });
+    mini.close();
+    pool.request_stop("the test ends");
+    pool.stop();
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert!(paid_by, "no block names this wallet as a member: {first}");
+    assert_eq!(first["kind"], "payout", "{first}");
+}
+
 /// Mining alone on the wallet's own node (no goose pool): "Blocks you found" counts the blocks it finds, and
 /// what they pay is listed as "mined", not "received" (#35), also after more blocks than one look at a pool reads,
 /// while a send among them is "received" with its sender (#237).

@@ -9,6 +9,8 @@ node tools/vendor.mjs --check
 node tests/test_core.mjs
 node tests/test_reads.mjs
 node tests/test_screens.mjs
+node tests/test_payouts.mjs
+node tests/test_blocks.mjs
 node tests/test_rtl.mjs
 node tests/test_words.mjs
 node tests/test_explorer.mjs
