@@ -404,8 +404,9 @@ wallet has no network listener for any of this.
   Science turns on only from the person's click on its switch; a paused switch stays on and only "Resume" ends the pause.
 - The Wallet tab fits its first window (1100 x 720) with no scrolling: the balance with Send, Receive and Copy address,
   a status card that only shows (it has no mining button: the bar has the switch), four tiles (unlocking, science vault,
-  earned today, miner) and activity, one line a row, which scrolls inside its card. "Earned today" is summed in the page
-  from `wallet.activity` (mined, payout, pool and vault lines since local midnight). A phone scrolls the page as one.
+  earned today, miner) and activity, one line a row, which scrolls inside its card. "Earned today" is today's mining,
+  pool and vault from `wallet.activity`'s `totals`; without totals it is summed in the page from the lines (mined, payout,
+  pool and vault since local midnight). A phone scrolls the page as one.
 - The address book is a sheet. Settings, Advanced, "Your address" has an "Address book" button: the list (name and short
   address, Edit and Delete with a one-line "Delete NAME?" check), "Add an address" and a form with Name and Address
   (`contacts.save`; the wallet's words show under the form). The Send sheet has "Pick from the address book" under the
@@ -428,8 +429,10 @@ wallet has no network listener for any of this.
   and blocks this session, earned this session, mined today) with the CPU threads, the controls band (Start mining /
   Stop mining, which sends `mining.set` as the bar's switch does, so the two always agree; "Start with the wallet", the
   `start_mining` setting; where it mines, goose pool with its address or solo), the chain strip with the newest blocks,
-  and a goose pool card from `pool.stats` (what mining brought this wallet today, this week and all time is summed in
-  the page from `wallet.activity`, mined, payout and pool lines). It has no science card.
+  and a goose pool card from `pool.stats` (what mining brought this wallet today, this week and all time, and "Mined
+  today", are `mining` + `pool` of `wallet.activity`'s `totals`; without totals the page sums the mined, payout and pool
+  lines. "GOOSE since" and the date of `totals.since` stands under a total when counting began after its period did,
+  and always under All time). It has no science card.
 - The Science tab is Kessler@Home only: while a setup step is left, one strip of four dots (client, account, team,
   linked) with "Finish setup", which opens the steps in Settings; the GPU now (the scene, the task's progress, the GPU's
   temperature, tasks an hour), the science vault for this wallet, the GPU effort slider (`gpu_pct`, 30 to 100, with

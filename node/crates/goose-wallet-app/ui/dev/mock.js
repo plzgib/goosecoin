@@ -131,6 +131,12 @@
       acct: O.client === 'bundled' && O.kessler !== 'none' ? 'signed in' : 'none', acctName: O.client === 'bundled' && O.kessler !== 'none' ? 'goose-fan' : null, team: O.kessler === 'in' ? 'joined' : 'not joined', setup: '' },
     nextTx: 1, tip: now() - O.tip, refuseNext: O.refuse, syncUntil: 0,
   };
+  // the totals the wallet keeps (wallet.activity's totals), here summed from the made-up list; counting began three days ago
+  const counted = now() - 3 * 86400;
+  const totals = () => { const sum = back => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (back || 0)); const t0 = back == null ? 0 : d.getTime() / 1000, n = { mining: 0n, pool: 0n, vault: 0n };
+    for (const a of st.items) { const k = a.kind === 'mined' || a.kind === 'payout' ? 'mining' : a.kind; if (k in n && a.time >= t0) n[k] += toBase(a.amount_goose); }
+    return { mining: goose(n.mining), pool: goose(n.pool), vault: goose(n.vault) }; };
+    return { since: counted, today: sum(0), week: sum(6), all: sum(null) }; };
   if (O.pending && !fresh) for (let i = 0; i < 16; i++) st.items.unshift({ kind: 'sent', amount_goose: '0.25', other: others[i % 3], id: 'tx-wait-' + (i + 1), height: null, time: now() - 40 - i, status: 'on its way', _at: Date.now(), _stuck: true });
   const LINKS = { kessler_team: 'https://kessler.example/team/79', source: 'https://code.example/goosecoin/goosecoin', explorer: 'https://explorer.goosecoin.example/', kessler_signup: 'https://kessler.example/signup' };
   const opened = [];
@@ -434,7 +440,7 @@
         if (d && d.invHandle && fst.invoices.has(d.invHandle)) fst.invoices.get(d.invHandle).paidTx = id;
       }
       emit('balance', balance()); return Object.assign({ id, status: 'on its way', warnings: [] }, qv); },
-    'wallet.activity': () => { need('open'); return { items: st.items.map(({ _at, _total, _refuse, _stuck, ...x }) => x) }; },
+    'wallet.activity': () => { need('open'); return { items: st.items.map(({ _at, _total, _refuse, _stuck, ...x }) => x), totals: totals() }; },
     'message.sign': a => { need('open'); const text = msgText(a.text); return { address: st.address, message: text, proof: armor(text, st.address) }; },
     'report.send': a => { const tidy = v => String(v || '').replace(/\t/g, ' ').replace(/\u00ad/g, '').trim(), t = tidy(a.text), n = [...t].length; if (n < 5 || n > 1000) throw err('Write between 5 and 1,000 characters.');
       const doing = tidy(a.doing), contact = tidy(a.contact); if ([...doing].length > 500) throw err('Say what you were doing in 500 characters or fewer.');
