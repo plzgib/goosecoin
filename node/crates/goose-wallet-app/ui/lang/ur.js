@@ -2591,7 +2591,7 @@ GOOSE_I18N.pack('ur', {
     "*sniff*": "*سسکی*",
     "SHOO! HONK!": "ہٹ! ہونک!",
     "BACK OFF!": "پیچھے ہٹو!",
-    "HISS! SLOW DOWN!": "ہسس! آہستہ!",
+    "HISS! I SEE YOU!": "ہسس! میں تمہیں دیکھ رہا ہوں!",
     "The faucet did not answer.": "فاسٹ نے جواب نہیں دیا۔",
     "The faucet took too long to answer. Try again in a moment.": "فاسٹ نے جواب دینے میں بہت دیر لگائی۔ تھوڑی دیر بعد دوبارہ کوشش کریں۔",
     "The faucet tried to redirect the connection, which this wallet refuses.": "فاسٹ نے کنکشن ری ڈائریکٹ کرنے کی کوشش کی، جسے یہ والٹ مسترد کرتا ہے۔",

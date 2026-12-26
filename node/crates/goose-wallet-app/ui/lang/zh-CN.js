@@ -2590,7 +2590,7 @@ GOOSE_I18N.pack('zh-CN', {
     "*sniff*": "*吸鼻子*",
     "SHOO! HONK!": "走开！嘎！",
     "BACK OFF!": "退后！",
-    "HISS! SLOW DOWN!": "嘶！慢点！",
+    "HISS! I SEE YOU!": "嘶！我看见你了！",
     "The faucet did not answer.": "水龙头没有回应。",
     "The faucet took too long to answer. Try again in a moment.": "水龙头响应超时。请稍后再试。",
     "The faucet tried to redirect the connection, which this wallet refuses.": "水龙头试图重定向连接，本钱包已拒绝。",

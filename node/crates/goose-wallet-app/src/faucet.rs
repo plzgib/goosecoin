@@ -420,6 +420,7 @@ struct TrackedInvoice {
     min_confs: u64,
     mode_live: bool,
     pay_to_ok: bool,
+    cookie_seq: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -446,6 +447,7 @@ pub struct PaymentDraft {
     pub to_text: String,
     pub amount_base: Option<u64>,
     pub invoice_id: Option<String>,
+    pub cookie_seq: Option<u64>,
     pub expires_at: u64,
 }
 
@@ -455,10 +457,18 @@ pub enum DraftKind {
     Donation,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct StatusSeqs {
+    cancel_before: u64,
+    invoice_before: u64,
+    accepted_cookie: u64,
+}
+
 #[derive(Default)]
 struct State {
     wallet_address: Option<String>,
     cookie: Option<CookieState>,
+    cookie_seq: u64,
     last_cookie_owner: Option<String>,
     cookie_persisted: bool,
     persisted_cookie_expires_at: u64,
@@ -469,6 +479,7 @@ struct State {
     active_activity_invoices: HashSet<String>,
     cancelling_invoices: HashSet<String>,
     cancel_uncertain_invoices: HashMap<String, u64>,
+    cancelled_invoices: HashMap<String, u64>,
     rounds: HashMap<String, TrackedRound>,
     invoices: HashMap<String, TrackedInvoice>,
     invoice_by_remote: HashMap<String, String>,
@@ -494,8 +505,14 @@ pub struct Faucet {
     endpoint: Option<ResolvedEndpoint>,
     gen: AtomicU64,
     cancel_seq: AtomicU64,
+    invoice_seq: AtomicU64,
+    in_flight_invoice_creates: std::sync::atomic::AtomicUsize,
+    start_lock: Mutex<()>,
+    invoice_lock: Mutex<()>,
     io_lock: Mutex<()>,
     state: Mutex<State>,
+    #[cfg(test)]
+    post_invoice_http_hook: Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
     // Tracked outside `State` so `wallet.lock` / `wallet.unlock` cannot clear an active
     // `SendReservation` while `wallet.send` is still signing or broadcasting.
     // Lock order: always acquire `state` before `in_flight_invoices` or `unsaved_watches`.
@@ -523,8 +540,14 @@ impl Faucet {
             endpoint,
             gen: AtomicU64::new(1),
             cancel_seq: AtomicU64::new(0),
+            invoice_seq: AtomicU64::new(0),
+            in_flight_invoice_creates: std::sync::atomic::AtomicUsize::new(0),
+            start_lock: Mutex::new(()),
+            invoice_lock: Mutex::new(()),
             io_lock: Mutex::new(()),
             state: Mutex::new(State::default()),
+            #[cfg(test)]
+            post_invoice_http_hook: Mutex::new(None),
             in_flight_invoices: Mutex::new(HashSet::new()),
             unsaved_watches: Mutex::new(HashMap::new()),
         })
@@ -1070,6 +1093,20 @@ impl Faucet {
         total_seconds: f64,
         head_seconds: f64,
     ) -> Result<(u16, Map<String, Value>), String> {
+        let (status, obj, _) =
+            self.http_json_with_cookie_seq(ticket, method, target, body, total_seconds, head_seconds)?;
+        Ok((status, obj))
+    }
+
+    fn http_json_with_cookie_seq(
+        &self,
+        ticket: &SessionTicket,
+        method: &str,
+        target: &str,
+        body: Option<&Value>,
+        total_seconds: f64,
+        head_seconds: f64,
+    ) -> Result<(u16, Map<String, Value>, u64), String> {
         let ep = self.endpoint()?;
         if let Some(b) = body {
             let encoded = serde_json::to_vec(b).map_err(|_| "could not prepare the faucet request".to_string())?;
@@ -1080,21 +1117,29 @@ impl Faucet {
         if self.gen.load(Ordering::SeqCst) != ticket.gen {
             return Err("the wallet session changed while talking to the faucet; try again".into());
         }
-        let _io = lock(&self.io_lock);
-        let cookie_header = {
-            let mut st = lock(&self.state);
-            self.verify_ticket_state(&st, ticket)?;
-            let now = now_secs();
-            if st.cookie.as_ref().is_some_and(|c| c.expires_at <= now) {
-                st.cookie = None;
-                st.cookie_persisted = false;
-                st.persisted_cookie_expires_at = 0;
-                let in_flight = lock(&self.in_flight_invoices);
-                st.drafts.retain(|_, d| d.kind != DraftKind::Rocket);
-                st.invoices.retain(|_, tr| in_flight.contains(&tr.invoice_id));
-                st.invoice_by_remote.retain(|id, _| in_flight.contains(id));
-            }
-            st.cookie.as_ref().map(|c| format!("gf_id={}", c.value))
+        let (cookie_header, req_cookie_seq, _bootstrap_io) = {
+            let io_guard = lock(&self.io_lock);
+            let (ch, seq) = {
+                let mut st = lock(&self.state);
+                self.verify_ticket_state(&st, ticket)?;
+                let now = now_secs();
+                if st.cookie.as_ref().is_some_and(|c| c.expires_at <= now) {
+                    st.cookie = None;
+                    st.cookie_persisted = false;
+                    st.persisted_cookie_expires_at = 0;
+                    st.cookie_seq = st.cookie_seq.wrapping_add(1);
+                    self.invoice_seq.fetch_add(1, Ordering::SeqCst);
+                    let in_flight = lock(&self.in_flight_invoices);
+                    st.drafts.retain(|_, d| d.kind != DraftKind::Rocket);
+                    st.invoices.retain(|_, tr| in_flight.contains(&tr.invoice_id));
+                    st.invoice_by_remote.retain(|id, _| in_flight.contains(id));
+                }
+                (st.cookie.as_ref().map(|c| format!("gf_id={}", c.value)), st.cookie_seq)
+            };
+            // Serialize only initial session-cookie bootstrap; once a cookie exists, release
+            // io_lock before network I/O so background polls never queue gameplay actions.
+            let keep = if ch.is_none() { Some(io_guard) } else { None };
+            (ch, seq, keep)
         };
         let mut headers: Vec<(&str, &str)> = Vec::new();
         if method == "POST" {
@@ -1138,13 +1183,24 @@ impl Faucet {
             return Err("the faucet sent an unexpected answer".into());
         }
 
-        self.apply_cookies(ticket, ep, &reply)?;
+        let accepted_cookie_seq = self.apply_cookies_checked(ticket, ep, &reply, Some(req_cookie_seq))?;
 
         let obj = parse_strict_json_object(&reply.body)?;
-        Ok((reply.status, obj))
+        Ok((reply.status, obj, accepted_cookie_seq))
     }
 
+    #[cfg(test)]
     fn apply_cookies(&self, ticket: &SessionTicket, ep: &ResolvedEndpoint, reply: &JsonReply) -> Result<(), String> {
+        self.apply_cookies_checked(ticket, ep, reply, None).map(|_| ())
+    }
+
+    fn apply_cookies_checked(
+        &self,
+        ticket: &SessionTicket,
+        ep: &ResolvedEndpoint,
+        reply: &JsonReply,
+        expected_cookie_seq: Option<u64>,
+    ) -> Result<u64, String> {
         let mut parsed: Option<Option<CookieState>> = None;
         let mut invalid_or_dup = false;
         for raw in &reply.set_cookies {
@@ -1173,22 +1229,55 @@ impl Faucet {
         if invalid_or_dup {
             let mut st = lock(&self.state);
             self.verify_ticket_state(&st, ticket)?;
+            if expected_cookie_seq.is_some_and(|seq| st.cookie_seq != seq) {
+                return Err("the faucet session changed while talking to the faucet; try again".into());
+            }
             st.cookie = None;
             st.cookie_persisted = false;
             st.persisted_cookie_expires_at = 0;
+            st.cookie_seq = st.cookie_seq.wrapping_add(1);
+            self.invoice_seq.fetch_add(1, Ordering::SeqCst);
             st.drafts.retain(|_, d| d.kind != DraftKind::Rocket);
+            let in_flight = lock(&self.in_flight_invoices);
+            st.invoices.retain(|_, tr| in_flight.contains(&tr.invoice_id));
+            st.invoice_by_remote.retain(|id, _| in_flight.contains(id));
             self.persist_state(&mut st, ep, &ticket.wallet_address);
-            return Ok(());
+            return Ok(st.cookie_seq);
         }
-        let Some(update) = parsed else { return Ok(()) };
+        let Some(update) = parsed else {
+            let st = lock(&self.state);
+            self.verify_ticket_state(&st, ticket)?;
+            if let Some(seq) = expected_cookie_seq {
+                if st.cookie_seq != seq {
+                    return Err("the faucet session changed while talking to the faucet; try again".into());
+                }
+            }
+            return Ok(st.cookie_seq);
+        };
         let mut st = lock(&self.state);
         self.verify_ticket_state(&st, ticket)?;
+        if expected_cookie_seq.is_some_and(|seq| st.cookie_seq != seq) {
+            let same_val = match (&st.cookie, &update) {
+                (Some(a), Some(b)) => a.value == b.value,
+                (None, None) => true,
+                _ => false,
+            };
+            if !same_val {
+                return Err("the faucet session changed while talking to the faucet; try again".into());
+            }
+        }
+        let value_changed = match (&st.cookie, &update) {
+            (Some(a), Some(b)) => a.value != b.value,
+            (None, None) => false,
+            _ => true,
+        };
         let owner_changed = match (&st.last_cookie_owner, &update) {
             (Some(a), Some(b)) => a != &b.value,
             (Some(_), None) => true,
             _ => false,
         };
         if owner_changed {
+            self.invoice_seq.fetch_add(1, Ordering::SeqCst);
             st.drafts.clear();
             let in_flight = lock(&self.in_flight_invoices);
             st.invoices.retain(|_, tr| in_flight.contains(&tr.invoice_id));
@@ -1207,12 +1296,15 @@ impl Faucet {
             st.cookie_persisted = false;
             st.persisted_cookie_expires_at = 0;
         }
+        if value_changed {
+            st.cookie_seq = st.cookie_seq.wrapping_add(1);
+        }
         st.last_cookie_owner = update.as_ref().map(|c| c.value.clone());
         st.cookie = update;
         if need_persist {
             self.persist_state(&mut st, ep, &ticket.wallet_address);
         }
-        Ok(())
+        Ok(st.cookie_seq)
     }
 
     // ------------------------------------------------------------------ IPC handlers
@@ -1221,9 +1313,11 @@ impl Faucet {
         reject_unknown_keys(args, &[])?;
         let ep = self.endpoint()?;
         let cancel_seq_before = self.cancel_seq.load(Ordering::SeqCst);
+        let invoice_seq_before = self.invoice_seq.load(Ordering::SeqCst);
         let target = format!("/api/status?address={}", ticket.wallet_address);
         let req_started = Instant::now();
-        let (status, obj) = self.http_json(ticket, "GET", &target, None, 20.0, 10.0)?;
+        let (status, obj, accepted_cookie_seq) =
+            self.http_json_with_cookie_seq(ticket, "GET", &target, None, 20.0, 10.0)?;
         if status == 429 {
             return Err("the faucet is busy right now; try again in a moment".into());
         }
@@ -1236,6 +1330,9 @@ impl Faucet {
 
         let mut st = lock(&self.state);
         self.verify_ticket_state(&st, ticket)?;
+        if st.cookie_seq != accepted_cookie_seq {
+            return Err("the faucet session changed while talking to the faucet; try again".into());
+        }
         st.last_mode_live = is_live;
         st.last_address_mismatch = false;
 
@@ -1245,8 +1342,18 @@ impl Faucet {
             st.last_address_mismatch = true;
         }
 
-        let (rocket_val, inv_mismatch) =
-            self.sanitize_rocket_status(&mut st, obj.get("rocket"), ep, is_live, cancel_seq_before, req_started);
+        let (rocket_val, inv_mismatch) = self.sanitize_rocket_status(
+            &mut st,
+            obj.get("rocket"),
+            ep,
+            is_live,
+            StatusSeqs {
+                cancel_before: cancel_seq_before,
+                invoice_before: invoice_seq_before,
+                accepted_cookie: accepted_cookie_seq,
+            },
+            req_started,
+        );
         if inv_mismatch {
             st.last_address_mismatch = true;
         }
@@ -1286,6 +1393,7 @@ impl Faucet {
     pub fn attempt_start(&self, ticket: &SessionTicket, args: &Value) -> Result<Value, String> {
         reject_unknown_keys(args, &[])?;
         let _ep = self.endpoint()?;
+        let _start_guard = lock(&self.start_lock);
         let body = json!({ "address": ticket.wallet_address });
         let (status, obj) = self.http_json(ticket, "POST", "/api/attempt/start", Some(&body), 20.0, 10.0)?;
         if status != 200 || obj.get("ok") != Some(&Value::Bool(true)) {
@@ -1637,6 +1745,7 @@ impl Faucet {
             .and_then(Value::as_u64)
             .filter(|&q| (1..=ROCKET_MAX_QTY).contains(&q))
             .ok_or("choose 1 or 2 rockets")?;
+        let _invoice_guard = lock(&self.invoice_lock);
         {
             let st = lock(&self.state);
             self.verify_ticket_state(&st, ticket)?;
@@ -1653,19 +1762,72 @@ impl Faucet {
                 return Err("the faucet session cookie is not established yet; refresh status first".into());
             }
         }
+        struct CreateGuard<'a>(&'a std::sync::atomic::AtomicUsize);
+        impl Drop for CreateGuard<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        self.in_flight_invoice_creates.fetch_add(1, Ordering::SeqCst);
+        let _create_guard = CreateGuard(&self.in_flight_invoice_creates);
         let cancel_seq_before = self.cancel_seq.load(Ordering::SeqCst);
+        let invoice_seq_before = self.invoice_seq.load(Ordering::SeqCst);
         let body = json!({
             "address": ticket.wallet_address,
             "quantity": quantity,
         });
         let req_started = Instant::now();
-        let (status, obj) = self.http_json(ticket, "POST", "/api/rocket/invoice", Some(&body), 20.0, 10.0)?;
+        let (status, obj, accepted_cookie_seq) =
+            self.http_json_with_cookie_seq(ticket, "POST", "/api/rocket/invoice", Some(&body), 20.0, 10.0)?;
+        #[cfg(test)]
+        if let Some(hook) = lock(&self.post_invoice_http_hook).clone() {
+            hook();
+        }
         if status != 200 || obj.get("ok") != Some(&Value::Bool(true)) {
             return Err(server_error_words(&obj, "could not create a rocket invoice"));
         }
         let mut st = lock(&self.state);
         self.verify_ticket_state(&st, ticket)?;
-        let tracked = self.validate_and_track_invoice(&mut st, &obj, ep, Some(quantity), req_started)?;
+        if st.cookie_seq != accepted_cookie_seq {
+            return Err("the faucet session changed while talking to the faucet; try again".into());
+        }
+        if !st.has_persisted_cookie(now_secs()) {
+            return Err("the faucet session cookie is not established yet; refresh status first".into());
+        }
+        if let Some(inv_id) = obj.get("invoice_id").and_then(Value::as_str) {
+            if st.cancelling_invoices.contains(inv_id)
+                || st.cancelled_invoices.get(inv_id).is_some_and(|&seq| seq > invoice_seq_before)
+                || st.cancel_uncertain_invoices.get(inv_id).is_some_and(|&m| m > cancel_seq_before)
+            {
+                return Err("this rocket invoice was cancelled; create a fresh one to try again".into());
+            }
+        }
+        let tracked =
+            self.validate_and_track_invoice(&mut st, &obj, ep, Some(quantity), req_started, accepted_cookie_seq)?;
+        let seq = self.invoice_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        // Creating a new rocket order supersedes any prior unpaid invoice on the server; prune and
+        // tombstone other non-in-flight rocket handles and drafts so only one order stays payable.
+        let in_flight = lock(&self.in_flight_invoices);
+        let superseded: Vec<String> = st
+            .invoices
+            .values()
+            .filter(|tr| tr.invoice_id != tracked.invoice_id && !in_flight.contains(&tr.invoice_id))
+            .map(|tr| tr.invoice_id.clone())
+            .collect();
+        for old_id in &superseded {
+            st.cancelled_invoices.insert(old_id.clone(), seq);
+            st.cancel_uncertain_invoices.remove(old_id);
+        }
+        let keep = |id: &str| id == tracked.invoice_id || in_flight.contains(id);
+        st.invoices.retain(|_, tr| keep(&tr.invoice_id));
+        st.invoice_by_remote.retain(|id, _| keep(id));
+        st.drafts.retain(|_, d| {
+            d.kind != DraftKind::Rocket || d.invoice_id.as_deref().is_some_and(keep)
+        });
+        drop(in_flight);
+        if st.cancelled_invoices.get(&tracked.invoice_id).is_some_and(|&s| s <= invoice_seq_before) {
+            st.cancelled_invoices.remove(&tracked.invoice_id);
+        }
         if st.cancel_uncertain_invoices.get(&tracked.invoice_id).is_some_and(|&m| m <= cancel_seq_before) {
             st.cancel_uncertain_invoices.remove(&tracked.invoice_id);
         }
@@ -1692,22 +1854,30 @@ impl Faucet {
         let handle = req_str(args, "invoice")?;
         let invoice_id = self.resolve_invoice_id(ticket, handle)?;
         let cancel_seq_before = self.cancel_seq.load(Ordering::SeqCst);
+        let invoice_seq_before = self.invoice_seq.load(Ordering::SeqCst);
         let body = json!({ "invoice_id": invoice_id });
         let req_started = Instant::now();
-        let (status, obj) = self.http_json(ticket, "POST", "/api/rocket/check", Some(&body), 20.0, 10.0)?;
+        let (status, obj, accepted_cookie_seq) =
+            self.http_json_with_cookie_seq(ticket, "POST", "/api/rocket/check", Some(&body), 20.0, 10.0)?;
         if obj.get("expired").and_then(Value::as_bool) == Some(true) {
             let mut st = lock(&self.state);
             self.verify_ticket_state(&st, ticket)?;
+            if st.cookie_seq != accepted_cookie_seq {
+                return Err("the faucet session changed while checking; refresh status".into());
+            }
             let stale_vs_cancel = st
                 .cancel_uncertain_invoices
                 .get(&invoice_id)
-                .is_some_and(|&m| m > cancel_seq_before);
+                .is_some_and(|&m| m > cancel_seq_before)
+                || self.invoice_seq.load(Ordering::SeqCst) != invoice_seq_before;
             if stale_vs_cancel {
                 return Err("rocket invoice status changed while checking; refresh status".into());
             }
+            let seq = self.invoice_seq.fetch_add(1, Ordering::SeqCst) + 1;
             st.invoices.remove(handle);
             st.invoice_by_remote.remove(&invoice_id);
             st.cancel_uncertain_invoices.remove(&invoice_id);
+            st.cancelled_invoices.insert(invoice_id.clone(), seq);
             st.drafts.retain(|_, d| d.invoice_id.as_deref() != Some(invoice_id.as_str()));
             return Ok(json!({
                 "paid": false,
@@ -1737,17 +1907,23 @@ impl Faucet {
         {
             let mut st = lock(&self.state);
             self.verify_ticket_state(&st, ticket)?;
+            if st.cookie_seq != accepted_cookie_seq {
+                return Err("the faucet session changed while checking; refresh status".into());
+            }
             let stale_vs_cancel = st
                 .cancel_uncertain_invoices
                 .get(&invoice_id)
-                .is_some_and(|&m| m > cancel_seq_before);
+                .is_some_and(|&m| m > cancel_seq_before)
+                || self.invoice_seq.load(Ordering::SeqCst) != invoice_seq_before;
             if stale_vs_cancel {
                 return Err("rocket invoice status changed while checking; refresh status".into());
             }
             if paid {
+                let seq = self.invoice_seq.fetch_add(1, Ordering::SeqCst) + 1;
                 st.invoices.remove(handle);
                 st.invoice_by_remote.remove(&invoice_id);
                 st.cancel_uncertain_invoices.remove(&invoice_id);
+                st.cancelled_invoices.insert(invoice_id.clone(), seq);
                 st.drafts.retain(|_, d| d.invoice_id.as_deref() != Some(invoice_id.as_str()));
             } else if let Some(tr) = st.invoices.get_mut(handle) {
                 tr.in_grace = in_grace;
@@ -1812,18 +1988,22 @@ impl Faucet {
             Ok((200, obj)) if obj.get("ok") == Some(&Value::Bool(true)) => {
                 let mut st = lock(&self.state);
                 self.verify_ticket_state(&st, ticket)?;
+                let seq = self.invoice_seq.fetch_add(1, Ordering::SeqCst) + 1;
                 st.invoices.remove(handle);
                 st.invoice_by_remote.remove(&invoice_id);
                 st.cancel_uncertain_invoices.remove(&invoice_id);
+                st.cancelled_invoices.insert(invoice_id.clone(), seq);
                 st.drafts.retain(|_, d| d.invoice_id.as_deref() != Some(invoice_id.as_str()));
                 Ok(json!({ "cancelled": true }))
             }
             Ok((status, obj)) if status == 404 || status == 410 => {
                 let mut st = lock(&self.state);
                 if self.verify_ticket_state(&st, ticket).is_ok() {
+                    let seq = self.invoice_seq.fetch_add(1, Ordering::SeqCst) + 1;
                     st.invoices.remove(handle);
                     st.invoice_by_remote.remove(&invoice_id);
                     st.cancel_uncertain_invoices.remove(&invoice_id);
+                    st.cancelled_invoices.insert(invoice_id.clone(), seq);
                     st.drafts.retain(|_, d| d.invoice_id.as_deref() != Some(invoice_id.as_str()));
                 }
                 Err(server_error_words(&obj, "could not cancel the rocket invoice"))
@@ -1975,6 +2155,9 @@ impl Faucet {
                 if !tr.mode_live || !tr.pay_to_ok {
                     return Err("The faucet address does not match this wallet's trusted address.".into());
                 }
+                if tr.cookie_seq != st.cookie_seq {
+                    return Err("the faucet session changed; create a fresh invoice to try again".into());
+                }
                 if tr.in_grace || tr.expires_at <= now.saturating_add(PAY_TIME_LEFT) {
                     return Err("This invoice has expired. Do not pay it.".into());
                 }
@@ -2001,6 +2184,7 @@ impl Faucet {
                         to_text: ep.address.clone(),
                         amount_base: Some(tr.amount_base),
                         invoice_id: Some(tr.invoice_id),
+                        cookie_seq: Some(tr.cookie_seq),
                         expires_at: draft_exp,
                     },
                 );
@@ -2028,6 +2212,7 @@ impl Faucet {
                         to_text: ep.address.clone(),
                         amount_base: None,
                         invoice_id: None,
+                        cookie_seq: None,
                         expires_at: draft_exp,
                     },
                 );
@@ -2117,6 +2302,9 @@ impl Faucet {
                 if !tr.mode_live || !tr.pay_to_ok {
                     return Err("The faucet address does not match this wallet's trusted address.".into());
                 }
+                if tr.cookie_seq != st.cookie_seq || d.cookie_seq != Some(st.cookie_seq) {
+                    return Err("the faucet session changed; create a fresh invoice to try again".into());
+                }
                 if tr.amount_base != exact {
                     return Err("the payment amount does not match the faucet rocket invoice".into());
                 }
@@ -2184,6 +2372,7 @@ impl Faucet {
         st.drafts.remove(review_id);
         if let (Some(ep), Some(inv_id)) = (&self.endpoint, invoice_id) {
             if st.wallet_address.as_deref() == Some(wallet_address) {
+                self.invoice_seq.fetch_add(1, Ordering::SeqCst);
                 st.active_activity_invoices.insert(inv_id.to_string());
                 if !st.paid_invoices.iter().any(|p| p.invoice_id == inv_id) {
                     st.paid_invoices.push(PaidInvoice {
@@ -2308,6 +2497,7 @@ impl Faucet {
         ep: &ResolvedEndpoint,
         expected_qty: Option<u64>,
         req_started: Instant,
+        cookie_seq: u64,
     ) -> Result<TrackedInvoice, String> {
         let mode = clean_mode(obj.get("mode"));
         let mode_live = mode == "live";
@@ -2401,6 +2591,7 @@ impl Faucet {
             min_confs,
             mode_live,
             pay_to_ok: true,
+            cookie_seq,
         };
         if st.invoices.len() >= 16 && !st.invoices.contains_key(&handle) {
             st.invoices.clear();
@@ -2417,65 +2608,114 @@ impl Faucet {
         raw: Option<&Value>,
         ep: &ResolvedEndpoint,
         is_live: bool,
-        cancel_seq_before: u64,
+        seqs: StatusSeqs,
         req_started: Instant,
     ) -> (Value, bool) {
+        let cancel_seq_before = seqs.cancel_before;
+        let invoice_seq_before = seqs.invoice_before;
+        let accepted_cookie_seq = seqs.accepted_cookie;
+        let invoice_mutated = self.invoice_seq.load(Ordering::SeqCst) != invoice_seq_before;
         let Some(m) = raw.and_then(Value::as_object) else {
-            st.cancel_uncertain_invoices
-                .retain(|_, &mut marked_at| marked_at > cancel_seq_before);
-            let in_flight = lock(&self.in_flight_invoices);
-            st.invoices.retain(|_, tr| in_flight.contains(&tr.invoice_id));
-            st.invoice_by_remote.retain(|id, _| in_flight.contains(id));
-            st.drafts.retain(|_, d| {
-                d.kind != DraftKind::Rocket
-                    || d.invoice_id.as_deref().is_some_and(|id| in_flight.contains(id))
-            });
+            if !invoice_mutated {
+                if self.in_flight_invoice_creates.load(Ordering::SeqCst) == 0 {
+                    st.cancel_uncertain_invoices
+                        .retain(|_, &mut marked_at| marked_at > cancel_seq_before);
+                    st.cancelled_invoices.retain(|_, &mut seq| seq > invoice_seq_before);
+                }
+                let in_flight = lock(&self.in_flight_invoices);
+                st.invoices.retain(|_, tr| in_flight.contains(&tr.invoice_id));
+                st.invoice_by_remote.retain(|id, _| in_flight.contains(id));
+                st.drafts.retain(|_, d| {
+                    d.kind != DraftKind::Rocket
+                        || d.invoice_id.as_deref().is_some_and(|id| in_flight.contains(id))
+                });
+            }
             return (json!({ "available": false }), false);
         };
         let mut mismatch = false;
         let mut active_invoice_id: Option<String> = None;
-        let pending_invoice = match m.get("pending_invoice").and_then(Value::as_object) {
-            None => Value::Null,
-            Some(inv_obj) => {
-                // Ensure the restored invoice carries the top-level mode if omitted.
-                let mut cloned = inv_obj.clone();
-                if !cloned.contains_key("mode") {
-                    cloned.insert("mode".into(), Value::String(if is_live { "live" } else { "demo" }.into()));
-                }
-                match self.validate_and_track_invoice(st, &cloned, ep, None, req_started) {
-                    Ok(tr) => {
-                        active_invoice_id = Some(tr.invoice_id.clone());
-                        let paid_tx = st
-                            .paid_invoices
-                            .iter()
-                            .find(|p| p.invoice_id == tr.invoice_id)
-                            .map(|p| p.txid.clone());
-                        json!({
-                            "invoice": tr.handle,
-                            "quantity": tr.quantity,
-                            "amount_base": tr.amount_base.to_string(),
-                            "amount_goose": tr.amount_goose,
-                            "expires_in_secs": tr.expires_at.saturating_sub(now_secs()),
-                            "in_grace": tr.in_grace,
-                            "min_confs": tr.min_confs,
-                            "paid_txid": paid_tx,
-                        })
-                    }
-                    Err(e) => {
-                        if e.contains("trusted address") {
-                            mismatch = true;
-                        }
+        let pending_invoice = if invoice_mutated {
+            let now = now_secs();
+            st.invoices
+                .values()
+                .filter(|tr| {
+                    tr.expires_at > now
+                        && tr.cookie_seq == st.cookie_seq
+                        && !st.cancelled_invoices.contains_key(&tr.invoice_id)
+                })
+                .max_by_key(|tr| tr.expires_at)
+                .map(|tr| {
+                    let paid_tx = st
+                        .paid_invoices
+                        .iter()
+                        .find(|p| p.invoice_id == tr.invoice_id)
+                        .map(|p| p.txid.clone());
+                    json!({
+                        "invoice": tr.handle,
+                        "quantity": tr.quantity,
+                        "amount_base": tr.amount_base.to_string(),
+                        "amount_goose": tr.amount_goose,
+                        "expires_in_secs": tr.expires_at.saturating_sub(now),
+                        "in_grace": tr.in_grace,
+                        "min_confs": tr.min_confs,
+                        "paid_txid": paid_tx,
+                    })
+                })
+                .unwrap_or(Value::Null)
+        } else {
+            match m.get("pending_invoice").and_then(Value::as_object) {
+                None => Value::Null,
+                Some(inv_obj) => {
+                    let inv_id_opt = inv_obj.get("invoice_id").and_then(Value::as_str);
+                    let skip_cancelled = inv_id_opt
+                        .is_some_and(|id| st.cancelled_invoices.contains_key(id) || st.cancelling_invoices.contains(id));
+                    if skip_cancelled {
                         Value::Null
+                    } else {
+                        // Ensure the restored invoice carries the top-level mode if omitted.
+                        let mut cloned = inv_obj.clone();
+                        if !cloned.contains_key("mode") {
+                            cloned.insert("mode".into(), Value::String(if is_live { "live" } else { "demo" }.into()));
+                        }
+                        match self.validate_and_track_invoice(st, &cloned, ep, None, req_started, accepted_cookie_seq) {
+                            Ok(tr) => {
+                                active_invoice_id = Some(tr.invoice_id.clone());
+                                let paid_tx = st
+                                    .paid_invoices
+                                    .iter()
+                                    .find(|p| p.invoice_id == tr.invoice_id)
+                                    .map(|p| p.txid.clone());
+                                json!({
+                                    "invoice": tr.handle,
+                                    "quantity": tr.quantity,
+                                    "amount_base": tr.amount_base.to_string(),
+                                    "amount_goose": tr.amount_goose,
+                                    "expires_in_secs": tr.expires_at.saturating_sub(now_secs()),
+                                    "in_grace": tr.in_grace,
+                                    "min_confs": tr.min_confs,
+                                    "paid_txid": paid_tx,
+                                })
+                            }
+                            Err(e) => {
+                                if e.contains("trusted address") {
+                                    mismatch = true;
+                                }
+                                Value::Null
+                            }
+                        }
                     }
                 }
             }
         };
         // Prune tracked invoices and rocket drafts that the server no longer reports as active,
-        // unless a payment for that invoice is currently in flight. Clear only uncertain cancellation
-        // guards recorded before this status request began so a stale response can never unblock a newer cancel.
-        st.cancel_uncertain_invoices
-            .retain(|_, &mut marked_at| marked_at > cancel_seq_before);
-        {
+        // unless a concurrent invoice mutation happened while status was in flight or a payment
+        // for that invoice is currently in flight.
+        if !invoice_mutated {
+            if self.in_flight_invoice_creates.load(Ordering::SeqCst) == 0 {
+                st.cancel_uncertain_invoices
+                    .retain(|_, &mut marked_at| marked_at > cancel_seq_before);
+                st.cancelled_invoices.retain(|_, &mut seq| seq > invoice_seq_before);
+            }
             let in_flight = lock(&self.in_flight_invoices);
             let keep = |id: &str| active_invoice_id.as_deref() == Some(id) || in_flight.contains(id);
             st.invoices.retain(|_, tr| keep(&tr.invoice_id));
@@ -3540,6 +3780,864 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_start_is_not_blocked_by_slow_status_once_cookie_exists() {
+        let pinned = test_addr(23);
+        let player = test_addr(24);
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let p_srv = pinned.clone();
+        let (status_entered_tx, status_entered_rx) = std::sync::mpsc::channel::<()>();
+        let (release_status_tx, release_status_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_status_rx));
+        let srv = std::thread::spawn(move || {
+            let mut handles = Vec::new();
+            for (idx, s) in l.incoming().take(3).enumerate() {
+                let Ok(mut s) = s else { continue };
+                let p_i = p_srv.clone();
+                let tx_i = status_entered_tx.clone();
+                let rel_i = release_rx.clone();
+                handles.push(std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let (cookie, body) = if idx == 0 {
+                        (
+                            "Set-Cookie: gf_id=conc123456789012.0123456789abcdef01234567; Path=/; HttpOnly; Max-Age=86400\r\n",
+                            json!({
+                                "ok": true, "mode": "live", "server_now_ms": 1_800_000_000_000u64,
+                                "donation": { "address": p_i, "is_demo_placeholder": false }
+                            }),
+                        )
+                    } else if req.starts_with("GET /api/status") {
+                        tx_i.send(()).expect("status entered signal");
+                        // Stay blocked until attempt_start completes on the client thread.
+                        lock(&rel_i)
+                            .recv_timeout(Duration::from_secs(6))
+                            .expect("status release signal must arrive explicitly");
+                        (
+                            "",
+                            json!({
+                                "ok": true, "mode": "live", "server_now_ms": 1_800_000_000_000u64,
+                                "donation": { "address": p_i, "is_demo_placeholder": false }
+                            }),
+                        )
+                    } else {
+                        (
+                            "",
+                            json!({
+                                "ok": true, "mode": "live", "attempt_token": "tok_fast_concurrent_start",
+                                "ko_lucky": false, "paid_ko_active": false, "ko_expires_at": 0, "ko_remaining_secs": 0.0
+                            }),
+                        )
+                    };
+                    let body = body.to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{cookie}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    s.write_all(resp.as_bytes()).expect("write response");
+                }));
+            }
+            for h in handles {
+                h.join().expect("server worker thread");
+            }
+        });
+
+        let dir = TempDir::new("faucet-conc-io");
+        let params = goose_wallet::params_for("goosecoin-3-test", &[], Some(1_800_000_000)).unwrap();
+        let ov = DevOverride {
+            origin: format!("http://127.0.0.1:{port}"),
+            address: pinned,
+            rocket_unit_base: None,
+        };
+        let f = Arc::new(
+            Faucet::new(dir.0.clone(), "goosecoin-3-test".into(), &params, &[], Some(1_800_000_000), Some(&ov)).unwrap(),
+        );
+        f.on_open(&player, &[], &[]);
+        let s = f.capture_session(&player).unwrap();
+        // Bootstrap initial session cookie.
+        f.status(&s, &json!({})).unwrap();
+
+        // Start a blocked background status call.
+        let f_bg = f.clone();
+        let s_bg = s.clone();
+        let slow_thread = std::thread::spawn(move || f_bg.status(&s_bg, &json!({})).unwrap());
+        status_entered_rx.recv_timeout(Duration::from_secs(3)).expect("status entered");
+
+        // Concurrent attempt_start MUST finish within 2s (well before the 6s server gate!)
+        // while /api/status is still blocked on release_status_tx.
+        let (start_tx, start_rx) = std::sync::mpsc::channel();
+        let f_st = f.clone();
+        let s_st = s.clone();
+        let start_thread = std::thread::spawn(move || {
+            let res = f_st.attempt_start(&s_st, &json!({}));
+            let _ = start_tx.send(res);
+        });
+        let st_res = start_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("attempt_start must finish before status gate is released")
+            .unwrap();
+        assert_eq!(st_res["started"], true);
+        start_thread.join().expect("start thread");
+
+        // Now explicitly release /api/status and verify all threads finish cleanly.
+        release_status_tx.send(()).expect("release status");
+        slow_thread.join().expect("slow status thread");
+        srv.join().expect("server thread");
+    }
+
+    #[test]
+    fn stale_cookie_owner_conflict_and_malformed_cookie_do_not_clobber_newer_session() {
+        let pinned = test_addr(25);
+        let player = test_addr(26);
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let p_srv = pinned.clone();
+        let (inv_entered_tx, inv_entered_rx) = std::sync::mpsc::channel::<()>();
+        let (inv_release_tx, inv_release_rx) = std::sync::mpsc::channel::<()>();
+        let inv_rel = Arc::new(Mutex::new(inv_release_rx));
+        let srv = std::thread::spawn(move || {
+            let mut handles = Vec::new();
+            for (idx, s) in l.incoming().take(3).enumerate() {
+                let Ok(mut s) = s else { continue };
+                let p_i = p_srv.clone();
+                let entered_i = inv_entered_tx.clone();
+                let rel_i = inv_rel.clone();
+                handles.push(std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let (cookie, body) = if idx == 0 {
+                        (
+                            "Set-Cookie: gf_id=sess0initial1234.0123456789abcdef01234567; Path=/; HttpOnly; Max-Age=86400\r\n",
+                            json!({
+                                "ok": true, "mode": "live", "server_now_ms": 1_800_000_000_000u64,
+                                "donation": { "address": p_i, "is_demo_placeholder": false },
+                                "rocket": { "available": true, "cost_atomic": 1_000_000u64 }
+                            }),
+                        )
+                    } else if req.starts_with("POST /api/rocket/invoice") {
+                        entered_i.send(()).expect("invoice entered");
+                        lock(&rel_i).recv_timeout(Duration::from_secs(5)).expect("invoice release");
+                        (
+                            "Set-Cookie: gf_id=sessAinvoice1234.0123456789abcdef01234567; Path=/; HttpOnly; Max-Age=86400\r\n",
+                            json!({
+                                "ok": true, "mode": "live", "invoice_id": "inv_wrong_owner_A",
+                                "pay_to": p_i, "quantity": 1, "amount_atomic": 1_000_050u64,
+                                "amount_goose": "0.0100005", "expires_in_secs": 600, "in_grace": false, "min_confs": 1
+                            }),
+                        )
+                    } else {
+                        (
+                            "Set-Cookie: gf_id=sessBstatus12345.0123456789abcdef01234567; Path=/; HttpOnly; Max-Age=86400\r\n",
+                            json!({
+                                "ok": true, "mode": "live", "server_now_ms": 1_800_000_000_000u64,
+                                "donation": { "address": p_i, "is_demo_placeholder": false },
+                                "rocket": { "available": true, "cost_atomic": 1_000_000u64 }
+                            }),
+                        )
+                    };
+                    let body = body.to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{cookie}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes());
+                }));
+            }
+            for h in handles {
+                let _ = h.join();
+            }
+        });
+
+        let dir = TempDir::new("faucet-cookie-race");
+        let params = goose_wallet::params_for("goosecoin-3-test", &[], Some(1_800_000_000)).unwrap();
+        let ov = DevOverride {
+            origin: format!("http://127.0.0.1:{port}"),
+            address: pinned.clone(),
+            rocket_unit_base: None,
+        };
+        let mut f_raw =
+            Faucet::new(dir.0.clone(), "goosecoin-3-test".into(), &params, &[], Some(1_800_000_000), Some(&ov)).unwrap();
+        f_raw.enable_test_http_payments();
+        let f = Arc::new(f_raw);
+        f.on_open(&player, &[], &[]);
+        let s = f.capture_session(&player).unwrap();
+        f.status(&s, &json!({})).unwrap();
+
+        // Start rocket_invoice (captures initial cookie_seq), hold it on server while status rotates to cookie B.
+        let f_inv = f.clone();
+        let s_inv = s.clone();
+        let inv_thread = std::thread::spawn(move || f_inv.rocket_invoice(&s_inv, &json!({ "quantity": 1 })));
+        inv_entered_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+
+        // Status completes first and rotates session to cookie B.
+        f.status(&s, &json!({})).unwrap();
+        let _ = inv_release_tx.send(());
+
+        // Invoice response carrying conflicting cookie A MUST be rejected and NEVER tracked!
+        let inv_res = inv_thread.join().unwrap();
+        assert!(inv_res.is_err(), "conflicting cookie-owner invoice must be rejected, got {inv_res:?}");
+        {
+            let st = lock(&f.state);
+            assert_eq!(st.cookie.as_ref().map(|c| c.value.as_str()), Some("sessBstatus12345.0123456789abcdef01234567"));
+            assert!(st.invoices.is_empty(), "rejected invoice A must never be tracked under session B");
+            assert!(st.invoice_by_remote.is_empty());
+        }
+
+        // Now verify a stale malformed/duplicate Set-Cookie with an old expected_cookie_seq does NOT clear cookie B!
+        let ep = f.endpoint().unwrap().clone();
+        let old_seq = {
+            let st = lock(&f.state);
+            st.cookie_seq.wrapping_sub(1)
+        };
+        let dup_reply = JsonReply {
+            status: 200,
+            content_type: Some("application/json".into()),
+            set_cookies: vec![
+                "gf_id=bad1234567890123.0123456789abcdef01234567; HttpOnly; Max-Age=3600".into(),
+                "gf_id=bad2234567890123.0123456789abcdef01234567; HttpOnly; Max-Age=3600".into(),
+            ],
+            body: b"{}".to_vec(),
+        };
+        assert!(
+            f.apply_cookies_checked(&s, &ep, &dup_reply, Some(old_seq)).is_err(),
+            "stale malformed cookie must fail"
+        );
+        {
+            let st = lock(&f.state);
+            assert_eq!(
+                st.cookie.as_ref().map(|c| c.value.as_str()),
+                Some("sessBstatus12345.0123456789abcdef01234567"),
+                "stale malformed cookie must not erase newer session cookie B"
+            );
+            assert!(st.has_persisted_cookie(now_secs()));
+        }
+        srv.join().expect("cookie race server thread");
+    }
+
+    #[test]
+    fn post_validation_cookie_rotation_and_delayed_create_after_cancel_are_rejected() {
+        // Test A: Cookie rotates AFTER apply_cookies_checked() succeeds for rocket_invoice,
+        // BEFORE rocket_invoice() reacquires state to track the invoice -> MUST reject invoice!
+        let pinned = test_addr(29);
+        let player = test_addr(30);
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let p_srv = pinned.clone();
+        let hits = Arc::new(AtomicU64::new(0));
+        let srv = std::thread::spawn(move || {
+            let mut handles = Vec::new();
+            for s in l.incoming().take(3) {
+                let Ok(mut s) = s else { continue };
+                let p_i = p_srv.clone();
+                let h_i = hits.clone();
+                handles.push(std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let (cookie, body) = if req.starts_with("GET /api/status") {
+                        let k = h_i.fetch_add(1, Ordering::SeqCst);
+                        let c = if k == 0 {
+                            "Set-Cookie: gf_id=postA12345678901.0123456789abcdef01234567; Path=/; HttpOnly; Max-Age=86400\r\n"
+                        } else {
+                            "Set-Cookie: gf_id=postB12345678901.0123456789abcdef01234567; Path=/; HttpOnly; Max-Age=86400\r\n"
+                        };
+                        (
+                            c,
+                            json!({
+                                "ok": true, "mode": "live", "server_now_ms": 1_800_000_000_000u64,
+                                "donation": { "address": p_i, "is_demo_placeholder": false },
+                                "rocket": { "available": true, "cost_atomic": 1_000_000u64 }
+                            }),
+                        )
+                    } else {
+                        (
+                            "",
+                            json!({
+                                "ok": true, "mode": "live", "invoice_id": "inv_post_val_rot_A",
+                                "pay_to": p_i, "quantity": 1, "amount_atomic": 1_000_050u64,
+                                "amount_goose": "0.0100005", "expires_in_secs": 600, "in_grace": false, "min_confs": 1
+                            }),
+                        )
+                    };
+                    let body = body.to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{cookie}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    s.write_all(resp.as_bytes()).expect("write response");
+                }));
+            }
+            for h in handles {
+                h.join().expect("server worker");
+            }
+        });
+
+        let dir = TempDir::new("faucet-postval-rot");
+        let params = goose_wallet::params_for("goosecoin-3-test", &[], Some(1_800_000_000)).unwrap();
+        let ov = DevOverride { origin: format!("http://127.0.0.1:{port}"), address: pinned.clone(), rocket_unit_base: None };
+        let mut f_raw = Faucet::new(dir.0.clone(), "goosecoin-3-test".into(), &params, &[], Some(1_800_000_000), Some(&ov)).unwrap();
+        f_raw.enable_test_http_payments();
+        let f = Arc::new(f_raw);
+        f.on_open(&player, &[], &[]);
+        let s = f.capture_session(&player).unwrap();
+        f.status(&s, &json!({})).unwrap();
+
+        let (hook_hit_tx, hook_hit_rx) = std::sync::mpsc::channel::<()>();
+        let (hook_go_tx, hook_go_rx) = std::sync::mpsc::channel::<()>();
+        let hook_go_rx = Arc::new(Mutex::new(hook_go_rx));
+        *lock(&f.post_invoice_http_hook) = Some(Arc::new(move || {
+            hook_hit_tx.send(()).expect("hook entered");
+            lock(&hook_go_rx).recv_timeout(Duration::from_secs(5)).expect("hook released");
+        }));
+
+        let f_inv = f.clone();
+        let s_inv = s.clone();
+        let inv_thread = std::thread::spawn(move || f_inv.rocket_invoice(&s_inv, &json!({ "quantity": 1 })));
+        hook_hit_rx.recv_timeout(Duration::from_secs(3)).expect("reached post-validation hook");
+
+        // Cookie rotates A -> B AFTER rocket_invoice passed apply_cookies_checked()!
+        f.status(&s, &json!({})).unwrap();
+        hook_go_tx.send(()).expect("release hook");
+
+        let inv_res = inv_thread.join().expect("invoice thread");
+        assert!(inv_res.is_err(), "invoice validated under cookie A must be rejected after rotation to B");
+        assert!(lock(&f.state).invoices.is_empty());
+        srv.join().expect("server thread");
+
+        // Test B: Delayed rocket_invoice response after status discovers the invoice and rocket_cancel succeeds
+        // MUST be rejected instead of erasing the cancellation tombstone and resurrecting the invoice!
+        let l2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port2 = l2.local_addr().unwrap().port();
+        let p_srv2 = pinned.clone();
+        let hits2 = Arc::new(AtomicU64::new(0));
+        let srv2 = std::thread::spawn(move || {
+            let mut handles = Vec::new();
+            for s in l2.incoming().take(6) {
+                let Ok(mut s) = s else { continue };
+                let p_i = p_srv2.clone();
+                let h_i = hits2.clone();
+                handles.push(std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let (cookie, body) = if req.starts_with("GET /api/status") {
+                        let k = h_i.fetch_add(1, Ordering::SeqCst);
+                        if k == 0 {
+                            (
+                                "Set-Cookie: gf_id=resurrect1234567.0123456789abcdef01234567; Path=/; HttpOnly; Max-Age=86400\r\n",
+                                json!({
+                                    "ok": true, "mode": "live", "server_now_ms": 1_800_000_000_000u64,
+                                    "donation": { "address": p_i, "is_demo_placeholder": false },
+                                    "rocket": { "available": true, "cost_atomic": 1_000_000u64, "pending_invoice": null }
+                                }),
+                            )
+                        } else if k == 1 {
+                            (
+                                "",
+                                json!({
+                                    "ok": true, "mode": "live", "server_now_ms": 1_800_000_000_000u64,
+                                    "donation": { "address": p_i, "is_demo_placeholder": false },
+                                    "rocket": {
+                                        "available": true, "cost_atomic": 1_000_000u64,
+                                        "pending_invoice": {
+                                            "mode": "live", "invoice_id": "inv_cancel_resurrect", "pay_to": p_i,
+                                            "quantity": 1, "amount_atomic": 1_000_050u64, "amount_goose": "0.0100005",
+                                            "expires_in_secs": 600, "in_grace": false, "min_confs": 1
+                                        }
+                                    }
+                                }),
+                            )
+                        } else {
+                            // Fresh post-cancel status refreshes return pending_invoice: null.
+                            (
+                                "",
+                                json!({
+                                    "ok": true, "mode": "live", "server_now_ms": 1_800_000_000_000u64,
+                                    "donation": { "address": p_i, "is_demo_placeholder": false },
+                                    "rocket": { "available": true, "cost_atomic": 1_000_000u64, "pending_invoice": null }
+                                }),
+                            )
+                        }
+                    } else if req.starts_with("POST /api/rocket/invoice") {
+                        (
+                            "",
+                            json!({
+                                "ok": true, "mode": "live", "invoice_id": "inv_cancel_resurrect",
+                                "pay_to": p_i, "quantity": 1, "amount_atomic": 1_000_050u64,
+                                "amount_goose": "0.0100005", "expires_in_secs": 600, "in_grace": false, "min_confs": 1
+                            }),
+                        )
+                    } else {
+                        ("", json!({ "ok": true, "cancelled": true }))
+                    };
+                    let body = body.to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{cookie}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    s.write_all(resp.as_bytes()).expect("write response");
+                }));
+            }
+            for h in handles {
+                h.join().expect("server2 worker");
+            }
+        });
+
+        let dir2 = TempDir::new("faucet-cancel-resurrect");
+        let ov2 = DevOverride { origin: format!("http://127.0.0.1:{port2}"), address: pinned, rocket_unit_base: None };
+        let mut f2_raw = Faucet::new(dir2.0.clone(), "goosecoin-3-test".into(), &params, &[], Some(1_800_000_000), Some(&ov2)).unwrap();
+        f2_raw.enable_test_http_payments();
+        let f2 = Arc::new(f2_raw);
+        f2.on_open(&player, &[], &[]);
+        let s2 = f2.capture_session(&player).unwrap();
+        f2.status(&s2, &json!({})).unwrap();
+
+        let (h2_hit_tx, h2_hit_rx) = std::sync::mpsc::channel::<()>();
+        let (h2_go_tx, h2_go_rx) = std::sync::mpsc::channel::<()>();
+        let h2_go_rx = Arc::new(Mutex::new(h2_go_rx));
+        *lock(&f2.post_invoice_http_hook) = Some(Arc::new(move || {
+            h2_hit_tx.send(()).expect("hook2 entered");
+            lock(&h2_go_rx).recv_timeout(Duration::from_secs(5)).expect("hook2 released");
+        }));
+
+        let f2_inv = f2.clone();
+        let s2_inv = s2.clone();
+        let inv2_thread = std::thread::spawn(move || f2_inv.rocket_invoice(&s2_inv, &json!({ "quantity": 1 })));
+        h2_hit_rx.recv_timeout(Duration::from_secs(3)).expect("reached hook2");
+
+        // Status discovers the server-side invoice and user cancels it before rocket_invoice finishes!
+        let st_disc = f2.status(&s2, &json!({})).unwrap();
+        let disc_handle = st_disc["rocket"]["pending_invoice"]["invoice"].as_str().unwrap().to_string();
+        assert_eq!(f2.rocket_cancel(&s2, &json!({ "invoice": disc_handle })).unwrap()["cancelled"], true);
+
+        // An intervening fresh status refresh while rocket_invoice is still in flight must NOT prune
+        // the cancellation tombstone early.
+        let st_between = f2.status(&s2, &json!({})).unwrap();
+        assert!(st_between["rocket"]["pending_invoice"].is_null());
+
+        h2_go_tx.send(()).expect("release hook2");
+        let inv2_res = inv2_thread.join().expect("inv2 thread");
+        assert!(inv2_res.is_err(), "delayed creation response must NOT resurrect cancelled invoice");
+        assert!(lock(&f2.state).invoices.is_empty());
+        assert!(f2.prepare(&s2, &json!({ "kind": "rocket", "invoice": disc_handle })).is_err());
+
+        // Once no invoice creation is in flight, a fresh status refresh prunes the tombstone cleanly.
+        assert_eq!(f2.in_flight_invoice_creates.load(Ordering::SeqCst), 0);
+        let st_final = f2.status(&s2, &json!({})).unwrap();
+        assert!(st_final["rocket"]["pending_invoice"].is_null());
+        assert!(lock(&f2.state).cancelled_invoices.is_empty());
+        srv2.join().expect("server2 thread");
+    }
+
+    #[test]
+    fn uncertain_cancel_then_expired_check_blocks_delayed_invoice_create() {
+        let pinned = test_addr(29);
+        let player = test_addr(30);
+        let params = goose_wallet::params_for("goosecoin-3-test", &[], Some(1_800_000_000)).unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let p_srv = pinned.clone();
+        let status_hits = Arc::new(AtomicU64::new(0));
+        let srv = std::thread::spawn(move || {
+            let mut handles = Vec::new();
+            for s in l.incoming().take(7) {
+                let Ok(mut s) = s else { continue };
+                let p_i = p_srv.clone();
+                let hits = status_hits.clone();
+                handles.push(std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let (code, cookie, body) = if req.starts_with("GET /api/status") {
+                        let k = hits.fetch_add(1, Ordering::SeqCst);
+                        if k == 0 {
+                            (
+                                "200 OK",
+                                "Set-Cookie: gf_id=uncertexp1234567.0123456789abcdef01234567; Path=/; HttpOnly; Max-Age=86400\r\n",
+                                json!({
+                                    "ok": true, "mode": "live", "server_now_ms": 1_800_000_000_000u64,
+                                    "donation": { "address": p_i, "is_demo_placeholder": false },
+                                    "rocket": { "available": true, "cost_atomic": 1_000_000u64, "pending_invoice": null }
+                                }),
+                            )
+                        } else if k == 1 {
+                            (
+                                "200 OK",
+                                "",
+                                json!({
+                                    "ok": true, "mode": "live", "server_now_ms": 1_800_000_000_000u64,
+                                    "donation": { "address": p_i, "is_demo_placeholder": false },
+                                    "rocket": {
+                                        "available": true, "cost_atomic": 1_000_000u64,
+                                        "pending_invoice": {
+                                            "mode": "live", "invoice_id": "inv_uncert_exp", "pay_to": p_i,
+                                            "quantity": 1, "amount_atomic": 1_000_050u64, "amount_goose": "0.0100005",
+                                            "expires_in_secs": 600, "in_grace": false, "min_confs": 1
+                                        }
+                                    }
+                                }),
+                            )
+                        } else {
+                            (
+                                "200 OK",
+                                "",
+                                json!({
+                                    "ok": true, "mode": "live", "server_now_ms": 1_800_000_000_000u64,
+                                    "donation": { "address": p_i, "is_demo_placeholder": false },
+                                    "rocket": { "available": true, "cost_atomic": 1_000_000u64, "pending_invoice": null }
+                                }),
+                            )
+                        }
+                    } else if req.starts_with("POST /api/rocket/invoice") {
+                        (
+                            "200 OK",
+                            "",
+                            json!({
+                                "ok": true, "mode": "live", "invoice_id": "inv_uncert_exp",
+                                "pay_to": p_i, "quantity": 1, "amount_atomic": 1_000_050u64,
+                                "amount_goose": "0.0100005", "expires_in_secs": 600, "in_grace": false, "min_confs": 1
+                            }),
+                        )
+                    } else if req.starts_with("POST /api/rocket/cancel") {
+                        ("500 Internal Server Error", "", json!({ "ok": false, "error": "temporary error" }))
+                    } else {
+                        ("200 OK", "", json!({ "ok": true, "expired": true }))
+                    };
+                    let body = body.to_string();
+                    let resp = format!(
+                        "HTTP/1.1 {code}\r\nContent-Type: application/json\r\n{cookie}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    s.write_all(resp.as_bytes()).expect("write response");
+                }));
+            }
+            for h in handles {
+                h.join().expect("server worker");
+            }
+        });
+
+        let dir = TempDir::new("faucet-uncert-exp");
+        let ov = DevOverride { origin: format!("http://127.0.0.1:{port}"), address: pinned, rocket_unit_base: None };
+        let mut f_raw = Faucet::new(dir.0.clone(), "goosecoin-3-test".into(), &params, &[], Some(1_800_000_000), Some(&ov)).unwrap();
+        f_raw.enable_test_http_payments();
+        let f = Arc::new(f_raw);
+        f.on_open(&player, &[], &[]);
+        let s = f.capture_session(&player).unwrap();
+        f.status(&s, &json!({})).unwrap();
+
+        let (hit_tx, hit_rx) = std::sync::mpsc::channel::<()>();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let go_rx = Arc::new(Mutex::new(go_rx));
+        *lock(&f.post_invoice_http_hook) = Some(Arc::new(move || {
+            hit_tx.send(()).expect("hook entered");
+            lock(&go_rx).recv_timeout(Duration::from_secs(5)).expect("hook released");
+        }));
+
+        let f_inv = f.clone();
+        let s_inv = s.clone();
+        let inv_thread = std::thread::spawn(move || f_inv.rocket_invoice(&s_inv, &json!({ "quantity": 1 })));
+        hit_rx.recv_timeout(Duration::from_secs(3)).expect("reached hook");
+
+        // Status discovers invoice; cancel fails (uncertain); rocket_check returns expired; intervening status runs.
+        let st_disc = f.status(&s, &json!({})).unwrap();
+        let handle = st_disc["rocket"]["pending_invoice"]["invoice"].as_str().unwrap().to_string();
+        assert!(f.rocket_cancel(&s, &json!({ "invoice": handle })).is_err());
+        assert_eq!(f.rocket_check(&s, &json!({ "invoice": handle })).unwrap()["expired"], true);
+        let st_mid = f.status(&s, &json!({})).unwrap();
+        assert!(st_mid["rocket"]["pending_invoice"].is_null());
+
+        go_tx.send(()).expect("release hook");
+        let inv_res = inv_thread.join().expect("inv thread");
+        assert!(inv_res.is_err(), "delayed create must NOT resurrect expired/uncertain-cancelled invoice");
+        assert!(lock(&f.state).invoices.is_empty());
+
+        let st_end = f.status(&s, &json!({})).unwrap();
+        assert!(st_end["rocket"]["pending_invoice"].is_null());
+        assert!(lock(&f.state).cancelled_invoices.is_empty());
+        srv.join().expect("server thread");
+    }
+
+    #[test]
+    fn overlapping_rocket_invoice_serializes_and_invalidates_superseded_order() {
+        let pinned = test_addr(31);
+        let player = test_addr(32);
+        let params = goose_wallet::params_for("goosecoin-3-test", &[], Some(1_800_000_000)).unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let p_srv = pinned.clone();
+        let inv_hits = Arc::new(AtomicU64::new(0));
+        let inv_hits_check = inv_hits.clone();
+        let srv = std::thread::spawn(move || {
+            let mut handles = Vec::new();
+            for s in l.incoming().take(4) {
+                let Ok(mut s) = s else { continue };
+                let p_i = p_srv.clone();
+                let hits = inv_hits.clone();
+                handles.push(std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let (cookie, body) = if req.starts_with("GET /api/status") {
+                        (
+                            "Set-Cookie: gf_id=supersed12345678.0123456789abcdef01234567; Path=/; HttpOnly; Max-Age=86400\r\n",
+                            json!({
+                                "ok": true, "mode": "live", "server_now_ms": 1_800_000_000_000u64,
+                                "donation": { "address": p_i, "is_demo_placeholder": false },
+                                "rocket": { "available": true, "cost_atomic": 1_000_000u64, "pending_invoice": null }
+                            }),
+                        )
+                    } else {
+                        let k = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                        let qty = if k == 2 { 2u64 } else { 1u64 };
+                        let amt = qty * 1_000_000u64 + 40 + k * 10;
+                        (
+                            "",
+                            json!({
+                                "ok": true, "mode": "live", "invoice_id": format!("inv_seq_{k}"),
+                                "pay_to": p_i, "quantity": qty, "amount_atomic": amt,
+                                "amount_goose": format!("0.0{qty}0000{}", 4 + k), "expires_in_secs": 600,
+                                "in_grace": false, "min_confs": 1
+                            }),
+                        )
+                    };
+                    let body = body.to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{cookie}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    s.write_all(resp.as_bytes()).expect("write response");
+                }));
+            }
+            for h in handles {
+                h.join().expect("server worker");
+            }
+        });
+
+        let dir = TempDir::new("faucet-inv-supersede");
+        let ov = DevOverride { origin: format!("http://127.0.0.1:{port}"), address: pinned, rocket_unit_base: None };
+        let mut f_raw = Faucet::new(dir.0.clone(), "goosecoin-3-test".into(), &params, &[], Some(1_800_000_000), Some(&ov)).unwrap();
+        f_raw.enable_test_http_payments();
+        let f = Arc::new(f_raw);
+        f.on_open(&player, &[], &[]);
+        let s = f.capture_session(&player).unwrap();
+        f.status(&s, &json!({})).unwrap();
+
+        // Create invoice #1 and prepare a draft against it.
+        let r1 = f.rocket_invoice(&s, &json!({ "quantity": 1 })).unwrap();
+        let h1 = r1["invoice"].as_str().unwrap().to_string();
+        let d1 = f.prepare(&s, &json!({ "kind": "rocket", "invoice": h1 })).unwrap();
+        let rid1 = d1["review_id"].as_str().unwrap().to_string();
+
+        // Hold invoice #2 at post_invoice_http_hook and spawn invoice #3 concurrently; invoice_lock
+        // must serialize #3 behind #2 so #3 cannot hit the server until #2 releases.
+        let (hit_tx, hit_rx) = std::sync::mpsc::channel::<()>();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let go_rx = Arc::new(Mutex::new(go_rx));
+        let hook_once = Arc::new(AtomicU64::new(0));
+        *lock(&f.post_invoice_http_hook) = Some(Arc::new(move || {
+            if hook_once.fetch_add(1, Ordering::SeqCst) == 0 {
+                hit_tx.send(()).expect("hook entered");
+                lock(&go_rx).recv_timeout(Duration::from_secs(5)).expect("hook released");
+            }
+        }));
+
+        let f2 = f.clone();
+        let s2 = s.clone();
+        let t2 = std::thread::spawn(move || f2.rocket_invoice(&s2, &json!({ "quantity": 2 })));
+        hit_rx.recv_timeout(Duration::from_secs(3)).expect("inv #2 reached hook");
+
+        let f3 = f.clone();
+        let s3 = s.clone();
+        let (t3_done_tx, t3_done_rx) = std::sync::mpsc::channel::<Result<Value, String>>();
+        let t3 = std::thread::spawn(move || {
+            let res = f3.rocket_invoice(&s3, &json!({ "quantity": 1 }));
+            t3_done_tx.send(res).expect("send t3");
+        });
+        assert!(
+            t3_done_rx.recv_timeout(Duration::from_millis(150)).is_err(),
+            "second overlapping rocket_invoice must wait on invoice_lock"
+        );
+        assert_eq!(
+            inv_hits_check.load(Ordering::SeqCst),
+            2,
+            "invoice #3 must not issue its HTTP request while #2 holds invoice_lock"
+        );
+
+        go_tx.send(()).expect("release inv #2");
+        let r2 = t2.join().expect("t2 join").unwrap();
+        let h2 = r2["invoice"].as_str().unwrap().to_string();
+        let r3 = t3_done_rx.recv_timeout(Duration::from_secs(3)).expect("t3 finished").unwrap();
+        t3.join().expect("t3 join");
+        assert_eq!(inv_hits_check.load(Ordering::SeqCst), 3);
+        let h3 = r3["invoice"].as_str().unwrap().to_string();
+
+        // Only the newest order (#3) remains tracked and payable; #1, its draft, and #2 are invalidated.
+        assert_eq!(lock(&f.state).invoices.len(), 1);
+        assert!(f.prepare(&s, &json!({ "kind": "rocket", "invoice": h1 })).is_err());
+        assert!(f.prepare(&s, &json!({ "kind": "rocket", "invoice": h2 })).is_err());
+        assert!(f.prepare(&s, &json!({ "kind": "rocket", "invoice": h3 })).is_ok());
+        assert!(!lock(&f.state).drafts.contains_key(&rid1));
+        srv.join().expect("server thread");
+    }
+
+    #[test]
+    fn stale_status_cannot_prune_new_invoice_or_restore_cancelled_invoice() {
+        let pinned = test_addr(27);
+        let player = test_addr(28);
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let p_srv = pinned.clone();
+        let (st1_entered_tx, st1_entered_rx) = std::sync::mpsc::channel::<()>();
+        let (st1_release_tx, st1_release_rx) = std::sync::mpsc::channel::<()>();
+        let (st2_entered_tx, st2_entered_rx) = std::sync::mpsc::channel::<()>();
+        let (st2_release_tx, st2_release_rx) = std::sync::mpsc::channel::<()>();
+        let st1_rel = Arc::new(Mutex::new(st1_release_rx));
+        let st2_rel = Arc::new(Mutex::new(st2_release_rx));
+        let status_hits = Arc::new(AtomicU64::new(0));
+        let srv = std::thread::spawn(move || {
+            let mut handles = Vec::new();
+            for s in l.incoming().take(5) {
+                let Ok(mut s) = s else { continue };
+                let p_i = p_srv.clone();
+                let st1_e = st1_entered_tx.clone();
+                let st1_r = st1_rel.clone();
+                let st2_e = st2_entered_tx.clone();
+                let st2_r = st2_rel.clone();
+                let hits = status_hits.clone();
+                handles.push(std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let (cookie, body) = if req.starts_with("GET /api/status") {
+                        let k = hits.fetch_add(1, Ordering::SeqCst);
+                        if k == 0 {
+                            (
+                                "Set-Cookie: gf_id=invrace123456789.0123456789abcdef01234567; Path=/; HttpOnly; Max-Age=86400\r\n",
+                                json!({
+                                    "ok": true, "mode": "live", "server_now_ms": 1_800_000_000_000u64,
+                                    "donation": { "address": p_i, "is_demo_placeholder": false },
+                                    "rocket": { "available": true, "cost_atomic": 1_000_000u64, "pending_invoice": null }
+                                }),
+                            )
+                        } else if k == 1 {
+                            // Slow status with NO pending invoice (started before rocket_invoice).
+                            st1_e.send(()).expect("st1 entered");
+                            lock(&st1_r).recv_timeout(Duration::from_secs(5)).expect("st1 release");
+                            (
+                                "",
+                                json!({
+                                    "ok": true, "mode": "live", "server_now_ms": 1_800_000_000_000u64,
+                                    "donation": { "address": p_i, "is_demo_placeholder": false },
+                                    "rocket": { "available": true, "cost_atomic": 1_000_000u64, "pending_invoice": null }
+                                }),
+                            )
+                        } else {
+                            // Slow status WITH old pending invoice (started before rocket_cancel).
+                            st2_e.send(()).expect("st2 entered");
+                            lock(&st2_r).recv_timeout(Duration::from_secs(5)).expect("st2 release");
+                            (
+                                "",
+                                json!({
+                                    "ok": true, "mode": "live", "server_now_ms": 1_800_000_000_000u64,
+                                    "donation": { "address": p_i, "is_demo_placeholder": false },
+                                    "rocket": {
+                                        "available": true, "cost_atomic": 1_000_000u64,
+                                        "pending_invoice": {
+                                            "mode": "live", "invoice_id": "inv_race_new", "pay_to": p_i,
+                                            "quantity": 1, "amount_atomic": 1_000_050u64, "amount_goose": "0.0100005",
+                                            "expires_in_secs": 590, "in_grace": false, "min_confs": 1
+                                        }
+                                    }
+                                }),
+                            )
+                        }
+                    } else if req.starts_with("POST /api/rocket/invoice") {
+                        (
+                            "",
+                            json!({
+                                "ok": true, "mode": "live", "invoice_id": "inv_race_new",
+                                "pay_to": p_i, "quantity": 1, "amount_atomic": 1_000_050u64,
+                                "amount_goose": "0.0100005", "expires_in_secs": 600, "in_grace": false, "min_confs": 1
+                            }),
+                        )
+                    } else {
+                        ("", json!({ "ok": true, "cancelled": true }))
+                    };
+                    let body = body.to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{cookie}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes());
+                }));
+            }
+            for h in handles {
+                let _ = h.join();
+            }
+        });
+
+        let dir = TempDir::new("faucet-inv-race");
+        let params = goose_wallet::params_for("goosecoin-3-test", &[], Some(1_800_000_000)).unwrap();
+        let ov = DevOverride {
+            origin: format!("http://127.0.0.1:{port}"),
+            address: pinned,
+            rocket_unit_base: None,
+        };
+        let mut f_raw =
+            Faucet::new(dir.0.clone(), "goosecoin-3-test".into(), &params, &[], Some(1_800_000_000), Some(&ov)).unwrap();
+        f_raw.enable_test_http_payments();
+        let f = Arc::new(f_raw);
+        f.on_open(&player, &[], &[]);
+        let s = f.capture_session(&player).unwrap();
+        f.status(&s, &json!({})).unwrap();
+
+        // Case 1: slow status (pending_invoice=null) finishes AFTER rocket_invoice + prepare.
+        let f1 = f.clone();
+        let s1 = s.clone();
+        let st1_thread = std::thread::spawn(move || f1.status(&s1, &json!({})).unwrap());
+        st1_entered_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+
+        let created = f.rocket_invoice(&s, &json!({ "quantity": 1 })).unwrap();
+        let handle = created["invoice"].as_str().unwrap().to_string();
+        let draft = f.prepare(&s, &json!({ "kind": "rocket", "invoice": handle })).unwrap();
+        assert!(draft["review_id"].as_str().is_some());
+
+        let _ = st1_release_tx.send(());
+        let st1_val = st1_thread.join().unwrap();
+        assert_eq!(st1_val["rocket"]["pending_invoice"]["invoice"].as_str(), Some(handle.as_str()));
+        {
+            let st = lock(&f.state);
+            assert!(st.invoices.contains_key(&handle), "stale status must NOT prune newly created invoice");
+            assert!(st.drafts.contains_key(draft["review_id"].as_str().unwrap()), "stale status must NOT prune newly created draft");
+        }
+
+        // Case 2: slow status (with old pending_invoice) finishes AFTER rocket_cancel succeeds.
+        let f2 = f.clone();
+        let s2 = s.clone();
+        let st2_thread = std::thread::spawn(move || f2.status(&s2, &json!({})).unwrap());
+        st2_entered_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+
+        let cancelled = f.rocket_cancel(&s, &json!({ "invoice": handle })).unwrap();
+        assert_eq!(cancelled["cancelled"], true);
+
+        let _ = st2_release_tx.send(());
+        let st2_val = st2_thread.join().unwrap();
+        assert!(st2_val["rocket"]["pending_invoice"].is_null(), "stale status must NOT restore cancelled invoice in payload");
+        {
+            let st = lock(&f.state);
+            assert!(st.invoices.is_empty(), "stale status must NOT restore cancelled invoice in Rust state");
+            assert!(st.drafts.is_empty());
+        }
+        assert!(
+            f.prepare(&s, &json!({ "kind": "rocket", "invoice": handle })).is_err(),
+            "cancelled invoice must remain unpayable after stale status"
+        );
+        let _ = srv.join();
+    }
+
+    #[test]
     fn rocket_invoice_validation_reservation_cancel_lock_and_crash_recovery() {
         let pinned = test_addr(17);
         let attacker = test_addr(99);
@@ -3896,6 +4994,7 @@ mod tests {
             st.last_cookie_owner = Some("abcdefghij.0123456789abcdef01234567".into());
             st.cookie_persisted = true;
             st.persisted_cookie_expires_at = now + 3600;
+            let cseq = st.cookie_seq;
             st.invoices.insert(
                 handle.clone(),
                 TrackedInvoice {
@@ -3909,6 +5008,7 @@ mod tests {
                     min_confs: 1,
                     mode_live: true,
                     pay_to_ok: true,
+                    cookie_seq: cseq,
                 },
             );
             st.invoice_by_remote.insert(inv_id.clone(), handle.clone());
@@ -3931,6 +5031,7 @@ mod tests {
                 expires_at: now + 3600,
             });
             st.cookie_persisted = true;
+            let cseq = st.cookie_seq;
             st.invoices.insert(
                 handle.clone(),
                 TrackedInvoice {
@@ -3944,6 +5045,7 @@ mod tests {
                     min_confs: 1,
                     mode_live: true,
                     pay_to_ok: true,
+                    cookie_seq: cseq,
                 },
             );
             st.invoice_by_remote.insert(inv_id.clone(), handle.clone());
@@ -4018,6 +5120,7 @@ mod tests {
                 expires_at: now + 3600,
             });
             st.cookie_persisted = true;
+            let cseq = st.cookie_seq;
             st.invoices.insert(
                 handle.clone(),
                 TrackedInvoice {
@@ -4031,6 +5134,7 @@ mod tests {
                     min_confs: 1,
                     mode_live: true,
                     pay_to_ok: true,
+                    cookie_seq: cseq,
                 },
             );
             st.invoice_by_remote.insert(inv_id.clone(), handle.clone());
@@ -4184,6 +5288,7 @@ mod tests {
         {
             let mut st = lock(&f.state);
             assert!(st.has_persisted_cookie(now));
+            let cseq = st.cookie_seq;
             st.invoices.insert(
                 "i_a".into(),
                 TrackedInvoice {
@@ -4197,6 +5302,7 @@ mod tests {
                     min_confs: 1,
                     mode_live: true,
                     pay_to_ok: true,
+                    cookie_seq: cseq,
                 },
             );
             st.invoice_by_remote.insert("inv_owner_a".into(), "i_a".into());
@@ -4210,6 +5316,7 @@ mod tests {
                     to_text: ep.address.clone(),
                     amount_base: Some(1_000_050),
                     invoice_id: Some("inv_owner_a".into()),
+                    cookie_seq: Some(cseq),
                     expires_at: now + 180,
                 },
             );
@@ -5064,6 +6171,7 @@ mod tests {
                 expires_at: now + 3600,
             });
             st.cookie_persisted = true;
+            let cseq = st.cookie_seq;
             st.invoices.insert(
                 handle.clone(),
                 TrackedInvoice {
@@ -5077,6 +6185,7 @@ mod tests {
                     min_confs: 1,
                     mode_live: true,
                     pay_to_ok: true,
+                    cookie_seq: cseq,
                 },
             );
             st.invoice_by_remote.insert(inv_id.clone(), handle.clone());
@@ -5108,7 +6217,20 @@ mod tests {
                     "min_confs": 1,
                 }
             });
-            let _ = f.sanitize_rocket_status(&mut st, Some(&stale_rocket), ep_ref, true, 0, Instant::now());
+            let cur_inv_seq = f.invoice_seq.load(Ordering::SeqCst);
+            let cur_cookie_seq = st.cookie_seq;
+            let _ = f.sanitize_rocket_status(
+                &mut st,
+                Some(&stale_rocket),
+                ep_ref,
+                true,
+                StatusSeqs {
+                    cancel_before: 0,
+                    invoice_before: cur_inv_seq,
+                    accepted_cookie: cur_cookie_seq,
+                },
+                Instant::now(),
+            );
             assert!(
                 st.cancel_uncertain_invoices.contains_key(&inv_id),
                 "stale status response (seq 0) must not clear uncertain cancel marked at seq 1"
@@ -5445,6 +6567,7 @@ mod tests {
         let orig_exp = now_secs() + 300;
         {
             let mut st = lock(&f.state);
+            let cseq = st.cookie_seq;
             st.invoices.insert(
                 inv_handle.clone(),
                 TrackedInvoice {
@@ -5458,6 +6581,7 @@ mod tests {
                     min_confs: 1,
                     mode_live: true,
                     pay_to_ok: true,
+                    cookie_seq: cseq,
                 },
             );
             st.invoice_by_remote.insert(inv_id.clone(), inv_handle.clone());

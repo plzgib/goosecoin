@@ -2591,7 +2591,7 @@ GOOSE_I18N.pack('ar', {
     "*sniff*": "*نشيج*",
     "SHOO! HONK!": "كش! هونك!",
     "BACK OFF!": "ابتعد!",
-    "HISS! SLOW DOWN!": "هسس! تمهّل!",
+    "HISS! I SEE YOU!": "هسس! أراك!",
     "The faucet did not answer.": "لم يرد الصنبور.",
     "The faucet took too long to answer. Try again in a moment.": "استغرق الصنبور وقتًا طويلًا للرد. حاول مرة أخرى بعد قليل.",
     "The faucet tried to redirect the connection, which this wallet refuses.": "حاول الصنبور إعادة توجيه الاتصال، وهو ما ترفضه هذه المحفظة.",

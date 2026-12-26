@@ -240,11 +240,13 @@ function drawMascot(g, x, y, pose, col) {
   const TOUCH_HAND_OFFSET_Y = 74;
   const TOUCH_HOLD_MS = 360;
   const BITE_SHOWCASE_SECS = 2.9;
-  const PICKUP_REACT_DELAY_MS = 1050;
+  const PICKUP_REACT_DELAY_MS = 420;
   const PICKUP_RAMP_MS = 600;
+  const PICKUP_DELAY_MAX_DIST = 65;
+  const PICKUP_DELAY_TOUCH_MAX_DIST = 85;
   const METALLIC_EGGS = new Set(['bronze', 'silver', 'golden']);
-  const EGG_ALERT_FLOOR = { white: 0.04, brown: 0.08, speckled: 0.13, bronze: 0.18, silver: 0.23, golden: 0.28 };
-  const EGG_PICKUP_BUMP = { white: 0.18, brown: 0.22, speckled: 0.26, bronze: 0.30, silver: 0.34, golden: 0.38 };
+  const EGG_ALERT_FLOOR = { white: 0.12, brown: 0.14, speckled: 0.17, bronze: 0.19, silver: 0.21, golden: 0.24 };
+  const EGG_PICKUP_BUMP = { white: 0.30, brown: 0.30, speckled: 0.30, bronze: 0.30, silver: 0.31, golden: 0.32 };
 
   function mount(canvas, app, SENS, hooks) {
     let alive = true;
@@ -286,10 +288,31 @@ function drawMascot(g, x, y, pose, col) {
     }
 
     function getPickupReactionState(nowMs) {
-      if (app.phase !== 'carrying' || app.pickupAtMs <= 0) return { inDelay: false, rampT: 0 };
+      if (app.phase !== 'carrying') return { inDelay: false, rampT: 0 };
+      if (app.wakeGraceAtMs > 0) {
+        const wakeElapsed = Math.max(0, nowMs - app.wakeGraceAtMs);
+        if (wakeElapsed < PICKUP_REACT_DELAY_MS) return { inDelay: true, rampT: 0 };
+        const wakeRamp = Math.min(1, (wakeElapsed - PICKUP_REACT_DELAY_MS) / PICKUP_RAMP_MS);
+        if (wakeRamp < 1) return { inDelay: false, rampT: wakeRamp };
+        app.wakeGraceAtMs = 0;
+      }
+      if (app.pickupAtMs <= 0) return { inDelay: false, rampT: 0 };
+      const maxDist = app.pointerType === 'touch' ? PICKUP_DELAY_TOUCH_MAX_DIST : PICKUP_DELAY_MAX_DIST;
+      const pullDist = Math.hypot(app.hand.x - EGG_X, app.hand.y - EGG_Y);
+      if (app.pickupPending && pullDist <= maxDist) {
+        return { inDelay: true, rampT: 0 };
+      }
       const elapsed = Math.max(0, nowMs - app.pickupAtMs);
-      if (elapsed < PICKUP_REACT_DELAY_MS) return { inDelay: true, rampT: 0 };
-      return { inDelay: false, rampT: Math.min(1, (elapsed - PICKUP_REACT_DELAY_MS) / PICKUP_RAMP_MS) };
+      if (elapsed < PICKUP_REACT_DELAY_MS && pullDist <= maxDist) {
+        return { inDelay: true, rampT: 0 };
+      }
+      const distProgress = pullDist > maxDist
+        ? Math.min(1, (pullDist - maxDist) / 140)
+        : 0;
+      const timeProgress = elapsed > PICKUP_REACT_DELAY_MS
+        ? Math.min(1, (elapsed - PICKUP_REACT_DELAY_MS) / PICKUP_RAMP_MS)
+        : 0;
+      return { inDelay: false, rampT: Math.max(timeProgress, distProgress) };
     }
 
     function releaseTruckCrew() {
@@ -411,6 +434,8 @@ function drawMascot(g, x, y, pose, col) {
         g.koLeft > 0 ||
         isNestVisuallyEmpty() ||
         app.eggBroken.active ||
+        app.phase === 'sneaking' ||
+        app.phase === 'carrying' ||
         app.phase === 'bitten' ||
         app.phase === 'grabbed' ||
         g.shooLeft > 0 ||
@@ -2408,8 +2433,8 @@ function drawMascot(g, x, y, pose, col) {
           lx = app.hand.x - side * 96;
         }
         s.tx = Math.max(52, Math.min(LOGICAL_W - 52, lx));
-        const minLureY = campusRoadY(s.tx) + 22;
-        s.ty = Math.max(minLureY, Math.min(PAD.y - 38, app.hand.y - 12));
+        const minLureY = Math.max(campusRoadY(s.tx) + 22, NEST_Y + 12);
+        s.ty = Math.max(minLureY, Math.min(PAD.y - 38, app.hand.y + 8));
       });
     } else {
       app.scientists.forEach(s => {
@@ -3373,8 +3398,8 @@ function drawMascot(g, x, y, pose, col) {
       fill = COL.yolk;
       shadow = COL.yolkD;
       subColor = COL.ink;
-      headline = 'SECURING EGG…';
-      subline = 'Confirming your GOOSE payout';
+      headline = app.pickupPending ? 'LIFTING EGG…' : 'SECURING EGG…';
+      subline = app.pickupPending ? 'Hold steady — revealing egg color!' : 'Confirming your GOOSE payout';
       headSize = 20;
     } else if (cooldownRemainingSecs() > 0 || app.pendingVerification || app.verifyingClaim || app.dailyPool.isEmpty || !app.addressReady) {
       fill = COL.paper;
@@ -3958,10 +3983,11 @@ function drawMascot(g, x, y, pose, col) {
     const g = app.goose;
 
     if (inActivePlay) {
-      if (!activelyWatched || g.koLeft > 0 || g.koWakeLeft > 0) {
-        app.currentSpeedPx = (g.koLeft > 0 || g.koWakeLeft > 0) ? app.currentSpeedPx : 0;
+      const koProtected = g.koLeft > 0 || g.koWakeLeft > 0 || g.koWasDown;
+      if (!activelyWatched || koProtected) {
+        app.currentSpeedPx = koProtected ? app.currentSpeedPx : 0;
         app.gooseProximity = 0;
-        app.handIsStill = g.koLeft <= 0 && g.koWakeLeft <= 0;
+        app.handIsStill = !koProtected;
         app.alertness = Math.max(0, app.alertness - 2.6 * dt);
         updateMeterUI();
         syncOverlayAndHud();
@@ -3976,7 +4002,7 @@ function drawMascot(g, x, y, pose, col) {
         // After grabbing the egg, give a brief reaction beat before the goose notices,
         // then smoothly ramp in tier alertness & sensitivity so slight pickup/reversal motion feels fair!
         const { inDelay: inPickupDelay, rampT: pickupRampT } = getPickupReactionState(nowMs);
-        if (app.phase === 'carrying' && !inPickupDelay && !app.pickupReacted) {
+        if (app.phase === 'carrying' && !app.pickupPending && !inPickupDelay && !app.pickupReacted) {
           app.pickupReacted = true;
           if (g.koLeft <= 0) {
             const nestSide = g.x >= NEST_X ? 1 : -1;
@@ -4002,7 +4028,7 @@ function drawMascot(g, x, y, pose, col) {
         const alertFloor = app.phase === 'carrying'
           ? (inPickupDelay ? 0 : (EGG_ALERT_FLOOR[app.heldEggType] || 0) * pickupRampT)
           : 0;
-        const tierProxRadius = SENS.proximityRadiusPx * (1 + (tierMult - 1) * 0.45);
+        const tierProxRadius = SENS.proximityRadiusPx * (1 + (tierMult - 1) * 0.32);
 
         const gooseDist = Math.hypot(app.hand.x - g.x, app.hand.y - (g.y - 52)) / LOGICAL_SCALE;
         const prox = Math.max(0, Math.min(1, 1 - (gooseDist - 75) / Math.max(40, tierProxRadius - 75)));
@@ -4034,8 +4060,9 @@ function drawMascot(g, x, y, pose, col) {
           });
         }
 
-        if (inPickupDelay) {
-          // Brief reaction delay right after grabbing the egg so natural hand settling/reversal doesn't spike alert
+        if (inPickupDelay && app.currentSpeedPx <= SENS.safeSpeedPx) {
+          // Brief settling grace right at the nest so natural hand reversal doesn't spike alert;
+          // bolting away from the egg (> safeSpeedPx or outside the nest halo) wakes the goose immediately.
           app.alertness = Math.max(0, app.alertness - 0.35 * dt);
         } else {
           if (app.phase === 'carrying' && pickupRampT < 1 && g.koLeft <= 0) {
@@ -4049,18 +4076,31 @@ function drawMascot(g, x, y, pose, col) {
             app.alertness -= 0.72 * dt;
           } else {
             // Moving while the goose is close OR carrying a rarer egg tightens safe speed & amplifies alert rise.
-            // When the goose is actively chasing a scientist AWAY from your hand, give a clean fairness breather!
-            const chasingAway = (g.shooChaseLeft > 0) || (
-              g.shooLeft > 0 && g.shooIdx >= 0 && ((g.dir > 0 && app.hand.x < g.x) || (g.dir < 0 && app.hand.x > g.x))
-            );
-            const effProx = chasingAway ? prox * 0.52 : prox;
+            // When the goose briefly chases a scientist ~25% up-and-away from your hand, give a modest opening (still Golden speed!)
+            // Gate relief strictly on increasing 2D separation using the same (g.x, g.y - 52) reference as proximity.
+            const moveX = g.shooAwayX - g.x;
+            const moveY = g.shooAwayY - g.y;
+            const sepX = g.x - app.hand.x;
+            const sepY = (g.y - 52) - app.hand.y;
+            const chasingAway = g.shooChaseLeft > 0 && (moveX * sepX + moveY * sepY) > 0;
+            const effProx = chasingAway ? prox * 0.60 : prox;
             // Night cover reduces goose noticing & alert buildup by 5%!
             const nightStealth = app.night.active ? 0.95 : 1.0;
-            const baseSafe = (SENS.safeSpeedPx / tierMult) / nightStealth;
-            const baseDanger = (SENS.dangerSpeedPx / tierMult) / nightStealth;
+            const tierSpeedDiv = Math.pow(tierMult, 0.85);
+            const baseSafe = (SENS.safeSpeedPx / tierSpeedDiv) / nightStealth;
+            const baseDanger = (SENS.dangerSpeedPx / tierSpeedDiv) / nightStealth;
             const effSafe = baseSafe * (1 - 0.66 * effProx);
             const effDanger = baseDanger * (1 - 0.54 * effProx);
-            const proxMult = (1 + (SENS.proximityBoost - 1) * effProx) * Math.sqrt(tierMult) * nightStealth;
+            const alertBoost = app.phase !== 'carrying'
+              ? 1.02
+              : app.heldEggType === 'white'
+                ? 1.08
+                : app.heldEggType === 'brown'
+                  ? 1.06
+                  : !METALLIC_EGGS.has(app.heldEggType)
+                    ? 1.04
+                    : 1.02;
+            const proxMult = (1 + (SENS.proximityBoost - 1) * effProx) * Math.sqrt(tierMult) * nightStealth * alertBoost;
 
             if (app.currentSpeedPx > effDanger) {
               const span = Math.max(10, ((SENS.biteSpeedPx / Math.sqrt(tierMult)) / nightStealth) - effDanger);
@@ -4072,7 +4112,7 @@ function drawMascot(g, x, y, pose, col) {
               app.alertness += (0.16 + ratio * 0.44) * proxMult * dt;
             } else if (effProx > 0.44 && app.currentSpeedPx > 34) {
               // Very close & still creeping noticeably: gentle alert nudge so player knows to pause!
-              app.alertness += 0.16 * effProx * Math.sqrt(tierMult) * nightStealth * dt;
+              app.alertness += 0.16 * effProx * Math.sqrt(tierMult) * nightStealth * alertBoost * dt;
             } else {
               // Slow glide at safe distance calms the goose down smoothly
               app.alertness -= (0.29 * (1 - 0.45 * effProx)) * dt;
@@ -4146,7 +4186,6 @@ function drawMascot(g, x, y, pose, col) {
       }
     } else if (g.koWasDown && app.phase !== 'bitten') {
       g.koWasDown = false;
-      g.koSource = null;
       g.koWakeLeft = 0.95;
       g.koWakeRuffled = false;
       updateRocketUi();
@@ -4176,6 +4215,8 @@ function drawMascot(g, x, y, pose, col) {
       }
       if (g.koWakeLeft <= 0) {
         g.koAmt = 0;
+        g.koSource = null;
+        g.koOwnerGen = 0;
         g.speech = '';
         g.pauseLeft = 0;
         g.investigateLeft = 0;
@@ -4190,8 +4231,8 @@ function drawMascot(g, x, y, pose, col) {
           app.speedWindow = [{ x: app.hand.x, y: app.hand.y, t: nowMs }];
           app.trail = [{ x: app.hand.x, y: app.hand.y, t: nowMs }];
           if (app.phase === 'carrying') {
-            app.pickupReacted = true;
-            app.pickupAtMs = nowMs;
+            if (!app.pickupPending) app.pickupReacted = true;
+            app.wakeGraceAtMs = nowMs;
           }
         }
         pickNextPatrolSpot(false);
@@ -4690,7 +4731,7 @@ function drawMascot(g, x, y, pose, col) {
           g.nestCheckLeft = 0;
           g.nestCheckLookLeft = 0;
         }
-        const invThreshold = g.nestCheckLeft > 0 ? 0.50 : 0.30;
+        const invThreshold = g.shooChaseLeft > 0 ? 0.55 : (g.nestCheckLeft > 0 ? 0.50 : 0.30);
         if (app.alertness >= invThreshold && !app.handIsStill) {
           const side = g.x >= app.hand.x ? 1 : -1;
           g.investigateX = Math.max(82, Math.min(LOGICAL_W - 82, app.hand.x + side * 62));
@@ -4723,14 +4764,15 @@ function drawMascot(g, x, y, pose, col) {
         g.shooLeft = 0;
         g.shooChaseLeft = 0;
       } else if (carryingMetallicEgg && g.shooLeft <= 0 && g.shooChaseLeft <= 0 && g.shooCooldown <= 0 && app.alertness < 0.66) {
-        // Spot a curious scientist creeping into the meadow toward the player's metallic egg and charge over to shoo them off!
+        // Stay focused on the metallic/golden egg while scientists are up above the nest;
+        // only charge over to shoo a scientist once they actually creep down around the egg/hand!
         let luredIdx = -1;
-        let bestDist = 230;
+        let bestDist = 155;
         for (let i = 0; i < app.scientists.length; i++) {
           const s = app.scientists[i];
           if (s.mode !== 'lure' || s.koLeft > 0) continue;
           const dHand = Math.hypot(s.x - app.hand.x, s.y - app.hand.y);
-          if (dHand < bestDist && s.y > campusRoadY(s.x) + 14) {
+          if (dHand < bestDist && s.y >= NEST_Y + 4) {
             bestDist = dHand;
             luredIdx = i;
           }
@@ -4739,7 +4781,7 @@ function drawMascot(g, x, y, pose, col) {
           g.shooIdx = luredIdx;
           g.shooLeft = 2.6;
           g.shooChaseLeft = 0;
-          g.shooCooldown = 5.6 + Math.random() * 1.8;
+          g.shooCooldown = 5.4 + Math.random() * 1.6;
           g.pauseLeft = 0;
           g.idleHonkLeft = 0;
         }
@@ -4887,9 +4929,32 @@ function drawMascot(g, x, y, pose, col) {
           const awayY = carryingMetallicEgg ? app.hand.y : (g.y - 24);
           triggerScientistFlee(sci, awayX, awayY);
           if (carryingMetallicEgg) {
-            g.shooAwayX = Math.max(84, Math.min(LOGICAL_W - 84, sci.tx));
-            g.shooAwayY = Math.max(206, Math.min(260, campusRoadY(g.shooAwayX) + 52));
-            g.shooChaseLeft = 0.90;
+            const awayDir = g.x >= app.hand.x ? 1 : -1;
+            const rawHopX = g.x + awayDir * 82;
+            const clampedX = Math.max(84, Math.min(LOGICAL_W - 84, rawHopX));
+            const blockedHoriz = Math.abs(rawHopX - clampedX);
+            const topY = campusRoadY(clampedX) + 28;
+            const refY = g.y - 52;
+            // Redirect upward only when it increases separation from the player's hand;
+            // if the hand sits above the goose head, step slightly down/away instead of into the hand.
+            let candY;
+            if (app.hand.y >= refY) {
+              const upStep = Math.max(40, (g.y - topY) * 0.30) + blockedHoriz * 0.6;
+              candY = Math.max(topY, g.y - upStep);
+            } else {
+              const downStep = 28 + blockedHoriz * 0.45;
+              candY = Math.min(PAD.y - 24, g.y + downStep);
+            }
+            const curSep = Math.hypot(g.x - app.hand.x, refY - app.hand.y);
+            const nextSep = Math.hypot(clampedX - app.hand.x, (candY - 52) - app.hand.y);
+            const stepDot = (clampedX - g.x) * (g.x - app.hand.x) + (candY - g.y) * (refY - app.hand.y);
+            if (nextSep > curSep + 8 && stepDot > 0) {
+              g.shooAwayX = clampedX;
+              g.shooAwayY = candY;
+              g.shooChaseLeft = 0.65;
+            } else {
+              g.shooChaseLeft = 0;
+            }
             g.shooLeft = 0;
           } else {
             targetRun = 0;
@@ -4960,7 +5025,7 @@ function drawMascot(g, x, y, pose, col) {
       if (shooing) {
         g.speech = (g.shooLeft > 0.5 || g.shooChaseLeft > 0.4) ? 'SHOO! HONK!' : 'BACK OFF!';
       } else if (activelyWatched) {
-        if (app.alertness > 0.72) g.speech = 'HISS! SLOW DOWN!';
+        if (app.alertness > 0.72) g.speech = 'HISS! I SEE YOU!';
         else if (g.nestCheckLookLeft > 0) g.speech = 'MY EGG?!';
         else if (app.alertness > 0.36 || g.investigateLeft > 0 || g.nestCheckLeft > 0) g.speech = '…?';
         else if (g.idleHonkLeft > 0.12) g.speech = 'HONK!';
@@ -5190,7 +5255,7 @@ function drawMascot(g, x, y, pose, col) {
     };
   }
 
-  const api = { mount, COL, LOGICAL_W, LOGICAL_H, LOGICAL_SCALE, NEST_X, NEST_Y, EGG_X, EGG_Y, EGG_GRAB_RADIUS, GOOSE_BASE_X, GOOSE_BASE_Y, PAD, TOUCH_HAND_OFFSET_Y, TOUCH_HOLD_MS, BITE_SHOWCASE_SECS, PICKUP_REACT_DELAY_MS, PICKUP_RAMP_MS };
+  const api = { mount, COL, LOGICAL_W, LOGICAL_H, LOGICAL_SCALE, NEST_X, NEST_Y, EGG_X, EGG_Y, EGG_GRAB_RADIUS, GOOSE_BASE_X, GOOSE_BASE_Y, PAD, TOUCH_HAND_OFFSET_Y, TOUCH_HOLD_MS, BITE_SHOWCASE_SECS, PICKUP_REACT_DELAY_MS, PICKUP_RAMP_MS, PICKUP_DELAY_MAX_DIST, PICKUP_DELAY_TOUCH_MAX_DIST };
   window.GOOSE_FAUCET_SCENE = api;
   return api;
 })();

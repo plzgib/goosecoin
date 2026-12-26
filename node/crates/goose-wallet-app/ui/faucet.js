@@ -33,6 +33,8 @@ const GOOSE_FAUCET = (() => {
 
   let PX = null;
   let ST = null;
+  let START_CHAIN = Promise.resolve();
+  let INVOICE_CREATE_IN_FLIGHT = false;
   let PENDING_CLAIM = { address: '', round: null };
   let CONFIRM_WATCHES = { address: '', rounds: new Map() };
   const RECENT_ROCKET_TXIDS = new Set();
@@ -107,7 +109,7 @@ const GOOSE_FAUCET = (() => {
   }
 
   function isTimerLocked(a) {
-    return Boolean(a.cooldown.active || a.pendingVerification || a.verifyingClaim || a.dailyPool.isEmpty);
+    return Boolean(a.cooldown.active || a.pendingVerification || a.verifyingClaim || a.bitePending || a.dailyPool.isEmpty);
   }
 
   function isRocketPayReady(st) {
@@ -116,8 +118,90 @@ const GOOSE_FAUCET = (() => {
     return Boolean(st.status.payments_ready);
   }
 
+  const PAID_KO_SAFETY_MS = 1000;
+
   function hasActivePaidKoFor(st) {
     return Boolean(st && st.app.rocketPaid.koActive && st.app.rocketPaid.koUntilPerfMs > performance.now());
+  }
+
+  function isKoEligibleAt(st, targetPerfMs = performance.now()) {
+    if (!st || !st.app) return false;
+    const a = st.app;
+    if (a.attemptPaidKoBound) {
+      return Boolean(
+        a.koOccurredThisAttempt
+        && a.attemptPaidKoExpiresPerfMs > 0
+        && (targetPerfMs + PAID_KO_SAFETY_MS) < a.attemptPaidKoExpiresPerfMs
+      );
+    }
+    return Boolean(a.koOccurredThisAttempt || a.goose.koLeft > 0.05 || a.goose.koWakeLeft > 0.05 || hasActivePaidKoFor(st));
+  }
+
+  function passesNonKoKinematics(pts, sens, escapeMult = 1.0, isPickup = false) {
+    if (!Array.isArray(pts) || pts.length < (isPickup ? 5 : 10)) return false;
+    const biteSpeedPx = Number.isFinite(sens && sens.biteSpeedPx) ? sens.biteSpeedPx : 387;
+    const maxStepPx = Number.isFinite(sens && sens.maxStepPx) ? sens.maxStepPx : 117;
+    const windowMs = Number.isFinite(sens && sens.speedWindowMs) && sens.speedWindowMs > 0 ? sens.speedWindowMs : 240;
+    const maxPeakSpeed = Math.max(0.65, (biteSpeedPx / 540) * 1.75) * 0.96;
+    const maxStepDist = Math.max(0.18, (maxStepPx / 540) * 1.55) * 0.98;
+    const minWinMs = Math.max(80, windowMs * 0.50);
+
+    const scan = (slice, graceOriginT, basePeakSpeed, targetMult) => {
+      const useRamped = graceOriginT !== null && targetMult > 1.01;
+      let totalDist = 0;
+      const cumDist = [0];
+      let winStart = 0;
+      for (let i = 1; i < slice.length; i++) {
+        const prev = slice[i - 1], cur = slice[i];
+        const stepDist = Math.hypot(cur.x - prev.x, cur.y - prev.y);
+        if (cur.t < prev.t) return { ok: false, dist: totalDist };
+        if (cur.t === prev.t && stepDist > 0.002) return { ok: false, dist: totalDist };
+        totalDist += stepDist;
+        cumDist.push(totalDist);
+        if (stepDist > maxStepDist) return { ok: false, dist: totalDist };
+        while (winStart < i - 1 && (cur.t - slice[winStart].t) > windowMs) winStart++;
+        const effDtSec = Math.max(minWinMs, cur.t - slice[winStart].t) / 1000;
+        const winDisp = Math.hypot(cur.x - slice[winStart].x, cur.y - slice[winStart].y);
+        const winPath = totalDist - cumDist[winStart];
+        const effSpeed = Math.max(winDisp / effDtSec, (winPath / effDtSec) * 0.88);
+        if (useRamped) {
+          const afterMs = Math.max(0, cur.t - graceOriginT);
+          let curMult = 1.0;
+          if (afterMs >= 1050) {
+            curMult = 1.0 + (targetMult - 1.0) * Math.min(1.0, (afterMs - 1050) / 600);
+          }
+          if (effSpeed > basePeakSpeed / Math.sqrt(curMult)) return { ok: false, dist: totalDist };
+        } else if (effSpeed > maxPeakSpeed) {
+          return { ok: false, dist: totalDist };
+        }
+      }
+      return { ok: true, dist: totalDist };
+    };
+
+    if (isPickup) {
+      const res = scan(pts, null, maxPeakSpeed, 1.0);
+      return res.ok && res.dist >= 0.22;
+    }
+    let apexIdx = 0;
+    let bestD = Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      const d = Math.hypot(pts[i].x - 0.5, pts[i].y - 0.242);
+      if (d < bestD) { bestD = d; apexIdx = i; }
+    }
+    if (apexIdx < 3 || (pts.length - 1 - apexIdx) < 3) return false;
+    let watchedEnd = pts.length - 1;
+    while (watchedEnd > apexIdx + 1 && pts[watchedEnd].y >= 0.78 && pts[watchedEnd - 1].y >= 0.78) {
+      watchedEnd--;
+    }
+    const watchedPath = pts.slice(0, watchedEnd + 1);
+    const fullRes = scan(watchedPath, null, maxPeakSpeed, 1.0);
+    if (!fullRes.ok || fullRes.dist < 0.45) return false;
+    const effMult = Math.max(1.0, Number(escapeMult) || 1.0);
+    if (effMult > 1.01) {
+      const retRes = scan(watchedPath.slice(apexIdx), pts[apexIdx].t, maxPeakSpeed, effMult);
+      if (!retRes.ok) return false;
+    }
+    return true;
   }
 
   function hasActivePaidKo() {
@@ -156,7 +240,8 @@ const GOOSE_FAUCET = (() => {
       !rp.lockedReason &&
       rp.buyableRemaining > 0 &&
       a.phase === 'ready' &&
-      !st.prepBusy
+      !st.prepBusy &&
+      !INVOICE_CREATE_IN_FLIGHT
     );
   }
 
@@ -172,7 +257,8 @@ const GOOSE_FAUCET = (() => {
       !isTimerLocked(a) &&
       !rp.padBroken &&
       !rp.lockedReason &&
-      !st.prepBusy
+      !st.prepBusy &&
+      !INVOICE_CREATE_IN_FLIGHT
     );
   }
 
@@ -208,12 +294,17 @@ const GOOSE_FAUCET = (() => {
       pendingVerification: false,
       verifyingClaim: false,
       bitePending: false,
+      pickupPending: false,
       pickupDone: false,
       claimQueued: null,
+      startPromise: null,
       attemptGen: 0,
       attemptToken: null,
       attemptKoLucky: false,
+      attemptPaidKoBound: false,
+      attemptPaidKoExpiresPerfMs: 0,
       koOccurredThisAttempt: false,
+      koMovementBypassed: false,
       phase: 'locked',
       pointerType: coarse ? 'touch' : 'mouse',
       pointerInside: false,
@@ -224,13 +315,17 @@ const GOOSE_FAUCET = (() => {
       holdStartMs: 0,
       holdProgress: 0,
       sneakStartMs: 0,
+      startResolvedAtMs: 0,
       pickupAtMs: 0,
+      wakeGraceAtMs: 0,
       pickupReacted: false,
       crossedWatchLine: false,
       watchEnterMs: 0,
       trail: [],
       trajNormalized: [],
       lastSampleMs: 0,
+      lastPointerTs: 0,
+      lastSpeedUpdateMs: 0,
       speedWindow: [],
       currentSpeedPx: 0,
       peakNormSpeed: 0,
@@ -327,6 +422,8 @@ const GOOSE_FAUCET = (() => {
       claimCheckErrors: 0,
       lastStatusAt: 0,
       mutationSeq: 0,
+      cachedRect: null,
+      cachedRectAt: 0,
       lastFrontHtml: '',
       lastBackHtml: '',
       lastOverlayHtml: '',
@@ -565,8 +662,16 @@ const GOOSE_FAUCET = (() => {
         onResumeRefresh();
       }
     };
+    const onViewportChange = () => {
+      if (isAliveState(st)) {
+        st.cachedRect = null;
+        st.cachedRectAt = 0;
+      }
+    };
     window.addEventListener('blur', onGlobalHoldCancel);
     window.addEventListener('focus', onResumeRefresh);
+    window.addEventListener('resize', onViewportChange, { passive: true });
+    window.addEventListener('scroll', onViewportChange, { passive: true, capture: true });
     document.addEventListener('visibilitychange', onVisibilityChange);
 
     if (launchBtn) {
@@ -634,6 +739,8 @@ const GOOSE_FAUCET = (() => {
     px.onLeave(() => {
       window.removeEventListener('blur', onGlobalHoldCancel);
       window.removeEventListener('focus', onResumeRefresh);
+      window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('scroll', onViewportChange, true);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       if (!st) return;
       st.alive = false;
@@ -839,7 +946,7 @@ const GOOSE_FAUCET = (() => {
           rp.koRemainingSecs = 0;
           if (!midFlight && a.goose.koSource === 'paid') {
             a.goose.koLeft = 0;
-            a.goose.koSource = null;
+            if (a.goose.koWakeLeft <= 0 && !a.goose.koWasDown) a.goose.koSource = null;
           }
         }
 
@@ -903,8 +1010,10 @@ const GOOSE_FAUCET = (() => {
     if (!isAliveState(st)) return;
     const $ = PX.$;
     const errEl = $('#gf-err');
+    const prevErrHidden = errEl ? errEl.hidden : true;
     if (errEl) { errEl.hidden = !st.error; setText(errEl, st.error); }
     const warnEl = $('#gf-warn');
+    const prevWarnHidden = warnEl ? warnEl.hidden : true;
     if (warnEl) {
       let w = '';
       if (st.status && st.status.address_mismatch) {
@@ -916,6 +1025,9 @@ const GOOSE_FAUCET = (() => {
       }
       warnEl.hidden = !w;
       setText(warnEl, w);
+    }
+    if ((errEl && errEl.hidden !== prevErrHidden) || (warnEl && warnEl.hidden !== prevWarnHidden)) {
+      st.cachedRect = null;
     }
     syncOverlayAndHud();
     updateMeterUI();
@@ -1098,7 +1210,7 @@ const GOOSE_FAUCET = (() => {
       a.rocketPaid.koRemainingSecs = 0;
       if (a.goose.koSource === 'paid') {
         a.goose.koLeft = 0;
-        a.goose.koSource = null;
+        if (a.goose.koWakeLeft <= 0 && !a.goose.koWasDown) a.goose.koSource = null;
       }
       renderRocketCard();
       syncOverlayAndHud();
@@ -1637,7 +1749,8 @@ const GOOSE_FAUCET = (() => {
   async function createRocketInvoice() {
     const st = ST;
     const qty = st && st.app.rocketPaid.selectedQty;
-    if (!isAliveState(st) || st.prepBusy || !canBuyNewRocket(st) || (qty !== 1 && qty !== 2)) return;
+    if (!isAliveState(st) || st.prepBusy || INVOICE_CREATE_IN_FLIGHT || !canBuyNewRocket(st) || (qty !== 1 && qty !== 2)) return;
+    INVOICE_CREATE_IN_FLIGHT = true;
     st.prepBusy = true;
     const btn = PX.$('#gf-mk-inv');
     if (btn) btn.disabled = true;
@@ -1654,10 +1767,15 @@ const GOOSE_FAUCET = (() => {
     } catch (e) {
       if (isAliveState(st)) PX.oops(e);
     } finally {
+      INVOICE_CREATE_IN_FLIGHT = false;
       if (isAliveState(st)) {
         st.prepBusy = false;
         renderBackFace();
         renderRocketCard();
+      } else if (ST && isAliveState(ST)) {
+        renderBackFace();
+        renderRocketCard();
+        pullStatus(true);
       }
     }
   }
@@ -1932,13 +2050,43 @@ const GOOSE_FAUCET = (() => {
 
   // ------------------------------------------------------------------ pointer, keyboard & sneak physics
 
+  function getCanvasRect() {
+    const st = ST;
+    if (!st || !st.canvas) return { left: 0, top: 0, width: 1, height: 1 };
+    const now = performance.now();
+    if (st.cachedRect && st.cachedRect.width > 0 && st.cachedRect.height > 0 && (now - st.cachedRectAt) < 250) {
+      return st.cachedRect;
+    }
+    const r = st.canvas.getBoundingClientRect();
+    if (r && r.width > 0 && r.height > 0) {
+      st.cachedRect = r;
+      st.cachedRectAt = now;
+    }
+    return r;
+  }
+
   function toLogicalRaw(e) {
-    const r = ST.canvas.getBoundingClientRect();
+    const r = getCanvasRect();
     const SC = GOOSE_FAUCET_SCENE;
     return {
       x: ((e.clientX - r.left) / Math.max(1, r.width)) * SC.LOGICAL_W,
       y: ((e.clientY - r.top) / Math.max(1, r.height)) * SC.LOGICAL_H,
     };
+  }
+
+  function resolveEventNowMs(e, fallbackNowMs) {
+    const a = ST && ST.app;
+    let ts = fallbackNowMs;
+    if (e && typeof e.timeStamp === 'number' && Number.isFinite(e.timeStamp) && e.timeStamp > 0) {
+      if (Math.abs(e.timeStamp - fallbackNowMs) <= 2000) {
+        ts = e.timeStamp;
+      }
+    }
+    if (a) {
+      if (a.lastPointerTs > 0 && ts < a.lastPointerTs) ts = a.lastPointerTs;
+      a.lastPointerTs = ts;
+    }
+    return ts;
   }
 
   function toLogical(e) {
@@ -1961,9 +2109,13 @@ const GOOSE_FAUCET = (() => {
     const a = st.app;
     if (a.phase !== 'ready') return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
+    st.cachedRect = null;
     const pt = toLogical(e);
-    if (!inPad(pt.x, pt.y)) return;
+    if (!inPad(pt.x, pt.y, 6)) return;
     e.preventDefault();
+    if (st.canvas && typeof st.canvas.focus === 'function') {
+      try { st.canvas.focus({ preventScroll: true }); } catch (_) {}
+    }
     a.pointerType = e.pointerType === 'touch' ? 'touch' : 'mouse';
     a.pointerInside = true;
     a.activePointerId = e.pointerId;
@@ -2001,7 +2153,7 @@ const GOOSE_FAUCET = (() => {
     }
     const pt = { x: clamp(raw.x, 0, SC.LOGICAL_W), y: clamp(raw.y, 0, SC.LOGICAL_H) };
     a.pointerInside = !outOfBounds;
-    a.padHover = inPad(pt.x, pt.y);
+    a.padHover = inPad(pt.x, pt.y, 6);
     if (a.phase === 'ready') {
       if (st.shell) st.shell.classList.toggle('pad-hover', a.padHover);
       return;
@@ -2020,6 +2172,35 @@ const GOOSE_FAUCET = (() => {
     }
     if (a.phase !== 'sneaking' && a.phase !== 'carrying') return;
     if (a.pointerType === 'touch' && e.pointerId !== a.activePointerId) return;
+    const perfNow = performance.now();
+    const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null;
+    if (Array.isArray(coalesced) && coalesced.length > 1) {
+      // Preserve first, last, and evenly spaced intermediate samples across the full batch.
+      const maxSamples = 8;
+      let batch;
+      if (coalesced.length <= maxSamples) {
+        batch = coalesced;
+      } else {
+        batch = [];
+        for (let k = 0; k < maxSamples; k++) {
+          const idx = Math.round((k * (coalesced.length - 1)) / (maxSamples - 1));
+          batch.push(coalesced[idx]);
+        }
+      }
+      for (let i = 0; i < batch.length; i++) {
+        if (!isAliveState(st) || (a.phase !== 'sneaking' && a.phase !== 'carrying')) break;
+        const ce = batch[i];
+        const cpt = toLogical(ce);
+        if (a.pointerType === 'touch') a.rawTouch = { x: cpt.x, y: cpt.y };
+        const chx = cpt.x;
+        const chy = a.pointerType === 'touch'
+          ? clamp(cpt.y - SC.TOUCH_HAND_OFFSET_Y, 40, SC.LOGICAL_H - 20)
+          : cpt.y;
+        advanceHand(chx, chy, resolveEventNowMs(ce, perfNow));
+      }
+      requestSceneRender(st);
+      return;
+    }
     if (a.pointerType === 'touch') {
       a.rawTouch = { x: pt.x, y: pt.y };
     }
@@ -2027,7 +2208,7 @@ const GOOSE_FAUCET = (() => {
     const hy = a.pointerType === 'touch'
       ? clamp(pt.y - SC.TOUCH_HAND_OFFSET_Y, 40, SC.LOGICAL_H - 20)
       : pt.y;
-    advanceHand(hx, hy);
+    advanceHand(hx, hy, resolveEventNowMs(e, perfNow));
     requestSceneRender(st);
   }
 
@@ -2045,11 +2226,6 @@ const GOOSE_FAUCET = (() => {
       return;
     }
     if (a.pointerType === 'touch' && (a.phase === 'sneaking' || a.phase === 'carrying') && e.pointerId === a.activePointerId) {
-      if (a.phase === 'carrying' && a.claimQueued) {
-        // Player already returned into Start Here while pickup was still finishing; let pickup submit the queued claim.
-        a.activePointerId = null;
-        return;
-      }
       disarmSneak('Keep holding until you return to Start Here!');
     }
   }
@@ -2059,7 +2235,6 @@ const GOOSE_FAUCET = (() => {
     if (!isAliveState(st)) return;
     const a = st.app;
     if (a.pointerType !== 'touch') return;
-    if (a.phase === 'carrying' && a.claimQueued) return;
     if (e && e.pointerId != null && a.activePointerId != null && e.pointerId !== a.activePointerId) return;
     if (a.phase === 'holding') {
       a.phase = 'ready';
@@ -2092,7 +2267,12 @@ const GOOSE_FAUCET = (() => {
     if (!isAliveState(st)) return;
     const a = st.app;
     const SC = GOOSE_FAUCET_SCENE;
-    if (e.key === 'Escape' && (a.phase === 'sneaking' || a.phase === 'carrying' || a.phase === 'holding')) {
+    if (e.key === 'Escape' && (
+      a.phase === 'sneaking' ||
+      a.phase === 'carrying' ||
+      a.phase === 'holding' ||
+      (a.phase === 'grabbed' && a.claimQueued && !a.verifyingClaim)
+    )) {
       e.preventDefault();
       disarmSneak('Sneak cancelled.');
       return;
@@ -2167,19 +2347,39 @@ const GOOSE_FAUCET = (() => {
     const a = st.app;
     a.attemptGen += 1;
     a.attemptToken = null;
+    a.attemptKoLucky = false;
+    a.attemptPaidKoBound = false;
+    a.attemptPaidKoExpiresPerfMs = 0;
     a.koOccurredThisAttempt = false;
+    a.koMovementBypassed = false;
     a.heldEggType = null;
     a.heldEscapeMult = 1.0;
+    a.pickupPending = false;
     a.pickupDone = false;
     a.claimQueued = null;
+    a.startPromise = null;
+    a.startResolvedAtMs = 0;
     a.crossedWatchLine = false;
     a.watchEnterMs = 0;
     a.pickupAtMs = 0;
+    a.wakeGraceAtMs = 0;
     a.pickupReacted = false;
+    a.lastPointerTs = 0;
+    a.lastSpeedUpdateMs = 0;
     a.currentSpeedPx = 0;
     a.alertness = Math.max(0, a.alertness * 0.3);
     a.hand.visible = false;
     a.activePointerId = null;
+    a.rocket.pendingLuckyLaunch = false;
+    if (a.goose.koSource === 'free' || (!hasActivePaidKoFor(st) && (a.goose.koSource === 'paid' || a.goose.koWakeLeft > 0 || a.goose.koWasDown))) {
+      a.goose.koLeft = 0;
+      a.goose.koAmt = 0;
+      a.goose.koWakeLeft = 0;
+      a.goose.koWakeRuffled = false;
+      a.goose.koWasDown = false;
+      a.goose.koSource = null;
+      a.goose.koOwnerGen = 0;
+    }
     a.phase = isTimerLocked(a) ? 'locked' : 'ready';
     if (st.scene) {
       st.scene.clearTransientGameplayVisuals(false);
@@ -2198,20 +2398,40 @@ const GOOSE_FAUCET = (() => {
     const gen = ++a.attemptGen;
     a.phase = 'sneaking';
     a.attemptToken = null;
+    a.attemptKoLucky = false;
+    a.attemptPaidKoBound = false;
+    a.attemptPaidKoExpiresPerfMs = 0;
+    a.koMovementBypassed = false;
+    a.rocket.pendingLuckyLaunch = false;
+    if (a.goose.koSource === 'free' || (!hasActivePaidKoFor(st) && (a.goose.koSource === 'paid' || a.goose.koWakeLeft > 0 || a.goose.koWasDown))) {
+      a.goose.koLeft = 0;
+      a.goose.koAmt = 0;
+      a.goose.koWakeLeft = 0;
+      a.goose.koWakeRuffled = false;
+      a.goose.koWasDown = false;
+      a.goose.koSource = null;
+      a.goose.koOwnerGen = 0;
+    }
     a.koOccurredThisAttempt = a.goose.koLeft > 0.1 || hasActivePaidKoFor(st);
     a.heldEggType = null;
     a.heldEscapeMult = 1.0;
+    a.pickupPending = false;
     a.pickupDone = false;
     a.claimQueued = null;
+    a.startPromise = null;
+    a.startResolvedAtMs = 0;
     a.crossedWatchLine = false;
     a.watchEnterMs = 0;
     a.pickupAtMs = 0;
+    a.wakeGraceAtMs = 0;
     a.pickupReacted = false;
     a.currentSpeedPx = 0;
     a.alertness = 0;
     a.peakNormSpeed = 0;
     a.sneakStartMs = performance.now();
     a.lastSampleMs = a.sneakStartMs;
+    a.lastPointerTs = a.sneakStartMs;
+    a.lastSpeedUpdateMs = a.sneakStartMs;
     a.hand.visible = true;
     a.hand.bandaged = false;
     a.hand.grabAmt = 0;
@@ -2239,80 +2459,132 @@ const GOOSE_FAUCET = (() => {
     renderRocketCard();
     requestSceneRender(st);
 
-    try {
-      const r = await PX.call('faucet.attempt.start', {});
-      if (!isAliveState(st) || a.attemptGen !== gen) return;
-      if (!r.started) {
-        st.mutationSeq += 1;
-        if (st.status) {
-          if (r.cooldown) st.status.cooldown = r.cooldown;
-          st.status.pending_verification = Boolean(r.pending_verification);
-          if (r.daily_pool) st.status.daily_pool = r.daily_pool;
-          if (r.odds) st.status.odds = r.odds;
+    const prevChain = START_CHAIN;
+    let startPromise = null;
+    const runStart = async () => {
+      try { await prevChain; } catch (_) {}
+      // Skip dispatching if the user already cancelled or started a newer attempt before our turn.
+      if (!isAliveState(st) || a.attemptGen !== gen || a.phase === 'bitten') return { ok: false, round: null };
+      try {
+        const r = await PX.call('faucet.attempt.start', {});
+        const resolvedAt = performance.now();
+        if (!isAliveState(st)) return { ok: false, round: null };
+        if (a.attemptGen !== gen || a.phase === 'bitten') {
+          // Preserve the server round handle for any in-flight bite reporter without mutating live UI state.
+          return { ok: Boolean(r && r.started), round: (r && r.started && r.round) ? r.round : null };
         }
-        applyStatus(st, Object.assign({}, st.status || {}, r), false);
-        disarmSneak(r.reason || 'Wait before trying again.');
-        return;
-      }
-      a.attemptToken = r.round;
-      a.attemptKoLucky = Boolean(r.ko_lucky);
-      if (r.paid_ko_active && r.ko_remaining_secs > 0 && !a.rocketPaid.koExpiredLocal) {
-        const capKo = Math.min(10, Number(r.ko_remaining_secs) || 0);
-        a.koOccurredThisAttempt = true;
-        a.rocketPaid.koActive = true;
-        if (a.rocketPaid.koUntilPerfMs <= performance.now()) {
-          a.rocketPaid.koUntilPerfMs = performance.now() + capKo * 1000;
+        if (!r.started) {
+          st.mutationSeq += 1;
+          if (st.status) {
+            if (r.cooldown) st.status.cooldown = r.cooldown;
+            st.status.pending_verification = Boolean(r.pending_verification);
+            if (r.daily_pool) st.status.daily_pool = r.daily_pool;
+            if (r.odds) st.status.odds = r.odds;
+          }
+          applyStatus(st, Object.assign({}, st.status || {}, r), false);
+          disarmSneak(r.reason || 'Wait before trying again.');
+          return { ok: false, round: null };
         }
-        const rem = Math.max(0, (a.rocketPaid.koUntilPerfMs - performance.now()) / 1000);
-        a.goose.koLeft = Math.max(a.goose.koLeft, rem);
-        a.goose.koSource = 'paid';
-      } else {
-        a.rocketPaid.koActive = false;
-        a.rocketPaid.koUntilPerfMs = 0;
-        if (a.goose.koSource === 'paid') {
-          a.goose.koLeft = 0;
-          a.goose.koSource = null;
+        a.attemptToken = r.round;
+        a.startResolvedAtMs = resolvedAt;
+        if (a.mode === 'live' && a.crossedWatchLine && (resolvedAt - a.sneakStartMs) > 2750) {
+          disarmSneak('Sneak cancelled.');
+          return { ok: false, round: null };
         }
-        if (a.goose.koLeft <= 0.1) a.koOccurredThisAttempt = false;
+        a.attemptKoLucky = Boolean(r.ko_lucky);
+        const rawRemSecs = Number(r.ko_remaining_secs) || 0;
+        a.attemptPaidKoBound = Boolean(r.paid_ko_active);
+        a.attemptPaidKoExpiresPerfMs = (r.paid_ko_active && rawRemSecs > 0)
+          ? (resolvedAt + rawRemSecs * 1000)
+          : 0;
+        if (r.paid_ko_active && rawRemSecs > 0 && !a.rocketPaid.koExpiredLocal) {
+          const capKo = Math.min(10, rawRemSecs);
+          a.koOccurredThisAttempt = true;
+          a.rocketPaid.koActive = true;
+          if (a.rocketPaid.koUntilPerfMs <= performance.now()) {
+            a.rocketPaid.koUntilPerfMs = performance.now() + capKo * 1000;
+          }
+          const rem = Math.max(0, (a.rocketPaid.koUntilPerfMs - performance.now()) / 1000);
+          a.rocketPaid.koRemainingSecs = rem;
+          a.goose.koLeft = Math.max(a.goose.koLeft, rem);
+          a.goose.koAmt = 1;
+          a.goose.koSource = 'paid';
+          a.goose.koOwnerGen = gen;
+        } else {
+          a.rocketPaid.koActive = false;
+          a.rocketPaid.koUntilPerfMs = 0;
+          if (a.goose.koSource === 'paid' || (a.goose.koSource !== 'free' && a.goose.koWakeLeft > 0)) {
+            a.goose.koLeft = 0;
+            a.goose.koAmt = 0;
+            a.goose.koWakeLeft = 0;
+            a.goose.koWakeRuffled = false;
+            a.goose.koWasDown = false;
+            a.goose.koSource = null;
+            a.goose.koOwnerGen = 0;
+          }
+          if (a.goose.koLeft <= 0.1) a.koOccurredThisAttempt = false;
+        }
+        if (a.attemptKoLucky && !r.paid_ko_active) {
+          if (a.rocket.state === 'idle' && a.rocket.padOwner === 'free') {
+            a.rocket.waitLeft = Math.min(a.rocket.waitLeft, 0.35 + Math.random() * 0.55);
+          } else if (a.truck.state !== 'idle' && a.truck.payloadOwner === 'free') {
+            a.rocket.pendingLuckyLaunch = true;
+          }
+        }
+        if (r.daily_pool) {
+          if (st.status) st.status.daily_pool = r.daily_pool;
+          applyDailyPool(a, r.daily_pool);
+        }
+        if (st.status && r.odds) st.status.odds = r.odds;
+        syncOverlayAndHud();
+        renderFrontFace();
+        requestSceneRender(st);
+        return { ok: true, round: r.round };
+      } catch (e) {
+        if (!isAliveState(st) || a.attemptGen !== gen || a.phase === 'bitten') return { ok: false, round: null };
+        disarmSneak();
+        PX.oops(e);
+        return { ok: false, round: null };
+      } finally {
+        if (a.startPromise === startPromise) a.startPromise = null;
       }
-      if (r.daily_pool) {
-        if (st.status) st.status.daily_pool = r.daily_pool;
-        applyDailyPool(a, r.daily_pool);
-      }
-      if (st.status && r.odds) st.status.odds = r.odds;
-      syncOverlayAndHud();
-      renderFrontFace();
-      requestSceneRender(st);
-    } catch (e) {
-      if (!isAliveState(st) || a.attemptGen !== gen) return;
-      disarmSneak();
-      PX.oops(e);
-    }
+    };
+    startPromise = runStart();
+    a.startPromise = startPromise;
+    START_CHAIN = startPromise.catch(() => {});
+    return startPromise;
   }
 
-  function advanceHand(hx, hy) {
+  function advanceHand(hx, hy, sampleNowMs = performance.now()) {
     const st = ST;
     if (!isAliveState(st)) return;
     const a = st.app;
     const SC = GOOSE_FAUCET_SCENE;
-    const nowMs = performance.now();
+    const nowMs = sampleNowMs;
     a.hand.x = hx;
     a.hand.y = hy;
 
     const inStartBoxNow = a.pointerType === 'touch' && a.activePointerId !== null
       ? inPad(a.rawTouch.x, a.rawTouch.y, 12)
       : inPad(hx, hy, 18);
-    if (a.phase === 'carrying' && a.attemptToken && inStartBoxNow) {
+    if (a.phase === 'carrying' && inStartBoxNow) {
       appendTrajPoint(hx, Math.min(SC.LOGICAL_H, hy), nowMs);
-      if (a.pickupDone) {
+      if (a.pickupDone && a.attemptToken) {
         triggerClaim(hx, hy);
       } else {
+        a.phase = 'grabbed';
         a.claimQueued = { hx, hy };
+        a.currentSpeedPx = 0;
+        a.alertness = 0;
+        a.hand.grabAmt = 1;
+        a.goose.nestCheckLeft = 0;
+        a.goose.nestCheckLookLeft = 0;
+        if (a.goose.koLeft <= 0) a.goose.speech = 'HEY! MY EGG!';
+        updateMeterUI();
+        syncOverlayAndHud();
+        requestSceneRender(st);
       }
       return;
-    }
-    if (a.phase === 'carrying' && !inStartBoxNow && a.claimQueued) {
-      a.claimQueued = null;
     }
 
     if (hy >= SC.PAD.y) {
@@ -2331,6 +2603,7 @@ const GOOSE_FAUCET = (() => {
       }
       a.lastSampleMs = nowMs;
       a.crossedWatchLine = false;
+      a.koMovementBypassed = false;
       a.trail = [{ x: hx, y: hy, t: nowMs }];
       a.trajNormalized = [{
         x: Number((clamp(hx, 0, SC.LOGICAL_W) / SC.LOGICAL_W).toFixed(4)),
@@ -2354,7 +2627,8 @@ const GOOSE_FAUCET = (() => {
     const prev = a.trail[a.trail.length - 1] || { x: hx, y: hy, t: nowMs };
     const stepPx = dist(prev.x, prev.y, hx, hy) / SC.LOGICAL_SCALE;
     const inWatchGrace = (nowMs - a.watchEnterMs) < 280;
-    const gooseKnockedOut = a.goose.koLeft > 0 || a.goose.koWakeLeft > 0;
+    const gooseKnockedOut = a.goose.koLeft > 0 || a.goose.koWakeLeft > 0 || a.goose.koWasDown;
+    if (gooseKnockedOut || a.wakeGraceAtMs > 0) a.koMovementBypassed = true;
 
     if (!gooseKnockedOut && !inWatchGrace && stepPx > st.sens.maxStepPx) {
       a.peakNormSpeed = Math.max(a.peakNormSpeed, stepPx / 60);
@@ -2372,7 +2646,12 @@ const GOOSE_FAUCET = (() => {
     const dtSec = Math.max(0.12, spanMs / 1000);
     const winDistPx = dist(first.x, first.y, hx, hy) / SC.LOGICAL_SCALE;
     const rawSpeedPx = spanMs >= 70 ? (winDistPx / dtSec) : 0;
-    a.currentSpeedPx = a.currentSpeedPx * 0.55 + rawSpeedPx * 0.45;
+    const rawDtMs = a.lastSpeedUpdateMs > 0 ? (nowMs - a.lastSpeedUpdateMs) : 16.67;
+    if (rawDtMs > 0) {
+      a.lastSpeedUpdateMs = nowMs;
+      const emaAlpha = 1 - Math.exp(-Math.min(80, rawDtMs) / 28);
+      a.currentSpeedPx = a.currentSpeedPx * (1 - emaAlpha) + rawSpeedPx * emaAlpha;
+    }
 
     if (spanMs >= 110) {
       const normSpeed = Math.hypot((hx - first.x) / SC.LOGICAL_W, (hy - first.y) / SC.LOGICAL_H) / dtSec;
@@ -2392,14 +2671,13 @@ const GOOSE_FAUCET = (() => {
       ? (react.inDelay ? 1.0 : 1 + ((a.heldEscapeMult || 1.0) - 1) * react.rampT)
       : 1.0;
     const nightStealth = a.night.active ? 0.95 : 1.0;
-    const pickupGraceBoost = react.inDelay ? 1.15 : 1.0;
-    const effectiveBiteSpeed = ((st.sens.biteSpeedPx / Math.sqrt(tierMult)) / nightStealth) * pickupGraceBoost;
+    const effectiveBiteSpeed = (st.sens.biteSpeedPx / Math.sqrt(tierMult)) / nightStealth;
     if (!gooseKnockedOut && !inWatchGrace && spanMs >= 120 && a.currentSpeedPx > effectiveBiteSpeed) {
       triggerBiteVisuals(hx, hy, true);
       return;
     }
 
-    if (a.phase === 'sneaking' && !a.eggBroken.active && a.attemptToken && dist(hx, hy, SC.EGG_X, SC.EGG_Y) <= SC.EGG_GRAB_RADIUS) {
+    if (a.phase === 'sneaking' && !a.eggBroken.active && (a.attemptToken || a.startPromise) && dist(hx, hy, SC.EGG_X, SC.EGG_Y) <= SC.EGG_GRAB_RADIUS) {
       appendTrajPoint(hx, hy, nowMs);
       triggerPickup(hx, hy, nowMs);
     }
@@ -2411,8 +2689,10 @@ const GOOSE_FAUCET = (() => {
     const a = st.app;
     if (a.phase !== 'sneaking') return;
     const gen = a.attemptGen;
-    const round = a.attemptToken;
+    const startSnap = a.startPromise;
+    const upTraj = compactTrajectory(a.trajNormalized, 1100);
     a.phase = 'carrying';
+    a.pickupPending = true;
     a.pickupDone = false;
     a.claimQueued = null;
     a.pickupAtMs = nowMs;
@@ -2426,31 +2706,105 @@ const GOOSE_FAUCET = (() => {
     syncOverlayAndHud();
     requestSceneRender(st);
     try {
+      const waitedForStart = Boolean(!a.attemptToken && startSnap);
+      if (waitedForStart) {
+        try { await startSnap; } catch (_) {}
+      }
+      if (!isAliveState(st) || a.attemptGen !== gen || (a.phase !== 'carrying' && a.phase !== 'grabbed')) return;
+      const round = a.attemptToken;
+      if (!round) {
+        disarmSneak();
+        return;
+      }
+      let isKoPickup = isKoEligibleAt(st, performance.now());
+      // Ensure the server-side round clears its configured minimum climb age (even if /start resolved
+      // just before egg contact), re-evaluating paid-KO grant expiry against projected submission time
+      // and re-settling/disarming if a late timer callback causes paid-KO eligibility to expire.
+      if (a.mode === 'live') {
+        const cfgMinRoundtrip = Number.isFinite(st.sens.minRoundtripMs) ? Math.max(0, st.sens.minRoundtripMs) : 2000;
+        const computeClimbFloor = (ko) => (ko ? 350 : Math.max(550, Math.floor(cfgMinRoundtrip * 0.28)));
+        const upSpanMs = upTraj.length >= 2 ? Math.max(0, upTraj[upTraj.length - 1].t - upTraj[0].t) : 0;
+        for (let pass = 0; pass < 2; pass++) {
+          const nowPerf = performance.now();
+          isKoPickup = pass === 0 ? isKoEligibleAt(st, nowPerf) : false;
+          let srvMinClimbMs = computeClimbFloor(isKoPickup);
+          let minClimbTargetMs = srvMinClimbMs + 70;
+          const serverAge = a.startResolvedAtMs > 0 ? Math.max(0, nowPerf - a.startResolvedAtMs) : 0;
+          let needClimbMs = a.startResolvedAtMs > 0 ? Math.ceil(minClimbTargetMs - serverAge) : 0;
+          if (isKoPickup && !isKoEligibleAt(st, nowPerf + Math.max(0, needClimbMs))) {
+            isKoPickup = false;
+            srvMinClimbMs = computeClimbFloor(false);
+            minClimbTargetMs = srvMinClimbMs + 70;
+            needClimbMs = a.startResolvedAtMs > 0 ? Math.ceil(minClimbTargetMs - serverAge) : 0;
+          }
+          if (!isKoPickup && (a.koOccurredThisAttempt || a.koMovementBypassed) && !passesNonKoKinematics(upTraj, st.sens, 1.0, true)) {
+            disarmSneak('Sneak cancelled.');
+            return;
+          }
+          const maxClimbWaitMs = Math.max(2500, Math.min(20000, minClimbTargetMs + 200));
+          if (upTraj.length >= 2 && upSpanMs < Math.ceil(srvMinClimbMs * 0.75)) {
+            disarmSneak('Sneak cancelled.');
+            return;
+          }
+          if (a.startResolvedAtMs > 0) {
+            const contactElapsed = Math.max(upSpanMs, Math.max(0, nowMs - a.sneakStartMs));
+            if (needClimbMs > maxClimbWaitMs || contactElapsed > Math.max(serverAge, minClimbTargetMs) + 2750) {
+              disarmSneak('Sneak cancelled.');
+              return;
+            }
+            if (needClimbMs > 0) {
+              await new Promise(resolve => setTimeout(resolve, needClimbMs));
+              if (!isAliveState(st) || a.attemptGen !== gen || (a.phase !== 'carrying' && a.phase !== 'grabbed')) return;
+            }
+          }
+          const postKo = isKoEligibleAt(st, performance.now());
+          if (isKoPickup && !postKo) continue;
+          isKoPickup = postKo;
+          break;
+        }
+      }
       const r = await PX.call('faucet.attempt.pickup', {
         round,
-        trajectory: compactTrajectory(a.trajNormalized, 1100),
-        goose_ko: Boolean(a.koOccurredThisAttempt || a.goose.koLeft > 0.05 || a.goose.koWakeLeft > 0.05 || hasActivePaidKoFor(st)),
+        trajectory: upTraj,
+        goose_ko: isKoPickup,
       });
-      if (!isAliveState(st) || a.attemptGen !== gen) return;
+      if (!isAliveState(st) || a.attemptGen !== gen || (a.phase !== 'carrying' && a.phase !== 'grabbed')) return;
+      a.pickupPending = false;
       if (r.bitten) {
-        triggerBiteVisuals(hx, hy, false);
+        triggerBiteVisuals(a.hand.x, a.hand.y, false);
         applyBiteMeta(st, r);
         return;
       }
       a.pickupDone = true;
       a.heldEggType = r.egg_type || 'white';
       a.heldEscapeMult = Number(r.escape_mult) || 1.12;
+      a.pickupAtMs = Math.max(a.pickupAtMs, performance.now() - 120);
+      if (a.phase === 'carrying') {
+        if (a.heldEggType === 'golden') {
+          a.goose.shooCooldown = Math.min(a.goose.shooCooldown, 1.4);
+          if (st.scene && st.scene.spawnEggCelebration) st.scene.spawnEggCelebration(a.hand.x, a.hand.y - 12, true);
+        } else if (a.heldEggType === 'silver') {
+          a.goose.shooCooldown = Math.min(a.goose.shooCooldown, 1.6);
+          if (st.scene && st.scene.spawnEggCelebration) st.scene.spawnEggCelebration(a.hand.x, a.hand.y - 12, true);
+        } else if (a.heldEggType === 'bronze') {
+          a.goose.shooCooldown = Math.min(a.goose.shooCooldown, 1.8);
+          if (st.scene && st.scene.spawnEggCelebration) st.scene.spawnEggCelebration(a.hand.x, a.hand.y - 12, false);
+        } else if (a.heldEggType === 'speckled') {
+          if (st.scene && st.scene.spawnEggCelebration) st.scene.spawnEggCelebration(a.hand.x, a.hand.y - 12, false);
+        }
+      }
       updateMeterUI();
       syncOverlayAndHud();
       renderFrontFace();
       requestSceneRender(st);
-      if (a.claimQueued && a.phase === 'carrying') {
+      if (a.claimQueued && (a.phase === 'carrying' || a.phase === 'grabbed')) {
         const q = a.claimQueued;
         a.claimQueued = null;
         triggerClaim(q.hx, q.hy);
       }
     } catch (e) {
-      if (!isAliveState(st) || a.attemptGen !== gen) return;
+      if (!isAliveState(st) || a.attemptGen !== gen || (a.phase !== 'carrying' && a.phase !== 'grabbed')) return;
+      a.pickupPending = false;
       disarmSneak();
       PX.oops(e);
     }
@@ -2463,10 +2817,18 @@ const GOOSE_FAUCET = (() => {
     const g = a.goose;
     const SC = GOOSE_FAUCET_SCENE;
     const round = a.attemptToken;
-    const gen = a.attemptGen;
+    const pendingStart = a.startPromise;
+    const peakSpeedSnap = Math.round(a.peakNormSpeed || st.sens.biteSpeedPx);
+    const biteGen = ++a.attemptGen;
     a.phase = 'bitten';
-    a.bitePending = Boolean(reportServer && round);
+    a.bitePending = Boolean(reportServer && (round || pendingStart));
+    a.pickupPending = false;
     a.claimQueued = null;
+    a.startPromise = null;
+    a.attemptPaidKoBound = false;
+    a.attemptPaidKoExpiresPerfMs = 0;
+    a.koMovementBypassed = false;
+    a.wakeGraceAtMs = 0;
     a.alertness = 1;
     a.biteAnimStartMs = performance.now();
     a.biteTarget = { x: bx, y: by };
@@ -2515,14 +2877,31 @@ const GOOSE_FAUCET = (() => {
     renderRocketCard();
     requestSceneRender(st);
 
-    if (reportServer && round) {
-      PX.call('faucet.attempt.bite', { round, peak_speed: Math.round(a.peakNormSpeed || st.sens.biteSpeedPx) })
-        .then(r => { if (isAliveState(st) && a.attemptGen === gen) applyBiteMeta(st, r); })
-        .catch(() => {
-          if (!isAliveState(st) || a.attemptGen !== gen) return;
+    if (reportServer && (round || pendingStart)) {
+      const sendBite = async () => {
+        let targetRound = round;
+        if (!targetRound && pendingStart) {
+          try {
+            const sr = await pendingStart;
+            if (sr && sr.round) targetRound = sr.round;
+          } catch (_) {}
+        }
+        if (!isAliveState(st) || a.attemptGen !== biteGen) return;
+        if (!targetRound) {
           a.bitePending = false;
           pullStatus(false);
-        });
+          return;
+        }
+        try {
+          const r = await PX.call('faucet.attempt.bite', { round: targetRound, peak_speed: peakSpeedSnap });
+          if (isAliveState(st) && a.attemptGen === biteGen) applyBiteMeta(st, r);
+        } catch (_) {
+          if (!isAliveState(st) || a.attemptGen !== biteGen) return;
+          a.bitePending = false;
+          pullStatus(false);
+        }
+      };
+      sendBite();
     }
   }
 
@@ -2532,8 +2911,10 @@ const GOOSE_FAUCET = (() => {
     st.app.bitePending = false;
     st.app.attemptToken = null;
     st.app.heldEggType = null;
+    st.app.pickupPending = false;
     st.app.pickupDone = false;
     st.app.claimQueued = null;
+    st.app.startPromise = null;
     if (st.status) {
       if (r.cooldown) st.status.cooldown = r.cooldown;
       if (r.stats) st.status.stats = r.stats;
@@ -2565,9 +2946,13 @@ const GOOSE_FAUCET = (() => {
     const st = ST;
     if (!isAliveState(st)) return;
     const a = st.app;
-    if (a.phase !== 'carrying') return;
+    if ((a.phase !== 'carrying' && a.phase !== 'grabbed') || a.verifyingClaim) return;
     const gen = a.attemptGen;
     const round = a.attemptToken;
+    if (!round) {
+      disarmSneak();
+      return;
+    }
     a.phase = 'grabbed';
     a.verifyingClaim = true;
     a.claimQueued = null;
@@ -2575,36 +2960,128 @@ const GOOSE_FAUCET = (() => {
     a.alertness = 0;
     a.hand.visible = false;
     if (a.goose.koLeft <= 0) a.goose.speech = 'HEY! MY EGG!';
-    const isKoClaim = Boolean(a.koOccurredThisAttempt || a.goose.koLeft > 0.05 || a.goose.koWakeLeft > 0.05 || hasActivePaidKoFor(st));
+    let isKoClaim = isKoEligibleAt(st, performance.now());
     PENDING_CLAIM = { address: currentAddress(), round };
     st.claimCheckErrors = 0;
     updateMeterUI();
     syncOverlayAndHud();
     renderRocketCard();
     requestSceneRender(st);
-    // Match the official website: in live mode during a KO easy win, wait out any short
-    // remainder of minRoundtripMs inside "Verifying..." so a fast KO return succeeds cleanly.
-    if (isKoClaim && a.mode === 'live' && Number.isFinite(st.sens.minRoundtripMs)) {
-      const elapsedMs = performance.now() - a.sneakStartMs;
-      const needMs = Math.max(0, st.sens.minRoundtripMs + 80 - elapsedMs);
-      if (needMs > 0 && needMs < 2500) {
-        await new Promise(resolve => setTimeout(resolve, needMs));
-        if (!isAliveState(st) || a.attemptGen !== gen || a.phase !== 'grabbed') {
-          if (PENDING_CLAIM.round === round) PENDING_CLAIM = { address: '', round: null };
+    // Wait out any short remainder of minRoundtripMs (KO easy wins) or the tier return-time
+    // floor (e.g., short phone touch-offset returns or slow /pickup delivery) while safely in the pad.
+    if (a.mode === 'live') {
+      const isClaimSkewed = () => {
+        if (!(a.startResolvedAtMs > 0) || a.trajNormalized.length < 2) return false;
+        const serverElapsedNow = Math.max(0, performance.now() - a.startResolvedAtMs);
+        const clientSpanNow = a.trajNormalized[a.trajNormalized.length - 1].t - a.trajNormalized[0].t;
+        return clientSpanNow > serverElapsedNow + 2750;
+      };
+      const cancelClaim = () => {
+        if (PENDING_CLAIM.round === round) PENDING_CLAIM = { address: '', round: null };
+        a.verifyingClaim = false;
+        disarmSneak('Sneak cancelled.');
+      };
+      if (isClaimSkewed()) {
+        cancelClaim();
+        return;
+      }
+      const cfgMinRoundtrip = Number.isFinite(st.sens.minRoundtripMs) ? Math.max(0, st.sens.minRoundtripMs) : 2000;
+      const maxWaitMs = Math.max(2500, Math.min(60500, Math.ceil(cfgMinRoundtrip) + 200));
+      const computeRetFloor = (ko) => {
+        const srvMinRetMs = ko ? 220 : Math.max(550, Math.floor(cfgMinRoundtrip * 0.28));
+        const escMult = ko ? 1 : Math.max(1, Number(a.heldEscapeMult) || 1);
+        return (ko ? srvMinRetMs : Math.max(srvMinRetMs, Math.round(950 * Math.sqrt(escMult)))) + 90;
+      };
+      let waitedAny = false;
+      let targetFinalT = 0;
+      for (let pass = 0; pass < 2; pass++) {
+        const nowPerf = performance.now();
+        let needMs = 0;
+        const pts = a.trajNormalized;
+        const padPt = pts[pts.length - 1];
+        const baseT = pts.length ? pts[0].t : 0;
+        isKoClaim = pass === 0 ? isKoEligibleAt(st, nowPerf) : false;
+        if (Number.isFinite(st.sens.minRoundtripMs)) {
+          const localSpanMs = (nowPerf - a.sneakStartMs) - baseT;
+          const serverElapsedMs = a.startResolvedAtMs > 0 ? Math.max(0, nowPerf - a.startResolvedAtMs) : localSpanMs;
+          const minTotalAge = Math.min(localSpanMs, serverElapsedMs);
+          const minRecordedSpan = Math.round(cfgMinRoundtrip) + 50;
+          if (isKoClaim || minTotalAge < cfgMinRoundtrip + 80) {
+            needMs = Math.max(needMs, Math.max(0, Math.ceil(cfgMinRoundtrip + 80 - minTotalAge)));
+            targetFinalT = Math.max(targetFinalT, baseT + minRecordedSpan);
+          } else if (padPt && pts.length >= 2 && (padPt.t - baseT) < minRecordedSpan) {
+            targetFinalT = Math.max(targetFinalT, baseT + minRecordedSpan);
+          }
+        }
+        // Re-evaluate KO eligibility at projected submission time; if a bound paid-KO grant has
+        // expired or will expire before submission, enforce ordinary non-KO return floors & kinematics.
+        if (pass === 0) isKoClaim = isKoEligibleAt(st, nowPerf + needMs);
+        if (pts.length >= 6 && padPt) {
+          let apexIdx = 0;
+          let bestD = Infinity;
+          for (let i = 0; i < pts.length; i++) {
+            const d = Math.hypot(pts[i].x - 0.5, pts[i].y - 0.242);
+            if (d < bestD) { bestD = d; apexIdx = i; }
+          }
+          let minRetMs = computeRetFloor(isKoClaim);
+          const retSpanMs = padPt.t - pts[apexIdx].t;
+          const liveRetMs = (nowPerf - a.sneakStartMs) - pts[apexIdx].t;
+          let retNeedMs = (retSpanMs < minRetMs || liveRetMs < minRetMs) ? Math.max(0, Math.ceil(minRetMs - liveRetMs)) : 0;
+          if (isKoClaim && !isKoEligibleAt(st, nowPerf + Math.max(needMs, retNeedMs))) {
+            isKoClaim = false;
+            minRetMs = computeRetFloor(false);
+            retNeedMs = (retSpanMs < minRetMs || liveRetMs < minRetMs) ? Math.max(0, Math.ceil(minRetMs - liveRetMs)) : 0;
+          }
+          if (retSpanMs < minRetMs || liveRetMs < minRetMs) {
+            needMs = Math.max(needMs, retNeedMs);
+            targetFinalT = Math.max(targetFinalT, pts[apexIdx].t + minRetMs);
+          }
+        }
+        if (!isKoClaim && (a.koOccurredThisAttempt || a.koMovementBypassed) && !passesNonKoKinematics(compactTrajectory(a.trajNormalized, 1100), st.sens, a.heldEscapeMult, false)) {
+          cancelClaim();
           return;
         }
+        if (needMs > maxWaitMs) {
+          cancelClaim();
+          return;
+        }
+        if (needMs > 0) {
+          waitedAny = true;
+          await new Promise(resolve => setTimeout(resolve, needMs));
+          if (!isAliveState(st) || a.attemptGen !== gen || a.phase !== 'grabbed') {
+            if (PENDING_CLAIM.round === round) PENDING_CLAIM = { address: '', round: null };
+            return;
+          }
+        }
+        const postKo = isKoEligibleAt(st, performance.now());
+        if (isKoClaim && !postKo) continue;
+        isKoClaim = postKo;
+        break;
+      }
+      const lastPt = a.trajNormalized[a.trajNormalized.length - 1];
+      const needFinalPt = waitedAny || (
+        targetFinalT > 0 && lastPt && a.trajNormalized.length >= 2 && lastPt.t < targetFinalT
+      );
+      if (needFinalPt) {
         const SC = GOOSE_FAUCET_SCENE;
-        const padPt = a.trajNormalized[a.trajNormalized.length - 1];
         const finalT = Math.max(
           Math.round(performance.now() - a.sneakStartMs),
-          Math.round(st.sens.minRoundtripMs) + 50,
-          padPt ? padPt.t + 1 : 0
+          targetFinalT,
+          lastPt ? lastPt.t + 1 : 0
         );
         a.trajNormalized.push({
-          x: padPt ? padPt.x : Number((clamp(hx, 0, SC.LOGICAL_W) / SC.LOGICAL_W).toFixed(4)),
-          y: padPt ? padPt.y : Number((clamp(Math.min(SC.LOGICAL_H, hy), 0, SC.LOGICAL_H) / SC.LOGICAL_H).toFixed(4)),
+          x: lastPt ? lastPt.x : Number((clamp(hx, 0, SC.LOGICAL_W) / SC.LOGICAL_W).toFixed(4)),
+          y: lastPt ? lastPt.y : Number((clamp(Math.min(SC.LOGICAL_H, hy), 0, SC.LOGICAL_H) / SC.LOGICAL_H).toFixed(4)),
           t: finalT,
         });
+      }
+      if (isClaimSkewed()) {
+        cancelClaim();
+        return;
+      }
+      if (!isKoClaim && (a.koOccurredThisAttempt || a.koMovementBypassed) && !passesNonKoKinematics(compactTrajectory(a.trajNormalized, 1100), st.sens, a.heldEscapeMult, false)) {
+        cancelClaim();
+        return;
       }
     }
     const claim = { round, trajectory: compactTrajectory(a.trajNormalized, 1100), goose_ko: isKoClaim };

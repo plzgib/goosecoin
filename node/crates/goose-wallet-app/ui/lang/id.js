@@ -2591,7 +2591,7 @@ GOOSE_I18N.pack('id', {
     "*sniff*": "*hiks*",
     "SHOO! HONK!": "HUS! HONK!",
     "BACK OFF!": "MUNDUR!",
-    "HISS! SLOW DOWN!": "SSS! PELAN-PELAN!",
+    "HISS! I SEE YOU!": "SSS! AKU MELIHATMU!",
     "The faucet did not answer.": "Faucet tidak menjawab.",
     "The faucet took too long to answer. Try again in a moment.": "Faucet terlalu lama menjawab. Coba lagi sebentar lagi.",
     "The faucet tried to redirect the connection, which this wallet refuses.": "Faucet mencoba mengalihkan koneksi, dan dompet ini menolaknya.",

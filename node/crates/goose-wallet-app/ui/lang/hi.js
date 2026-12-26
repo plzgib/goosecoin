@@ -2591,7 +2591,7 @@ GOOSE_I18N.pack('hi', {
     "*sniff*": "*सुबक*",
     "SHOO! HONK!": "हट! हॉन्क!",
     "BACK OFF!": "पीछे हटो!",
-    "HISS! SLOW DOWN!": "फुस्स! धीरे चलो!",
+    "HISS! I SEE YOU!": "फुस्स! मैं तुम्हें देख रहा हूँ!",
     "The faucet did not answer.": "फ़ॉसेट ने जवाब नहीं दिया।",
     "The faucet took too long to answer. Try again in a moment.": "फ़ॉसेट ने जवाब देने में बहुत देर लगा दी। थोड़ी देर में फिर कोशिश करें।",
     "The faucet tried to redirect the connection, which this wallet refuses.": "फ़ॉसेट ने कनेक्शन रीडायरेक्ट करने की कोशिश की, जिसे यह वॉलेट अस्वीकार करता है।",

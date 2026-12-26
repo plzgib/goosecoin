@@ -2591,7 +2591,7 @@ GOOSE_I18N.pack('fr', {
     "*sniff*": "*snif*",
     "SHOO! HONK!": "OUSTE ! HONK !",
     "BACK OFF!": "RECULEZ !",
-    "HISS! SLOW DOWN!": "SSSS ! RALENTISSEZ !",
+    "HISS! I SEE YOU!": "SSSS ! JE VOUS VOIS !",
     "The faucet did not answer.": "Le faucet n’a pas répondu.",
     "The faucet took too long to answer. Try again in a moment.": "Le faucet a mis trop de temps à répondre. Réessayez dans un instant.",
     "The faucet tried to redirect the connection, which this wallet refuses.": "Le faucet a tenté de rediriger la connexion, ce que ce portefeuille refuse.",

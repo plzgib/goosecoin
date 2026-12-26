@@ -2591,7 +2591,7 @@ GOOSE_I18N.pack('ru', {
     "*sniff*": "*хнык*",
     "SHOO! HONK!": "КЫШ! ГА-ГА!",
     "BACK OFF!": "НАЗАД!",
-    "HISS! SLOW DOWN!": "Ш-Ш-Ш! ПОМЕДЛЕННЕЕ!",
+    "HISS! I SEE YOU!": "Ш-Ш-Ш! Я ТЕБЯ ВИЖУ!",
     "The faucet did not answer.": "Кран не ответил.",
     "The faucet took too long to answer. Try again in a moment.": "Кран слишком долго не отвечал. Попробуйте снова через мгновение.",
     "The faucet tried to redirect the connection, which this wallet refuses.": "Кран попытался перенаправить соединение, но этот кошелёк такое запрещает.",
