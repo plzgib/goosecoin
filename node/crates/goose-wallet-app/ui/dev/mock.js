@@ -750,7 +750,7 @@
       return { kind: 'rocket', to: FAUCET_A, amount_goose: inv.amountGoose, amount_base: inv.amountBase.toString(), review_id: rid, expires_at: exp };
     },
     'mining.set': a => { if (a.on && st.unread) throw err('your settings could not be read, so the wallet is offline: look at Settings first'); if (typeof a.on !== 'boolean') throw err('mining.set needs on: true or false.'); if (!a.on && st.mining.on && st.sci && st.sci.gpu === 'on') throw err('Mining stays on while GPU science is on: your science is paid only in blocks this wallet helps mine. Switch science off or pause it first.'); st.mining.on = a.on; if (a.threads != null) st.mining.threads = Math.max(1, Math.min(st.mining.max_threads, a.threads | 0)); return mining(); },
-    'pool.health': () => ({ warning: st.wallet === 'open' && !st.unread && st.mining.mode === 'pool' &&
+    'pool.health': () => ({ warning: st.wallet === 'open' && !st.unread && st.mining.mode === 'pool' && (mini() || st.mining.on) &&
       poolDownAt !== null && performance.now() - poolDownAt >= 60000 ? (mini() ? 'light' : 'node') : null }),
     'chain.status': () => { if (mini()) { offline(); if (poolDownAt !== null) throw err('the goose pool did not answer'); }
       return nodeOff() ? { height: null, synced: false, peers: 0, source: 'your node', block_seconds: 30, tip_time: null, trouble: trouble() } : ({ trouble: mini() ? null : trouble(), height: st.height, synced: !syncing(), peers: mini() ? null : syncing() ? 3 : 8, source: mini() ? POOL_URL : 'your node', block_seconds: 30, tip_time: st.tip }); },

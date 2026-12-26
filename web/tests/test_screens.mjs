@@ -244,7 +244,7 @@ async function mockPoolAndPayout() {
     p.run('dev', 'mock.js');
     return { p, mock: p.window.gooseMock, call: p.window.goose.call, advance: (ms) => { time += ms; } };
   };
-  for (const [query, expected] of [['edition=mini', 'light'], ['edition=full', 'node'], ['mode=alone', null]]) {
+  for (const [query, expected] of [['edition=mini', 'light'], ['edition=full', 'node'], ['edition=full&mining=off', null], ['mode=alone', null]]) {
     const { mock, call, advance } = demo('?' + query);
     mock.poolDown(true);
     advance(59999);
