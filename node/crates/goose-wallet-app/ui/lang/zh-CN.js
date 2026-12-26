@@ -2116,6 +2116,8 @@ GOOSE_I18N.pack('zh-CN', {
     "Your account name where you make the deal": "你在交易平台上的账户名",
     "Your address": "你的地址",
     "Your balance": "你的余额",
+    "Your balance may be out of date.": "你的余额可能不是最新的。",
+    "Your balance comes from your own node.": "你的余额来自你的自有节点。",
     "your browser's downloads, as {*}": "在你浏览器的下载里，文件名为 {1}",
     "Your code": "你的代码",
     "Your CPU is hashing {*}, and the goose is raiding the campus.": "你的 CPU 正在{1}计算，大鹅正在突袭园区。",

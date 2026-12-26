@@ -27,6 +27,25 @@ fn unquote(s: &str) -> String {
 }
 
 #[test]
+fn pool_bar_keys() {
+    for (code, text) in packs() {
+        for sentence in [
+            "The goose pool is not answering.",
+            "Your balance may be out of date.",
+            "Your balance comes from your own node.",
+        ] {
+            let key = format!("\"{sentence}\":");
+            let mut values = text.lines().filter_map(|line| line.trim().strip_prefix(key.as_str()));
+            let value = values.next().unwrap_or_else(|| panic!("{code}: missing {sentence:?}"));
+            assert!(values.next().is_none(), "{code}: duplicate {sentence:?}");
+            let translation = unquote(value.trim_end_matches(','));
+            assert!(!translation.trim().is_empty(), "{code}: empty translation of {sentence:?}");
+            assert_ne!(translation.trim(), sentence, "{code}: untranslated {sentence:?}");
+        }
+    }
+}
+
+#[test]
 fn every_pack_line_keeps_its_tokens() {
     let packs = packs();
     assert!(packs.iter().any(|(c, _)| c == "zh-CN"));

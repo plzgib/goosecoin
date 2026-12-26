@@ -2117,6 +2117,8 @@ GOOSE_I18N.pack('ru', {
     "Your account name where you make the deal": "Имя вашего аккаунта там, где вы заключаете сделку",
     "Your address": "Ваш адрес",
     "Your balance": "Ваш баланс",
+    "Your balance may be out of date.": "Ваш баланс может быть неактуальным.",
+    "Your balance comes from your own node.": "Ваш баланс берётся с вашего узла.",
     "your browser's downloads, as {*}": "в загрузках вашего браузера, под именем {1}",
     "Your code": "Ваш код",
     "Your CPU is hashing {*}, and the goose is raiding the campus.": "Ваш CPU считает {1}, а гусь грабит кампус.",

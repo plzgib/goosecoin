@@ -2117,6 +2117,8 @@ GOOSE_I18N.pack('bn', {
     "Your account name where you make the deal": "যেখানে ডিল করছেন সেখানে আপনার অ্যাকাউন্টের নাম",
     "Your address": "আপনার ঠিকানা",
     "Your balance": "আপনার ব্যালান্স",
+    "Your balance may be out of date.": "আপনার ব্যালান্স হালনাগাদ নাও থাকতে পারে।",
+    "Your balance comes from your own node.": "আপনার ব্যালান্স আপনার নিজের নোড থেকে আসে।",
     "your browser's downloads, as {*}": "আপনার ব্রাউজারের ডাউনলোডে, {1} নামে",
     "Your code": "আপনার কোড",
     "Your CPU is hashing {*}, and the goose is raiding the campus.": "আপনার CPU {1} হ্যাশ করছে, আর হাঁসটি ক্যাম্পাসে হানা দিচ্ছে।",

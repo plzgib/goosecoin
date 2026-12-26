@@ -2117,6 +2117,8 @@ GOOSE_I18N.pack('fr', {
     "Your account name where you make the deal": "Votre nom de compte là où vous concluez l’accord",
     "Your address": "Votre adresse",
     "Your balance": "Votre solde",
+    "Your balance may be out of date.": "Votre solde n’est peut-être pas à jour.",
+    "Your balance comes from your own node.": "Votre solde vient de votre propre nœud.",
     "your browser's downloads, as {*}": "dans les téléchargements de votre navigateur, sous le nom {1}",
     "Your code": "Votre code",
     "Your CPU is hashing {*}, and the goose is raiding the campus.": "Votre CPU calcule {1}, et l’oie pille le campus.",

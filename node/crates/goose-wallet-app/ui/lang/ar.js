@@ -2117,6 +2117,8 @@ GOOSE_I18N.pack('ar', {
     "Your account name where you make the deal": "اسم حسابك في المكان الذي تعقد فيه الصفقة",
     "Your address": "عنوانك",
     "Your balance": "رصيدك",
+    "Your balance may be out of date.": "قد لا يكون رصيدك محدّثًا.",
+    "Your balance comes from your own node.": "رصيدك يأتي من عقدتك الخاصة.",
     "your browser's downloads, as {*}": "في تنزيلات متصفحك، باسم {1}",
     "Your code": "رمزك",
     "Your CPU is hashing {*}, and the goose is raiding the campus.": "معالجك يجزّئ {1}، والإوزة تغير على الحرم.",

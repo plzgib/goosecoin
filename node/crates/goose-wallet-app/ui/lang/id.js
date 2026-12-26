@@ -2117,6 +2117,8 @@ GOOSE_I18N.pack('id', {
     "Your account name where you make the deal": "Nama akun Anda di tempat Anda membuat kesepakatan",
     "Your address": "Alamat Anda",
     "Your balance": "Saldo Anda",
+    "Your balance may be out of date.": "Saldo Anda mungkin belum diperbarui.",
+    "Your balance comes from your own node.": "Saldo Anda berasal dari node Anda sendiri.",
     "your browser's downloads, as {*}": "di unduhan browser Anda, sebagai {1}",
     "Your code": "Kode Anda",
     "Your CPU is hashing {*}, and the goose is raiding the campus.": "CPU Anda menghitung hash {1}, dan si angsa menyerbu kampus.",
