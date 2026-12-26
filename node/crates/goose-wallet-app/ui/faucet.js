@@ -1237,16 +1237,18 @@ const GOOSE_FAUCET = (() => {
         <div class="gf-feed-scroll">
           ${rec.length ? rec.map(c => {
             const txid = typeof c.txid === 'string' && /^[0-9a-f]{64}$/i.test(c.txid) ? c.txid.toLowerCase() : '';
-            const fullAddr = typeof c.address_masked === 'string' && /^goose1[a-z0-9]{58}$/.test(c.address_masked) ? c.address_masked : '';
-            const explHash = txid ? `#explorer/tx/${txid}` : (fullAddr ? `#explorer/address/${fullAddr}` : '');
-            const addrEl = explHash
-              ? `<a class="mono gf-pay-addr gf-pay-addr-link" href="${explHash}" translate="no">${PX.esc(c.address_masked)}</a>`
-              : `<span class="mono gf-pay-addr" translate="no">${PX.esc(c.address_masked)}</span>`;
+            const amount = PX.esc(c.amount_goose);
+            const address = String(c.address_masked ?? '');
+            const addressParts = `<span>${PX.esc(address.slice(0, -8))}</span><span>${PX.esc(address.slice(-8))}</span>`;
+            const addrEl = txid
+              ? `<a class="mono gf-pay-addr gf-pay-addr-link" id="gf-pay-${PX.esc(txid)}" href="#explorer/tx/${PX.esc(txid)}"
+                  aria-label="Open the payment of ${amount} GOOSE to ${PX.esc(address)}" translate="no">${addressParts}</a>`
+              : `<span class="mono gf-pay-addr" translate="no">${addressParts}</span>`;
             return `<div class="gf-pay-row">
             <span class="gf-egg-swatch gf-egg-${PX.esc(c.egg_type || 'white')}" aria-hidden="true"></span>
             <div class="gf-pay-mid">
               <div class="gf-pay-top">
-                <b translate="no">+${PX.esc(c.amount_goose)} GOOSE</b>
+                <b translate="no">+${amount} GOOSE</b>
                 <span class="gf-pay-ts">${c.ts ? PX.esc(PX.ago(c.ts)) : ''}</span>
               </div>
               ${addrEl}
@@ -1321,7 +1323,7 @@ const GOOSE_FAUCET = (() => {
     if (fb) fb.addEventListener('click', () => openFlip('feed'));
     if (focusedId) {
       const restored = box.querySelector('#' + CSS.escape(focusedId));
-      if (restored) restored.focus();
+      if (restored) restored.focus({ preventScroll: true });
     }
   }
 
