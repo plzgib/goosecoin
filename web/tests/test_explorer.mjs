@@ -446,6 +446,21 @@ const bend = (o) => (Array.isArray(o) ? o.map(bend) : o && typeof o === 'object'
       for (let j = 0; j < 8; j++) { e.X.tick(); await e.p.settle(4); }
     }
     check(button && e.asked.map(([w]) => w).join() === Array(6).fill('overview').join(), 'down server offers Try again and is probed once per block: ' + path.split('/')[0]);
+    if (path.startsWith('address')) check(e.calls.filter(([n, a]) => n === 'chain.address' && !a.before).length === 1 && e.$$('#ex-a-sends tr.click').length === 1, 'failed retries keep the node sends from the initial scan');
+  }
+}
+{ // Keep checked pages visible while a new check is pending, then show a real outage.
+  for (const path of ['block/36000', 'sends/9', 'address/' + A]) {
+    let tip = 36000, stop;
+    const local = (n, a) => path.startsWith('block') ? { ...REAL['block-split'], height: a.height, miner: OTHER } : its()(n, a);
+    const e = explorer(local, { tip: () => tip }, (w, a) => w === 'overview' && tip > 36000
+      ? new Promise((_, reject) => { stop = () => reject(new Error('gone')); }) : real()(w, a));
+    await e.go(path); tip += 11; e.X.tick(); await e.p.settle(4);
+    const fixed = !path.startsWith('address'), deferred = !stop;
+    if (deferred) { e.refresh(); await e.p.settle(4); }
+    check(fixed === deferred && !!stop && !e.seen().includes('11 blocks behind') && e.$$('#ex-seg a').length === 5, 'checked page stays visible until its next probe: ' + path.split('/')[0]);
+    stop(); await e.p.settle(4);
+    check(e.seen().includes('gone') && e.$$('#ex-seg a').length === 2 && e.asked.filter(([w]) => w === 'overview').length === 2, 'the next probe detects an outage: ' + path.split('/')[0]);
   }
 }
 { // Changing pages at a new tip must not borrow the previous tip's verdict.
@@ -518,16 +533,19 @@ const bend = (o) => (Array.isArray(o) ? o.map(bend) : o && typeof o === 'object'
   e = explorer(chain(), at36, real({ days: bend(REAL.days) })); t = await e.go('charts'); check(!e.box.querySelector('img') && !e.$('.chart svg') && t.includes('cannot be read'), 'hostile days draw nothing');
 }
 { // The server and node advance together without blanking the open charts.
-  let tip = 36000;
-  const e = explorer(chain(), { tip: () => tip }, (w, a) => real({
-    overview: { ...REAL.overview, height: String(tip), id: blockId(tip) }, days: { ...REAL.days, height: String(tip) },
-  })(w, a));
+  let tip = 36000, finish;
+  const e = explorer(chain(), { tip: () => tip }, (w, a) => w === 'days' && tip === 36010
+    ? new Promise(resolve => { finish = () => resolve({ ...REAL.days, height: String(tip) }); })
+    : real({ overview: { ...REAL.overview, height: String(tip), id: blockId(tip) } })(w, a));
   await e.go('charts');
   let stays = true;
   for (let i = 0; i < 15; i++) {
     tip++; e.X.tick(); stays &&= !!e.$('.ex-charts'); await e.p.settle(4); stays &&= !!e.$('.ex-charts');
+    if (tip === 36011) { stays &&= !!finish; finish?.(); await e.p.settle(4); }
   }
   check(stays && e.asked.filter(([w]) => w === 'days').length === 2, 'Charts stay visible over 15 blocks and refresh their days');
+  tip = 36021; e.X.tick(); await e.p.settle(4);
+  check(!e.$('.ex-charts') && e.seen().includes('21 blocks behind'), 'Charts hide after a finished days read is too far behind');
 }
 { // hostile answers stay text, wherever they are
   const e = explorer(its(), at36, real({ history: { ...bend(REAL.history), lines: [...bend(REAL.history.lines), null, 7, { ...bend(REAL.history.lines[1]), kind: EVIL }, { kind: 'toString', amount: '5' }] }, waiting: bend(REAL.waiting), 'days-address': bend(REAL['days-address']),
