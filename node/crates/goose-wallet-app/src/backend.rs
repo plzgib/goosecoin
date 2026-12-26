@@ -2064,8 +2064,9 @@ impl Backend {
         }
     }
 
-    /// Checks whether a legacy `wallet.new` JSON file has a valid key-file header for `(addr, net)`
-    /// and wipes all parsed JSON strings (including plaintext `secret` and `words`) before drop.
+    /// Checks whether a legacy `wallet.new` JSON file has a valid key-file header for `(addr, net)` and the key
+    /// itself (`sealed` with a password, `secret` without), and wipes all parsed JSON strings (including plaintext
+    /// `secret` and `words`) before drop.
     fn leftover_head_matches(text: &str, addr: &str, net: &str) -> bool {
         let Ok(mut v) = serde_json::from_str::<Value>(text) else {
             return false;
@@ -2076,6 +2077,7 @@ impl Backend {
                 && obj.get("addr").and_then(Value::as_str) == Some(addr)
                 && obj.get("net").and_then(Value::as_str) == Some(net)
                 && obj.get("protected").and_then(Value::as_bool).is_some()
+                && obj.get(if obj["protected"] == true { "sealed" } else { "secret" }).is_some_and(Value::is_string)
                 && matches!(obj.get("passphrase"), None | Some(Value::Bool(_)))
         });
         zeroize_json(&mut v);
