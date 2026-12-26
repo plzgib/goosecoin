@@ -25,6 +25,8 @@ The full rules, in plain words, are in [spec/](spec/), with test vectors that ev
 
 - Website: https://www.plzgib.info/goosecoin/
 - Explorer: https://www.plzgib.info/goosecoin/explorer/
+  The wallet’s Explorer tab shows blocks, sends and addresses from its own node or pool. Extra pages need an explorer server, and none is built into the wallet yet.
+  See [node/README.md](node/README.md) to run a node with `--explorer`.
 - Goose pool: https://pool.plzgib.info, with the backup https://pool2.plzgib.info that the wallet mines on while the main pool
   does not answer (or run your own: [docs/PRIVATE-POOL.md](docs/PRIVATE-POOL.md))
 - Run a public node that wallets can find: [docs/PUBLIC-NODE.md](docs/PUBLIC-NODE.md)

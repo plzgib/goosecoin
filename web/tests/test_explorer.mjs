@@ -115,7 +115,11 @@ const its = (o = {}) => (n, a) => n === 'chain.block' ? { id: blockId(a.height),
 const at36 = { tip: () => 36000 }, holdsOnly = e => e.calls.filter(([n]) => n === 'chain.address').every(([, a]) => a.before === 1);
 const cells = (e, sel) => e.$$(sel + ' tbody tr').map((r) => r.children.map((c) => c.textContent.replace(/\s+/g, ' ').trim()).join(' | ').trim());
 { // an address: its totals, its lines and its balance over time
-  const e = explorer(its(), at36, real()), t = await e.go('address/' + A);
+  const e = explorer(its(), { ...at36, me: () => A, book: a => a === A ? 'my contact' : '',
+    source: () => ({ line: 'The chain.', from: 'Your node', sub: '', secs: 30 }) }, real()), t = await e.go('address/' + A);
+  check(t.includes('my contact') && t.includes('Your node') && JSON.stringify(e.asked) === JSON.stringify([
+    ['overview', {}], ['address', { addr: A }], ['waiting', { addr: A }], ['days', { addr: A }], ['history', { addr: A, kind: 'all' }],
+  ]), 'with its own node, looking up the wallet address sends that address and keeps the contact label on screen');
   for (const want of ['Can be spent56.9783041 GOOSE', 'Locked432.63174088 GOOSE', 'Received676.88712229 GOOSE in 430 sends', 'Sent3,543.36249005 GOOSE in 580 sends', 'Fees paid5.80029189 GOOSE', 'Mined275.79975644 GOOSE in 5,371 blocks', 'Earned from science3,086.08594819 GOOSE 2,653.45420731 unlocked so far',
     'First coins came frommining', 'First seen11 Dec 2026 UTC, block 1', 'Last active24 Dec 2026 UTC, block 36,000', 'which has read every block up to 36,000. What the address holds is the node’s word.']) check(t.includes(want), 'the address says: ' + want);
   check(!t.includes('aren’t listed yet') && holdsOnly(e), 'nothing is missing, and no node history scan');
