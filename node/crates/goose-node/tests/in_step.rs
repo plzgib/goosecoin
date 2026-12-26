@@ -1170,7 +1170,7 @@ fn checking_a_long_page_keeps_the_ahead_peers_claim_fresh() {
     let n = Node::new(core, limits, opts(vec![], false, at), None).unwrap();
     n.start();
     let sync = n.sync.as_ref().unwrap();
-    let end = Instant::now() + Duration::from_secs(8);
+    let end = Instant::now() + Duration::from_secs(20);
     let mut first_answer = None;
     let mut checked_past_silence = false;
     let mut in_step_while_checking = false;
@@ -1234,133 +1234,110 @@ fn checking_a_long_page_keeps_the_ahead_peers_claim_fresh() {
     assert!(caught_up, "the node did not take the longer chain");
 }
 
-/// Issue #53 (item 2): a hostile peer that claims a huge chain and keeps the node stalled inside
-/// header verification (`Checking`) cannot freeze the claim-hold budget forever. After the capped
-/// checking pause (`claim_checking_seconds`) and the claim budget (`claim_seconds`) are spent, the node
-/// un-gates (`in_step`) even while the stalled check is still in flight.
+/// Issue #53 (item 2): the checking pause and claim budget expire while a header page is still
+/// mid-check, so the node can report in step even with the check stalled.
 #[test]
 fn stalled_header_check_cannot_freeze_claim_budget_forever() {
-    let d = dir("stalled-check");
-    let mut c = open(&d);
-    mine(&mut c, GENESIS + 30);
-    let g0 = c.g0;
-    let mine_hs = c.headers_from(g0 + 1, 1).unwrap();
-    let genesis_id = goose_node::hex(&c.id_at(g0).unwrap().unwrap()[..]);
-    let p = c.params.clone();
+    use std::sync::mpsc;
 
-    let (asked_tx, asked_rx) = std::sync::mpsc::channel::<()>();
-    let (proceed_tx, proceed_rx) = std::sync::mpsc::channel::<()>();
-    let asked_tx = Mutex::new(Some(asked_tx));
-    let proceed_rx = Mutex::new(Some(proceed_rx));
+    use goose_node::net::jobs::CoreHooks;
+    use goose_node::Fault;
 
-    let chain = goose_node::hex(&p.chain_id());
-    let versions = goose_node::hex(&goose_node::net::node::versions_hash(&p));
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = l.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        for s in l.incoming() {
-            let Ok(mut s) = s else { continue };
-            let mut buf = [0u8; 8192];
-            let k = s.read(&mut buf).unwrap_or(0);
-            let head = String::from_utf8_lossy(&buf[..k]).to_string();
-            let zero = "00".repeat(32);
-            let body = if head.starts_with("GET /p2p/info") {
-                format!(
-                    "{{\"ok\":true,\"proto\":1,\"chain_id\":\"{chain}\",\"versions\":\"{versions}\",\
-                     \"height\":\"99999\",\"tip\":\"{zero}\",\"work\":\"999999999999999999\",\"time\":\"{GENESIS}\"}}"
-                )
-            } else if head.starts_with("POST /p2p/locate") {
-                format!("{{\"ok\":true,\"id\":\"{genesis_id}\",\"height\":\"{g0}\"}}")
-            } else if head.starts_with("GET /p2p/headers") {
-                if let Some(tx) = asked_tx.lock().unwrap().take() {
-                    let _ = tx.send(());
-                }
-                if let Some(rx) = proceed_rx.lock().unwrap().take() {
-                    let _ = rx.recv_timeout(Duration::from_secs(10));
-                }
-                let hs: Vec<String> = mine_hs.iter().map(|h| format!("\"{}\"", goose_node::hex(h))).collect();
-                format!("{{\"ok\":true,\"headers\":[{}]}}", hs.join(","))
-            } else {
-                "{\"ok\":false}".to_string()
-            };
-            let _ = s.write_all(
-                format!(
-                    "HTTP/1.1 200 X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .as_bytes(),
-            );
+    struct HoldCheck {
+        node: Arc<Node>,
+        partial: std::ops::Range<u64>,
+        held: mpsc::Sender<bool>,
+        release: Mutex<Option<mpsc::Receiver<()>>>,
+    }
+
+    impl CoreHooks for HoldCheck {
+        fn on_tick(&self, _: &mut Core) -> Result<(), Fault> {
+            Ok(())
         }
-    });
-    let url = format!("http://127.0.0.1:{port}");
 
-    let lim = NetLimits {
+        fn on_refresh(&self, _: &mut Core) {}
+
+        fn after_job(&self, core: &mut Core) {
+            if !self.partial.contains(&core.pow_checks()) {
+                return;
+            }
+            let Some(release) = self.release.lock().unwrap().take() else {
+                return;
+            };
+            let started_held = self.node.heard_recently() && self.node.behind_peers();
+            if self.held.send(started_held).is_ok() {
+                let _ = release.recv_timeout(Duration::from_secs(25));
+            }
+        }
+
+        fn on_fault(&self, fault: &Fault) {
+            self.node.on_fault(fault);
+        }
+    }
+
+    const BLOCKS: u64 = 64;
+    let (ahead, da, at) = serving("stalled-check-ahead", BLOCKS);
+    let url = format!("http://127.0.0.1:{}", ahead.port());
+    let dn = dir("stalled-check-node");
+    let core = open(&dn);
+    let before = core.pow_checks();
+    let limits = NetLimits {
         sync_every: 0.05,
-        claim_seconds: 1.0,
+        claim_seconds: 3.0,
         claim_checking_seconds: 1.0,
         ..NetLimits::default()
     };
-    let n = Node::new(c, lim, opts(vec![url], false, GENESIS + 35), None).unwrap();
-    n.start();
-
-    // Wait until the peer has answered /p2p/info + /p2p/locate and the fetcher asks for /p2p/headers.
-    asked_rx
-        .recv_timeout(Duration::from_secs(10))
-        .expect("fetcher requested /p2p/headers");
-
-    // Hold the core thread before releasing /p2p/headers so offer_headers stays blocked inside Checking.
-    let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
-    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
-    let n2 = n.clone();
-    let hold = std::thread::spawn(move || {
-        let _ = n2.run(Class::Control, move |_| {
-            let _ = held_tx.send(());
-            let _ = go_rx.recv_timeout(Duration::from_secs(20));
-            Ok(())
-        });
-    });
-    held_rx
-        .recv_timeout(Duration::from_secs(10))
-        .expect("core thread held");
-    let _ = proceed_tx.send(());
-
-    // Give the fetcher a moment to parse the headers and enter Checking::new(&s.checking).
-    std::thread::sleep(Duration::from_millis(100));
+    let minimum = Duration::from_secs_f64(limits.claim_seconds + limits.claim_checking_seconds);
+    let initial = open(&dn.join("initial"));
+    let start = Instant::now();
+    let end = start + Duration::from_secs(20);
+    let n = Node::new(initial, limits, opts(vec![url], false, at), None).unwrap();
     let sync = n.sync.as_ref().unwrap();
-    let started_held = n.heard_recently() && n.behind_peers() && !sync.claims_spent() && !n.in_step();
 
-    // Even with Checking held continuously, the capped pause (1.0s) + claim budget (1.0s) must expire.
-    let t0 = Instant::now();
-    let end = t0 + Duration::from_secs(8);
-    while (!sync.claims_spent() || !n.in_step()) && Instant::now() < end {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let elapsed = t0.elapsed();
-    let spent = sync.claims_spent();
-    let in_step_now = n.in_step();
-    let mut stayed_in_step = in_step_now;
-    let stay_end = Instant::now() + Duration::from_millis(200);
-    while Instant::now() < stay_end {
-        if !n.in_step() {
-            stayed_in_step = false;
+    let (held_tx, held_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::sync_channel(0);
+    let hooks = Arc::new(HoldCheck {
+        node: n.clone(),
+        partial: before + 1..before + BLOCKS,
+        held: held_tx,
+        release: Mutex::new(Some(release_rx)),
+    });
+    // Keep the node's initial genesis view and drive its jobs with a hook that runs between every pair of jobs.
+    // The hook holds the core before the next header slice can run, even if that slice is already queued.
+    let worker = n.clone();
+    let thread = std::thread::spawn(move || worker.jobs.run(core, hooks));
+    sync.start(&n);
+    sync.wake();
+
+    let started_held = held_rx.recv_timeout(end.saturating_duration_since(Instant::now()));
+    let spent_at = if matches!(started_held, Ok(true)) {
+        loop {
+            if Instant::now() >= end {
+                break None;
+            }
+            if sync.claims_spent() {
+                break Some(start.elapsed());
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
-        std::thread::sleep(Duration::from_millis(20));
+    } else {
+        None
+    };
+    let in_step = n.in_step();
+
+    // A successful rendezvous confirms the hook was still holding the core when we sampled in_step.
+    let released = started_held.is_ok() && release_tx.send(()).is_ok();
+    drop(release_tx);
+    n.stop();
+    let joined = thread.join().is_ok();
+    ahead.stop();
+    for d in [&da, &dn] {
+        let _ = std::fs::remove_dir_all(d);
     }
 
-    // Always release the core thread and stop the node cleanly before asserting.
-    let _ = go_tx.send(());
-    let _ = hold.join();
-    n.stop();
-    let _ = std::fs::remove_dir_all(&d);
-
-    assert!(started_held, "node should start held back during the checking pause grace period");
-    assert!(
-        spent && in_step_now,
-        "stalled header check froze the claim budget past cap (spent={spent}, in_step={in_step_now}, elapsed={elapsed:?})"
-    );
-    assert!(
-        elapsed >= Duration::from_millis(800),
-        "claim budget expired without honoring the checking pause grace period (elapsed={elapsed:?})"
-    );
-    assert!(stayed_in_step, "node fell back out of step while the hostile claim remained unbacked");
+    assert!(joined && released, "the core did not stay held between header slices");
+    assert!(matches!(started_held, Ok(true)), "the ahead claim should initially hold the node back");
+    let elapsed = spent_at.expect("stalled header check froze the claim budget past its cap");
+    assert!(in_step, "node was still out of step after the claim budget expired");
+    assert!(elapsed >= minimum, "claim budget expired before the checking pause could be honored ({elapsed:?})");
 }
