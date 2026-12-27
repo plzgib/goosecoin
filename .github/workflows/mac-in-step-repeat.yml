@@ -1,0 +1,66 @@
+name: mac in-step repeat
+
+# Measurement only, on this branch, never merged: how often one test of `in_step.rs` fails on a Mac, and why.
+on:
+  push:
+    branches: [test/mac-in-step-repeat]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  repeat:
+    name: ${{ matrix.cpu }}, part ${{ matrix.part }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: [Apple Silicon, Intel]
+        part: [1, 2]
+        include:
+          - { cpu: Apple Silicon, runner: macos-15 }
+          - { cpu: Intel, runner: macos-15-intel }
+    defaults:
+      run:
+        working-directory: node
+        shell: bash
+    steps:
+      # actions/checkout v4.2.2, pinned to its commit
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Machine
+        run: uname -m; sw_vers; sysctl -n machdep.cpu.brand_string hw.ncpu
+      - run: sudo ifconfig lo0 alias 127.0.0.2 up
+      - name: Build
+        run: |
+          cargo test --locked -p goose-node --test in_step --no-run
+          cp "$(ls -t target/debug/deps/in_step-* | grep -v '\.d$' | head -1)" "$RUNNER_TEMP/in_step"
+      - name: Forced slow header checks, and the real settings
+        run: '"$RUNNER_TEMP/in_step" --nocapture --test-threads 1 probe_ 2>&1 | grep -v INFO'
+      - name: The whole test program, as the mac job runs it
+        run: |
+          bad=0
+          for i in $(seq 1 15); do
+            "$RUNNER_TEMP/in_step" --nocapture --skip probe_slow --skip probe_real > out.txt 2>&1 || bad=$((bad+1))
+            echo "run $i: $(grep 'test result' out.txt)"
+            grep -E 'PROBE|panicked|reported in step|FAILED' out.txt || true
+          done
+          echo "WHOLE PROGRAM: $bad of 15 runs failed"
+      - name: The one test alone
+        run: |
+          bad=0
+          for i in $(seq 1 30); do
+            "$RUNNER_TEMP/in_step" --exact checking_a_long_page_keeps_the_ahead_peers_claim_fresh > out.txt 2>&1 || { bad=$((bad+1)); grep -A1 panicked out.txt; }
+          done
+          echo "ALONE: $bad of 30 runs failed"
+      - name: How fast this Mac checks real headers
+        if: matrix.part == 1
+        run: cargo test --release --locked -p goose-ffi --test randomx timing -- --ignored --nocapture

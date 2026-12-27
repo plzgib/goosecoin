@@ -1414,3 +1414,125 @@ fn stalled_header_check_cannot_freeze_claim_budget_forever() {
     assert!(in_step, "node was still out of step after the claim budget expired");
     assert!(elapsed >= minimum, "claim budget expired before the checking pause could be honored ({elapsed:?})");
 }
+
+// ------------------------------------------------------------ measurement only, never merged
+
+struct Seen {
+    /// samples in which the node said "in step" while headers were still unchecked
+    wrong: u32,
+    /// of those, samples in which the ahead peer's last answer was still within the silence limit
+    wrong_while_fresh: u32,
+    /// the oldest the ahead peer's answer got before and after the first checked header
+    age_before: f64,
+    age_after: f64,
+    caught_up: bool,
+}
+
+/// `checking_a_long_page_keeps_the_ahead_peers_claim_fresh`, with the silence limit and the wait of each header job
+/// (`starve_seconds`) given, and the age of the ahead peer's answer written down.
+fn probe(name: &str, silence: f64, starve: f64) -> Seen {
+    const BLOCKS: u64 = 224;
+    let (ahead, da, at) = serving(&format!("{name}-ahead"), BLOCKS);
+    let (idle, di, _) = serving(&format!("{name}-idle"), 0);
+    let ahead_url = format!("http://127.0.0.1:{}", ahead.port());
+    let idle_url = format!("http://127.0.0.1:{}", idle.port());
+    let dn = dir(&format!("{name}-node"));
+    let core = open(&dn);
+    let before = core.pow_checks();
+    let all = before + BLOCKS;
+    let limits = NetLimits { sync_every: 0.05, silence_seconds: silence, starve_seconds: starve, ..NetLimits::default() };
+    let n = Node::new(core, limits, opts(vec![], false, at), None).unwrap();
+    n.start();
+    let sync = n.sync.as_ref().unwrap();
+    let end = Instant::now() + Duration::from_secs(40);
+    let mut s = Seen { wrong: 0, wrong_while_fresh: 0, age_before: 0.0, age_after: 0.0, caught_up: false };
+    let mut second = false;
+    std::thread::scope(|scope| {
+        slow_block_jobs(scope, &n, end, move |c| c.pow_checks() >= all);
+        n.peers.add_named(&ahead_url).unwrap();
+        sync.wake();
+        while Instant::now() < end {
+            let (p, url) = (n.clone(), ahead_url.clone());
+            let (checks, age, in_step, spent) = n
+                .run(Class::Control, move |c| {
+                    // The answer is read before `in_step` and the clock after it: an age within the limit then
+                    // means that `in_step` left out a claim that was still fresh.
+                    let last = p.peers.with(&url, |q| q.last_ok).flatten();
+                    let in_step = p.in_step();
+                    let age = last.map(|t| p.peers.mono() - t);
+                    Ok((c.pow_checks(), age, in_step, p.sync.as_ref().unwrap().claims_spent()))
+                })
+                .unwrap();
+            if checks >= all {
+                break;
+            }
+            let Some(age) = age else { continue };
+            if !second {
+                n.peers.add_named(&idle_url).unwrap();
+                sync.wake();
+                second = true;
+            }
+            if checks > before {
+                s.age_after = s.age_after.max(age);
+            } else {
+                s.age_before = s.age_before.max(age);
+            }
+            if checks > before && in_step {
+                if s.wrong == 0 {
+                    println!("PROBE {name}: in step with {}/{BLOCKS} checked, answer {age:.3} s old, limit {silence} s, budget spent: {spent}", checks - before);
+                }
+                s.wrong += 1;
+                s.wrong_while_fresh += u32::from(age <= silence);
+            }
+        }
+    });
+    let tip = ahead.tip().id;
+    while n.tip().id != tip && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    s.caught_up = n.tip().id == tip;
+    n.stop();
+    idle.stop();
+    ahead.stop();
+    for d in [&da, &di, &dn] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+    println!(
+        "PROBE {name}: limit {silence} s, jobs wait {starve} s: wrong {} (fresh {}), oldest answer before the first check {:.3} s, after {:.3} s, caught up {}",
+        s.wrong, s.wrong_while_fresh, s.age_before, s.age_after, s.caught_up
+    );
+    s
+}
+
+/// As the test runs it: whatever goes wrong must be the 1 s limit running out, never a fresh claim left out.
+#[test]
+fn probe_as_is() {
+    let s = probe("as-is", 1.0, 0.25);
+    assert_eq!(s.wrong_while_fresh, 0);
+    assert!(s.caught_up);
+}
+
+/// Header jobs that wait longer than the limit bring the failure every time, on every computer.
+#[test]
+fn probe_slow_jobs() {
+    let s = probe("slow-jobs", 1.0, 1.2);
+    assert!(s.wrong > 0 && s.wrong_while_fresh == 0);
+    assert!(s.caught_up);
+}
+
+/// The same slow jobs with the real limit of 60 s: never in step too early.
+#[test]
+fn probe_slow_jobs_real_limit() {
+    let s = probe("slow-jobs-real-limit", 60.0, 1.2);
+    assert_eq!(s.wrong, 0);
+    assert!(s.caught_up);
+}
+
+/// Both real settings: 60 s and 2 s.
+#[test]
+fn probe_real_settings() {
+    let d = NetLimits::default();
+    let s = probe("real-settings", d.silence_seconds, d.starve_seconds);
+    assert_eq!(s.wrong, 0);
+    assert!(s.caught_up);
+}
