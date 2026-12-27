@@ -128,7 +128,8 @@ versions make two different programs. It runs on every PR that touches it; a tag
 0. The maintainer tags the release commit: `git tag goosecoin-wallet-3.0.0 <commit>` and `git push origin goosecoin-wallet-3.0.0`
    (the tag must match the version in Cargo.toml and be a commit of `main`, or the build stops; a re-run never
    replaces the files of a release that is already published).
-1. CI builds the draft release, **not** marked latest: the two bare programs (what wallets update from),
+1. CI makes the draft with "latest" off. GitHub can still add the "Latest" label when you publish it.
+   The draft holds the two bare programs (what wallets update from),
    `goosecoin-wallet-<version>-linux-x86_64.tar.gz` and `goosecoin-wallet-<version>-windows-x86_64.zip`
    for people (made by `node/tools/package_wallet.py`, the same bytes every time; each holds the program,
    README.txt and a small installer, `install.sh` or `install.cmd`, that adds a menu or Start menu entry
@@ -137,8 +138,9 @@ versions make two different programs. It runs on every PR that touches it; a tag
    for each, and these steps in its notes. Download its files into a folder `DIST`, and the current log:
    `curl -fsSLO https://raw.githubusercontent.com/plzgib/goosecoin/release-log/goosecoin-wallet.log`
    (for the very first release there is no log yet: make an empty file of that name).
-2. Write the manifest (`goosecoin-wallet-manifest.json`, never `manifest.json`: goosecoin-2's wallets read
-   that name from the latest release) and the log line (no key needed):
+2. **Never upload a file named `manifest.json` to any release.** Goosecoin-2 wallets read that file
+   from the latest release here and act on it. Write `goosecoin-wallet-manifest.json` and the log line
+   (no key needed):
 
        python3 -I node/tools/release_log.py manifest --version 3.0.1 --dist DIST
        python3 -I node/tools/release_log.py prepare release --version 3.0.1 --dist DIST --log goosecoin-wallet.log
@@ -150,8 +152,8 @@ versions make two different programs. It runs on every PR that touches it; a tag
    the list in the draft release's notes, **read on another device** (a phone), since that list comes from
    CI and not from the PC the files passed through. `sign` signs only after you type `yes`.
 4. Upload `goosecoin-wallet-manifest.json` and its `.sig`, `SHA256SUMS.txt` and its `.sig`, and
-   `release-log-entry.txt` to the draft release, and publish it with **"Set as the latest release" OFF**:
-   goosecoin-2's wallets and installers read the latest release, which must stay a goosecoin-2 one.
+   `release-log-entry.txt` to the draft release and publish it. Every release here is a Goosecoin
+   wallet release, so the "Latest" label may stay on the newest one.
 5. The `release-log` workflow starts by itself. Before anything is appended, a read-only job checks:
    - the line against the whole log, and a release or key line's time against now (10 minutes ahead at most);
    - every file of the release (`release_log.py check`): the manifest and `SHA256SUMS.txt` hash to the line
