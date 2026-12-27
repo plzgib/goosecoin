@@ -1,0 +1,77 @@
+name: mac in-step repeat
+
+# Measurement only, on this branch, never merged: two tests of `in_step.rs`, many times on GitHub's Macs, with the node
+# as it is and with the fix they guard taken out.
+on:
+  push:
+    branches: [test/in-step-more-room-mac]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  repeat:
+    name: ${{ matrix.cpu }}, part ${{ matrix.part }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: [Apple Silicon, Intel]
+        part: [1, 2]
+        include:
+          - { cpu: Apple Silicon, runner: macos-15 }
+          - { cpu: Intel, runner: macos-15-intel }
+    defaults:
+      run:
+        working-directory: node
+        shell: bash
+    steps:
+      # actions/checkout v4.2.2, pinned to its commit
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - run: uname -m; sw_vers; sysctl -n machdep.cpu.brand_string hw.ncpu; sudo ifconfig lo0 alias 127.0.0.2 up
+      - name: Build
+        run: |
+          one() { find target/debug -type f -perm -u+x -name 'in_step-*' ! -name '*.d' | head -1; }
+          cargo test --locked -p goose-node --test in_step --no-run
+          cp "$(one)" "$RUNNER_TEMP/now"
+          rm "$(one)"
+          python3 - <<'P'
+          p = 'crates/goose-node/src/net/sync.rs'
+          s = open(p).read()
+          for a in ("            n.peers.with(url, |p| p.last_ok = Some(n.peers.mono()));\n", "        p.last_ok = Some(n.peers.mono());\n"):
+              assert s.count(a) == 1
+              s = s.replace(a, "")
+          open(p, 'w').write(s)
+          P
+          cargo test --locked -p goose-node --test in_step --no-run
+          cp "$(one)" "$RUNNER_TEMP/old"
+          ! cmp -s "$RUNNER_TEMP/now" "$RUNNER_TEMP/old"
+      - name: The fix taken out, each test must fail
+        run: |
+          for t in checking_a_long_page_keeps taking_blocks_keeps; do for i in 1 2 3; do
+            if "$RUNNER_TEMP/old" $t > out.txt 2>&1; then echo "OLD FAULT $t $i: MISSED"; else echo "OLD FAULT $t $i: caught, $(grep -E '^the node reported|^in step at' out.txt)"; fi
+          done; done
+      - name: The whole test program
+        run: |
+          bad=0
+          for i in $(seq 1 15); do
+            "$RUNNER_TEMP/now" > out.txt 2>&1 || { bad=$((bad+1)); grep -A1 panicked out.txt; }
+            echo "run $i: $(grep 'test result' out.txt)"
+          done
+          echo "WHOLE PROGRAM: $bad of 15 runs failed"
+      - name: Each test alone
+        run: |
+          for t in checking_a_long_page_keeps taking_blocks_keeps; do
+            bad=0
+            for i in $(seq 1 20); do "$RUNNER_TEMP/now" $t > out.txt 2>&1 || { bad=$((bad+1)); grep -A1 panicked out.txt; }; done
+            echo "ALONE $t: $bad of 20 runs failed"
+          done
