@@ -56,6 +56,7 @@
   const TOASTS = [];
   const liveToast = key => TOASTS.find(t => t.key === key);
   function placeToasts() {
+    if (typeof GOOSE_FAUCET !== 'undefined') GOOSE_FAUCET.onLayout();   // a bar that came or went moved the game too
     const box = $('#toasts'); if (!box) return;
     box.style.top = '';   // the place comes from the style sheet (bottom of the stage, above the tab bar on a phone)
   }

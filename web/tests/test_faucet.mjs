@@ -11,12 +11,12 @@ const EGG = { mode: 'live', egg_type: 'white', amount_goose: '0.1', txid: TX, co
 
 // `answers`: what the wallet says to each command, a value or a function; `calls`: the commands asked
 async function game(answers = {}, settings = { faucet_seen: true }) {
-  const calls = [], toasts = [], sheets = [], waits = [], regular = [];
+  const calls = [], toasts = [], sheets = [], waits = [], regular = [], apps = [];
   let clock = 0, leave = null;
   const p = page('', { removeEventListener() {}, performance: { now: () => clock }, setTimeout: (fn, ms) => waits.push({ fn, ms }), clearTimeout: (n) => { if (n) waits[n - 1] = null; }, CSS: { escape: String } });
   p.run('base.js'); p.run('faucet-scene.js'); p.run('faucet.js');
   const F = p.window.GOOSE_FAUCET, box = p.document.querySelector('#root'), $ = (s) => p.document.querySelector(s);
-  p.window.GOOSE_FAUCET_SCENE.mount = () => new Proxy({}, { get: (o, k) => () => (k === 'getPickupReactionState' ? { inDelay: false, rampT: 1 } : undefined) });
+  p.window.GOOSE_FAUCET_SCENE.mount = (_cv, app) => { apps.push(app); return new Proxy({}, { get: (o, k) => () => (k === 'getPickupReactionState' ? { inDelay: false, rampT: 1 } : undefined) }); };
   const say = { 'faucet.status': STATUS, 'faucet.attempt.start': { started: true, round: 'r_1' }, 'faucet.attempt.pickup': { egg_type: 'white', escape_mult: 1.12 }, ...answers };
   const call = async (name, args = {}) => { calls.push([name, JSON.parse(JSON.stringify(args))]); const a = say[name]; return typeof a === 'function' ? a(args) : a && JSON.parse(JSON.stringify(a)); };
   const px = { S: { tab: 'faucet', info: { address: ME, faucet: { configured: true, dev: false, payments: true } }, settings }, call, esc: String, num: String, shortA: String, ago: String, head: () => '', every: (fn, ms) => regular.push({ fn, ms }),
@@ -27,9 +27,9 @@ async function game(answers = {}, settings = { faucet_seen: true }) {
   await show();
   p.document.removeEventListener = () => {};
   const key = async (k, n = 1) => { while (n--) { clock += 100; $('#gf-canvas').on.keydown.forEach((fn) => fn({ key: k, preventDefault() {} })); await p.settle(1); } };
-  return { p, $, box, calls, toasts, sheets, say, show, px, leave: () => leave(), waiting: () => waits.filter(Boolean),
+  return { key, p, F, $, box, apps, calls, toasts, sheets, say, show, px, leave: () => leave(), waiting: () => waits.filter(Boolean),
     // every wait passes, and the clock with it
-    passAll: async () => { const due = waits.splice(0).filter(Boolean); clock += Math.max(0, ...due.map((w) => w.ms)); due.forEach((w) => w.fn()); await p.settle(5); },
+    passAll: async () => { const due = waits.filter(Boolean); waits.fill(null); clock += Math.max(0, ...due.map((w) => w.ms)); due.forEach((w) => w.fn()); await p.settle(5); },
     asked: (name) => calls.filter((c) => c[0] === name).map((c) => c[1]),
     // the hand goes from the box to the egg and back
     grab: async () => { await key('Enter'); await key('ArrowUp', 30); await key('ArrowDown', 30); await p.settle(5); },
@@ -80,6 +80,111 @@ async function game(answers = {}, settings = { faucet_seen: true }) {
   await g.pass(1000); await g.pass(1000); check(sent() === 1 && g.asked('faucet.attempt.check').length === 0, 'and only once while it is on its way');
   give(); await g.p.settle(5); g.say['faucet.attempt.check'] = { outcome: 'claim', confirmed: false, claim: { ...EGG, confirmed: false } };
   await g.pass(1000); check(g.sheets.length === 1, 'then the egg is paid');
+}
+const later = () => { const l = {}; l.answer = () => new Promise((give, fail) => { l.give = (r) => give(r); l.fail = (m) => fail(new Error(m)); }); return l; };
+const GONE = () => { throw new Error('unknown or expired round; start again from the bottom pad'); };
+const BITE = { active: true, retry_after_secs: 60, reason: 'bite' }, NO = 'Claim could not complete', SLOW = { ...STATUS, config: { sensitivity: { min_roundtrip_ms: 8000 } } };
+const last = (g) => g.apps.at(-1), told = (g, what) => g.toasts.filter((t) => t.startsWith(what)).length;
+// the rounds are r_1, r_2 ...; the wallet has dropped r_1 and knows the others
+const rounds = () => { let n = 0; return { 'faucet.attempt.start': () => ({ started: true, round: 'r_' + (++n) }), 'faucet.attempt.check': (c) => (c.round === 'r_1' ? GONE() : { outcome: 'active', claim: null }) }; };
+// the answer to a claim comes after the tab was left: while it is closed, or in the next visit
+for (const back of [true, false]) for (const [name, reply, seen] of [
+  ['refused', { outcome: 'rejected', reason: 'no', pending_verification: false }, (g) => told(g, NO + ' no') === 1 && last(g).phase === 'ready'],
+  ['bitten', { outcome: 'bite', bitten: true, cooldown: BITE }, (g) => last(g).phase === 'locked' && last(g).cooldown.reason === 'bite'],
+  ['paid', { outcome: 'claim', ...EGG, mode: 'demo', confirmed: true, cooldown: { active: false } }, (g) => g.sheets.length === 1 && last(g).phase === 'ready'],
+  ['paid, not in a block yet', { outcome: 'claim', ...EGG, confirmed: false }, (g) => g.sheets.length === 1 && g.waiting().some((w) => w.ms === 15000)],
+]) {
+  const l = later(), g = await game({ ...rounds(), 'faucet.attempt.claim': l.answer }), when = name + (back ? ', in the next visit' : ', while away');
+  await g.grab(); g.leave(); if (back) await g.show();
+  l.give(reply); await g.p.settle(5); if (!back) await g.show();
+  if (name === 'bitten') g.say['faucet.status'] = { ...STATUS, cooldown: BITE };
+  const asked = g.asked('faucet.status').length; await g.pass(500); await g.pass(1000);
+  if (name === 'bitten') check(g.asked('faucet.status').length > asked, 'a bite asks for a fresh status: ' + when);
+  check(seen(g) && !last(g).pendingVerification && g.asked('faucet.attempt.check').length === 0, 'the answer is shown: ' + when);
+  const said = g.sheets.length + g.toasts.length; g.leave(); await g.show(); await g.pass(500); await g.pass(1000);
+  check(g.sheets.length + g.toasts.length === said && !last(g).pendingVerification, 'and it is shown once: ' + when);
+  if (last(g).phase !== 'ready') continue;
+  await g.key('Enter'); await g.key('ArrowUp', 15); await g.pass(6000);
+  check(last(g).attemptToken === 'r_2' && last(g).phase === 'sneaking' && told(g, 'Claim did not') === 0, 'and the next round goes on: ' + when);
+}
+{ // a round the wallet has dropped: one more look, then the game opens again; a timer of that round leaves the next one alone
+  const g = await game({ ...rounds(), 'faucet.attempt.claim': { outcome: 'pending', pending_verification: true } });
+  await g.grab(); await g.pass(3500); await g.pass(1000);
+  check(g.asked('faucet.attempt.check').length === 2 && told(g, 'Could not verify payout') === 1 && last(g).phase === 'ready', 'a dropped round is not asked about for a minute');
+  const h = await game({ ...rounds(), 'faucet.attempt.claim': { outcome: 'pending', pending_verification: true } });
+  await h.grab(); Object.assign(last(h), { pendingVerification: false, phase: 'ready' });
+  await h.key('Enter'); await h.p.settle(5); await h.pass(3500);
+  check(last(h).attemptToken === 'r_2' && h.asked('faucet.attempt.check').length === 0, 'the look at one round never asks about the next');
+}
+{ // the claim is called off after its wait, with the tab left meanwhile: the new visit says so and opens
+  const g = await game({ ...rounds(), 'faucet.status': SLOW }); await g.grab(); const old = last(g);
+  g.leave(); await g.show();
+  old.koMovementBypassed = true; old.trajNormalized = old.trajNormalized.map((q, i) => ({ ...q, y: i % 2 ? 0.1 : 0.95 }));   // slept through by a goose that is awake now
+  await g.passAll(); await g.pass(1000); await g.pass(500);
+  check(g.asked('faucet.attempt.claim').length === 0 && last(g).phase === 'ready' && !last(g).pendingVerification && told(g, NO + ' Sneak cancelled.') === 1, 'a claim called off does not leave the next visit locked');
+}
+// the hand is back on the pad and the tab is left before the pickup is answered
+for (const [name, end, seen] of [
+  ['the egg is claimed once, and pays', (l) => l.give({ egg_type: 'white', escape_mult: 1.12 }), (g) => g.asked('faucet.attempt.claim').length === 1 && g.sheets.length === 1],
+  ['a bite is shown', (l) => l.give({ bitten: true, cooldown: BITE }), (g) => g.asked('faucet.attempt.claim').length === 0 && last(g).cooldown.reason === 'bite'],
+  ['a failure is told', (l) => l.fail('no line'), (g) => g.asked('faucet.attempt.claim').length === 0 && last(g).phase === 'ready' && told(g, NO + ' no line') === 1],
+]) {
+  const l = later(), g = await game({ ...rounds(), 'faucet.attempt.pickup': l.answer, 'faucet.attempt.claim': { outcome: 'claim', confirmed: false, ...EGG } });
+  await g.grab(); g.leave(); await g.show();
+  check(last(g).pendingVerification && g.asked('faucet.attempt.claim').length === 0, 'the new visit waits for the pickup');
+  if (name.startsWith('a bite')) g.say['faucet.status'] = { ...STATUS, cooldown: BITE };
+  end(l); await g.p.settle(5); for (let i = 0; i < 4; i++) await g.passAll();
+  check(seen(g) && !last(g).pendingVerification, 'pickup answered after the tab was left: ' + name);
+}
+{ // an egg still in the hand is lost with the tab, and nothing after a locked wallet goes on
+  const l = later(), g = await game({ ...rounds(), 'faucet.attempt.pickup': l.answer });
+  await g.key('Enter'); await g.key('ArrowUp', 30); g.leave(); await g.show();
+  check(last(g).phase === 'ready' && !last(g).pendingVerification, 'left on the way back: a fresh start');
+  l.give({ egg_type: 'white' }); await g.p.settle(5); await g.passAll(); check(g.asked('faucet.attempt.claim').length === 0, 'and no claim');
+  const m = later(), h = await game({ ...rounds(), 'faucet.attempt.pickup': m.answer });
+  await h.grab(); h.F.onSessionReset(); h.leave(); await h.show(); m.give({ egg_type: 'white' }); await h.p.settle(5); await h.passAll();
+  check(h.asked('faucet.attempt.claim').length === 0 && last(h).phase === 'ready', 'a locked wallet ends the round');
+}
+{ // a claim that never left the wallet is not sent again by the next visit
+  const l = later(), g = await game({ ...rounds(), 'faucet.attempt.claim': l.answer, 'faucet.attempt.check': { outcome: 'active', claim: null } });
+  await g.grab(); g.leave(); await g.show(); l.fail('could not save confirmation watch on disk; claim was not submitted'); await g.p.settle(5);
+  await g.pass(500); await g.pass(1000);
+  check(g.asked('faucet.attempt.claim').length === 1 && told(g, NO + ' could not save') === 1 && last(g).phase === 'ready', 'a claim that was not submitted: told, and not sent again');
+}
+{ // the last word on a payout comes from a check that was asked before the tab was left
+  const l = later(), g = await game({ ...rounds(), 'faucet.attempt.claim': { outcome: 'pending', pending_verification: true }, 'faucet.attempt.check': l.answer });
+  await g.grab(); await g.pass(3500); g.leave(); l.give({ outcome: 'payout_dropped', reason: 'dropped' }); await g.p.settle(5);
+  g.say['faucet.attempt.check'] = GONE; await g.show(); await g.pass(500);
+  check(told(g, 'Payout dropped before confirmation dropped') === 1 && last(g).phase === 'ready', 'a dropped payout is told by the next visit');
+}
+{ // the watch over a payout leaves a round alone while the claim itself still waits for its answer
+  let n = 0; const g = await game({ ...rounds(), 'faucet.status': { ...STATUS, pending_confirm_rounds: ['r_1'] }, 'faucet.attempt.claim': { outcome: 'pending', pending_verification: true },
+    'faucet.attempt.check': () => (n++ ? GONE() : { outcome: 'claim', confirmed: true, claim: EGG }) });
+  await g.grab(); await g.pass(15000); await g.pass(3500); await g.pass(1000);
+  check(g.sheets.length === 1 && told(g, 'Could not verify') === 0, 'a paid egg is shown, not "could not verify"');
+}
+{ // a late order: no longer "ready to pay"
+  const late = { invoice: 'i_1', quantity: 1, amount_goose: '0.0100005', expires_in_secs: 0, in_grace: true, min_confs: 1, paid_txid: null };
+  const g = await game({ 'faucet.status': { ...STATUS, payments_ready: true, rocket_payments_ready: true, rocket: { available: true, max_launches: 2, launches_remaining: 2, buyable_remaining: 2, cost_goose: '0.01', pending_invoice: late } } });
+  g.$('#gf-rk-buy').on.click.forEach((fn) => fn()); await g.p.settle(3);
+  check(g.box.textContent.includes('Order expired') && !g.box.textContent.includes('Ready to Pay') && g.box.textContent.includes('do not pay'), 'a late order does not say ready to pay');
+}
+{ // our clock is past the end of an order, the faucet's is not: it is asked every 4 seconds, not every second
+  const inv = { invoice: 'i_1', quantity: 1, amount_goose: '0.0100005', expires_in_secs: 0, in_grace: false, min_confs: 1, paid_txid: null };
+  const g = await game({ 'faucet.status': { ...STATUS, payments_ready: true, rocket_payments_ready: true, rocket: { available: true, max_launches: 2, launches_remaining: 2, buyable_remaining: 2, cost_goose: '0.01', pending_invoice: inv } },
+    'faucet.rocket.check': { paid: false, expired: false, in_grace: false, expires_in_secs: 0 } });
+  g.$('#gf-rk-buy').on.click.forEach((fn) => fn()); await g.p.settle(3);
+  for (let i = 0; i < 5; i++) await g.poll(1000);
+  check(g.asked('faucet.rocket.check').length === 1, 'an order past its end is not asked about every second');
+  await g.key('x', 41); await g.poll(1000);
+  check(g.asked('faucet.rocket.check').length === 2, 'but it is asked about again');
+}
+{ // a bar above the page moves the field: the hand follows at once
+  const g = await game(), cv = g.$('#gf-canvas'), SC = g.p.window.GOOSE_FAUCET_SCENE; let top = 0;
+  cv.getBoundingClientRect = () => ({ left: 0, top, width: SC.LOGICAL_W, height: SC.LOGICAL_H });
+  const move = () => cv.on.pointermove.forEach((fn) => fn({ clientX: 300, clientY: 500, pointerType: 'mouse', pointerId: 1 }));
+  await g.key('Enter'); move(); check(Math.round(last(g).hand.y) === 500, 'the hand is under the pointer');
+  top = 44; g.F.onLayout?.(); move(); check(Math.round(last(g).hand.y) === 456, 'also right after the page moved');
 }
 { // a payout is called confirmed once the wallet's own node or pool has it in a block, to this address, with this amount
   const told = (g) => g.toasts.some((t) => t.includes('Payout confirmed on-chain'));

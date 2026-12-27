@@ -1945,7 +1945,7 @@ impl Faucet {
         let is_live = clean_mode(obj.get("mode")) == "live" || !ep.dev;
         Ok(json!({
             "paid": paid,
-            "expired": !paid && remaining_secs == 0,
+            "expired": !paid && !in_grace && raw_expires_in == 0, // by the faucet's clock: ours ends a moment earlier
             "in_grace": in_grace,
             "node_busy": obj.get("node_busy").and_then(Value::as_bool).unwrap_or(false),
             "txid": sanitize_txid(obj.get("txid"), is_live),
@@ -4789,6 +4789,7 @@ mod tests {
         // 5: rocket_check moving invoice into grace immediately invalidates open draft!
         let chk = f.rocket_check(&sess, &json!({"invoice": handle})).unwrap();
         assert_eq!(chk["in_grace"], true);
+        assert_eq!(chk["expired"], false, "a late order can still be paid out");
         assert!(f.check_draft(&rid, &player, &pin_bytes, 1_000_120).is_err(), "grace must invalidate draft");
         assert!(f.reserve_draft(&rid, &player, &pin_bytes, 1_000_120).is_err(), "grace must block reserve");
 
@@ -7126,24 +7127,52 @@ mod tests {
 
     #[test]
     fn an_order_being_cancelled_stays_when_the_cancel_fails() {
-        let (f, s, _dir) = overlap_faucet("cancel-overlap", |path, f| match path {
+        let during: Arc<Mutex<Option<(Value, bool)>>> = Arc::default(); // the order as shown, and if it could be paid
+        let seen = during.clone();
+        let (f, s, _dir) = overlap_faucet("cancel-overlap", move |path, f| match path {
             "/api/status" => status_with(order(600, false)),
             // A status comes and goes while the cancel is under way, and then the cancel gets no answer.
             _ => {
                 let s = f.capture_session(&test_addr(72)).unwrap();
-                let during = f.status(&s, &json!({})).unwrap();
-                let handle = during["rocket"]["pending_invoice"]["invoice"].as_str().expect("the order is still shown").to_string();
-                assert!(f.prepare(&s, &json!({ "kind": "rocket", "invoice": handle })).is_err(), "not payable while it is being cancelled");
+                let shown = f.status(&s, &json!({})).unwrap()["rocket"]["pending_invoice"]["invoice"].clone();
+                let payable = f.prepare(&s, &json!({ "kind": "rocket", "invoice": shown })).is_ok();
+                *lock(&seen) = Some((shown, payable));
                 None
             }
         });
         let st = f.status(&s, &json!({})).unwrap();
         let handle = st["rocket"]["pending_invoice"]["invoice"].as_str().unwrap().to_string();
         assert!(f.rocket_cancel(&s, &json!({ "invoice": handle })).is_err());
+        assert_eq!(*lock(&during), Some((json!(handle), false)), "still shown while it is being cancelled, and not payable");
         assert!(lock(&f.state).invoices.contains_key(&handle), "the order is still known");
         assert!(f.prepare(&s, &json!({ "kind": "rocket", "invoice": handle })).is_err(), "and not payable before a fresh status");
         f.status(&s, &json!({})).unwrap();
         assert!(f.prepare(&s, &json!({ "kind": "rocket", "invoice": handle })).is_ok(), "the same order, payable again");
+    }
+
+    #[test]
+    fn an_order_ends_by_the_clock_of_the_faucet() {
+        let left = Arc::new(Mutex::new((1, false)));
+        let l = left.clone();
+        let (f, s, _dir) = overlap_faucet("order-end", move |path, _| match path {
+            "/api/status" => status_with(order(600, false)),
+            _ => {
+                let (secs, in_grace) = *lock(&l);
+                Some((200, order(secs, in_grace)))
+            }
+        });
+        let st = f.status(&s, &json!({})).unwrap();
+        let handle = st["rocket"]["pending_invoice"]["invoice"].as_str().unwrap().to_string();
+        let check = |secs, in_grace| {
+            *lock(&left) = (secs, in_grace);
+            let r = f.rocket_check(&s, &json!({ "invoice": handle })).unwrap();
+            assert_eq!(r["expires_in_secs"], 0, "no time left to pay");
+            assert!(f.prepare(&s, &json!({ "kind": "rocket", "invoice": handle })).is_err(), "never payable this late");
+            r["expired"].clone()
+        };
+        assert_eq!(check(1, false), false, "the last second of the faucet: the order stays");
+        assert_eq!(check(0, true), false, "then it waits for a late payment");
+        assert_eq!(check(0, false), true, "and ends when the faucet says so");
     }
 
     #[test]

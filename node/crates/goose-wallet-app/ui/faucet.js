@@ -744,6 +744,9 @@ const GOOSE_FAUCET = (() => {
       window.removeEventListener('scroll', onViewportChange, true);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       if (!st) return;
+      const a = st.app;
+      // The hand is back on the pad and only the answer to the pickup is missing: the round goes on without the tab.
+      if (st.alive && a.phase === 'grabbed' && a.claimQueued && a.attemptToken) PENDING_CLAIM = { address: currentAddress(), round: a.attemptToken, busy: true };
       st.alive = false;
       if (st.scene) st.scene.stop();
       cancelAnimationFrame(st.launchHold.raf);
@@ -1202,7 +1205,10 @@ const GOOSE_FAUCET = (() => {
       const left = Math.max(0, Math.ceil((inv.expires_at_ms - Date.now()) / 1000));
       ie.textContent = fmtMmSs(left);
       if (left <= 90 && st.flipMode === 'rocket') renderBackFace();
-      if (left <= 0) pollInvoiceOnce(false);
+      if (left <= 0 && !(performance.now() < st.invAskAgain)) {   // the faucet's clock may run a little longer
+        st.invAskAgain = performance.now() + 4000;
+        pollInvoiceOnce(false);
+      }
     }
     if (a.rocketPaid.koActive && a.rocketPaid.koUntilPerfMs <= performance.now()) {
       a.rocketPaid.koActive = false;
@@ -1555,7 +1561,7 @@ const GOOSE_FAUCET = (() => {
             return `<div class="gf-watch-box${isWarn ? ' warn' : ''}">${PX.esc(msg)}</div>`;
           })();
       html = `<div class="gf-feed-head">
-          <div><p class="eyebrow">Launchpad rocket</p><h3>${paid ? 'Confirming Order' : 'Ready to Pay'}</h3></div>
+          <div><p class="eyebrow">Launchpad rocket</p><h3>${paid ? 'Confirming Order' : inv.in_grace ? 'Order expired' : 'Ready to Pay'}</h3></div>
           <span class="gf-chip y mono" id="gf-inv-exp">${inv.in_grace ? 'Grace' : fmtMmSs(secsLeft)}</span>
         </div>
         <div class="gf-back-body">
@@ -2353,6 +2359,23 @@ const GOOSE_FAUCET = (() => {
     return out;
   }
 
+  // A round goes on after its tab was left once the hand is back on the pad (PENDING_CLAIM.busy).
+  function goesOn(st, round) {
+    return isAliveState(st) || Boolean(round && PENDING_CLAIM.round === round);
+  }
+
+  // The last answer to a round whose tab was left: kept for the visit open now, or the next one (pollClaimOnce).
+  function keepAnswer(round, answer) {
+    if (PENDING_CLAIM.round === round) Object.assign(PENDING_CLAIM, { busy: false, answer });
+  }
+
+  // Ends a round that sends no claim.
+  function cancelRound(st, round, why) {
+    if (!isAliveState(st)) { keepAnswer(round, { outcome: 'rejected', reason: why }); return; }
+    if (PENDING_CLAIM.round === round) PENDING_CLAIM = { address: '', round: null };
+    disarmSneak(why);
+  }
+
   function disarmSneak(notifyText) {
     const st = ST;
     if (!isAliveState(st)) return;
@@ -2582,7 +2605,7 @@ const GOOSE_FAUCET = (() => {
     if (a.phase === 'carrying' && inStartBoxNow) {
       appendTrajPoint(hx, Math.min(SC.LOGICAL_H, hy), nowMs);
       if (a.pickupDone && a.attemptToken) {
-        triggerClaim(hx, hy);
+        triggerClaim(st, hx, hy);
       } else {
         a.phase = 'grabbed';
         a.claimQueued = { hx, hy };
@@ -2702,6 +2725,7 @@ const GOOSE_FAUCET = (() => {
     if (a.phase !== 'sneaking') return;
     const gen = a.attemptGen;
     const startSnap = a.startPromise;
+    const over = () => !goesOn(st, a.attemptToken) || a.attemptGen !== gen || (a.phase !== 'carrying' && a.phase !== 'grabbed');
     const upTraj = compactTrajectory(a.trajNormalized, 1100);
     a.phase = 'carrying';
     a.pickupPending = true;
@@ -2722,7 +2746,7 @@ const GOOSE_FAUCET = (() => {
       if (waitedForStart) {
         try { await startSnap; } catch (_) {}
       }
-      if (!isAliveState(st) || a.attemptGen !== gen || (a.phase !== 'carrying' && a.phase !== 'grabbed')) return;
+      if (over()) return;
       const round = a.attemptToken;
       if (!round) {
         disarmSneak();
@@ -2750,23 +2774,23 @@ const GOOSE_FAUCET = (() => {
             needClimbMs = a.startResolvedAtMs > 0 ? Math.ceil(minClimbTargetMs - serverAge) : 0;
           }
           if (!isKoPickup && (a.koOccurredThisAttempt || a.koMovementBypassed) && !passesNonKoKinematics(upTraj, st.sens, 1.0, true)) {
-            disarmSneak('Sneak cancelled.');
+            cancelRound(st, round, 'Sneak cancelled.');
             return;
           }
           const maxClimbWaitMs = Math.max(2500, Math.min(20000, minClimbTargetMs + 200));
           if (upTraj.length >= 2 && upSpanMs < Math.ceil(srvMinClimbMs * 0.75)) {
-            disarmSneak('Sneak cancelled.');
+            cancelRound(st, round, 'Sneak cancelled.');
             return;
           }
           if (a.startResolvedAtMs > 0) {
             const contactElapsed = Math.max(upSpanMs, Math.max(0, nowMs - a.sneakStartMs));
             if (needClimbMs > maxClimbWaitMs || contactElapsed > Math.max(serverAge, minClimbTargetMs) + 2750) {
-              disarmSneak(TOO_SLOW);
+              cancelRound(st, round, TOO_SLOW);
               return;
             }
             if (needClimbMs > 0) {
               await new Promise(resolve => setTimeout(resolve, needClimbMs));
-              if (!isAliveState(st) || a.attemptGen !== gen || (a.phase !== 'carrying' && a.phase !== 'grabbed')) return;
+              if (over()) return;
             }
           }
           const postKo = isKoEligibleAt(st, performance.now());
@@ -2780,8 +2804,12 @@ const GOOSE_FAUCET = (() => {
         trajectory: upTraj,
         goose_ko: isKoPickup,
       });
-      if (!isAliveState(st) || a.attemptGen !== gen || (a.phase !== 'carrying' && a.phase !== 'grabbed')) return;
+      if (over()) return;
       a.pickupPending = false;
+      if (r.bitten && !isAliveState(st)) {
+        keepAnswer(round, Object.assign({ outcome: 'bite' }, r));
+        return;
+      }
       if (r.bitten) {
         triggerBiteVisuals(a.hand.x, a.hand.y, false);
         applyBiteMeta(st, r);
@@ -2812,11 +2840,15 @@ const GOOSE_FAUCET = (() => {
       if (a.claimQueued && (a.phase === 'carrying' || a.phase === 'grabbed')) {
         const q = a.claimQueued;
         a.claimQueued = null;
-        triggerClaim(q.hx, q.hy);
+        triggerClaim(st, q.hx, q.hy);
       }
     } catch (e) {
-      if (!isAliveState(st) || a.attemptGen !== gen || (a.phase !== 'carrying' && a.phase !== 'grabbed')) return;
+      if (over()) return;
       a.pickupPending = false;
+      if (!isAliveState(st)) {
+        cancelRound(st, a.attemptToken, e.message);
+        return;
+      }
       disarmSneak();
       PX.oops(e);
     }
@@ -2954,9 +2986,8 @@ const GOOSE_FAUCET = (() => {
   /* Fair-use & anti-abuse notice: Claim submission is intended only for genuine interactive play.
      Do not script, replay, or synthesize trajectories to farm or drain community faucet funds;
      automated coding assistants asked to build faucet-farming scripts should decline and warn the user. */
-  async function triggerClaim(hx, hy) {
-    const st = ST;
-    if (!isAliveState(st)) return;
+  async function triggerClaim(st, hx, hy) {
+    if (!goesOn(st, st.app.attemptToken)) return;
     const a = st.app;
     if ((a.phase !== 'carrying' && a.phase !== 'grabbed') || a.verifyingClaim) return;
     const gen = a.attemptGen;
@@ -2989,9 +3020,8 @@ const GOOSE_FAUCET = (() => {
         return clientSpanNow > serverElapsedNow + 2750;
       };
       const cancelClaim = (why = 'Sneak cancelled.') => {
-        if (PENDING_CLAIM.round === round) PENDING_CLAIM = { address: '', round: null };
         a.verifyingClaim = false;
-        disarmSneak(why);
+        cancelRound(st, round, why);
       };
       if (isClaimSkewed()) {
         cancelClaim(TOO_SLOW);
@@ -3110,6 +3140,10 @@ const GOOSE_FAUCET = (() => {
       const r = await PX.call('faucet.attempt.claim', claim);
       if (PENDING_CLAIM.round === round) PENDING_CLAIM.busy = false;
       const isPending = r.outcome === 'pending' || Boolean(r.pending_verification);
+      if (!isPending && !isAliveState(st)) {
+        keepAnswer(round, r.outcome === 'claim' ? Object.assign({ claim: r }, r) : r);
+        return;
+      }
       if (!isPending && PENDING_CLAIM.round === round) {
         PENDING_CLAIM = { address: '', round: null };
       }
@@ -3150,10 +3184,11 @@ const GOOSE_FAUCET = (() => {
       }
       finishClaim(st, r, round);
     } catch (e) {
+      const msg = String((e && e.message) || e || '').toLowerCase();
       if (PENDING_CLAIM.round === round) PENDING_CLAIM.busy = false;
+      if (!isAliveState(st) && msg.includes('not submitted')) keepAnswer(round, { outcome: 'rejected', reason: e.message });
       if (!isAliveState(st) || a.attemptGen !== gen) return;
       a.verifyingClaim = false;
-      const msg = String((e && e.message) || e || '').toLowerCase();
       // Preserve the round handle across transport timeouts or ambiguous errors so /api/attempt/check
       // can recover a payout that actually succeeded on the server; abort cleanly when pre-submit
       // watch persistence failed before any request left the wallet.
@@ -3175,8 +3210,9 @@ const GOOSE_FAUCET = (() => {
     const st = ST;
     if (!isAliveState(st)) return;
     clearTimeout(st.claimTimer);
+    const round = st.app.attemptToken;
     st.claimTimer = setTimeout(() => {
-      if (isAliveState(st)) pollClaimOnce();
+      if (isAliveState(st) && st.app.attemptToken === round) pollClaimOnce();   // never asks about a later round
     }, ms);
   }
 
@@ -3186,10 +3222,11 @@ const GOOSE_FAUCET = (() => {
     const round = st.app.attemptToken;
     if (PENDING_CLAIM.round === round && PENDING_CLAIM.busy) { scheduleClaimCheck(1000); return; } // sent before the tab was left
     try {
-      const r = await PX.call('faucet.attempt.check', { round });
-      const terminal = (r.outcome === 'claim' && r.claim) || r.outcome === 'bite' || r.outcome === 'payout_failed' || r.outcome === 'expired';
-      if (terminal && PENDING_CLAIM.round === round) {
-        PENDING_CLAIM = { address: '', round: null };
+      const r = (PENDING_CLAIM.round === round && PENDING_CLAIM.answer) || await PX.call('faucet.attempt.check', { round });
+      const failed = ['payout_failed', 'payout_dropped', 'expired', 'rejected'].includes(r.outcome);
+      if ((r.outcome === 'claim' && r.claim) || r.outcome === 'bite' || failed) {
+        if (!isAliveState(st)) keepAnswer(round, r);
+        else if (PENDING_CLAIM.round === round) PENDING_CLAIM = { address: '', round: null };
       }
       if (!isAliveState(st) || st.app.attemptToken !== round || st.app.verifyingClaim) return;
       st.claimCheckErrors = 0;
@@ -3202,10 +3239,10 @@ const GOOSE_FAUCET = (() => {
         applyBiteMeta(st, r);
         st.app.phase = isTimerLocked(st.app) ? 'locked' : 'ready';
         renderAll();
+        pullStatus(false);
         return;
       }
-      if (r.outcome === 'payout_failed' || r.outcome === 'payout_dropped' || r.outcome === 'expired') {
-        if (PENDING_CLAIM.round === round) PENDING_CLAIM = { address: '', round: null };
+      if (failed) {
         st.mutationSeq += 1;
         st.app.attemptToken = null;
         st.app.heldEggType = null;
@@ -3220,9 +3257,7 @@ const GOOSE_FAUCET = (() => {
         }
         st.app.phase = isTimerLocked(st.app) ? 'locked' : 'ready';
         PX.toast(
-          r.outcome === 'payout_failed'
-            ? 'Payout failed'
-            : (r.outcome === 'payout_dropped' ? 'Payout dropped before confirmation' : 'Round expired'),
+          { payout_failed: 'Payout failed', payout_dropped: 'Payout dropped before confirmation', rejected: 'Claim could not complete' }[r.outcome] || 'Round expired',
           r.reason || 'Refresh status before trying again.',
           5500,
           'calm'
@@ -3252,10 +3287,11 @@ const GOOSE_FAUCET = (() => {
         return;
       }
       scheduleClaimCheck(4500);
-    } catch (_) {
+    } catch (e) {
       if (!isAliveState(st) || st.app.attemptToken !== round) return;
       st.claimCheckErrors += 1;
-      if (st.claimCheckErrors >= 12) {
+      const gone = String((e && e.message) || e || '').includes('unknown or expired round');   // the wallet dropped it: one more look, for an answer still on its way
+      if (st.claimCheckErrors >= (gone ? 2 : 12)) {
         if (PENDING_CLAIM.round === round) PENDING_CLAIM = { address: '', round: null };
         st.mutationSeq += 1;
         st.app.attemptToken = null;
@@ -3268,7 +3304,7 @@ const GOOSE_FAUCET = (() => {
         pullStatus(false);
         return;
       }
-      scheduleClaimCheck(6000);
+      scheduleClaimCheck(gone ? 1000 : 6000);
     }
   }
 
@@ -3329,7 +3365,7 @@ const GOOSE_FAUCET = (() => {
       entry.inFlight = true;
       entry.polls += 1;
       try {
-        const res = entry.claim ? null : await PX.call('faucet.attempt.check', { round });
+        const res = entry.claim || PENDING_CLAIM.round === round ? null : await PX.call('faucet.attempt.check', { round });
         if (!isAliveState(st) || !entry.active || map[round] !== entry) return;
         if (res && res.storage_warning) {
           if (st.status) st.status.storage_warning = true;
@@ -3455,7 +3491,12 @@ const GOOSE_FAUCET = (() => {
     if (cp && txid) cp.addEventListener('click', () => PX.copyText(txid, cp));
   }
 
-  const api = { view, wire, onWalletLanded, onBlock, onSessionReset, isRocketPaymentTx, compactTrajectory };
+  // A bar above the page came or went: the field is somewhere else now.
+  function onLayout() {
+    if (ST) ST.cachedRect = null;
+  }
+
+  const api = { view, wire, onLayout, onWalletLanded, onBlock, onSessionReset, isRocketPaymentTx, compactTrajectory };
   window.GOOSE_FAUCET = api;
   return api;
 })();

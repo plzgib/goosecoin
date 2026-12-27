@@ -159,7 +159,10 @@ async function poolWarning() {
   $('#pill-chain').style.setProperty = (name, val) => { if (name === '--d') color = val; };
   chainFails = true;
   watching('light');
-  await poll();
+  let moved = 0;
+  p.window.GOOSE_FAUCET.onLayout = () => { moved++; };
+  await poll(); await poll();
+  check(moved > 0, 'the faucet game hears that the bar moved the page');
   check(!bar.hidden && secondLine('Your balance may be out of date.'), 'light pool warning shows after chain.status rejects');
   check(color === 'var(--yolk-d)' && $('#pill-chain').classList.contains('wait') &&
     $('#pill-chain').textContent.includes('42'), 'light warning sets the waiting dot and keeps the last block');
