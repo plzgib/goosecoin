@@ -112,6 +112,7 @@ const real = (more = {}) => (what, a) => { const k = what === 'history' && a.kin
   const v = k in more ? more[k] : what === 'block' ? { height: String(a.height), id: blockId(a.height) } : REAL[k]; return typeof v === 'function' ? v(a) : structuredClone(v); };
 const its = (o = {}) => (n, a) => n === 'chain.block' ? { id: blockId(a.height), height: a.height }
   : on(holds({ address: A, balance_goose: '56.9783041', locked_goose: '432.63174088', height: 36000, sends: [send(1, OTHER, A)], ...o }))(n, a);
+const OTHER_CHAIN = { overview: { ...REAL.overview, id: id(9) }, block: a => ({ height: String(a.height), id: id(9) }) };
 const at36 = { tip: () => 36000 }, holdsOnly = e => e.calls.filter(([n]) => n === 'chain.address').every(([, a]) => a.before === 1);
 const cells = (e, sel) => e.$$(sel + ' tbody tr').map((r) => r.children.map((c) => c.textContent.replace(/\s+/g, ' ').trim()).join(' | ').trim());
 { // an address: its totals, its lines and its balance over time
@@ -229,7 +230,12 @@ const chain = (tip = 36000) => (name, a) => { if (name === 'chain.block') return
   e = explorer(chain(), at36, () => { throw new Error(EVIL); }); t = await e.go('explorer'); plain(t, e, 'down'); check(t.includes(`The explorer server could not be read (${EVIL}). So only what the node itself can tell is here.`) && !e.box.querySelector('img'), 'down, in words');
   e = explorer(chain(36500), { tip: () => 36500 }, real()); t = await e.go('explorer'); plain(t, e, 'behind'); check(t.includes('The explorer server is 500 blocks behind the chain.'), 'behind, in words');
   e = explorer(chain(35000), { tip: () => 35000 }, real()); t = await e.go('explorer'); plain(t, e, 'ahead'); check(t.includes('The explorer server is 1,000 blocks ahead of the node.'), 'ahead, in words');
-  e = explorer(chain(), at36, real({ overview: { ...REAL.overview, id: id(9) } })); t = await e.go('explorer'); plain(t, e, 'another chain'); check(t.includes('The explorer server’s newest block is not the node’s.'), 'another chain, in words');
+  e = explorer(chain(), at36, real(OTHER_CHAIN)); t = await e.go('explorer'); plain(t, e, 'another chain'); check(t.includes('The explorer server’s newest block is not the node’s.'), 'another chain, in words');
+  // two miners found the newest height: the server has the other one's block, and the same chain below it
+  for (const overview of [{ ...REAL.overview, id: id(9) }, { ...REAL.overview, id: id(9), height: '35998' }]) {
+    e = explorer(chain(), at36, real({ overview })); t = await e.go('explorer');
+    check(t.includes('Circulating') && !t.includes('newest block is not') && e.asked.some(([w, a]) => w === 'block' && a.height === overview.height - 10), 'another newest block for a moment is no other chain, at ' + overview.height);
+  }
   e = explorer(chain(), at36, real({ days: { height: '36000', days: REAL.days.days.slice(0, 1) }, sends: { height: '36000', sends: [], next: null } })); t = await e.go('explorer'); check(/Hash rate–after the first whole day/.test(t) && t.includes('No send is in a block yet.'), 'the chain\'s first day');
 }
 const bend = (o) => (Array.isArray(o) ? o.map(bend) : o && typeof o === 'object' ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, k === 'kind' ? v : bend(v)])) : EVIL);
@@ -251,7 +257,7 @@ const bend = (o) => (Array.isArray(o) ? o.map(bend) : o && typeof o === 'object'
     [() => { throw new Error('the explorer server is still reading the chain'); }, 'still reading the chain'],
     [() => null, 'does not read'],
     [real({ overview: { ...REAL.overview, height: '35989' } }), '11 blocks behind'],
-    [real({ overview: { ...REAL.overview, id: id(9) } }), 'newest block is not the node’s'],
+    [real(OTHER_CHAIN), 'newest block is not the node’s'],
   ]) {
     e = open(server); await e.go('explorer');
     check(asks(e) === 1 && stats(e).length === 8 && said(e).includes(reason) && e.$$('#ex-seg a').length === 2, 'first probe falls back to today’s totals: ' + reason);
@@ -363,7 +369,7 @@ const bend = (o) => (Array.isArray(o) ? o.map(bend) : o && typeof o === 'object'
   for (const overview of [REAL.overview, { ...REAL.overview, id: id(9) }]) {
     const e = explorer(local, at36, real({ overview }));
     await e.go('sends'); await e.go('charts');
-    check(e.calls.filter(([n]) => n === 'chain.block').length === 1 && e.asked.filter(([n]) => n === 'overview').length === 1,
+    check(e.calls.filter(([n]) => n === 'chain.block').length === (overview === REAL.overview ? 1 : 2) && e.asked.filter(([n]) => n === 'overview').length === 1,
       'the next server page uses the checked overview, accepted or refused');
   }
   const unknown = explorer((n, a) => n === 'chain.block' ? { height: a.height } : local(n, a), at36, real());

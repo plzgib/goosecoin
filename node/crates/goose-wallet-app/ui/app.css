@@ -1130,6 +1130,8 @@ body[data-tab=science] .top{position:sticky;top:0;z-index:5;box-shadow:8px 0 0 v
   .ex-t :is(.fee,.wide){display:none}
   .ex-seg a{padding-inline:6px}
   .ex-end{width:100%}
+  .page.ex{max-width:100%}
+  .ex-m thead th,.ex-m .ex-end .chip{white-space:normal}   /* the holders fit a phone, and a wider list scrolls by itself */
   .ex-t:not(.ex-m) td:nth-child(3){width:100%;max-width:0;overflow:hidden;text-overflow:ellipsis}   /* the finder takes the room that is left */
   .ex-t .mono{font-size:12px;white-space:normal;overflow-wrap:anywhere}   /* never cut: the end of an address tells it from a look-alike */
   .ex-stat{padding:11px 14px}

@@ -174,9 +174,9 @@ pub const MAIN_FETCHERS: [&str; 3] = [
     "https://fetcher-c.plzgib.info",
 ];
 
-/// goosecoin-main's explorer server (a node started with `--explorer`; https). Empty: there is none yet, and `explorer.read`
-/// answers `{off: true}` without asking anyone.
-pub const MAIN_EXPLORER: &str = "";
+/// goosecoin-main's explorer server (a node started with `--explorer`; https), the one the website's Explorer reads too.
+/// Only `explorer.read` asks it: balances, sends and mining never do.
+pub const MAIN_EXPLORER: &str = "https://explorer-api.plzgib.info";
 
 /// The goose pool a network's wallet uses until the person sets another.
 pub fn default_pool(net: &str) -> Option<&'static str> {

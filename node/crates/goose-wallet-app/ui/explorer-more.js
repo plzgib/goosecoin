@@ -58,12 +58,19 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
     const far = apart(d, tip), remote = height(d), unread = 'The block could not be read.';
     if (far) return far;
     if (tip == null || remote == null) return unread;
-    const at = Math.min(tip, remote);
-    try {
-      const [node, server] = await Promise.all([call('chain.block', { height: at }), at === remote ? d : read('block', { height: at })]);
+    const at = Math.min(tip, remote), seq = S.seq;
+    // whether the node and the server have the same block at a height: null when one of them could not say
+    const same = async h => {
+      const [node, server] = await Promise.all([call('chain.block', { height: h }), h === remote ? d : read('block', { height: h })]);
       const mine = exId(node?.id), theirs = exId(server?.id);
-      if (!mine || !theirs || node.height !== at || height(server) !== at) return unread;
-      if (mine !== theirs) return 'The explorer server’s newest block is not the node’s.';
+      return !mine || !theirs || node.height !== h || height(server) !== h ? null : mine === theirs;
+    };
+    try {
+      const newest = await same(at);
+      if (newest == null || seq !== S.seq) return unread;
+      // Two miners can find the same height: for a block or so two good nodes then hold different newest blocks. Further down
+      // they agree, or the server is on another chain.
+      if (!newest && !(at > LATE && await same(at - LATE))) return 'The explorer server’s newest block is not the node’s.';
     } catch { return unread; }
     const [mined, burned, circulating] = [d.mined, d.burned, d.circulating].map(v => typeof v === 'string' ? big(v) : null);
     // The node subtracts the burn account balance, capped at the total mined.

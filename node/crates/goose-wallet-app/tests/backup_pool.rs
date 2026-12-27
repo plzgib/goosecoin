@@ -5,7 +5,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use goose_wallet_app::backend::{Backend, Config, Edition, MAIN_POOL};
+use goose_wallet_app::backend::{Backend, Config, Edition, MAIN_EXPLORER, MAIN_POOL};
 use goose_wallet_app::pool_switch::MAIN_BACKUP_POOL;
 use serde_json::json;
 
@@ -54,6 +54,18 @@ fn on_the_backup_pool_the_numbers_and_a_report_go_to_the_backup() {
     assert_eq!(to_backup(), 2, "the report");
     assert_eq!(b.call("pool.health", &json!({})), json!({"ok": true, "warning": null}));
     wait_for(|| (to_backup() == 3).then_some(()));
+
+    // the Explorer's server: only explorer.read asks it, and when it can't be reached only that call says so
+    let explorer = format!("{}:443", MAIN_EXPLORER.trim_start_matches("https://"));
+    let to_explorer = || asked.lock().unwrap().iter().filter(|a| **a == explorer).count();
+    let others = ["wallet.balance", "chain.status", "mining.status", "chain.stats"];
+    let before = others.map(|name| b.call(name, &json!({}))["ok"].clone());
+    assert_eq!(to_explorer(), 0, "nothing else asks it");
+    let top = b.call("explorer.read", &json!({"what": "top"}));
+    assert!(top["error"].as_str().is_some_and(|e| e.contains("the explorer server did not answer")), "{top}");
+    assert_eq!(to_explorer(), 1);
+    assert_eq!(others.map(|name| b.call(name, &json!({}))["ok"].clone()), before, "the rest works as before");
+    assert_eq!(to_explorer(), 1);
     b.stop_engines();
     let _ = std::fs::remove_dir_all(&dir);
 }
