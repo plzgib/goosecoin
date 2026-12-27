@@ -1181,7 +1181,7 @@ fn slow_block_jobs<'scope>(
 /// A peer's claim must stay fresh while its headers are checked, even if a peer at our tip keeps answering.
 #[test]
 fn checking_a_long_page_keeps_the_ahead_peers_claim_fresh() {
-    const BLOCKS: u64 = 384;
+    const BLOCKS: u64 = 448;
     const SILENCE: f64 = 3.0;
     let (ahead, da, at) = serving("slow-check-ahead", BLOCKS);
     let (idle, di, _) = serving("slow-check-idle", 0);
