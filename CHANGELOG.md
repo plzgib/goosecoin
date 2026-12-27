@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.0.8 (2026-12-27)
+
+A plain update: no chain rule changes. Wallets install it by themselves about a day after they first see it in the release log, or right
+away with "Update now".
+
+Faucet
+- The game moved to a new nest: it runs on a new server, faucet.plzgib.info. If you pressed Play in 1.0.7, you won't be asked again:
+  opening the tab sends your wallet address and network address there.
+- Rockets you bought at the old faucet and didn't fire stay there. They don't show in 1.0.8, so fire them before you update.
+- Fairer on slow lines, and leaving the tab in the middle of a round no longer hides how it ended.
+- The goose stays up until the rocket's satellite hits him. Click a payout to see its payment.
+
+Mining
+- Pool payouts now count as mining. The mining total starts at 0 with this update, with a "GOOSE since" date. Your coins are all still there.
+- A bar on every tab says when the goose pool your wallet needs isn't answering.
+- `--pool` on a wallet with its own node counts for that run only.
+- Bad connections can't hold up mining for long.
+
+Explorer
+- The full Explorer is in: all sends, waiting sends, top holders, charts and the full history of an address.
+- Opening the Explorer tab contacts the Explorer server. It sees your network address and every address you look up, also when you run
+  your own node.
+
+Wallet
+- New wallets need a passphrase of at least 10 characters, if you use one. Old wallets open as before.
+- Narrow windows cut far less off, and the Pool tab lists only science workers seen in the last 3 days.
+
+Thanks to SidGrip, who made the game and much of this: #247, #282, #283, #286 and #305, and the finds behind #302.
+
 ## 1.0.7 (2026-12-24)
 
 A plain update: no chain rule changes. Wallets install it by themselves about a day after they first see it in the release log, or right
