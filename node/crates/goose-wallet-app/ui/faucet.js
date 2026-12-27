@@ -105,7 +105,44 @@ const GOOSE_FAUCET = (() => {
       a.rocket.state === 'ignite' ||
       a.rocket.state === 'launching' ||
       a.satellite.state === 'pending' ||
-      a.satellite.state === 'falling'
+      a.satellite.state === 'falling' ||
+      (a.night && a.night.rocketArc)
+    );
+  }
+
+  function isPaidKoOutcomeLive(po, curGrantId, nowPerf) {
+    if (!po || !po.ko_hit) return false;
+    const poDeadline = Math.max(po.koGrantUntilPerfMs || 0, po.koUntilPerfMs || 0);
+    if (poDeadline > 0 && poDeadline <= nowPerf) return false;
+    if (po.grantId && curGrantId && po.grantId !== curGrantId) return false;
+    return true;
+  }
+
+  function retireStalePendingPaidKo(a, curGrantId, nowPerf, forceRetireAll = false) {
+    const satPo = a.satellite.paidOutcome;
+    if (satPo && satPo.ko_hit && (forceRetireAll || !isPaidKoOutcomeLive(satPo, curGrantId, nowPerf))) {
+      satPo.ko_hit = false;
+      satPo.retired = true;
+      satPo.koUntilPerfMs = 0;
+      satPo.koGrantUntilPerfMs = 0;
+      a.satellite.forceTargetGoose = false;
+    }
+    const trPo = a.truck.pendingOutcome;
+    if (trPo && trPo.ko_hit && (forceRetireAll || !isPaidKoOutcomeLive(trPo, curGrantId, nowPerf))) {
+      trPo.ko_hit = false;
+      trPo.retired = true;
+      trPo.koUntilPerfMs = 0;
+      trPo.koGrantUntilPerfMs = 0;
+    }
+  }
+
+  function isPaidKoImpactPending(a) {
+    if (!isRocketMidFlight(a)) return false;
+    const nowPerf = performance.now();
+    const curGrantId = (a.rocketPaid && a.rocketPaid.koGrantId) || '';
+    return Boolean(
+      isPaidKoOutcomeLive(a.satellite.paidOutcome, curGrantId, nowPerf) ||
+      isPaidKoOutcomeLive(a.truck.pendingOutcome, curGrantId, nowPerf)
     );
   }
 
@@ -121,8 +158,86 @@ const GOOSE_FAUCET = (() => {
 
   const PAID_KO_SAFETY_MS = 1000;
 
+  function markPaidKoExpiredLocal(rp, fallbackDeadlineMs = 0) {
+    const grantEnd = Math.max(
+      rp.koExpiredUntilPerfMs || 0,
+      rp.koGrantUpperPerfMs || 0,
+      rp.koGrantUntilPerfMs || 0,
+      rp.koUntilPerfMs || 0,
+      fallbackDeadlineMs || 0
+    );
+    const expiredId = rp.koGrantId || rp.koExpiredGrantId || '';
+    rp.koActive = false;
+    if (grantEnd > 0 || expiredId) {
+      rp.koExpiredLocal = true;
+      rp.koExpiredGrantId = expiredId;
+      rp.koExpiredUntilPerfMs = grantEnd;
+    }
+    rp.koGrantId = '';
+    rp.koUntilPerfMs = 0;
+    rp.koGrantUntilPerfMs = 0;
+    rp.koGrantUpperPerfMs = 0;
+    rp.koRemainingSecs = 0;
+  }
+
+  function clearPaidKoExpiredLatch(rp) {
+    rp.koExpiredLocal = false;
+    rp.koExpiredGrantId = '';
+    rp.koExpiredUntilPerfMs = 0;
+  }
+
+  function isNewOrRestoredPaidGrant(rp, grantId, minGrantUntil) {
+    const prevGrantId = rp.koGrantId || rp.koExpiredGrantId || '';
+    const prevGrantUpper = Math.max(rp.koGrantUpperPerfMs || 0, rp.koGrantUntilPerfMs || 0, rp.koExpiredUntilPerfMs || 0);
+    if (grantId && prevGrantId && grantId !== prevGrantId) return true;
+    if (prevGrantUpper > 0 && minGrantUntil > (prevGrantUpper + 2500)) return true;
+    return false;
+  }
+
+  function isSameExpiredPaidGrant(rp, grantId, minGrantUntil) {
+    if (!rp.koExpiredLocal) return false;
+    return !isNewOrRestoredPaidGrant(rp, grantId, minGrantUntil);
+  }
+
+  function resetForReplacementPaidGrant(a, rp, newGrantId, nowPerf) {
+    clearPaidKoExpiredLatch(rp);
+    rp.koUntilPerfMs = 0;
+    rp.koGrantUpperPerfMs = 0;
+    rp.koGrantId = newGrantId || '';
+    a.goose.koLeft = 0;
+    a.goose.koAmt = 0;
+    a.goose.koWakeLeft = 0;
+    a.goose.koWakeRuffled = false;
+    a.goose.koWasDown = false;
+    a.goose.koSource = null;
+    a.goose.koOwnerGen = 0;
+    retireStalePendingPaidKo(a, newGrantId, nowPerf, true);
+  }
+
   function hasActivePaidKoFor(st) {
-    return Boolean(st && st.app.rocketPaid.koActive && st.app.rocketPaid.koUntilPerfMs > performance.now());
+    if (!st || !st.app) return false;
+    const rp = st.app.rocketPaid;
+    if (!rp.koActive) return false;
+    const now = performance.now();
+    if (rp.koUntilPerfMs > 0) return rp.koUntilPerfMs > now;
+    return rp.koGrantUntilPerfMs > now;
+  }
+
+  function isPendingPaidKoProtected(st) {
+    if (!st || !st.app) return false;
+    const a = st.app;
+    if (!isPaidKoImpactPending(a)) return false;
+    const nowPerf = performance.now();
+    if (a.attemptPaidKoBound) {
+      return Boolean(
+        a.koOccurredThisAttempt
+        && a.attemptPaidKoExpiresPerfMs > 0
+        && (nowPerf + PAID_KO_SAFETY_MS) < a.attemptPaidKoExpiresPerfMs
+      );
+    }
+    if (!a.startPromise || a.attemptToken || !a.rocketPaid.koActive) return false;
+    const grantDeadline = Math.max(a.rocketPaid.koGrantUntilPerfMs || 0, a.rocketPaid.koUntilPerfMs || 0);
+    return grantDeadline > (nowPerf + PAID_KO_SAFETY_MS);
   }
 
   function isKoEligibleAt(st, targetPerfMs = performance.now()) {
@@ -212,7 +327,7 @@ const GOOSE_FAUCET = (() => {
   function canLaunchPaidRocket(st) {
     if (!isAliveState(st)) return false;
     const a = st.app, rp = a.rocketPaid;
-    const koActive = a.goose.koLeft > 0.2 || hasActivePaidKoFor(st);
+    const koActive = a.goose.koLeft > 0.2 || hasActivePaidKoFor(st) || (rp.koServerUntilPerfMs > performance.now());
     return Boolean(
       rp.available &&
       rp.creditsUsable > 0 &&
@@ -382,7 +497,7 @@ const GOOSE_FAUCET = (() => {
         available: false, costGoose: '0.01', maxLaunches: 2, launchesUsed: 0, launchesRemaining: 2,
         creditsReady: 0, creditsUsable: 0, creditsBanked: 0, creditsNextRound: 0, creditsReorgPending: 0,
         buyableRemaining: 2, selectedQty: 0, minConfs: 1, padBroken: false, pendingLostRockets: 0,
-        koActive: false, koExpiredLocal: false, koGrantId: '', koUntilPerfMs: 0, koRemainingSecs: 0, lockedReason: '',
+        koActive: false, koExpiredLocal: false, koExpiredGrantId: '', koExpiredUntilPerfMs: 0, koGrantId: '', koUntilPerfMs: 0, koGrantUntilPerfMs: 0, koGrantUpperPerfMs: 0, koServerUntilPerfMs: 0, koRemainingSecs: 0, lockedReason: '',
         invoice: null, fireBusy: false, holdActive: false, holdProgress: 0,
       },
       truck: {
@@ -601,6 +716,7 @@ const GOOSE_FAUCET = (() => {
       beginSneak: () => { if (isAliveState(st)) beginSneak(); },
       disarmSneak: msg => { if (isAliveState(st)) disarmSneak(msg); },
       hasActivePaidKo: () => hasActivePaidKoFor(st),
+      isPendingPaidKoProtected: () => isPendingPaidKoProtected(st),
       isReducedMotion: () => Boolean(PX && PX.RM),
       isOverlayOpen: () => {
         if (!isAliveState(st)) return false;
@@ -820,12 +936,13 @@ const GOOSE_FAUCET = (() => {
     st.lastStatusAt = Date.now();
     if (showLoad) st.loading = true;
     try {
+      const reqSentAt = performance.now();
       const r = await PX.call('faucet.status', {});
       if (!isAliveState(st)) return;
       st.status = r;
       st.loading = false;
       st.error = '';
-      applyStatus(st, r, st.mutationSeq !== mutBefore);
+      applyStatus(st, r, st.mutationSeq !== mutBefore, reqSentAt);
       renderAll();
       requestSceneRender(st);
     } catch (e) {
@@ -857,7 +974,7 @@ const GOOSE_FAUCET = (() => {
     a.dailyPool.isEmpty = dp.pacing_status === 'empty' || (Number.isFinite(remNum) && remNum <= 0);
   }
 
-  function applyStatus(st, r, localMutated) {
+  function applyStatus(st, r, localMutated, reqSentAtPerfMs = performance.now()) {
     const a = st.app;
     a.mode = r.mode || 'live';
     const hasLocalPending = Boolean(PENDING_CLAIM.round && a.attemptToken === PENDING_CLAIM.round);
@@ -924,31 +1041,71 @@ const GOOSE_FAUCET = (() => {
         rp.buyableRemaining = Number(rk.buyable_remaining) || 0;
         rp.padBroken = Boolean(rk.pad_broken || rk.locked_reason === 'pad_broken');
         const nextCreditsTotal = rp.creditsUsable + rp.creditsNextRound + rp.creditsBanked;
-        const midFlight = isRocketMidFlight(a);
+        const midFlight = isRocketMidFlight(a) || st.launchHold.busy;
+        const paidImpactPending = isPaidKoImpactPending(a) || st.launchHold.busy;
         if (!midFlight) {
           rp.pendingLostRockets = 0;
           if (rp.padBroken) a.damagedBuildings.launchpad = true;
           else if (wasServerPadBroken || rp.creditsUsable > 0 || rk.pending_invoice) a.damagedBuildings.launchpad = false;
         }
         if (rk.ko_active && rk.ko_remaining_secs > 0) {
-          if (!rp.koExpiredLocal) {
-            const capKo = Math.min(10, Number(rk.ko_remaining_secs) || 0);
-            rp.koActive = true;
-            if (rp.koUntilPerfMs <= performance.now()) {
-              rp.koUntilPerfMs = performance.now() + capKo * 1000;
+          const rawRem = Number(rk.ko_remaining_secs) || 0;
+          const capKo = Math.min(10, rawRem);
+          const nowPerf = performance.now();
+          const sentAt = Number.isFinite(reqSentAtPerfMs) ? Math.min(reqSentAtPerfMs, nowPerf) : nowPerf;
+          const minGrantUntil = sentAt + rawRem * 1000;
+          const maxGrantUntil = nowPerf + rawRem * 1000;
+          const srvGrantId = rk.ko_grant_id || '';
+          const isReplacement = isNewOrRestoredPaidGrant(rp, srvGrantId, minGrantUntil);
+          rp.koServerUntilPerfMs = maxGrantUntil;
+          if (!isSameExpiredPaidGrant(rp, srvGrantId, minGrantUntil)) {
+            if (isReplacement || rp.koExpiredLocal) {
+              resetForReplacementPaidGrant(a, rp, srvGrantId, nowPerf);
+            } else {
+              retireStalePendingPaidKo(a, srvGrantId || rp.koGrantId, nowPerf, false);
             }
-            rp.koRemainingSecs = Math.max(0, (rp.koUntilPerfMs - performance.now()) / 1000);
-            if (!midFlight && a.goose.koWakeLeft <= 0) {
-              a.goose.koLeft = Math.max(a.goose.koLeft, rp.koRemainingSecs);
-              a.goose.koSource = 'paid';
+            const startingFreshVisual = !rp.koActive || rp.koUntilPerfMs <= 0;
+            const paidImpactStillPending = isPaidKoImpactPending(a) || st.launchHold.busy;
+            rp.koActive = true;
+            rp.koGrantUntilPerfMs = maxGrantUntil;
+            rp.koGrantUpperPerfMs = Math.max(isReplacement ? 0 : (rp.koGrantUpperPerfMs || 0), maxGrantUntil);
+            if (srvGrantId) rp.koGrantId = srvGrantId;
+            if (paidImpactStillPending) {
+              rp.koRemainingSecs = capKo;
+            } else if (rp.koUntilPerfMs > 0 && rp.koUntilPerfMs <= nowPerf) {
+              markPaidKoExpiredLocal(rp, maxGrantUntil);
+              if (a.goose.koSource === 'paid') {
+                a.goose.koLeft = 0;
+                if (a.goose.koWakeLeft <= 0 && !a.goose.koWasDown) a.goose.koSource = null;
+              }
+            } else {
+              if (rp.koUntilPerfMs <= 0) {
+                rp.koUntilPerfMs = nowPerf + capKo * 1000;
+              } else {
+                rp.koUntilPerfMs = Math.min(rp.koUntilPerfMs, rp.koGrantUntilPerfMs);
+              }
+              rp.koRemainingSecs = Math.max(0, (rp.koUntilPerfMs - nowPerf) / 1000);
+              if (startingFreshVisual) {
+                a.goose.koWakeLeft = 0;
+                a.goose.koWakeRuffled = false;
+                a.goose.koWasDown = false;
+              }
+              if (a.goose.koWakeLeft <= 0) {
+                a.goose.koLeft = Math.max(a.goose.koLeft, rp.koRemainingSecs);
+                a.goose.koSource = 'paid';
+              }
             }
           }
-        } else {
+        } else if (!st.launchHold.busy) {
           rp.koActive = false;
-          rp.koExpiredLocal = false;
+          clearPaidKoExpiredLatch(rp);
+          rp.koGrantId = '';
           rp.koUntilPerfMs = 0;
+          rp.koGrantUntilPerfMs = 0;
+          rp.koGrantUpperPerfMs = 0;
+          rp.koServerUntilPerfMs = 0;
           rp.koRemainingSecs = 0;
-          if (!midFlight && a.goose.koSource === 'paid') {
+          if (!paidImpactPending && a.goose.koSource === 'paid') {
             a.goose.koLeft = 0;
             if (a.goose.koWakeLeft <= 0 && !a.goose.koWasDown) a.goose.koSource = null;
           }
@@ -1210,11 +1367,15 @@ const GOOSE_FAUCET = (() => {
         pollInvoiceOnce(false);
       }
     }
-    if (a.rocketPaid.koActive && a.rocketPaid.koUntilPerfMs <= performance.now()) {
-      a.rocketPaid.koActive = false;
-      a.rocketPaid.koExpiredLocal = true;
-      a.rocketPaid.koUntilPerfMs = 0;
-      a.rocketPaid.koRemainingSecs = 0;
+    const nowPerf = performance.now();
+    const paidVisualExpired = a.rocketPaid.koUntilPerfMs > 0 && a.rocketPaid.koUntilPerfMs <= nowPerf;
+    const paidGrantExpired = a.rocketPaid.koUntilPerfMs <= 0 && a.rocketPaid.koGrantUntilPerfMs > 0 && a.rocketPaid.koGrantUntilPerfMs <= nowPerf;
+    if (a.rocketPaid.koActive && (paidVisualExpired || paidGrantExpired)) {
+      markPaidKoExpiredLocal(a.rocketPaid);
+      if (paidGrantExpired) {
+        a.rocketPaid.koServerUntilPerfMs = 0;
+        if (a.rocketPaid.lockedReason === 'ko_active') a.rocketPaid.lockedReason = '';
+      }
       if (a.goose.koSource === 'paid') {
         a.goose.koLeft = 0;
         if (a.goose.koWakeLeft <= 0 && !a.goose.koWasDown) a.goose.koSource = null;
@@ -1223,6 +1384,12 @@ const GOOSE_FAUCET = (() => {
       syncOverlayAndHud();
       updateMeterUI();
       requestSceneRender(st);
+      if (paidGrantExpired) pullStatus(false);
+    } else if (a.rocketPaid.koServerUntilPerfMs > 0 && a.rocketPaid.koServerUntilPerfMs <= nowPerf) {
+      a.rocketPaid.koServerUntilPerfMs = 0;
+      if (a.rocketPaid.lockedReason === 'ko_active') a.rocketPaid.lockedReason = '';
+      renderRocketCard();
+      pullStatus(false);
     }
   }
 
@@ -2016,18 +2183,20 @@ const GOOSE_FAUCET = (() => {
       return;
     }
     st.launchHold.busy = true;
+    st.app.rocketPaid.fireBusy = true;
     st.app.rocketPaid.holdActive = false;
     st.app.rocketPaid.holdProgress = 0;
     const fill = PX.$('#gf-rk-fill'), lbl = PX.$('#gf-rk-lbl');
     if (fill) fill.style.transform = 'scaleX(1)';
     if (lbl) setText(lbl, 'Launching…');
     if (btn) btn.disabled = true;
+    let needStatusSync = false;
     try {
       const r = await PX.call('faucet.rocket.fire', {});
       if (!isAliveState(st)) return;
       if (r.reorg_pending) {
         showRocketNotice(st, 'Reconfirming', r.reason || 'Rocket payment block is reconfirming.', true);
-        await pullStatus(false);
+        needStatusSync = true;
         return;
       }
       st.mutationSeq += 1;
@@ -2044,24 +2213,67 @@ const GOOSE_FAUCET = (() => {
       const lostRockets = hitPad ? Math.max(0, (prevUsable - 1) - (Number(rp.creditsUsable) || 0)) : 0;
       rp.pendingLostRockets = lostRockets;
       if (r.ko_hit && r.ko_still_active !== false && r.ko_remaining_secs > 0) {
-        const capKo = Math.min(10, Number(r.ko_remaining_secs) || 0);
+        const rawRem = Number(r.ko_remaining_secs) || 0;
+        const nowPerf = performance.now();
+        const grantUntil = nowPerf + rawRem * 1000;
         rp.koActive = true;
-        rp.koExpiredLocal = false;
-        rp.koUntilPerfMs = performance.now() + capKo * 1000;
-        rp.koRemainingSecs = capKo;
+        clearPaidKoExpiredLatch(rp);
+        rp.koGrantId = r.grant_id || '';
+        rp.koGrantUntilPerfMs = grantUntil;
+        rp.koGrantUpperPerfMs = grantUntil;
+        rp.koServerUntilPerfMs = grantUntil;
+        rp.koUntilPerfMs = 0;
+        rp.koRemainingSecs = Math.min(10, rawRem);
       }
       if (st.scene) st.scene.triggerPaidRocketLaunch(Object.assign({}, r, { lost_rockets: lostRockets }));
       requestSceneRender(st);
       renderRocketCard();
       syncOverlayAndHud();
     } catch (e) {
-      if (isAliveState(st)) PX.oops(e);
+      if (isAliveState(st)) {
+        PX.oops(e);
+        needStatusSync = true;
+      }
     } finally {
       if (isAliveState(st)) {
         st.launchHold.busy = false;
+        st.app.rocketPaid.fireBusy = false;
         if (btn) btn.classList.remove('holding');
         if (fill) fill.style.transform = 'scaleX(0)';
+        const a = st.app, rp = a.rocketPaid;
+        const nowPerf = performance.now();
+        if (
+          rp.koActive &&
+          !rp.koExpiredLocal &&
+          !isPaidKoImpactPending(a) &&
+          rp.koGrantUntilPerfMs > nowPerf &&
+          a.goose.koWakeLeft <= 0 &&
+          a.phase !== 'bitten' &&
+          a.phase !== 'grabbed'
+        ) {
+          const capKo = Math.min(10, Math.max(0, (rp.koGrantUntilPerfMs - nowPerf) / 1000));
+          if (rp.koUntilPerfMs > 0 && rp.koUntilPerfMs <= nowPerf) {
+            markPaidKoExpiredLocal(rp);
+            if (a.goose.koSource === 'paid') {
+              a.goose.koLeft = 0;
+              if (a.goose.koWakeLeft <= 0 && !a.goose.koWasDown) a.goose.koSource = null;
+            }
+          } else {
+            if (rp.koUntilPerfMs <= 0) {
+              rp.koUntilPerfMs = nowPerf + capKo * 1000;
+            } else {
+              rp.koUntilPerfMs = Math.min(rp.koUntilPerfMs, rp.koGrantUntilPerfMs);
+            }
+            rp.koRemainingSecs = Math.max(0, (rp.koUntilPerfMs - nowPerf) / 1000);
+            a.goose.koLeft = Math.max(a.goose.koLeft, rp.koRemainingSecs);
+            a.goose.koSource = 'paid';
+          }
+          syncOverlayAndHud();
+          updateMeterUI();
+          requestSceneRender(st);
+        }
         renderRocketCard();
+        if (needStatusSync) pullStatus(false);
       }
     }
   }
@@ -2125,7 +2337,7 @@ const GOOSE_FAUCET = (() => {
     const st = ST;
     if (!isAliveState(st)) return;
     const a = st.app;
-    if (a.phase !== 'ready') return;
+    if (a.phase !== 'ready' || st.launchHold.busy || isTimerLocked(a)) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     st.cachedRect = null;
     const pt = toLogical(e);
@@ -2295,7 +2507,7 @@ const GOOSE_FAUCET = (() => {
       disarmSneak('Sneak cancelled.');
       return;
     }
-    if ((e.key === 'Enter' || e.key === ' ') && a.phase === 'ready') {
+    if ((e.key === 'Enter' || e.key === ' ') && a.phase === 'ready' && !st.launchHold.busy && !isTimerLocked(a)) {
       e.preventDefault();
       a.pointerType = 'mouse';
       a.pointerInside = true;
@@ -2427,7 +2639,7 @@ const GOOSE_FAUCET = (() => {
 
   async function beginSneak() {
     const st = ST;
-    if (!isAliveState(st)) return;
+    if (!isAliveState(st) || st.launchHold.busy || isTimerLocked(st.app)) return;
     const a = st.app;
     const SC = GOOSE_FAUCET_SCENE;
     const gen = ++a.attemptGen;
@@ -2501,6 +2713,7 @@ const GOOSE_FAUCET = (() => {
       // Skip dispatching if the user already cancelled or started a newer attempt before our turn.
       if (!isAliveState(st) || a.attemptGen !== gen || a.phase === 'bitten') return { ok: false, round: null };
       try {
+        const startSentAt = performance.now();
         const r = await PX.call('faucet.attempt.start', {});
         const resolvedAt = performance.now();
         if (!isAliveState(st)) return { ok: false, round: null };
@@ -2516,8 +2729,18 @@ const GOOSE_FAUCET = (() => {
             if (r.daily_pool) st.status.daily_pool = r.daily_pool;
             if (r.odds) st.status.odds = r.odds;
           }
-          applyStatus(st, Object.assign({}, st.status || {}, r), false);
+          const freshStatus = {
+            mode: r.mode || (st.status && st.status.mode) || 'live',
+            pending_verification: Boolean(r.pending_verification),
+            cooldown: r.cooldown || (st.status && st.status.cooldown),
+            daily_pool: r.daily_pool || (st.status && st.status.daily_pool),
+            odds: r.odds || (st.status && st.status.odds),
+            config: st.status && st.status.config,
+          };
+          if (r.rocket) freshStatus.rocket = r.rocket;
+          applyStatus(st, freshStatus, false);
           disarmSneak(r.reason || 'Wait before trying again.');
+          pullStatus(false);
           return { ok: false, round: null };
         }
         a.attemptToken = r.round;
@@ -2528,26 +2751,75 @@ const GOOSE_FAUCET = (() => {
         }
         a.attemptKoLucky = Boolean(r.ko_lucky);
         const rawRemSecs = Number(r.ko_remaining_secs) || 0;
+        const startMinGrantUntil = (r.paid_ko_active && rawRemSecs > 0) ? (startSentAt + rawRemSecs * 1000) : 0;
+        const startGrantUntil = (r.paid_ko_active && rawRemSecs > 0) ? (resolvedAt + rawRemSecs * 1000) : 0;
+        const startGrantId = r.ko_grant_id || r.grant_id || '';
+        const isReplacement = Boolean(r.paid_ko_active && rawRemSecs > 0 && isNewOrRestoredPaidGrant(a.rocketPaid, startGrantId, startMinGrantUntil));
         a.attemptPaidKoBound = Boolean(r.paid_ko_active);
-        a.attemptPaidKoExpiresPerfMs = (r.paid_ko_active && rawRemSecs > 0)
-          ? (resolvedAt + rawRemSecs * 1000)
-          : 0;
-        if (r.paid_ko_active && rawRemSecs > 0 && !a.rocketPaid.koExpiredLocal) {
+        a.attemptPaidKoExpiresPerfMs = startGrantUntil;
+        if (r.paid_ko_active && rawRemSecs > 0) {
+          a.rocketPaid.koServerUntilPerfMs = startGrantUntil;
+        } else {
+          a.rocketPaid.koServerUntilPerfMs = 0;
+        }
+        if (r.paid_ko_active && rawRemSecs > 0 && !isSameExpiredPaidGrant(a.rocketPaid, startGrantId, startMinGrantUntil)) {
+          const nowPerf = performance.now();
+          if (isReplacement || a.rocketPaid.koExpiredLocal) {
+            resetForReplacementPaidGrant(a, a.rocketPaid, startGrantId, nowPerf);
+          } else {
+            retireStalePendingPaidKo(a, startGrantId || a.rocketPaid.koGrantId, nowPerf, false);
+          }
+          const startingFreshVisual = !a.rocketPaid.koActive || a.rocketPaid.koUntilPerfMs <= 0;
           const capKo = Math.min(10, rawRemSecs);
           a.koOccurredThisAttempt = true;
           a.rocketPaid.koActive = true;
-          if (a.rocketPaid.koUntilPerfMs <= performance.now()) {
-            a.rocketPaid.koUntilPerfMs = performance.now() + capKo * 1000;
+          if (startGrantId) a.rocketPaid.koGrantId = startGrantId;
+          a.rocketPaid.koGrantUntilPerfMs = startGrantUntil;
+          a.rocketPaid.koGrantUpperPerfMs = Math.max(isReplacement ? 0 : (a.rocketPaid.koGrantUpperPerfMs || 0), startGrantUntil);
+          // Wait for an in-flight paid-KO rocket/satellite animation to physically hit the goose
+          // before flipping him into the knocked-out pose (while still applying already-active KOs).
+          if (isPaidKoImpactPending(a)) {
+            a.rocketPaid.koRemainingSecs = capKo;
+          } else if (a.rocketPaid.koUntilPerfMs > 0 && a.rocketPaid.koUntilPerfMs <= nowPerf) {
+            markPaidKoExpiredLocal(a.rocketPaid, startGrantUntil);
+            if (a.goose.koSource === 'paid' || (a.goose.koSource !== 'free' && a.goose.koWakeLeft > 0)) {
+              a.goose.koLeft = 0;
+              a.goose.koAmt = 0;
+              a.goose.koWakeLeft = 0;
+              a.goose.koWakeRuffled = false;
+              a.goose.koWasDown = false;
+              a.goose.koSource = null;
+              a.goose.koOwnerGen = 0;
+            }
+            if (a.goose.koLeft <= 0.1) a.koOccurredThisAttempt = false;
+          } else {
+            if (a.rocketPaid.koUntilPerfMs <= 0) {
+              a.rocketPaid.koUntilPerfMs = nowPerf + capKo * 1000;
+            } else {
+              a.rocketPaid.koUntilPerfMs = Math.min(a.rocketPaid.koUntilPerfMs, a.rocketPaid.koGrantUntilPerfMs);
+            }
+            const rem = Math.max(0, (a.rocketPaid.koUntilPerfMs - nowPerf) / 1000);
+            a.rocketPaid.koRemainingSecs = rem;
+            if (startingFreshVisual) {
+              a.goose.koWakeLeft = 0;
+              a.goose.koWakeRuffled = false;
+              a.goose.koWasDown = false;
+            }
+            if (a.goose.koWakeLeft <= 0) {
+              a.goose.koLeft = Math.max(a.goose.koLeft, rem);
+              a.goose.koAmt = 1;
+              a.goose.koSource = 'paid';
+              a.goose.koOwnerGen = gen;
+            }
           }
-          const rem = Math.max(0, (a.rocketPaid.koUntilPerfMs - performance.now()) / 1000);
-          a.rocketPaid.koRemainingSecs = rem;
-          a.goose.koLeft = Math.max(a.goose.koLeft, rem);
-          a.goose.koAmt = 1;
-          a.goose.koSource = 'paid';
-          a.goose.koOwnerGen = gen;
         } else {
           a.rocketPaid.koActive = false;
+          if (!r.paid_ko_active) clearPaidKoExpiredLatch(a.rocketPaid);
+          a.rocketPaid.koGrantId = '';
           a.rocketPaid.koUntilPerfMs = 0;
+          a.rocketPaid.koGrantUntilPerfMs = 0;
+          a.rocketPaid.koGrantUpperPerfMs = 0;
+          a.rocketPaid.koRemainingSecs = 0;
           if (a.goose.koSource === 'paid' || (a.goose.koSource !== 'free' && a.goose.koWakeLeft > 0)) {
             a.goose.koLeft = 0;
             a.goose.koAmt = 0;
@@ -2662,7 +2934,7 @@ const GOOSE_FAUCET = (() => {
     const prev = a.trail[a.trail.length - 1] || { x: hx, y: hy, t: nowMs };
     const stepPx = dist(prev.x, prev.y, hx, hy) / SC.LOGICAL_SCALE;
     const inWatchGrace = (nowMs - a.watchEnterMs) < 280;
-    const gooseKnockedOut = a.goose.koLeft > 0 || a.goose.koWakeLeft > 0 || a.goose.koWasDown;
+    const gooseKnockedOut = a.goose.koLeft > 0 || a.goose.koWakeLeft > 0 || a.goose.koWasDown || isPendingPaidKoProtected(st);
     if (gooseKnockedOut || a.wakeGraceAtMs > 0) a.koMovementBypassed = true;
 
     if (!gooseKnockedOut && !inWatchGrace && stepPx > st.sens.maxStepPx) {
@@ -2869,6 +3141,7 @@ const GOOSE_FAUCET = (() => {
     a.pickupPending = false;
     a.claimQueued = null;
     a.startPromise = null;
+    const prevBoundExp = a.attemptPaidKoExpiresPerfMs;
     a.attemptPaidKoBound = false;
     a.attemptPaidKoExpiresPerfMs = 0;
     a.koMovementBypassed = false;
@@ -2889,11 +3162,43 @@ const GOOSE_FAUCET = (() => {
     g.koWakeRuffled = false;
     g.koWasDown = false;
     g.koSource = null;
+    g.koOwnerGen = 0;
     g.postWinNapUntilMs = 0;
-    a.rocketPaid.koActive = false;
-    a.rocketPaid.koExpiredLocal = true;
-    a.rocketPaid.koUntilPerfMs = 0;
-    a.rocketPaid.koRemainingSecs = 0;
+    const hadPaidKo = Boolean(
+      a.rocketPaid.koActive ||
+      a.rocketPaid.koGrantId ||
+      a.rocketPaid.koGrantUntilPerfMs > 0 ||
+      a.rocketPaid.koGrantUpperPerfMs > 0 ||
+      a.rocketPaid.koUntilPerfMs > 0 ||
+      a.rocketPaid.koServerUntilPerfMs > 0 ||
+      prevBoundExp > 0 ||
+      (a.satellite.paidOutcome && a.satellite.paidOutcome.ko_hit) ||
+      (a.truck.pendingOutcome && a.truck.pendingOutcome.ko_hit)
+    );
+    if (hadPaidKo) {
+      markPaidKoExpiredLocal(a.rocketPaid, prevBoundExp);
+    } else {
+      a.rocketPaid.koActive = false;
+      a.rocketPaid.koGrantId = '';
+      a.rocketPaid.koUntilPerfMs = 0;
+      a.rocketPaid.koGrantUntilPerfMs = 0;
+      a.rocketPaid.koGrantUpperPerfMs = 0;
+      a.rocketPaid.koRemainingSecs = 0;
+    }
+    a.rocketPaid.koServerUntilPerfMs = 0;
+    if (a.satellite.paidOutcome && a.satellite.paidOutcome.ko_hit) {
+      a.satellite.paidOutcome.ko_hit = false;
+      a.satellite.paidOutcome.retired = true;
+      a.satellite.paidOutcome.koUntilPerfMs = 0;
+      a.satellite.paidOutcome.koGrantUntilPerfMs = 0;
+      a.satellite.forceTargetGoose = false;
+    }
+    if (a.truck.pendingOutcome && a.truck.pendingOutcome.ko_hit) {
+      a.truck.pendingOutcome.ko_hit = false;
+      a.truck.pendingOutcome.retired = true;
+      a.truck.pendingOutcome.koUntilPerfMs = 0;
+      a.truck.pendingOutcome.koGrantUntilPerfMs = 0;
+    }
     g.nestCheckLeft = 0;
     g.nestCheckLookLeft = 0;
     g.investigateLeft = 0;
@@ -3167,11 +3472,21 @@ const GOOSE_FAUCET = (() => {
           if (r.daily_pool) st.status.daily_pool = r.daily_pool;
           if (r.odds) st.status.odds = r.odds;
         }
-        applyStatus(st, Object.assign({}, st.status || {}, r), false);
+        const freshStatus = {
+          mode: r.mode || (st.status && st.status.mode) || 'live',
+          pending_verification: false,
+          cooldown: r.cooldown || (st.status && st.status.cooldown),
+          daily_pool: r.daily_pool || (st.status && st.status.daily_pool),
+          odds: r.odds || (st.status && st.status.odds),
+          config: st.status && st.status.config,
+        };
+        if (r.rocket) freshStatus.rocket = r.rocket;
+        applyStatus(st, freshStatus, false);
         a.phase = isTimerLocked(a) ? 'locked' : 'ready';
         PX.toast('Claim could not complete', r.reason || 'Try again in a moment.', 5500, 'calm');
         renderAll();
         requestSceneRender(st);
+        pullStatus(false);
         return;
       }
       if (isPending) {
@@ -3425,7 +3740,19 @@ const GOOSE_FAUCET = (() => {
     const tier = TIER_MAP[r.egg_type] || TIERS[0];
     st.mutationSeq += 1;
     a.attemptToken = null;
+    a.attemptPaidKoBound = false;
+    a.attemptPaidKoExpiresPerfMs = 0;
     a.koOccurredThisAttempt = false;
+    a.rocketPaid.koActive = false;
+    clearPaidKoExpiredLatch(a.rocketPaid);
+    a.rocketPaid.koGrantId = '';
+    a.rocketPaid.koUntilPerfMs = 0;
+    a.rocketPaid.koGrantUntilPerfMs = 0;
+    a.rocketPaid.koGrantUpperPerfMs = 0;
+    a.rocketPaid.koServerUntilPerfMs = 0;
+    a.rocketPaid.koRemainingSecs = 0;
+    a.satellite.paidOutcome = null;
+    a.truck.pendingOutcome = null;
     a.heldEggType = null;
     a.pickupDone = false;
     a.claimQueued = null;

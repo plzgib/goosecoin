@@ -260,6 +260,7 @@ function drawMascot(g, x, y, pose, col) {
     const beginSneak = () => hooks.beginSneak && hooks.beginSneak();
     const disarmSneak = msg => hooks.disarmSneak && hooks.disarmSneak(msg);
     const hasActivePaidKo = () => Boolean(hooks.hasActivePaidKo && hooks.hasActivePaidKo());
+    const isPendingPaidKoProtected = () => Boolean(hooks.isPendingPaidKoProtected && hooks.isPendingPaidKoProtected());
     const isReducedMotion = () => Boolean(hooks.isReducedMotion && hooks.isReducedMotion());
     const isTouchExperience = () => Boolean(app.pointerType === 'touch');
     const isNestVisuallyEmpty = () => Boolean(app.dailyPool && app.dailyPool.isEmpty);
@@ -516,13 +517,22 @@ function drawMascot(g, x, y, pose, col) {
     function triggerPaidRocketLaunch(outcome) {
       const koStillActive = outcome && outcome.ko_still_active !== false;
       const rawRemKoSecs = (outcome && Number.isFinite(outcome.ko_remaining_secs)) ? Math.max(0, outcome.ko_remaining_secs) : 0;
-      const remKoSecs = Math.min(10.0, rawRemKoSecs);
-      const koEffective = Boolean(outcome && outcome.ko_hit && koStillActive && remKoSecs > 0);
-      if (koEffective) app.rocketPaid.koExpiredLocal = false;
+      const koEffective = Boolean(outcome && outcome.ko_hit && koStillActive && rawRemKoSecs > 0);
+      const nowPerf = performance.now();
+      const grantUntilPerfMs = koEffective ? (nowPerf + rawRemKoSecs * 1000) : 0;
+      if (koEffective) {
+        app.rocketPaid.koExpiredLocal = false;
+        app.rocketPaid.koExpiredGrantId = '';
+        app.rocketPaid.koExpiredUntilPerfMs = 0;
+        app.rocketPaid.koGrantUntilPerfMs = grantUntilPerfMs;
+        app.rocketPaid.koGrantUpperPerfMs = grantUntilPerfMs;
+        app.rocketPaid.koServerUntilPerfMs = grantUntilPerfMs;
+      }
       const paidOutcome = {
         ko_hit: koEffective,
-        grantId: '',
-        koUntilPerfMs: koEffective ? (performance.now() + remKoSecs * 1000) : 0,
+        grantId: koEffective ? ((outcome && outcome.grant_id) || '') : '',
+        koGrantUntilPerfMs: grantUntilPerfMs,
+        koUntilPerfMs: grantUntilPerfMs,
         target_kind: (outcome && outcome.target_kind) || 'meadow',
         target_building: (outcome && outcome.target_building) || null,
         target_sci_idx: Number.isFinite(outcome && outcome.target_sci_idx) ? outcome.target_sci_idx : -1,
@@ -1395,7 +1405,7 @@ function drawMascot(g, x, y, pose, col) {
           app.satellite.state = 'pending';
           if (app.satellite.paidOutcome) {
             app.satellite.forceTargetGoose = Boolean(app.satellite.paidOutcome.ko_hit);
-          } else if (app.attemptKoLucky && !app.satellite.demoTriggered && (app.phase === 'sneaking' || app.phase === 'carrying')) {
+          } else if (app.attemptKoLucky && !app.attemptPaidKoBound && !app.satellite.demoTriggered && (app.phase === 'sneaking' || app.phase === 'carrying')) {
             app.satellite.forceTargetGoose = true;
             app.satellite.ownerGen = app.attemptGen;
           }
@@ -2107,35 +2117,55 @@ function drawMascot(g, x, y, pose, col) {
         // Scoped strictly to owning attempt, live non-expired paid grant, or demo preview!
         const distGoose = Math.hypot(sat.landX - g.x, sat.landY - (g.y - 30));
         const activeGameplay = app.phase === 'sneaking' || app.phase === 'carrying';
+        const nowPerf = performance.now();
         const poSnap = sat.paidOutcome;
         const isPaidKo = Boolean(poSnap && poSnap.ko_hit);
-        const isPaidMiss = Boolean(poSnap && !poSnap.ko_hit);
+        const isPaidMiss = Boolean(poSnap && !poSnap.ko_hit && !poSnap.retired);
+        const poDeadline = poSnap ? Math.max(poSnap.koGrantUntilPerfMs || 0, poSnap.koUntilPerfMs || 0) : 0;
+        const sameGrant = Boolean(poSnap && (!poSnap.grantId || !app.rocketPaid.koGrantId || poSnap.grantId === app.rocketPaid.koGrantId));
+        let effectiveDeadline = poDeadline;
+        if (sameGrant && app.rocketPaid.koGrantUntilPerfMs > 0) {
+          effectiveDeadline = effectiveDeadline > 0
+            ? Math.min(effectiveDeadline, app.rocketPaid.koGrantUntilPerfMs)
+            : app.rocketPaid.koGrantUntilPerfMs;
+        }
+        if (activeGameplay && app.attemptPaidKoBound && app.attemptPaidKoExpiresPerfMs > 0) {
+          effectiveDeadline = effectiveDeadline > 0
+            ? Math.min(effectiveDeadline, app.attemptPaidKoExpiresPerfMs)
+            : app.attemptPaidKoExpiresPerfMs;
+        }
+        const grantRemSecs = Math.max(0, (effectiveDeadline - nowPerf) / 1000);
         const paidGrantLive = Boolean(
           isPaidKo &&
-          poSnap.koUntilPerfMs > performance.now() &&
+          grantRemSecs > 0 &&
           (!poSnap.grantId || poSnap.grantId === app.rocketPaid.koGrantId) &&
           app.rocketPaid.koActive
         );
-        const validOwner = sat.demoTriggered || paidGrantLive || (activeGameplay && sat.ownerGen === app.attemptGen && app.attemptKoLucky);
+        const validOwner = sat.demoTriggered || paidGrantLive || (activeGameplay && sat.ownerGen === app.attemptGen && app.attemptKoLucky && !app.attemptPaidKoBound);
         const canKoPhase = (sat.demoTriggered || paidGrantLive)
           ? (app.phase !== 'bitten' && app.phase !== 'grabbed')
           : activeGameplay;
         sat.paidOutcome = null;
         if (!eggStillInNest && validOwner && canKoPhase && (sat.forceTargetGoose || distGoose < 62)) {
           sat.hitGoose = true;
-          const koSecs = 10.0;
+          const koSecs = paidGrantLive ? Math.min(10.0, grantRemSecs) : 10.0;
           g.koLeft = koSecs;
           g.koWasDown = true;
           g.koWakeLeft = 0;
           g.koWakeRuffled = false;
           g.koSource = paidGrantLive ? 'paid' : 'free';
           g.postWinNapUntilMs = 0;
-          g.koBonkUntilMs = performance.now() + 1400;
+          g.koBonkUntilMs = nowPerf + 1400;
           g.koOwnerGen = activeGameplay ? app.attemptGen : 0;
           if (paidGrantLive) {
             app.rocketPaid.koActive = true;
             app.rocketPaid.koExpiredLocal = false;
-            app.rocketPaid.koUntilPerfMs = performance.now() + koSecs * 1000;
+            app.rocketPaid.koExpiredGrantId = '';
+            app.rocketPaid.koExpiredUntilPerfMs = 0;
+            app.rocketPaid.koUntilPerfMs = nowPerf + koSecs * 1000;
+            app.rocketPaid.koGrantUntilPerfMs = effectiveDeadline;
+            app.rocketPaid.koGrantUpperPerfMs = Math.max(app.rocketPaid.koGrantUpperPerfMs || 0, effectiveDeadline);
+            app.rocketPaid.koServerUntilPerfMs = effectiveDeadline;
             app.rocketPaid.koRemainingSecs = koSecs;
           }
           if (activeGameplay) {
@@ -3983,7 +4013,7 @@ function drawMascot(g, x, y, pose, col) {
     const g = app.goose;
 
     if (inActivePlay) {
-      const koProtected = g.koLeft > 0 || g.koWakeLeft > 0 || g.koWasDown;
+      const koProtected = g.koLeft > 0 || g.koWakeLeft > 0 || g.koWasDown || isPendingPaidKoProtected();
       if (!activelyWatched || koProtected) {
         app.currentSpeedPx = koProtected ? app.currentSpeedPx : 0;
         app.gooseProximity = 0;
@@ -4162,11 +4192,16 @@ function drawMascot(g, x, y, pose, col) {
       const wallRem = Math.max(0, (app.rocketPaid.koUntilPerfMs - performance.now()) / 1000);
       g.koLeft = wallRem;
       if (wallRem <= 0) {
+        const prevGrantEnd = Math.max(app.rocketPaid.koExpiredUntilPerfMs || 0, app.rocketPaid.koGrantUpperPerfMs || 0, app.rocketPaid.koGrantUntilPerfMs || 0, app.rocketPaid.koUntilPerfMs || 0);
         app.rocketPaid.koActive = false;
         app.rocketPaid.koExpiredLocal = true;
+        app.rocketPaid.koExpiredGrantId = app.rocketPaid.koGrantId || app.rocketPaid.koExpiredGrantId || '';
+        app.rocketPaid.koExpiredUntilPerfMs = prevGrantEnd;
         app.rocketPaid.koGrantId = '';
         app.rocketPaid.koUntilMs = 0;
         app.rocketPaid.koUntilPerfMs = 0;
+        app.rocketPaid.koGrantUntilPerfMs = 0;
+        app.rocketPaid.koGrantUpperPerfMs = 0;
         app.rocketPaid.koRemainingSecs = 0;
         updateRocketUi();
       } else {
@@ -4176,11 +4211,16 @@ function drawMascot(g, x, y, pose, col) {
       g.koLeft = Math.max(0, g.koLeft - dt);
       g.koAmt += (1 - g.koAmt) * Math.min(1, dt * 11);
       if (g.koLeft === 0 && app.rocketPaid.koActive) {
+        const prevGrantEnd = Math.max(app.rocketPaid.koExpiredUntilPerfMs || 0, app.rocketPaid.koGrantUpperPerfMs || 0, app.rocketPaid.koGrantUntilPerfMs || 0, app.rocketPaid.koUntilPerfMs || 0);
         app.rocketPaid.koActive = false;
         app.rocketPaid.koExpiredLocal = true;
+        app.rocketPaid.koExpiredGrantId = app.rocketPaid.koGrantId || app.rocketPaid.koExpiredGrantId || '';
+        app.rocketPaid.koExpiredUntilPerfMs = prevGrantEnd;
         app.rocketPaid.koGrantId = '';
         app.rocketPaid.koUntilMs = 0;
         app.rocketPaid.koUntilPerfMs = 0;
+        app.rocketPaid.koGrantUntilPerfMs = 0;
+        app.rocketPaid.koGrantUpperPerfMs = 0;
         app.rocketPaid.koRemainingSecs = 0;
         updateRocketUi();
       }

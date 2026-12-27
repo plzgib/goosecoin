@@ -859,5 +859,521 @@ for (const [name, end, seen] of [
   check(calls.filter((c) => c[0] === 'faucet.rocket.invoice').length === 1, 'remounted tab never dispatches overlapping rocket invoice create');
 }
 
+{ // paid KO mid-flight visual guard: starting a sneak while the paid rocket/satellite is still in flight
+  // binds the paid-KO grant without flipping the goose into KO before the satellite actually impacts him
+  let clock = 1000, sceneApp = null;
+  const p = page('', {
+    removeEventListener() {},
+    performance: { now: () => clock },
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    CSS: { escape: String },
+  });
+  p.run('base.js'); p.run('faucet-scene.js'); p.run('faucet.js');
+  const F = p.window.GOOSE_FAUCET, box = p.document.querySelector('#root'), $ = (s) => p.document.querySelector(s);
+  p.window.GOOSE_FAUCET_SCENE.mount = (_cv, app) => {
+    sceneApp = app;
+    return new Proxy({}, { get: (_o, k) => () => (k === 'getPickupReactionState' ? { inDelay: false, rampT: 1 } : undefined) });
+  };
+  const say = {
+    'faucet.status': STATUS,
+    'faucet.attempt.start': { started: true, round: 'r_midflight_ko', paid_ko_active: true, ko_remaining_secs: 9.5 },
+  };
+  const call = async (name) => JSON.parse(JSON.stringify(say[name]));
+  const px = { S: { tab: 'faucet', info: { address: ME, faucet: { configured: true, dev: false, payments: true } }, settings: { faucet_seen: true } }, call, esc: String, num: String, shortA: String, ago: String, head: () => '', every() {}, onLeave() {}, openSheet() {}, pullWallet() {}, copyText() {}, toast() {}, oops() {}, openSend() {}, $, RM: false };
+  box.innerHTML = F.view(px); F.wire(px); await p.settle(5);
+  p.document.removeEventListener = () => {};
+
+  // Mid-flight paid-KO satellite: /start returns paid_ko_active=true, goose must remain upright until impact
+  sceneApp.satellite.state = 'falling';
+  sceneApp.satellite.paidOutcome = { ko_hit: true, koUntilPerfMs: clock + 9500 };
+  sceneApp.rocketPaid.koActive = true;
+  sceneApp.rocketPaid.koUntilPerfMs = clock + 9500;
+  clock += 50;
+  $('#gf-canvas').on.keydown.forEach((fn) => fn({ key: 'Enter', preventDefault() {} }));
+  await p.settle(5);
+  check(sceneApp.attemptPaidKoBound === true && sceneApp.rocketPaid.koActive === true, 'mid-flight paid-KO start still binds the paid-KO grant');
+  check(sceneApp.goose.koLeft === 0 && sceneApp.goose.koAmt === 0 && sceneApp.goose.koSource === null, 'mid-flight paid-KO start does not knock the goose out before satellite impact');
+
+  // Unrelated free rocket truck rolling out while an already-active paid KO exists must NOT suppress visual KO
+  $('#gf-canvas').on.keydown.forEach((fn) => fn({ key: 'Escape', preventDefault() {} }));
+  await p.settle(2);
+  sceneApp.satellite.state = 'idle';
+  sceneApp.satellite.paidOutcome = null;
+  sceneApp.truck.state = 'backing';
+  sceneApp.truck.pendingOutcome = null;
+  clock += 50;
+  $('#gf-canvas').on.keydown.forEach((fn) => fn({ key: 'Enter', preventDefault() {} }));
+  await p.settle(5);
+  check(sceneApp.goose.koLeft > 0 && sceneApp.goose.koAmt === 1 && sceneApp.goose.koSource === 'paid', 'free truck mid-flight does not suppress an already-active paid-KO pose');
+
+  // Idle rocket/satellite after impact also applies the active paid KO pose immediately
+  $('#gf-canvas').on.keydown.forEach((fn) => fn({ key: 'Escape', preventDefault() {} }));
+  await p.settle(2);
+  sceneApp.truck.state = 'idle';
+  sceneApp.goose.koLeft = 0;
+  sceneApp.goose.koAmt = 0;
+  sceneApp.goose.koSource = null;
+  clock += 50;
+  $('#gf-canvas').on.keydown.forEach((fn) => fn({ key: 'Enter', preventDefault() {} }));
+  await p.settle(5);
+  check(sceneApp.goose.koLeft > 0 && sceneApp.goose.koAmt === 1 && sceneApp.goose.koSource === 'paid', 'post-impact start applies the active paid-KO pose immediately');
+}
+
+{ // full real-scene paid-KO mid-flight suite: pad + truck launches through physical impact,
+  // movement & alertness protection without early pose, /fire sneak block & status reconciliation,
+  // >10s background suspension vs genuine expiry, post-impact hidden-tab status no-remint, and pre-impact bite
+  const make2d = () => new Proxy({}, {
+    get(_t, prop) {
+      if (prop === 'createLinearGradient' || prop === 'createRadialGradient') return () => ({ addColorStop() {} });
+      if (prop === 'measureText') return () => ({ width: 20 });
+      return () => {};
+    },
+    set() { return true; },
+  });
+
+  async function bootRealScene(callFn) {
+    let clock = 10000, dateNow = 1_760_000_000_000, nextRaf = 1, nextTid = 1, sceneApp = null, scene = null, leave = null;
+    const rafs = new Map(), timers = new Map(), regulars = [], calls = [];
+    class FakeDate extends Date {
+      constructor(...a) { super(...(a.length ? a : [dateNow])); }
+      static now() { return dateNow; }
+    }
+    const p = page('', {
+      Date: FakeDate, devicePixelRatio: 1, removeEventListener() {},
+      performance: { now: () => clock },
+      requestAnimationFrame(fn) { const id = nextRaf++; rafs.set(id, fn); return id; },
+      cancelAnimationFrame(id) { rafs.delete(id); },
+      setTimeout(fn, ms = 0) { const id = nextTid++; timers.set(id, { fn, due: clock + Math.max(0, ms) }); return id; },
+      clearTimeout(id) { timers.delete(id); },
+      CSS: { escape: String },
+    });
+    p.document.hidden = false;
+    p.document.removeEventListener = () => {};
+    p.run('base.js'); p.run('faucet-scene.js'); p.run('faucet.js');
+    const origMount = p.window.GOOSE_FAUCET_SCENE.mount;
+    p.window.GOOSE_FAUCET_SCENE.mount = (cv, app, sens, hooks) => {
+      cv.width = 704; cv.height = 594;
+      cv.getContext = make2d;
+      cv.getBoundingClientRect = () => ({ left: 0, top: 0, width: 640, height: 540 });
+      cv.setPointerCapture = () => {};
+      sceneApp = app;
+      scene = origMount(cv, app, sens, hooks);
+      return scene;
+    };
+    const F = p.window.GOOSE_FAUCET, box = p.document.querySelector('#root'), $ = (s) => p.document.querySelector(s);
+    const defStatus = {
+      ...STATUS, payments_ready: true, rocket_payments_ready: true,
+      rocket: {
+        available: true, cost_goose: '0.01', max_launches: 2, launches_used: 0, launches_remaining: 2,
+        credits_ready: 1, credits_usable: 1, credits_banked: 0, credits_next_round: 0, credits_reorg_pending: 0,
+        buyable_remaining: 1, min_confs: 1, pad_broken: false, ko_active: false, ko_remaining_secs: 0,
+      },
+    };
+    const px = {
+      S: { tab: 'faucet', info: { address: ME, faucet: { configured: true, dev: false, payments: true } }, settings: { faucet_seen: true } },
+      call: async (name, args = {}) => { calls.push([name, args]); return callFn(name, args, defStatus, () => clock); },
+      esc: String, num: String, shortA: String, ago: String, head: () => '',
+      every: (fn, ms) => regulars.push({ fn, ms }), onLeave: (fn) => { leave = fn; },
+      openSheet() {}, pullWallet() {}, copyText() {}, toast() {}, oops() {}, openSend() {}, $, RM: false,
+    };
+    box.innerHTML = F.view(px); F.wire(px); await p.settle(8);
+    const cv = $('#gf-canvas');
+    cv.getBoundingClientRect = () => ({ left: 0, top: 0, width: 640, height: 540 });
+    const step = async (dt = 16) => {
+      clock += dt; dateNow += dt;
+      for (const [id, t] of [...timers.entries()]) if (t.due <= clock) { timers.delete(id); t.fn(); }
+      const batch = [...rafs.entries()]; rafs.clear();
+      for (const [, fn] of batch) fn(clock);
+      await p.settle(2);
+    };
+    const move = (lx, ly) => (cv.on.pointermove || []).forEach((fn) => fn({
+      pointerType: 'mouse', pointerId: 7, clientX: (lx / 704) * 640, clientY: (ly / 594) * 540, timeStamp: clock, preventDefault() {},
+    }));
+    const key = (k) => (cv.on.keydown || []).forEach((fn) => fn({ key: k, preventDefault() {} }));
+    const visRefresh = async () => {
+      dateNow += 35000;
+      p.document.hidden = false;
+      (p.document.on.visibilitychange || []).forEach((fn) => fn());
+      await p.settle(8);
+    };
+    return {
+      p, $, cv, app: sceneApp, scene, calls, regulars,
+      getNow: () => clock, advanceClock: (ms) => { clock += ms; dateNow += ms; },
+      step, move, key, visRefresh, leave: () => leave && leave(),
+    };
+  }
+
+  // 1. Real pad & truck launches: upright before impact, protected during fast sprint, full 10s KO on impact, wake re-arms bite
+  for (const preloaded of [true, false]) {
+    const label = preloaded ? 'pad' : 'truck';
+    const r = await bootRealScene(async (name, _args, def) => {
+      if (name === 'faucet.status') return def;
+      if (name === 'faucet.attempt.start') return { started: true, round: `r_real_${label}`, paid_ko_active: true, ko_lucky: true, ko_remaining_secs: 178 };
+      if (name === 'faucet.attempt.bite') return { ok: true, bitten: true };
+      return { ok: true };
+    });
+    r.app.rocket.state = preloaded ? 'idle' : 'gone';
+    r.app.rocket.padOwner = preloaded ? 'paid' : 'empty';
+    r.app.truck.state = 'idle';
+    r.app.rocketPaid.koActive = true;
+    r.app.rocketPaid.koGrantId = `g_${label}`;
+    r.app.rocketPaid.koGrantUntilPerfMs = r.getNow() + 180000;
+    r.app.rocketPaid.koUntilPerfMs = 0;
+    r.scene.triggerPaidRocketLaunch({ ko_hit: true, ko_still_active: true, ko_remaining_secs: 180, grant_id: `g_${label}`, target_kind: 'goose' });
+    r.scene.requestRender();
+    for (let i = 0; i < 20; i++) await r.step(16);
+    r.key('Enter');
+    await r.p.settle(6);
+    check(r.app.attemptPaidKoBound && r.app.goose.koLeft === 0 && r.app.goose.koAmt === 0, `real ${label} launch stays upright after mid-flight /start`);
+    r.move(352, 460);
+    for (let i = 0; i < 22; i++) await r.step(16);
+    let impactFrame = -1;
+    for (let f = 0; f < 620; f++) {
+      if (r.app.goose.koLeft === 0) r.move(f % 2 === 0 ? 140 : 560, 310);
+      await r.step(16);
+      if (r.app.goose.koLeft > 0) { impactFrame = f; break; }
+    }
+    check(impactFrame > 50, `real ${label} launch transitions continuously through physical impact`);
+    check(r.app.phase === 'sneaking' && r.app.alertness === 0 && r.calls.filter((c) => c[0] === 'faucet.attempt.bite').length === 0, `real ${label} launch protects fast mid-flight movement without biting`);
+    check(r.app.goose.koLeft >= 9.95 && r.app.goose.koSource === 'paid' && r.app.satellite.paidOutcome === null, `real ${label} launch delivers full 10s paid KO on physical impact`);
+    r.leave();
+  }
+
+  // 2. /fire blocks sneak inputs, defers concurrent /status KO until /fire resolves, and reconciles on /fire error
+  {
+    let fireReject = null;
+    let srvKo = false;
+    const r = await bootRealScene(async (name, _args, def) => {
+      if (name === 'faucet.status') {
+        const st = JSON.parse(JSON.stringify(def));
+        st.rocket.ko_active = srvKo;
+        st.rocket.ko_remaining_secs = srvKo ? 179 : 0;
+        st.rocket.ko_grant_id = srvKo ? 'g_fire_err' : '';
+        return st;
+      }
+      if (name === 'faucet.rocket.fire') return new Promise((_res, rej) => { fireReject = rej; });
+      return { started: true, round: 'r_should_not_fire' };
+    });
+    for (let i = 0; i < 600 && !(r.app.rocket.state === 'idle' && r.app.truck.state === 'idle'); i++) await r.step(16);
+    const btn = r.$('#gf-rk-launch');
+    (btn.on.pointerdown || []).forEach((fn) => fn({ pointerType: 'mouse', button: 0, pointerId: 1, preventDefault() {} }));
+    for (let i = 0; i < 240 && !fireReject; i++) await r.step(16);
+    check(Boolean(fireReject) && r.app.rocketPaid.fireBusy === true, 'desktop rocket hold dispatches /fire and marks fireBusy');
+    r.key('Enter');
+    (r.cv.on.pointerdown || []).forEach((fn) => fn({ pointerType: 'mouse', button: 0, pointerId: 2, clientX: 320, clientY: 468, preventDefault() {} }));
+    await r.p.settle(5);
+    check(r.app.phase === 'ready' && r.calls.filter((c) => c[0] === 'faucet.attempt.start').length === 0, 'sneak inputs are blocked while /fire is in flight');
+    srvKo = true;
+    await r.visRefresh();
+    check(r.app.goose.koLeft === 0, 'concurrent /status during /fire does not prematurely flip goose into KO');
+    fireReject(new Error('network error'));
+    await r.p.settle(10);
+    check(r.app.rocketPaid.fireBusy === false && r.app.goose.koLeft >= 9.9 && r.app.goose.koSource === 'paid', 'failed /fire reconciles deferred status KO cleanly in finally');
+    r.leave();
+  }
+
+  // 3. >10s background suspension preserves valid 180s paid KO; post-impact >10s hidden-tab /status does NOT mint another 10s KO
+  {
+    let launchAt = 0;
+    const r = await bootRealScene(async (name, _args, def, now) => {
+      if (name === 'faucet.status') {
+        const st = JSON.parse(JSON.stringify(def));
+        if (launchAt > 0) {
+          const rem = Math.max(0, 180 - (now() - launchAt) / 1000);
+          st.rocket.ko_active = rem > 0;
+          st.rocket.ko_remaining_secs = rem;
+          st.rocket.ko_grant_id = rem > 0 ? 'g_bg' : '';
+        }
+        return st;
+      }
+      return { ok: true };
+    });
+    r.app.rocket.state = 'idle'; r.app.rocket.padOwner = 'paid'; r.app.truck.state = 'idle';
+    launchAt = r.getNow();
+    r.app.rocketPaid.koActive = true; r.app.rocketPaid.koGrantId = 'g_bg';
+    r.app.rocketPaid.koGrantUntilPerfMs = launchAt + 180000; r.app.rocketPaid.koUntilPerfMs = 0;
+    r.scene.triggerPaidRocketLaunch({ ko_hit: true, ko_still_active: true, ko_remaining_secs: 180, grant_id: 'g_bg', target_kind: 'goose' });
+    r.scene.requestRender();
+    for (let i = 0; i < 60; i++) await r.step(16);
+    // Simulate 15s background suspension while satellite is mid-flight
+    for (let s = 0; s < 15; s++) {
+      r.advanceClock(1000);
+      r.regulars.filter((x) => x.ms === 1000).forEach((x) => x.fn());
+    }
+    check(r.app.rocketPaid.koActive === true && r.app.rocketPaid.koExpiredLocal === false, '15s mid-flight background suspension does not expire valid 180s paid KO');
+    for (let f = 0; f < 400 && r.app.goose.koLeft === 0; f++) await r.step(16);
+    check(r.app.goose.koLeft >= 9.9, 'resumed mid-flight satellite still delivers full 10s KO after 15s suspension');
+    // Now jump 12s past the 10s visual KO (without ticking 1s countdown) and deliver /status: must expire, NOT re-mint 10s!
+    r.advanceClock(12000);
+    await r.visRefresh();
+    check(r.app.goose.koLeft === 0 && r.app.rocketPaid.koActive === false && r.app.rocketPaid.koExpiredLocal === true, 'post-impact /status after elapsed 10s visual window expires instead of minting another 10s KO');
+    r.leave();
+  }
+
+  // 4. Unrelated free truck backing in does not suppress /status paid-KO restoration (while keeping pad-damage withheld)
+  {
+    const r = await bootRealScene(async (name, _args, def) => {
+      if (name === 'faucet.status') {
+        const st = JSON.parse(JSON.stringify(def));
+        st.rocket.ko_active = true; st.rocket.ko_remaining_secs = 120; st.rocket.pad_broken = true;
+        return st;
+      }
+      return { ok: true };
+    });
+    r.app.goose.koLeft = 0; r.app.goose.koSource = null;
+    r.app.rocketPaid.koActive = false; r.app.rocketPaid.koExpiredLocal = false; r.app.rocketPaid.koUntilPerfMs = 0;
+    r.app.damagedBuildings.launchpad = false;
+    r.app.truck.state = 'backing'; r.app.truck.pendingOutcome = null; r.app.satellite.paidOutcome = null;
+    await r.visRefresh();
+    check(r.app.goose.koLeft >= 9.9 && r.app.goose.koSource === 'paid' && r.app.damagedBuildings.launchpad === false, '/status restores active paid KO during unrelated free truck while withholding pad-broken visual');
+    r.leave();
+  }
+
+  // 5. Queued free reload rocket must NOT deliver a second 10s free KO after a bound paid KO expires
+  {
+    const r = await bootRealScene(async (name, _args, def) => {
+      if (name === 'faucet.status') return def;
+      if (name === 'faucet.attempt.start') return { started: true, round: 'r_free_no_second_ko', paid_ko_active: true, ko_lucky: true, ko_remaining_secs: 180 };
+      return { ok: true };
+    });
+    r.app.rocket.state = 'idle'; r.app.rocket.padOwner = 'paid'; r.app.truck.state = 'idle';
+    r.app.rocketPaid.koActive = true; r.app.rocketPaid.koGrantUntilPerfMs = r.getNow() + 180000; r.app.rocketPaid.koUntilPerfMs = 0;
+    r.scene.triggerPaidRocketLaunch({ ko_hit: true, ko_still_active: true, ko_remaining_secs: 180, target_kind: 'goose' });
+    r.scene.requestRender();
+    for (let i = 0; i < 15; i++) await r.step(16);
+    r.key('Enter');
+    await r.p.settle(6);
+    // Let paid satellite hit, 10s visual KO expire, wake finish, and queued free rocket launch + impact!
+    for (let f = 0; f < 400 && r.app.goose.koLeft === 0; f++) await r.step(16);
+    check(r.app.goose.koLeft >= 9.9, 'paid rocket impacts normally before free reload check');
+    for (let f = 0; f < 750; f++) await r.step(16); // 12s -> 10s KO + wake complete
+    check(r.app.goose.koLeft === 0 && r.app.goose.koWakeLeft === 0, 'paid KO and wake finished before free rocket launches');
+    // Force queued free rocket to launch now while attempt is still sneaking with attemptKoLucky=true & attemptPaidKoBound=true
+    r.app.rocket.waitLeft = 0.01;
+    let secondKo = false;
+    for (let f = 0; f < 450; f++) {
+      await r.step(16);
+      if (r.app.goose.koLeft > 0) secondKo = true;
+    }
+    check(!secondKo, 'queued free rocket never delivers a second 10s KO on a paid-KO attempt');
+    r.leave();
+  }
+
+  // 6. Replacement paid grant without intervening ko_active=false clears koExpiredLocal;
+  //    AND shorter authoritative /start deadline caps impact KO without being extended by launch snapshot
+  {
+    let srvRem = 160;
+    const r = await bootRealScene(async (name, _args, def) => {
+      if (name === 'faucet.status') {
+        const st = JSON.parse(JSON.stringify(def));
+        st.rocket.ko_active = true; st.rocket.ko_remaining_secs = srvRem;
+        return st;
+      }
+      if (name === 'faucet.attempt.start') {
+        return { started: true, round: 'r_replace', paid_ko_active: true, ko_lucky: true, ko_remaining_secs: srvRem };
+      }
+      return { ok: true };
+    });
+    // Simulate Grant #1 expired visually at t0 with deadline t0 + 180s
+    const oldEnd = r.getNow() + 180000;
+    r.app.goose.koLeft = 0;
+    r.app.goose.koAmt = 0;
+    r.app.goose.koWasDown = false;
+    r.app.goose.koSource = null;
+    r.app.rocketPaid.koActive = false;
+    r.app.rocketPaid.koUntilPerfMs = 0;
+    r.app.rocketPaid.koExpiredLocal = true;
+    r.app.rocketPaid.koExpiredUntilPerfMs = oldEnd;
+    // Same grant (rem=170s -> deadline t0+170s <= oldEnd+2500) must stay suppressed
+    srvRem = 170;
+    await r.visRefresh();
+    check(r.app.rocketPaid.koExpiredLocal === true && r.app.goose.koLeft === 0, 'same expired paid grant stays suppressed on /status');
+    // Jump 200s later -> replacement Grant #2 arrives (rem=150s -> deadline t0+350s >> oldEnd+2500) without intervening ko_active=false!
+    r.advanceClock(200000);
+    srvRem = 150;
+    r.key('Enter');
+    await r.p.settle(6);
+    check(r.app.rocketPaid.koExpiredLocal === false && r.app.rocketPaid.koActive === true && r.app.goose.koLeft >= 9.9, 'replacement paid grant without intervening inactive status clears koExpiredLocal and restores KO');
+    r.key('Escape');
+    await r.p.settle(4);
+
+    // Shorter authoritative /start deadline caps physical impact (never extended by stale launch snapshot!)
+    r.app.goose.koLeft = 0; r.app.goose.koAmt = 0; r.app.goose.koWasDown = false; r.app.goose.koSource = null;
+    r.app.rocket.state = 'idle'; r.app.rocket.padOwner = 'paid'; r.app.truck.state = 'idle';
+    r.app.rocketPaid.koActive = true; r.app.rocketPaid.koExpiredLocal = false; r.app.rocketPaid.koUntilPerfMs = 0;
+    r.app.rocketPaid.koGrantUntilPerfMs = r.getNow() + 180000;
+    r.scene.triggerPaidRocketLaunch({ ko_hit: true, ko_still_active: true, ko_remaining_secs: 180, target_kind: 'goose' });
+    r.scene.requestRender();
+    for (let i = 0; i < 60; i++) await r.step(16);
+    r.advanceClock(172000); // ~7s left in stale launch snapshot
+    srvRem = 4.5; // authoritative /start says only 4.5s left (~1.2s at impact!)
+    r.key('Enter');
+    await r.p.settle(6);
+    for (let f = 0; f < 400 && r.app.goose.koLeft === 0; f++) await r.step(16);
+    check(r.app.goose.koLeft > 0.2 && r.app.goose.koLeft <= 2.5, `impact caps KO to shorter authoritative /start deadline (got ${r.app.goose.koLeft.toFixed(2)}s)`);
+    r.leave();
+  }
+
+  // 7. Rejected desktop /start after successful /fire must NOT replay stale pre-launch st.status.rocket
+  {
+    let statusCalls = 0;
+    const r = await bootRealScene(async (name, _args, def) => {
+      if (name === 'faucet.status') {
+        statusCalls++;
+        const st = JSON.parse(JSON.stringify(def));
+        st.rocket.credits_ready = statusCalls === 1 ? 2 : 1;
+        st.rocket.credits_usable = statusCalls === 1 ? 2 : 1;
+        st.rocket.ko_active = statusCalls > 1;
+        st.rocket.ko_remaining_secs = statusCalls > 1 ? 178 : 0;
+        return st;
+      }
+      if (name === 'faucet.rocket.fire') {
+        return {
+          fired: true, ko_hit: true, ko_still_active: true, ko_remaining_secs: 180,
+          target_kind: 'goose', credits_ready: 1, credits_usable: 1, launches_used: 1, launches_remaining: 1, buyable_remaining: 0,
+        };
+      }
+      if (name === 'faucet.attempt.start') {
+        return { started: false, reason: 'Nest empty right now', daily_pool: { cap_goose: '10', remaining_goose: '0', remaining_pct: 0, pacing_status: 'empty' } };
+      }
+      return { ok: true };
+    });
+    for (let i = 0; i < 600 && !(r.app.rocket.state === 'idle' && r.app.truck.state === 'idle'); i++) await r.step(16);
+    const btn = r.$('#gf-rk-launch');
+    (btn.on.pointerdown || []).forEach((fn) => fn({ pointerType: 'mouse', button: 0, pointerId: 1, preventDefault() {} }));
+    for (let i = 0; i < 240 && r.app.rocketPaid.creditsUsable === 2; i++) await r.step(16);
+    await r.p.settle(6);
+    check(r.app.rocketPaid.creditsUsable === 1 && r.app.rocketPaid.koActive === true, 'successful fire decrements credits to 1 and activates paid KO');
+    // Trigger rejected /start mid-flight (native shape has NO rocket field)
+    r.key('Enter');
+    await r.p.settle(8);
+    check(r.app.rocketPaid.creditsUsable === 1 && r.app.rocketPaid.koActive === true, 'rejected /start does NOT replay stale pre-launch credits or wipe active paid KO');
+    for (let f = 0; f < 400 && r.app.goose.koLeft === 0; f++) await r.step(16);
+    check(r.app.goose.koLeft >= 9.9, 'satellite still lands and delivers 10s KO after rejected mid-flight /start');
+    r.leave();
+  }
+
+  // 8. Round-3 replacement-grant & latency-safety & natural-expiry checks:
+  //    (a) Replacement grant B after 200s suspension before resumed frame does NOT inherit A's elapsed visual timer
+  //    (b) Expired in-flight rocket A does NOT suppress replacement grant B
+  //    (c) Same expired grant delayed by 3000ms network RTT does NOT mint a second 10s KO
+  //    (d) Replacement grant during 0.5s wake clears old wake and restores KO
+  //    (e) Natural server expiry clears lockedReason === 'ko_active' and re-enables launch button
+  {
+    let srvKo = false, srvRem = 0, srvLock = '';
+    let delayMs = 0;
+    const r = await bootRealScene(async (name, _args, def) => {
+      if (name === 'faucet.status') {
+        if (delayMs > 0) r.advanceClock(delayMs);
+        const st = JSON.parse(JSON.stringify(def));
+        st.rocket.ko_active = srvKo;
+        st.rocket.ko_remaining_secs = srvRem;
+        st.rocket.locked_reason = srvLock;
+        return st;
+      }
+      if (name === 'faucet.attempt.start') {
+        if (delayMs > 0) r.advanceClock(delayMs);
+        return { started: true, round: 'r_r3', paid_ko_active: srvKo, ko_lucky: srvKo, ko_remaining_secs: srvRem };
+      }
+      return { ok: true };
+    });
+    // (a) Grant A impacts -> 200s suspension (no frames) -> /status delivers Grant B (rem=150s)
+    r.app.rocket.state = 'idle'; r.app.rocket.padOwner = 'paid'; r.app.truck.state = 'idle';
+    r.app.rocketPaid.koActive = true; r.app.rocketPaid.koGrantUntilPerfMs = r.getNow() + 180000;
+    r.app.rocketPaid.koGrantUpperPerfMs = r.getNow() + 180000; r.app.rocketPaid.koUntilPerfMs = 0;
+    r.scene.triggerPaidRocketLaunch({ ko_hit: true, ko_still_active: true, ko_remaining_secs: 180, target_kind: 'goose' });
+    r.scene.requestRender();
+    for (let f = 0; f < 400 && r.app.goose.koLeft === 0; f++) await r.step(16);
+    check(r.app.goose.koLeft >= 9.9, 'R3(a) Grant A impacts normally');
+    r.advanceClock(200000);
+    srvKo = true; srvRem = 150; srvLock = 'ko_active'; delayMs = 0;
+    await r.visRefresh();
+    check(r.app.rocketPaid.koActive === true && r.app.rocketPaid.koExpiredLocal === false && r.app.goose.koLeft >= 9.9, 'R3(a) replacement grant B after 200s suspension does NOT inherit A elapsed visual timer');
+
+    // (c) Let B expire locally, then deliver SAME grant B with 3000ms network delay -> must stay suppressed!
+    r.advanceClock(12000);
+    r.regulars.filter((x) => x.ms === 1000).forEach((x) => x.fn());
+    check(r.app.rocketPaid.koExpiredLocal === true && r.app.goose.koLeft === 0, 'R3(c) Grant B expired locally');
+    srvKo = true; srvRem = 138; delayMs = 3000;
+    await r.visRefresh();
+    check(r.app.goose.koLeft === 0 && r.app.rocketPaid.koExpiredLocal === true, 'R3(c) 3000ms delayed /status for same grant does NOT mint another 10s KO');
+    srvRem = 135; // 3s elapsed during /status delay above; same grant now has 135s left at /start send time
+    r.key('Enter');
+    await r.p.settle(6);
+    check(r.app.goose.koLeft === 0 && r.app.rocketPaid.koExpiredLocal === true, 'R3(c) 3000ms delayed /start for same grant does NOT mint another 10s KO');
+    r.key('Escape');
+    await r.p.settle(4);
+    delayMs = 0;
+
+    // (d) Replacement grant C arriving during active 0.5s wake clears wake & applies KO immediately
+    r.app.goose.koLeft = 0; r.app.goose.koWakeLeft = 0.5; r.app.goose.koWasDown = false; r.app.goose.koSource = 'paid';
+    r.advanceClock(200000);
+    srvKo = true; srvRem = 160;
+    await r.visRefresh();
+    check(r.app.goose.koWakeLeft === 0 && r.app.goose.koLeft >= 9.9 && r.app.rocketPaid.koActive === true, 'R3(d) replacement grant during 0.5s wake clears old wake and restores KO');
+
+    // (b) Expired in-flight rocket does NOT suppress replacement grant D
+    r.app.goose.koLeft = 0; r.app.goose.koAmt = 0; r.app.goose.koWasDown = false; r.app.goose.koSource = null;
+    r.app.rocket.state = 'idle'; r.app.rocket.padOwner = 'paid'; r.app.truck.state = 'idle';
+    r.app.rocketPaid.koActive = true; r.app.rocketPaid.koGrantUntilPerfMs = r.getNow() + 180000;
+    r.app.rocketPaid.koGrantUpperPerfMs = r.getNow() + 180000; r.app.rocketPaid.koUntilPerfMs = 0;
+    r.scene.triggerPaidRocketLaunch({ ko_hit: true, ko_still_active: true, ko_remaining_secs: 180, target_kind: 'goose' });
+    r.scene.requestRender();
+    for (let i = 0; i < 10; i++) await r.step(16);
+    r.advanceClock(200000);
+    srvKo = true; srvRem = 150;
+    await r.visRefresh();
+    check(r.app.goose.koLeft >= 9.9 && !r.app.satellite.paidOutcome?.ko_hit, 'R3(b) expired in-flight rocket is retired and does not suppress replacement grant D');
+
+    // (e) Natural server expiry clears lockedReason === 'ko_active' and re-enables launch button
+    r.app.rocket.state = 'idle'; r.app.rocket.padOwner = 'paid'; r.app.truck.state = 'idle';
+    r.app.rocketPaid.creditsUsable = 1;
+    r.app.rocketPaid.lockedReason = 'ko_active';
+    srvKo = false; srvRem = 0; srvLock = '';
+    r.advanceClock(12000);
+    r.regulars.filter((x) => x.ms === 1000).forEach((x) => x.fn());
+    r.advanceClock(160000);
+    r.regulars.filter((x) => x.ms === 1000).forEach((x) => x.fn());
+    await r.p.settle(6);
+    check(r.app.rocketPaid.lockedReason === '' && r.$('#gf-rk-launch').disabled === false, 'R3(e) natural server expiry releases ko_active lock and re-enables desktop launch button');
+
+    // (f) Round-4 checks: residual wake after intervening inactive status, ordinary unpaid bite not latching koExpiredLocal,
+    //     and retired expired paid-KO rocket NOT triggering a false "Missed the goose!" toast
+    srvKo = false; srvRem = 0; srvLock = '';
+    await r.visRefresh();
+    r.app.goose.koLeft = 0; r.app.goose.koWakeLeft = 0.5; r.app.goose.koWasDown = false; r.app.goose.koSource = null;
+    srvKo = true; srvRem = 150;
+    await r.visRefresh();
+    check(r.app.goose.koWakeLeft === 0 && r.app.goose.koLeft >= 9.9, 'R4(1) fresh grant after intervening inactive status clears residual wake and applies KO');
+
+    // Ordinary unpaid bite must NOT set koExpiredLocal=true and suppress a subsequent paid grant
+    srvKo = false; srvRem = 0;
+    await r.visRefresh();
+    r.key('Enter');
+    await r.p.settle(5);
+    r.move(352, 460);
+    for (let i = 0; i < 22; i++) await r.step(16);
+    r.move(100, 300); r.move(600, 300);
+    await r.p.settle(6);
+    check(r.app.phase === 'bitten' && r.app.rocketPaid.koExpiredLocal === false, 'R4(2) ordinary unpaid bite does not latch koExpiredLocal');
+    for (let i = 0; i < 220; i++) await r.step(16);
+    srvKo = true; srvRem = 150;
+    await r.visRefresh();
+    check(r.app.rocketPaid.koActive === true && r.app.goose.koLeft >= 9.9, 'R4(2) paid grant arriving after ordinary unpaid bite applies cleanly');
+
+    // Retired paid-KO rocket must be flagged retired=true so landing does not show "Missed the goose!"
+    r.app.rocket.state = 'idle'; r.app.rocket.padOwner = 'paid'; r.app.truck.state = 'idle';
+    r.scene.triggerPaidRocketLaunch({ ko_hit: true, ko_still_active: true, ko_remaining_secs: 180, target_kind: 'goose' });
+    r.scene.requestRender();
+    for (let i = 0; i < 10; i++) await r.step(16);
+    r.advanceClock(200000);
+    srvKo = true; srvRem = 150;
+    await r.visRefresh();
+    check(r.app.satellite.paidOutcome?.retired === true && r.app.satellite.paidOutcome?.ko_hit === false, 'R4(3) retired expired paid-KO rocket is marked retired (no false paid-miss toast)');
+    r.leave();
+  }
+}
+
 console.log(`faucet screen: ${ok} checks passed, ${bad} failed`);
 process.exit(bad ? 1 : 0);
