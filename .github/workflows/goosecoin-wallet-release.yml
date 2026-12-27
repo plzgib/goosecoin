@@ -5,10 +5,10 @@
 #
 #   - A pull request that touches this build: build twice and compare (nothing is published).
 #   - A tag "goosecoin-wallet-<version>" (the maintainer makes it): the tag must match the version in
-#     node/crates/goose-wallet-app/Cargo.toml; then a DRAFT release with the files, NOT marked latest
-#     (goosecoin-2's wallets read the latest release). The maintainer writes the manifest and the log line, signs them
-#     on the signing device (node/docs/RELEASE-KEY.md), uploads them and publishes. No key comes near GitHub,
-#     and nothing here can publish a release or write the release log (release-log.yml appends the line).
+#     node/crates/goose-wallet-app/Cargo.toml; then a DRAFT release with the files. GitHub may put
+#     "Latest" on it once published; never add a file named manifest.json (goosecoin-2's wallets read it).
+#     The maintainer writes the manifest and the log line, signs them on the signing device
+#     (node/docs/RELEASE-KEY.md), uploads them and publishes. No key comes near GitHub, and nothing here can publish a release or write the release log (release-log.yml appends the line).
 #   - Every file of a tag also gets a GitHub build record: `gh attestation verify <file> -R plzgib/goosecoin
 #     --signer-workflow plzgib/goosecoin/.github/workflows/goosecoin-wallet-release.yml --source-ref refs/tags/<tag>`.
 #   - A tag on a commit that is not on main, or a release that is already published, makes nothing (the
@@ -306,7 +306,7 @@ jobs:
             echo "   It shows each program's SHA-256: compare them with the list above, read on another device (your phone),"
             echo "   and type yes only if every one matches."
             echo "4. Upload \`goosecoin-wallet-manifest.json\` + \`.sig\`, \`SHA256SUMS.txt\` + \`.sig\` and \`release-log-entry.txt\` here."
-            echo "5. Publish with **\"Set as the latest release\" OFF**. The release-log workflow then appends the line."
+            echo "5. Publish. The \"Latest\" label may stay on it, but never upload a file named \`manifest.json\`. The release-log workflow then appends the line."
             if [ -z "$recovery" ]; then
               echo
               echo "> Note: this build has no recovery key yet (RECOVERY_KEY_HEX is empty), so until a later release adds one,"
