@@ -37,8 +37,8 @@ pub struct FaucetPin {
 
 /// Official network pins (see `docs/FAUCET.md`). `None`: that network has no faucet, and the wallet shows no Faucet tab.
 pub const MAIN_FAUCET: Option<FaucetPin> = Some(FaucetPin {
-    origin: "https://goosefaucet.specminer.com",
-    address: "goose183f2ykh42rgch6nhu39x8su5hh6k9dtsndlqgwxy3sfulcygxtusuz7fxa",
+    origin: "https://faucet.plzgib.info",
+    address: "goose1f5p9726vm5zlk3p909u94ret4t3rxqznarc3apeq00ktpc3q6lsszx9j48",
     rocket_unit_base: DEFAULT_ROCKET_UNIT_BASE,
 });
 pub const TEST_FAUCET: Option<FaucetPin> = None;
@@ -3604,8 +3604,8 @@ mod tests {
     #[test]
     fn only_mainnet_has_a_faucet() {
         let main = resolve_for_network("goosecoin-main", &[], None, None).unwrap().unwrap();
-        assert_eq!(main.origin, "https://goosefaucet.specminer.com");
-        assert_eq!(main.address, "goose183f2ykh42rgch6nhu39x8su5hh6k9dtsndlqgwxy3sfulcygxtusuz7fxa");
+        assert_eq!(main.origin, "https://faucet.plzgib.info");
+        assert_eq!(main.address, "goose1f5p9726vm5zlk3p909u94ret4t3rxqznarc3apeq00ktpc3q6lsszx9j48");
         assert_eq!(addr::encode(&main.address_bytes), main.address);
         assert!(main.public_only && main.allow_payments && main.require_secure_cookie && !main.dev);
         assert!(TEST_FAUCET.is_none());
