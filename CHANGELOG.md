@@ -8,7 +8,7 @@ away with "Update now".
 Faucet
 - The game moved to a new nest: it runs on a new server, faucet.plzgib.info. If you pressed Play in 1.0.7, you won't be asked again:
   opening the tab sends your wallet address and network address there.
-- Rockets you bought at the old faucet and didn't fire stay there. They don't show in 1.0.8, so fire them before you update.
+- Rockets you bought at the old faucet and didn't fire stay there. They don't show in 1.0.8. The old faucet is closed.
 - Fairer on slow lines, and leaving the tab in the middle of a round no longer hides how it ended.
 - The goose stays up until the rocket's satellite hits him. Click a payout to see its payment.
 
