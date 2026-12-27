@@ -14,7 +14,7 @@ included. Pushing a branch and opening a PR need no extra yes.
 ## Watchdog: tell g when things get crazy
 
 g wants to hear it from you, early and plainly, when the repo is getting messy. Run
-`python health.py <owner/repo>` (read-only; `--json` for data; thresholds in `thresholds.json`).
+`python health.py <owner/repo> --ops 4gary/goosecoin-ops` (read-only; `--json` for data; thresholds in `thresholds.json`).
 It reads GitHub only through the REST API (`gh api`, or plain HTTPS when gh is missing or blocked), so it also
 works in cloud sessions where `gh pr list` is blocked. Exit 3 / UNKNOWN means it could not read GitHub at all:
 
@@ -96,7 +96,8 @@ plans in the session folder until g creates it.
 
 ## Review and merge
 
-Every merge waits for **g's explicit yes in chat**. Bring green, checked PRs as one batch, risky ones named one by one.
+Every merge waits for **g's explicit yes in chat**. Bring green, checked PRs as one batch, risky ones named one by one, and
+say which live services each merge restarts.
 
 | PR labels | What it needs before g is asked |
 |---|---|
@@ -108,7 +109,7 @@ Every merge waits for **g's explicit yes in chat**. Bring green, checked PRs as 
 
 - Squash merge only. Branch is deleted on merge. Issue closes from `Closes #N`.
 - Fix review and CI comments in the same PR; never open a "fix the fix" PR.
-- After merging say which services the merge redeploys.
+- After merging check that the services it restarted are up.
 - Then cross the task off on the project grind board (the `goosecoin-grind-board` skill says how).
 
 ## End of a task
@@ -122,7 +123,8 @@ Every merge waits for **g's explicit yes in chat**. Bring green, checked PRs as 
 | Work | Where | Why |
 |---|---|---|
 | Code, docs, CI, reviews, PRs, issues | Cloud session (Claude Code on the web) on the repo, from anywhere | Needs only GitHub. Nothing to keep in sync. |
-| GPU / BOINC / science, wallet GUI tests, 5-distro WSL tests, long builds, signing | the home PC, via Remote Control or the desktop app | Has the GPU, WSL distros, BOINC and the keys. |
+| Long builds, local tools | the home PC, via Remote Control or the desktop app | Has the hardware. |
+| Wallet tests: GUI, GPU / BOINC / science, 5-distro WSL | the test PC, never the home PC | Has test wallets, WSL distros and BOINC. |
 | Release signing, Kessler sign-ins, secrets | Home PC, g types | Project rules. |
 
 - GitHub is the only shared state. Before leaving a machine: push the branch (even half done, as a draft PR) and
@@ -134,7 +136,7 @@ Every merge waits for **g's explicit yes in chat**. Bring green, checked PRs as 
 
 ## Weekly tidy (or when g says "tidy")
 
-Run `python health.py <owner/repo>` and `tidy.sh <owner/repo>` (both read-only), then propose the fixes as one list.
+Run `python health.py <owner/repo> --ops 4gary/goosecoin-ops` and `tidy.sh <owner/repo>` (both read-only), then propose the fixes as one list.
 Branches in `keep_branches` (`thresholds.json`) are never leftovers: **never delete `release-log`**, it is the
 signed release log the wallets read to check updates. Before deleting any branch, check its PR merged and its
 changes are on `main`.
