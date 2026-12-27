@@ -42,7 +42,8 @@ jobs:
       - name: Build
         run: |
           cargo test --locked -p goose-node --test in_step --no-run
-          cp "$(ls -t target/debug/deps/in_step-* | grep -v '\.d$' | head -1)" "$RUNNER_TEMP/in_step"
+          cp "$(find target/debug -type f -perm -u+x -name 'in_step-*' ! -name '*.d' | head -1)" "$RUNNER_TEMP/in_step"
+          "$RUNNER_TEMP/in_step" --list | tail -1
       - name: Forced slow header checks, and the real settings
         run: '"$RUNNER_TEMP/in_step" --nocapture --test-threads 1 probe_ 2>&1 | grep -v INFO'
       - name: The whole test program, as the mac job runs it
