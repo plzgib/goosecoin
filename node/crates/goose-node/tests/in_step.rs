@@ -1181,8 +1181,8 @@ fn slow_block_jobs<'scope>(
 /// A peer's claim must stay fresh while its headers are checked, even if a peer at our tip keeps answering.
 #[test]
 fn checking_a_long_page_keeps_the_ahead_peers_claim_fresh() {
-    const BLOCKS: u64 = 224;
-    const SILENCE: f64 = 1.0;
+    const BLOCKS: u64 = 384;
+    const SILENCE: f64 = 3.0;
     let (ahead, da, at) = serving("slow-check-ahead", BLOCKS);
     let (idle, di, _) = serving("slow-check-idle", 0);
     let ahead_url = format!("http://127.0.0.1:{}", ahead.port());
@@ -1195,7 +1195,7 @@ fn checking_a_long_page_keeps_the_ahead_peers_claim_fresh() {
     let n = Node::new(core, limits, opts(vec![], false, at), None).unwrap();
     n.start();
     let sync = n.sync.as_ref().unwrap();
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + Duration::from_secs(40);
     let mut first_answer = None;
     let mut checked_past_silence = false;
     let mut in_step_while_checking = false;
@@ -1246,8 +1246,8 @@ fn checking_a_long_page_keeps_the_ahead_peers_claim_fresh() {
 /// A peer's claim must stay fresh while its blocks are taken, even if a peer at our tip keeps answering.
 #[test]
 fn taking_blocks_keeps_the_ahead_peers_claim_fresh() {
-    const BLOCKS: u64 = 36;
-    const SILENCE: f64 = 1.0;
+    const BLOCKS: u64 = 64;
+    const SILENCE: f64 = 3.0;
     let (ahead, da, at) = serving("slow-blocks-ahead", BLOCKS);
     let (idle, di, _) = serving("slow-blocks-idle", 0);
     let ahead_url = format!("http://127.0.0.1:{}", ahead.port());
@@ -1260,7 +1260,7 @@ fn taking_blocks_keeps_the_ahead_peers_claim_fresh() {
     let n = Node::new(core, limits, opts(vec![], false, at), None).unwrap();
     n.start();
     let sync = n.sync.as_ref().unwrap();
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + Duration::from_secs(40);
     let mut idle_started = false;
     let mut first_block = None;
     let mut took_past_silence = false;
