@@ -12,11 +12,11 @@ run() { if ((APPLY)); then echo "+ $*"; "$@"; else echo "would run: $*"; fi; }
 
 echo "== $REPO  (apply=$APPLY)"
 
-# 1. Merge settings: squash only, PR title becomes the commit, branches deleted on merge, auto-merge allowed.
+# 1. Merge settings: squash only, PR title becomes the commit, branches deleted on merge, auto-merge off.
 run gh api -X PATCH "repos/$REPO" \
   -F allow_squash_merge=true -F allow_merge_commit=false -F allow_rebase_merge=false \
   -f squash_merge_commit_title=PR_TITLE -f squash_merge_commit_message=PR_BODY \
-  -F delete_branch_on_merge=true -F allow_auto_merge=true -F allow_update_branch=true \
+  -F delete_branch_on_merge=true -F allow_auto_merge=false -F allow_update_branch=true \
   -F has_wiki=false -F has_projects=false
 
 # 2. Security alerts.

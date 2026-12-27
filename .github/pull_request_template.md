@@ -10,8 +10,9 @@ Closes #
 <!-- Commands run, machine (cloud / home PC), and what you saw. -->
 
 ## Risk
+<!-- Every merge waits for the maintainer's yes, whatever is ticked here. -->
 - [ ] risk:low (docs, tests, UI text, small fix)
-- [ ] Touches consensus, keys, funds, CI, releases or dependencies -> needs g's yes before merge
+- [ ] Touches consensus, keys, funds, CI, releases or dependencies
 
 ## Reviewed by
-<!-- Model that wrote it / model that reviewed it. "g approved <date>" for risky PRs. -->
+<!-- Who wrote it / who reviewed it (never the same). "approved <date>" once the yes is there. -->

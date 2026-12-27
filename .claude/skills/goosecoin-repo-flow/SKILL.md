@@ -1,12 +1,15 @@
 ---
 name: goosecoin-repo-flow
-description: GOOSECOIN / Goose3 GitHub development flow and watchdog. Keeps every change on the ideal path (issue first, one short-lived named branch, one small PR on main, labels, second-model review, squash merge, branch deleted, version bumped only in a release PR), runs a health check that warns g in plain words when too much is going on, the flow is slipping, or versions and claims don't add up, and says which machine does what (cloud at work, home PC at home). Use at the start and end of any GOOSECOIN or Goose3 task that touches git, branches, PRs, issues, labels, releases or repo settings; when running plan-builder on a GOOSECOIN repo; and when g asks status, how's the repo, is this getting crazy, tidy, clean up, or set up the new (mainnet) repo.
+description: Goosecoin GitHub development flow and watchdog. Keeps every change on the ideal path (issue first, one short-lived named branch, one small PR on main, labels, review by a different AI, squash merge only on g's yes, branch deleted, version bumped only in a release PR), runs a health check that warns g in plain words when too much is going on, the flow is slipping, or versions and claims don't add up, and says which machine does what (cloud at work, home PC at home). Use at the start and end of any Goosecoin task that touches git, branches, PRs, issues, labels, releases or repo settings; when running plan-builder on a GOOSECOIN repo; and when g asks status, how's the repo, is this getting crazy, tidy, clean up, or set up the new (mainnet) repo.
 ---
 
 # GOOSECOIN repo flow
 
 "g" is the maintainer. One rule underneath everything: **one task = one issue = one branch = one PR = one session.**
 If you can't name the issue a change belongs to, stop and make the issue first.
+
+Two rules come before all others: **nothing starts until g says "execute"**, and **no AI merges anything without g's yes**, small fixes
+included. Pushing a branch and opening a PR need no extra yes.
 
 ## Watchdog: tell g when things get crazy
 
@@ -48,11 +51,13 @@ branch protection, dependency bumps, build scripts). This skill only says *how* 
 
 | Repo | Visibility | What lives there |
 |---|---|---|
-| `4gary/goose3` | public | Code for goosecoin-3 (practice before mainnet). |
 | `plzgib/goosecoin` | public | The coin: chain, node, pools, desktop wallet, the screens and the shared browser code. |
 | `plzgib/goosecoin-web-wallet` | public | The web wallet's page, its tests and its own releases (tags `web-wallet-*`), on a fixed commit of goosecoin. |
 | `4gary/goosecoin-ops` | **private** | Plans (`plans/<slug>/`), `status.json`, handoffs, rehearsal notes, test results, audit notes. Anything that must not be public or that only matters to how we work. |
-| `4gary/goosecoin` | public | Old testnet. Frozen: no new branches; fixes only if g asks. |
+| `4gary/goose3` | public | The old test network. Never work there. |
+
+`4gary/goosecoin` is only the old name of `plzgib/goosecoin`: GitHub sends it here, and old wallets still look there. Never make a new
+repo with that name.
 
 Plans and status files never go in the public code repo. Commit them to `goosecoin-ops` so any machine
 (work laptop, cloud session, home PC) can resume them. If `goosecoin-ops` doesn't exist yet, say so once and keep
@@ -60,14 +65,14 @@ plans in the session folder until g creates it.
 
 ## Start of a task
 
-1. Find the issue (`gh issue list -R 4gary/goose3 --search "<words>"`). None? Create it from the task template:
+1. Find the issue (`gh api -X GET search/issues -f q='repo:plzgib/goosecoin is:issue <words>'`). None? Create it from the task template:
    title in plain words, labels `type:*` + `area:*` (+ `risk:*` if it applies). Plan-builder cards: one issue per
    card, PR group = milestone. Never put plan codes (F3, N4) in a title: the title is plain words, the target
    version is the milestone, and the card code goes only in the body (`Plan card: F3 in plan <slug>`).
 2. Branch from fresh `main`, named `<type>/<issue>-<2-4-words>`:
    `fix/42-self-send`, `feat/57-linux-boinc`, `docs/60-linux-guide`, `ci/61-rust-cache`, `chore/63-bump-clap`,
    `release/wallet-3.1.0`. Never `claude/<random-name>`: if the tool picks one, rename it before the first push
-   (`git branch -m <new-name>`).
+   (`git branch -m <new-name>`). A cloud chat that may only push its own `claude/` branch uses that one.
 3. Never reuse a branch after its PR merged. Next task = new branch from `main`.
 4. Base is always `main`. No PRs stacked on other PR branches or on plan branches. If work truly depends on an
    unmerged PR, wait for it to merge, or put both in one PR.
@@ -87,19 +92,24 @@ plans in the session folder until g creates it.
 - Same labels as the issue. Draft until tests pass locally.
 - Not ready to merge on purpose? Add label `do-not-merge` (a required check fails while it's there). Never put
   "DO NOT MERGE" only in the title.
-- Push, then arm auto-merge only for `risk:low` PRs whose project rules allow it.
+- Push and open the PR. Never arm auto-merge.
 
 ## Review and merge
 
-| PR labels | Who must pass it before merge |
+Every merge waits for **g's explicit yes in chat**. Bring green, checked PRs as one batch, risky ones named one by one.
+
+| PR labels | What it needs before g is asked |
 |---|---|
-| `risk:low` (docs, tests, UI text, small fixes) | Green CI + one review by a different model than the one that wrote it. Auto-merge OK. |
-| `risk:consensus`, `risk:keys-funds`, `risk:release`, `area:ci` | Green CI + second-model review + **g's explicit yes in chat**, written in the PR as "g approved <date>". Never auto-merge. |
+| `risk:low` (docs, tests, UI text, small fixes) | Green CI + a review by a different AI than the one that wrote it. |
+| `risk:release`, `area:ci` | The same. |
+| `risk:consensus`, `risk:keys-funds` | Green CI + two reviewers who didn't write it, others trying to break it, then the final all clear, as `goosecoin-task-router` says. A change after that needs a new all clear. |
+
+- After g's yes, write "approved <date>" in the PR, then merge.
 
 - Squash merge only. Branch is deleted on merge. Issue closes from `Closes #N`.
 - Fix review and CI comments in the same PR; never open a "fix the fix" PR.
 - After merging say which services the merge redeploys.
-- Then cross the task off on the project grind board (the `goosecoin-task-router` skill says how).
+- Then cross the task off on the project grind board (the `goosecoin-grind-board` skill says how).
 
 ## End of a task
 
@@ -136,7 +146,7 @@ changes are on `main`.
 ## New repo (mainnet) or resetting settings
 
 `repo-setup.sh <owner/repo>` prints every setting it would apply (squash only, delete branch on merge, auto-merge
-allowed, labels, ruleset with the required checks, Dependabot alerts, secret scanning and push protection; a re-run
+off, labels, ruleset with the required checks, Dependabot alerts, secret scanning and push protection; a re-run
 updates the existing ruleset). It changes nothing unless
 run with `--apply`, and running it with `--apply` is a branch-protection change: **ask g first**.
 The PR and issue templates in `templates/` go into the repo's `.github/` in a normal PR.
@@ -145,8 +155,8 @@ The PR and issue templates in `templates/` go into the repo's `.github/` in a no
 ## Using this with plan-builder
 
 - Card -> issue. Lane -> one branch at a time per lane. PR group -> one PR (or a milestone if it needs several).
-- One lane by default, at most 3, one open PR per lane (the watchdog warns at 4 open PRs). Each card's model comes from
+- At most 3 lanes building at once, one open PR per lane (the watchdog warns at 4 open PRs). Each card's model comes from
   `goosecoin-task-router`; progress goes on the project grind board, not a board per plan.
-- Release mode "integration branch" is **not** used here: lanes merge small PRs into `main`; the release is one
+- Release mode "integration branch" is **not** used here: lanes put small PRs on `main`, merged on g's yes; the release is one
   release PR at the end that bumps the version and the changelog.
 - Plan files go to `goosecoin-ops/plans/<slug>/`, never into the code repo.

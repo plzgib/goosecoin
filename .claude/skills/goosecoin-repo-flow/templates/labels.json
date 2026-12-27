@@ -10,7 +10,7 @@
   {"name": "area:fetchers", "color": "5319e7", "description": "Science fetchers"},
   {"name": "area:spec", "color": "5319e7", "description": "Spec and vectors"},
   {"name": "area:ci", "color": "e99695", "description": "Workflows and checks (g approves)"},
-  {"name": "risk:low", "color": "0e8a16", "description": "Safe to auto-merge when green and reviewed"},
+  {"name": "risk:low", "color": "0e8a16", "description": "Small and safe. Still merged only on a yes"},
   {"name": "risk:consensus", "color": "b60205", "description": "Chain rules: g approves, block height needed"},
   {"name": "risk:keys-funds", "color": "b60205", "description": "Keys, secrets, money: g approves"},
   {"name": "risk:release", "color": "b60205", "description": "Release, tag, version: g approves"},
