@@ -4,6 +4,7 @@ set -eu
 cd "$(dirname "$0")"
 bad=0
 while read -r name want; do
+  name=${name%$'\r'}
   want=${want%$'\r'}
   [ -z "$name" ] && continue
   got=$(git -C "$name" rev-parse HEAD 2>/dev/null || echo missing)
