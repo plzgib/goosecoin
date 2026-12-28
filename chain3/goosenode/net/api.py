@@ -10,8 +10,8 @@ from .server import Route
 from .wire import Refused
 
 U64 = (1 << 64) - 1
-RULE_NAMES = ("COIN", "MAX_SUPPLY", "EMISSION_K", "BLOCK_TIME", "RETARGET_WINDOW", "DAY_BLOCKS", "MIN_FEE",
-              "HOLD_BLOCKS", "VAULT_DRIP_BLOCKS", "MAX_TXS", "REORG_LIMIT")
+RULE_NAMES = ("COIN", "MAX_SUPPLY", "EMISSION_K", "BLOCK_TIME", "RETARGET_WINDOW", "ASERT_HALF_LIFE",
+              "DAY_BLOCKS", "MIN_FEE", "HOLD_BLOCKS", "VAULT_DRIP_BLOCKS", "MAX_TXS", "REORG_LIMIT")
 
 
 def rules_obj(params):

@@ -201,6 +201,7 @@ def test_versions_hash_is_the_formula_of_the_interface(node):
 def test_api_status_account_quote(node):
     st, hd, b = call(node.port, "GET", "/api/status")
     assert st == 200 and b["rules"]["COIN"] == str(node.params.COIN) and b["next_reward"].isdigit()
+    assert b["rules"]["ASERT_HALF_LIFE"] == str(node.params.ASERT_HALF_LIFE)
     assert b["alarms"] == [] and b["peers"] == 0 and b["waiting"] == 0 and b["mined"] == "0"
     st, hd, a = call(node.port, "GET", "/api/account?addr=" + "11" * 32)
     assert st == 200 and a["balance"] == "0" and a["nonce"] == "0" and "blacklisted" not in a and a["has_key"] is False
@@ -212,6 +213,23 @@ def test_api_status_account_quote(node):
     for bad in ("amount=1&fee=x", "amount=-1&fee=1", "amount=99999999999999999999&fee=1", "amount=1"):
         assert call(node.port, "GET", "/api/quote?from=" + "11" * 32 + "&" + bad)[0] == 400
     assert call(node.port, "GET", "/api/carried?old=" + "22" * 18)[0] == 404           # nothing is carried over
+
+
+def test_asert_half_life_test_param_and_rule(tmp_path):
+    from goosenode.__main__ import TEST_PARAMS, UsageError, build, parser
+    from goosenode.net.api import RULE_NAMES, rules_obj
+
+    assert "ASERT_HALF_LIFE" in TEST_PARAMS
+    assert "ASERT_HALF_LIFE" in RULE_NAMES
+    cfg = build(parser().parse_args([
+        "--net", "goosecoin-3-test", "--data", str(tmp_path), "--test-param", "ASERT_HALF_LIFE=3600",
+    ]))
+    assert cfg["params"].ASERT_HALF_LIFE == 3_600
+    assert rules_obj(cfg["params"])["ASERT_HALF_LIFE"] == "3600"
+    with pytest.raises(UsageError):
+        build(parser().parse_args([
+            "--net", "goosecoin-3-test", "--data", str(tmp_path), "--test-param", "ASERT_HALF_LIFE=29",
+        ]))
 
 
 def test_api_tx_answers(node):
