@@ -373,7 +373,7 @@ Everything else is 403.
 
 | call | request | effect |
 |---|---|---|
-| `GET /local/status` | | what `/api/status` gives, and: `mining` (bool), `threads`, `hashrate`, `miner` (address), `pool` (address or null), `peers`: list of `{address, ok, height, seen}`, `log`: the last lines, `version_alarm`: null, `"listed"` or `"blocking"` (07 §5 "Versions"); for a member also `member`, for a pool also `pool_mode` (below) |
+| `GET /local/status` | | what `/api/status` gives, and: `mining` (bool), `threads`, `hashrate`, `miner` (address), `pool` (address or null), `peers`: list of `{address, ok, height, seen}`, `net` (Rust addition, below), `log`: the last lines, `version_alarm`: null, `"listed"` or `"blocking"` (07 §5 "Versions"); for a member also `member`, for a pool also `pool_mode` (below) |
 | `POST /local/mining` | `on` (bool), `threads`, `miner` (hex 32) | starts or stops mining to that address |
 | `POST /local/pool` | `url` or null, `hello`: the fields of `/pool/hello` signed by the wallet | mine for that pool, or alone |
 | `POST /local/quit` | | the node stops cleanly |
@@ -396,6 +396,33 @@ Everything else is 403.
   `accepted`, `blocks`. `pool_mode`: `name`, `members`, `sessions`, `shares` (in the
   window), `hashrate`, `blocks_found`, `faults`, `window`: list of `{addr, shares}`.
   `hashrate` is hashes a second as a decimal string.
+- **Rust node addition (`net` on `GET /local/status`):** counts-only network and
+  connection metrics (no visitor addresses are returned, and never exposed on
+  `/api/status`): `{open_conns, max_conns, open_addrs, inbound_window_secs,
+  inbound_max_addrs, inbound_p2p, inbound_api, inbound_pool, peers_active,
+  peers_known, peers_proven, refused_too_many, refused_busy, refused_banned}`.
+  `open_conns` and `open_addrs` count live TCP slots and distinct normalized
+  address owners (including the loopback connection reading `/local/status`; IPv6
+  `/64` counts as one address, IPv4-mapped IPv6 maps to plain IPv4, and an
+  unclaimed named-proxy socket counts in `open_conns` before its first request
+  assigns an owner in `open_addrs`). `inbound_p2p`, `inbound_api`, and
+  `inbound_pool` count distinct normalized client addresses to which the node wrote
+  a 2xx answer on `/p2p/`, `/api/`, and `/pool/` within the last
+  `inbound_window_secs` (300 seconds; `/local/` is excluded). Each inbound surface
+  keeps at most `inbound_max_addrs` (up to 16,384, bounded by the node's
+  address-table limit) distinct addresses (evicting the least-recently-seen address
+  when full), so `inbound_*` is capped at `inbound_max_addrs` during a flood.
+  `peers_active` (selected outbound peers, matching the length of `peers` in the
+  same response, including peers awaiting their first answer), `peers_known`, and
+  `peers_proven` summarize the outbound peer table (`peers_proven` counts known
+  peers on this chain that answered within the last 24 hours, and passed their
+  check if they announced themselves). `refused_too_many`, `refused_busy`, and
+  `refused_banned` are cumulative HTTP server refusal counts since node start
+  across all surfaces (including `/local/`): 429 (`too_many`), 503 (`busy` — full
+  connection slots, proxy share full, busy core/handler queue, pool session/sign-in
+  busy, or answer budget full), and network-guard ban 403 refusals (excluding auth/Host/Origin/signature
+  403s and pool-level share bars). Each refused request increments at most one
+  counter matching its final response.
 - The Python node also takes these on its command line: `--mine ADDRESS --threads N`
   (alone), `--join-pool ADDRESS --signin FILE` (a member; the file holds the JSON object
   of `/pool/hello`).
