@@ -97,7 +97,7 @@ and no dev part of a fee (03 §3.1, §4.1).
 The network `rehearsal` has NET_ID `goosecoin-3-rehearsal` and exactly the goosecoin-3 column of
 06 §1: the public test keys where the table says "set at launch", EPOCH_BLOCKS 4,096, START_TARGET
 = MAX // 60,000, the RandomX proof of work, and the empty first state. The RandomX vectors
-(`prim/pow-randomx.jsonl`) use it at the heights around multiples of 4,096.
+(`prim/pow-randomx.jsonl`) use it and `goosecoin-main` at the heights around multiples of 4,096.
 
 Two networks have NET_ID `goosecoin-main`, with every value of its column. `goosecoin-main` is the main chain itself:
 its launch keys (public keys only), GENESIS_TIME and LAUNCH_SEED, so its `chain_id` is the real one. `main-own-keys`
@@ -108,6 +108,7 @@ refuse it.
 
 `main-values-long` has every number of goosecoin-main on goosecoin-3-test, from 10 blocks below the eighth payout day:
 its chain of 2,894 blocks holds the end of a vault hold, a whole vault drip of 2,880 blocks and two payout days.
+`main-values-spread-end` crosses the 24th and final day of the first-payout spread at D = 2,880 (`pile.days` 1 to 0).
 `main-values-rounding` rounds the split of the reward and of a fee without a dev share at every size.
 
 ## Chains (their own kind of file)
@@ -343,6 +344,6 @@ Each count is of an effect that happened, not of an entry that was present:
 - A state file at its largest size. (The first state of goosecoin-3 is the empty state of 05 §5;
   goosecoin-3 starts with fresh balances, file 09.)
 - The one-time change to the state of 01 §9. No version defines one.
-- A whole block mined under RandomX (see above), and any RandomX work under NET_ID goosecoin-main.
+- A whole block mined under RandomX (see above).
 - File 07 and what the oracles do (08 §9). They are not rules on blocks. Of 08 §10 the two record
   layouts and their signatures are covered, by `request` and `keep`.
