@@ -87,7 +87,8 @@ Decided by g on 2026-12-02:
   choosing the fetcher (oracle) keys, with 7 days' notice; g kept that over locking them at launch. It is a
   temporary stopgap: g wants no admin powers on the chain, and keeps this one only until a better
   way to replace a fetcher key is found (08 §3.3). The admin key cannot replace itself.
-- **Science vault: 1-day hold, then a 3-day drip**, the same for everyone (was 7 + 7 days).
+- **Science vault: 1-day hold, then a 3-day drip**, the same for everyone (was 7 + 7 days; changed on
+  2026-12-04 to a 12-hour hold and 24-hour drip).
 - **10,000,000 GOOSE** cap (was 1,000,000) and **30-second blocks** (was 60). The reward divisor
   stays 4,549,684, so a block pays 2.1980 GOOSE at the start and the half-life is about 3 years
   (g's pick). Every other rule counted in blocks is doubled so that it keeps its real time.
