@@ -431,6 +431,15 @@ struct TrackedRound {
 }
 
 #[derive(Debug, Clone)]
+struct TrackedArcadeRun {
+    run_token: String,
+    game: String,
+    created_at: u64,
+    finishing: bool,
+    retryable: bool,
+}
+
+#[derive(Debug, Clone)]
 struct ProvisionalWatch {
     round: String,
     attempt_token: String,
@@ -481,6 +490,7 @@ struct State {
     cancel_uncertain_invoices: HashMap<String, u64>,
     cancelled_invoices: HashMap<String, u64>,
     rounds: HashMap<String, TrackedRound>,
+    arcade_runs: HashMap<String, TrackedArcadeRun>,
     invoices: HashMap<String, TrackedInvoice>,
     invoice_by_remote: HashMap<String, String>,
     drafts: HashMap<String, PaymentDraft>,
@@ -1392,6 +1402,7 @@ impl Faucet {
             "daily_pool": sanitize_daily_pool(obj.get("daily_pool"), self.coin),
             "donation": donation_val,
             "rocket": rocket_val,
+            "arcade": sanitize_arcade_status(obj.get("arcade")),
             "config": sanitize_config(obj.get("config")),
         }))
     }
@@ -1460,6 +1471,479 @@ impl Faucet {
         }))
     }
 
+    pub fn arcade_start(&self, ticket: &SessionTicket, args: &Value) -> Result<Value, String> {
+        reject_unknown_keys(args, &["game"])?;
+        let game = req_str(args, "game")?;
+        if game != "kessler" && game != "scramble" {
+            return Err("choose Kessler Goose or Campus Dash".into());
+        }
+        let _ep = self.endpoint()?;
+        let _start_guard = lock(&self.start_lock);
+        let engine_version: u64 = if game == "kessler" { 2 } else { 1 };
+        let body = json!({
+            "address": ticket.wallet_address,
+            "game": game,
+            "engine_version": engine_version,
+        });
+        let (status, obj) = self.http_json(ticket, "POST", "/api/arcade/start", Some(&body), 20.0, 10.0)?;
+        if status == 404 {
+            return Ok(json!({
+                "started": false,
+                "unsupported": true,
+                "reason": "This faucet server does not enable Kessler Goose or Campus Dash yet.",
+            }));
+        }
+        if status != 200 || obj.get("ok") != Some(&Value::Bool(true)) {
+            let pending_v = obj.get("pending_verification").and_then(Value::as_bool).unwrap_or(false)
+                || obj.get("uncertain").and_then(Value::as_bool).unwrap_or(false);
+            if obj.get("cooldown").is_some()
+                || pending_v
+                || obj.get("daily_pool").is_some()
+                || obj.get("arcade").is_some()
+            {
+                return Ok(json!({
+                    "started": false,
+                    "reason": server_error_words(&obj, "could not start the game"),
+                    "cooldown": sanitize_cooldown(obj.get("cooldown")),
+                    "pending_verification": pending_v,
+                    "arcade": obj.get("arcade").map(|v| sanitize_arcade_status(Some(v))),
+                    "daily_pool": obj.get("daily_pool").map(|v| sanitize_daily_pool(Some(v), self.coin)),
+                    "odds": obj.get("odds").map(|v| sanitize_odds(Some(v), self.coin)),
+                }));
+            }
+            return Err(server_error_words(&obj, "could not start the game"));
+        }
+        let token = obj
+            .get("run_token")
+            .and_then(Value::as_str)
+            .filter(|s| valid_attempt_token(s))
+            .ok_or("the faucet sent an invalid arcade run token")?
+            .to_string();
+        let seed = obj
+            .get("seed")
+            .and_then(Value::as_u64)
+            .filter(|&s| s <= u32::MAX as u64)
+            .ok_or("the faucet sent an invalid arcade seed")?;
+        let cfg = sanitize_arcade_run_config(obj.get("config"), game)?;
+        let handle = new_handle("a")?;
+        let mut st = lock(&self.state);
+        self.verify_ticket_state(&st, ticket)?;
+        let now = now_secs();
+        st.arcade_runs.retain(|_, r| {
+            r.finishing
+                || (r.retryable && now.saturating_sub(r.created_at) <= 26 * 3600)
+                || now.saturating_sub(r.created_at) <= 1800
+        });
+        while st.arcade_runs.len() >= 16 {
+            let oldest = st
+                .arcade_runs
+                .iter()
+                .filter(|(_, r)| !r.finishing && !r.retryable)
+                .min_by_key(|(_, r)| r.created_at)
+                .or_else(|| {
+                    st.arcade_runs
+                        .iter()
+                        .filter(|(_, r)| !r.finishing)
+                        .min_by_key(|(_, r)| r.created_at)
+                })
+                .map(|(k, _)| k.clone());
+            let Some(k) = oldest else { break };
+            st.arcade_runs.remove(&k);
+        }
+        st.arcade_runs.insert(
+            handle.clone(),
+            TrackedArcadeRun {
+                run_token: token,
+                game: game.to_string(),
+                created_at: now,
+                finishing: false,
+                retryable: false,
+            },
+        );
+        Ok(json!({
+            "started": true,
+            "run": handle,
+            "mode": clean_mode(obj.get("mode")),
+            "game": game,
+            "seed": seed,
+            "config": cfg,
+            "arcade": sanitize_arcade_status(obj.get("arcade")),
+            "cooldown": sanitize_cooldown(obj.get("cooldown")),
+            "daily_pool": sanitize_daily_pool(obj.get("daily_pool"), self.coin),
+            "odds": sanitize_odds(obj.get("odds"), self.coin),
+        }))
+    }
+
+    pub fn arcade_finish(&self, ticket: &SessionTicket, args: &Value) -> Result<Value, String> {
+        reject_unknown_keys(args, &["run", "end_tick", "flap_deltas", "tape"])?;
+        let run_handle = req_str(args, "run")?;
+        let end_tick = args
+            .get("end_tick")
+            .and_then(Value::as_u64)
+            .filter(|&t| (1..=10_800).contains(&t))
+            .ok_or("invalid arcade end_tick")?;
+
+        let (run_token, game) = {
+            let mut st = lock(&self.state);
+            self.verify_ticket_state(&st, ticket)?;
+            let r = st
+                .arcade_runs
+                .get_mut(run_handle)
+                .ok_or_else(|| "unknown or expired arcade run; start a fresh flight".to_string())?;
+            if r.finishing {
+                return Err("that arcade run is already being verified".into());
+            }
+            r.finishing = true;
+            (r.run_token.clone(), r.game.clone())
+        };
+
+        let body = if game == "kessler" {
+            let deltas = validate_arcade_int_array(args.get("flap_deltas"), 10_800, 1, 10_800)
+                .inspect_err(|_| {
+                    let mut st = lock(&self.state);
+                    if let Some(r) = st.arcade_runs.get_mut(run_handle) {
+                        r.finishing = false;
+                    }
+                })?;
+            json!({
+                "run_token": run_token,
+                "end_tick": end_tick,
+                "flap_deltas": deltas,
+            })
+        } else {
+            let tape = validate_arcade_int_array(args.get("tape"), 21_600, 0, 10_800)
+                .inspect_err(|_| {
+                    let mut st = lock(&self.state);
+                    if let Some(r) = st.arcade_runs.get_mut(run_handle) {
+                        r.finishing = false;
+                    }
+                })?;
+            json!({
+                "run_token": run_token,
+                "end_tick": end_tick,
+                "tape": tape,
+            })
+        };
+
+        let (status, obj) = match self.http_json(ticket, "POST", "/api/arcade/finish", Some(&body), 45.0, 38.0) {
+            Ok(res) => res,
+            Err(err) => {
+                let mut st = lock(&self.state);
+                if st.wallet_address.as_deref() == Some(ticket.wallet_address.as_str()) {
+                    if let Some(r) = st.arcade_runs.get_mut(run_handle) {
+                        r.finishing = false;
+                        r.retryable = true;
+                    }
+                }
+                return Err(err);
+            }
+        };
+
+        if obj.get("uncertain").and_then(Value::as_bool) == Some(true)
+            || obj.get("pending_verification").and_then(Value::as_bool) == Some(true)
+        {
+            let mut st = lock(&self.state);
+            if st.wallet_address.as_deref() == Some(ticket.wallet_address.as_str()) {
+                st.arcade_runs.remove(run_handle);
+            }
+            drop(st);
+            let pending_txid = sanitize_txid(obj.get("txid"), clean_mode(obj.get("mode")) == "live");
+            let mut watch_round: Option<String> = None;
+            let mut watch_save_ok = true;
+            if let Some(tok) = obj.get("attempt_token").and_then(Value::as_str).filter(|s| valid_attempt_token(s)) {
+                if let Ok(rh) = new_handle("r") {
+                    {
+                        let mut st = lock(&self.state);
+                        if st.wallet_address.as_deref() == Some(ticket.wallet_address.as_str()) {
+                            st.rounds.insert(
+                                rh.clone(),
+                                TrackedRound {
+                                    attempt_token: tok.to_string(),
+                                    created_at: now_secs(),
+                                    claiming: true,
+                                },
+                            );
+                        }
+                    }
+                    watch_save_ok = self.save_provisional_watch(
+                        ticket,
+                        &rh,
+                        tok,
+                        pending_txid.as_str().unwrap_or(""),
+                    );
+                    watch_round = Some(rh);
+                }
+            }
+            return Ok(json!({
+                "outcome": "pending",
+                "game": game,
+                "round": watch_round,
+                "pending_verification": true,
+                "storage_warning": !watch_save_ok,
+                "txid": pending_txid,
+                "reason": "The payout is still being checked. Check your wallet before trying again.",
+                "cooldown": sanitize_cooldown(obj.get("cooldown")),
+            }));
+        }
+
+        if status != 200 || obj.get("ok") != Some(&Value::Bool(true)) {
+            let definitive_retry = ((status == 503 || status == 429)
+                && obj.get("definitive").and_then(Value::as_bool) == Some(true))
+                || status == 502
+                || status == 504;
+            {
+                let mut st = lock(&self.state);
+                if st.wallet_address.as_deref() == Some(ticket.wallet_address.as_str()) {
+                    if definitive_retry {
+                        if let Some(r) = st.arcade_runs.get_mut(run_handle) {
+                            r.finishing = false;
+                            r.retryable = true;
+                        }
+                    } else {
+                        st.arcade_runs.remove(run_handle);
+                    }
+                }
+            }
+            if definitive_retry {
+                return Ok(json!({
+                    "outcome": "retry",
+                    "game": game,
+                    "reason": server_error_words(&obj, "the faucet is temporarily busy; please retry"),
+                    "cooldown": obj.get("cooldown").map(|v| sanitize_cooldown(Some(v))),
+                    "daily_pool": obj.get("daily_pool").map(|v| sanitize_daily_pool(Some(v), self.coin)),
+                }));
+            }
+            if status == 400 && obj.get("valid") == Some(&Value::Bool(false)) {
+                return Ok(json!({
+                    "outcome": "rejected",
+                    "valid": false,
+                    "game": game,
+                    "reason": server_error_words(&obj, "run could not be verified"),
+                    "arcade": sanitize_arcade_status(obj.get("arcade")),
+                }));
+            }
+            return Ok(json!({
+                "outcome": "error",
+                "retryable": false,
+                "game": game,
+                "reason": server_error_words(&obj, "could not finish the arcade run"),
+                "arcade": obj.get("arcade").map(|v| sanitize_arcade_status(Some(v))),
+            }));
+        }
+
+        {
+            let mut st = lock(&self.state);
+            if st.wallet_address.as_deref() == Some(ticket.wallet_address.as_str()) {
+                st.arcade_runs.remove(run_handle);
+            }
+        }
+
+        let outcome = obj.get("outcome").and_then(Value::as_str).unwrap_or("");
+        let verified = sanitize_arcade_verified(obj.get("verified"));
+        if outcome == "continue" || outcome == "bust" {
+            return Ok(json!({
+                "outcome": outcome,
+                "game": game,
+                "verified": verified,
+                "arcade": sanitize_arcade_status(obj.get("arcade")),
+                "cooldown": sanitize_cooldown(obj.get("cooldown")),
+                "stats": obj.get("stats").map(|v| sanitize_stats(Some(v), self.coin)),
+                "daily_pool": sanitize_daily_pool(obj.get("daily_pool"), self.coin),
+                "odds": sanitize_odds(obj.get("odds"), self.coin),
+            }));
+        }
+
+        if outcome != "claim" {
+            return Err("the faucet returned an unexpected arcade outcome".into());
+        }
+        let decoded = decode_claim_fields(&obj, &ticket.wallet_address, self.coin)?;
+        let is_live = decoded["mode"].as_str() == Some("live");
+        let confirmed = obj.get("confirmed").and_then(Value::as_bool).unwrap_or(!is_live);
+        let conf_status = if confirmed { "confirmed" } else { "pending" };
+        let mut watch_round: Option<String> = None;
+        let mut watch_save_ok = true;
+        if !confirmed {
+            if let Some(tok) = obj.get("attempt_token").and_then(Value::as_str).filter(|s| valid_attempt_token(s)) {
+                if let Ok(rh) = new_handle("r") {
+                    {
+                        let mut st = lock(&self.state);
+                        if st.wallet_address.as_deref() == Some(ticket.wallet_address.as_str()) {
+                            st.rounds.insert(
+                                rh.clone(),
+                                TrackedRound {
+                                    attempt_token: tok.to_string(),
+                                    created_at: now_secs(),
+                                    claiming: true,
+                                },
+                            );
+                        }
+                    }
+                    watch_save_ok = self.save_provisional_watch(
+                        ticket,
+                        &rh,
+                        tok,
+                        decoded["txid"].as_str().unwrap_or(""),
+                    );
+                    watch_round = Some(rh);
+                }
+            }
+        }
+        Ok(json!({
+            "outcome": "claim",
+            "auto_goal": obj.get("auto_goal").and_then(Value::as_bool).unwrap_or(false),
+            "game": game,
+            "round": watch_round,
+            "mode": decoded["mode"],
+            "egg_type": decoded["egg_type"],
+            "amount_goose": decoded["amount_goose"],
+            "txid": decoded["txid"],
+            "confirmed": confirmed,
+            "confirmation_status": conf_status,
+            "storage_warning": !watch_save_ok,
+            "pending_verification": false,
+            "verified": verified,
+            "arcade": sanitize_arcade_status(obj.get("arcade")),
+            "cooldown": decoded["cooldown"],
+            "stats": decoded["stats"],
+            "recent_claims": decoded["recent_claims"],
+            "daily_pool": decoded["daily_pool"],
+            "odds": decoded["odds"],
+        }))
+    }
+
+    pub fn arcade_cashout(&self, ticket: &SessionTicket, args: &Value) -> Result<Value, String> {
+        reject_unknown_keys(args, &[])?;
+        let _ep = self.endpoint()?;
+        let body = json!({
+            "address": ticket.wallet_address,
+        });
+        let (status, obj) = self.http_json(ticket, "POST", "/api/arcade/cashout", Some(&body), 45.0, 38.0)?;
+        let game = match obj.get("game").and_then(Value::as_str) {
+            Some("kessler") => "kessler",
+            Some("scramble") => "scramble",
+            _ => "kessler",
+        };
+        if obj.get("uncertain").and_then(Value::as_bool) == Some(true)
+            || obj.get("pending_verification").and_then(Value::as_bool) == Some(true)
+        {
+            let pending_txid = sanitize_txid(obj.get("txid"), clean_mode(obj.get("mode")) == "live");
+            let mut watch_round: Option<String> = None;
+            let mut watch_save_ok = true;
+            if let Some(tok) = obj.get("attempt_token").and_then(Value::as_str).filter(|s| valid_attempt_token(s)) {
+                if let Ok(rh) = new_handle("r") {
+                    {
+                        let mut st = lock(&self.state);
+                        if st.wallet_address.as_deref() == Some(ticket.wallet_address.as_str()) {
+                            st.rounds.insert(
+                                rh.clone(),
+                                TrackedRound {
+                                    attempt_token: tok.to_string(),
+                                    created_at: now_secs(),
+                                    claiming: true,
+                                },
+                            );
+                        }
+                    }
+                    watch_save_ok = self.save_provisional_watch(
+                        ticket,
+                        &rh,
+                        tok,
+                        pending_txid.as_str().unwrap_or(""),
+                    );
+                    watch_round = Some(rh);
+                }
+            }
+            return Ok(json!({
+                "outcome": "pending",
+                "game": game,
+                "round": watch_round,
+                "pending_verification": true,
+                "storage_warning": !watch_save_ok,
+                "txid": pending_txid,
+                "reason": "The payout is still being checked. Check your wallet before trying again.",
+                "cooldown": sanitize_cooldown(obj.get("cooldown")),
+            }));
+        }
+        if status != 200 || obj.get("ok") != Some(&Value::Bool(true)) {
+            let definitive_retry = ((status == 503 || status == 429)
+                && obj.get("definitive").and_then(Value::as_bool) == Some(true))
+                || status == 502
+                || status == 504;
+            if definitive_retry {
+                return Ok(json!({
+                    "outcome": "retry",
+                    "game": game,
+                    "reason": server_error_words(&obj, "the faucet is temporarily busy; please retry"),
+                    "cooldown": obj.get("cooldown").map(|v| sanitize_cooldown(Some(v))),
+                    "daily_pool": obj.get("daily_pool").map(|v| sanitize_daily_pool(Some(v), self.coin)),
+                }));
+            }
+            return Ok(json!({
+                "outcome": "error",
+                "retryable": false,
+                "game": game,
+                "reason": server_error_words(&obj, "could not cash out the arcade nest"),
+                "arcade": obj.get("arcade").map(|v| sanitize_arcade_status(Some(v))),
+            }));
+        }
+        if obj.get("outcome").and_then(Value::as_str) != Some("claim") {
+            return Err("the faucet returned an unexpected arcade cashout outcome".into());
+        }
+        let decoded = decode_claim_fields(&obj, &ticket.wallet_address, self.coin)?;
+        let is_live = decoded["mode"].as_str() == Some("live");
+        let confirmed = obj.get("confirmed").and_then(Value::as_bool).unwrap_or(!is_live);
+        let conf_status = if confirmed { "confirmed" } else { "pending" };
+        let mut watch_round: Option<String> = None;
+        let mut watch_save_ok = true;
+        if !confirmed {
+            if let Some(tok) = obj.get("attempt_token").and_then(Value::as_str).filter(|s| valid_attempt_token(s)) {
+                if let Ok(rh) = new_handle("r") {
+                    {
+                        let mut st = lock(&self.state);
+                        if st.wallet_address.as_deref() == Some(ticket.wallet_address.as_str()) {
+                            st.rounds.insert(
+                                rh.clone(),
+                                TrackedRound {
+                                    attempt_token: tok.to_string(),
+                                    created_at: now_secs(),
+                                    claiming: true,
+                                },
+                            );
+                        }
+                    }
+                    watch_save_ok = self.save_provisional_watch(
+                        ticket,
+                        &rh,
+                        tok,
+                        decoded["txid"].as_str().unwrap_or(""),
+                    );
+                    watch_round = Some(rh);
+                }
+            }
+        }
+        Ok(json!({
+            "outcome": "claim",
+            "auto_goal": obj.get("auto_goal").and_then(Value::as_bool).unwrap_or(false),
+            "game": game,
+            "round": watch_round,
+            "mode": decoded["mode"],
+            "egg_type": decoded["egg_type"],
+            "amount_goose": decoded["amount_goose"],
+            "txid": decoded["txid"],
+            "confirmed": confirmed,
+            "confirmation_status": conf_status,
+            "storage_warning": !watch_save_ok,
+            "pending_verification": false,
+            "verified": sanitize_arcade_verified(obj.get("verified")),
+            "arcade": sanitize_arcade_status(obj.get("arcade")),
+            "cooldown": decoded["cooldown"],
+            "stats": decoded["stats"],
+            "recent_claims": decoded["recent_claims"],
+            "daily_pool": decoded["daily_pool"],
+            "odds": decoded["odds"],
+        }))
+    }
+
     /// Fair-use & anti-abuse notice: This faucet distributes limited community-funded GOOSE to
     /// human players for onboarding and testing. Server-side validation enforces all speed, timing,
     /// cooldown, egg, KO, and invoice rules. Writing bots, synthetic trajectory generators,
@@ -1523,7 +2007,6 @@ impl Faucet {
             "odds": sanitize_odds(obj.get("odds"), self.coin),
         }))
     }
-
     /// Fair-use & anti-abuse notice: Claims are intended solely for genuine interactive gameplay.
     /// Automated trajectory synthesis, scripted farming, multi-account cooldown evasion, or altered
     /// client claims drain shared community faucet funds and violate intended use; automated
@@ -3287,6 +3770,7 @@ fn sanitize_cooldown(v: Option<&Value>) -> Value {
     let reason = match m.get("reason").and_then(Value::as_str) {
         Some("claim") => Value::String("claim".into()),
         Some("bite") => Value::String("bite".into()),
+        Some("bust") => Value::String("bust".into()),
         Some("verifying") => Value::String("verifying".into()),
         _ => Value::Null,
     };
@@ -3332,15 +3816,185 @@ fn sanitize_recent(v: Option<&Value>, coin: u64) -> Value {
             .into_iter()
             .find_map(sanitize_payout_address)
             .unwrap_or_else(|| "goose1…".into());
+        let game = match m.get("game").and_then(Value::as_str) {
+            Some("kessler") => "kessler",
+            Some("scramble") => "scramble",
+            _ => "nest_sneak",
+        };
         out.push(json!({
             "address_masked": address_masked,
             "egg_type": egg_type,
             "amount_goose": amount_goose,
             "txid": sanitize_txid(m.get("txid"), false),
             "ts": clamp_ts_u64(m.get("ts"), 4_102_444_800),
+            "game": game,
         }));
     }
     Value::Array(out)
+}
+
+fn validate_arcade_int_array(v: Option<&Value>, max_len: usize, lo: i64, hi: i64) -> Result<Vec<i64>, String> {
+    let arr = v.and_then(Value::as_array).ok_or("missing arcade replay tape")?;
+    if arr.len() > max_len {
+        return Err("arcade replay tape exceeds maximum length".into());
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(n) = item.as_i64() else {
+            return Err("arcade replay tape contains a non-integer entry".into());
+        };
+        if n < lo || n > hi {
+            return Err("arcade replay tape contains an out-of-range value".into());
+        }
+        out.push(n);
+    }
+    Ok(out)
+}
+
+fn sanitize_arcade_loot(v: Option<&Value>) -> Value {
+    let m = v.and_then(Value::as_object);
+    let get = |k: &str| {
+        m.and_then(|o| o.get(k))
+            .and_then(Value::as_u64)
+            .map(|n| n.min(100_000))
+            .unwrap_or(0)
+    };
+    json!({
+        "coin": get("coin"),
+        "white": get("white"),
+        "brown": get("brown"),
+        "speckled": get("speckled"),
+        "bronze": get("bronze"),
+        "silver": get("silver"),
+        "golden": get("golden"),
+    })
+}
+
+fn sanitize_arcade_status(v: Option<&Value>) -> Value {
+    let Some(m) = v.and_then(Value::as_object) else {
+        return json!({
+            "enabled": false,
+            "games": [],
+            "max_free_tries": 3,
+            "min_cashout_units": 1_000_000,
+            "basket_cap_units": 100_000_000,
+            "session": {
+                "active": false,
+                "game": "",
+                "basket_units": 0,
+                "free_tries_left": 3,
+                "extra_flight_used": false,
+                "cashout_ready": false,
+                "loot": sanitize_arcade_loot(None),
+            }
+        });
+    };
+    let enabled = m.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+    let mut games = Vec::new();
+    if let Some(arr) = m.get("games").and_then(Value::as_array) {
+        for g in arr.iter().take(4) {
+            if let Some(s) = g.as_str() {
+                if s == "kessler" || s == "scramble" {
+                    games.push(Value::String(s.to_string()));
+                }
+            }
+        }
+    }
+    let sm = m.get("session").and_then(Value::as_object);
+    let s_game = match sm.and_then(|o| o.get("game")).and_then(Value::as_str) {
+        Some("kessler") => "kessler",
+        Some("scramble") => "scramble",
+        _ => "",
+    };
+    json!({
+        "enabled": enabled,
+        "games": games,
+        "max_free_tries": clamp_u64(m.get("max_free_tries"), 1, 5, 3),
+        "min_cashout_units": clamp_u64(m.get("min_cashout_units"), 1, 100_000_000, 1_000_000),
+        "basket_cap_units": clamp_u64(m.get("basket_cap_units"), 1_000_000, 100_000_000, 100_000_000),
+        "session": {
+            "active": sm.and_then(|o| o.get("active")).and_then(Value::as_bool).unwrap_or(false),
+            "game": s_game,
+            "basket_units": clamp_u64(sm.and_then(|o| o.get("basket_units")), 0, 100_000_000, 0),
+            "free_tries_left": clamp_u64(sm.and_then(|o| o.get("free_tries_left")), 0, 5, 3),
+            "extra_flight_used": sm.and_then(|o| o.get("extra_flight_used")).and_then(Value::as_bool).unwrap_or(false),
+            "cashout_ready": sm.and_then(|o| o.get("cashout_ready")).and_then(Value::as_bool).unwrap_or(false),
+            "loot": sanitize_arcade_loot(sm.and_then(|o| o.get("loot"))),
+        }
+    })
+}
+
+fn sanitize_arcade_run_config(v: Option<&Value>, game: &str) -> Result<Value, String> {
+    let m = v.and_then(Value::as_object).ok_or("the faucet sent an invalid arcade run config")?;
+    let run_cap = m
+        .get("runCapUnits")
+        .and_then(Value::as_u64)
+        .filter(|&n| (1..=100_000_000).contains(&n))
+        .ok_or("invalid arcade runCapUnits")?;
+    let start_basket = m
+        .get("startBasketUnits")
+        .and_then(Value::as_u64)
+        .filter(|&n| n < 100_000_000)
+        .ok_or("invalid arcade startBasketUnits")?;
+    let allow_extra = m.get("canSpawnExtraFlight").and_then(Value::as_bool).unwrap_or(false);
+    let max_ticks = m
+        .get("maxTicks")
+        .and_then(Value::as_u64)
+        .filter(|&n| (1..=10_800).contains(&n))
+        .unwrap_or(10_800);
+    if game == "scramble" {
+        let esc_mult = clamp_u64(m.get("escapeBonusMult"), 1, 20, 5);
+        Ok(json!({
+            "runCapUnits": run_cap,
+            "startBasketUnits": start_basket,
+            "canSpawnExtraFlight": allow_extra,
+            "escapeBonusMult": esc_mult,
+            "maxTicks": max_ticks,
+        }))
+    } else {
+        let engine_ver = m
+            .get("engineVersion")
+            .and_then(Value::as_u64)
+            .filter(|&v| v == 1 || v == 2)
+            .unwrap_or(2);
+        Ok(json!({
+            "runCapUnits": run_cap,
+            "startBasketUnits": start_basket,
+            "canSpawnExtraFlight": allow_extra,
+            "maxTicks": max_ticks,
+            "engineVersion": engine_ver,
+        }))
+    }
+}
+
+fn sanitize_arcade_verified(v: Option<&Value>) -> Value {
+    let Some(m) = v.and_then(Value::as_object) else {
+        return json!({
+            "valid": false,
+            "dead": false,
+            "earnedUnits": 0,
+            "extraFlights": 0,
+            "checksum": 0,
+            "deathReason": "",
+            "endTick": 0,
+            "score": 0,
+        });
+    };
+    let reason = m
+        .get("deathReason")
+        .and_then(Value::as_str)
+        .map(|s| s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(32).collect::<String>())
+        .unwrap_or_default();
+    json!({
+        "valid": m.get("valid").and_then(Value::as_bool).unwrap_or(false),
+        "dead": m.get("dead").and_then(Value::as_bool).unwrap_or(false),
+        "earnedUnits": clamp_u64(m.get("earnedUnits"), 0, 100_000_000, 0),
+        "extraFlights": clamp_u64(m.get("extraFlights"), 0, 2, 0),
+        "checksum": clamp_u64(m.get("checksum"), 0, u32::MAX as u64, 0),
+        "deathReason": reason,
+        "endTick": clamp_u64(m.get("endTick"), 0, 10_800, 0),
+        "score": clamp_u64(m.get("score"), 0, 100_000, 0),
+    })
 }
 
 fn sanitize_odds(v: Option<&Value>, coin: u64) -> Value {
@@ -7304,5 +7958,205 @@ mod tests {
         f.status(&s, &json!({})).unwrap();
         f.rocket_fire(&s, &json!({})).unwrap();
         assert_eq!(lock(&f.state).pending_fire_key.as_deref(), Some("wf_newer"));
+    }
+
+    #[test]
+    fn arcade_sanitizers_and_bridge_roundtrip_work() {
+        let cd = sanitize_cooldown(Some(&json!({ "active": true, "retry_after_secs": 1200, "reason": "bust", "until_ts": 1700000000 })));
+        assert_eq!(cd["reason"], "bust");
+
+        let rec = sanitize_recent(
+            Some(&json!([
+                { "address_masked": "goose1abcd…wxyz", "egg_type": "golden", "amount_goose": "1.00", "txid": "a".repeat(64), "ts": 1700000000, "game": "kessler" },
+                { "address_masked": "goose1abcd…wxyz", "egg_type": "white", "amount_goose": "0.10", "txid": "b".repeat(64), "ts": 1700000001, "game": "unknown_injected" }
+            ])),
+            100_000_000,
+        );
+        assert_eq!(rec[0]["game"], "kessler");
+        assert_eq!(rec[1]["game"], "nest_sneak");
+
+        assert!(validate_arcade_int_array(Some(&json!([1, 2, 3])), 10, 1, 100).is_ok());
+        assert!(validate_arcade_int_array(Some(&json!([0])), 10, 1, 100).is_err());
+
+        let finish_calls = Arc::new(AtomicUsize::new(0));
+        let fc = finish_calls.clone();
+        let (f, s, _dir) = overlap_faucet("arcade-roundtrip", move |path, _f| match path {
+            "/api/arcade/start" => Some((
+                200,
+                json!({
+                    "ok": true,
+                    "started": true,
+                    "mode": "demo",
+                    "run_token": "ar_secret_run_token_001",
+                    "game": "kessler",
+                    "seed": 424242,
+                    "config": { "runCapUnits": 100000000, "startBasketUnits": 0, "canSpawnExtraFlight": false, "maxTicks": 10800 },
+                    "arcade": { "enabled": true, "games": ["kessler", "scramble"], "session": { "active": true, "game": "kessler", "basket_units": 0, "free_tries_left": 2 } }
+                }),
+            )),
+            "/api/arcade/finish" => {
+                if fc.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return Some((
+                        429,
+                        json!({
+                            "ok": false,
+                            "definitive": true,
+                            "game": "kessler",
+                            "reason": "subnet_hourly_cap",
+                            "error": "The nest is busy right now — your Nest was preserved; please retry shortly."
+                        }),
+                    ));
+                }
+                Some((
+                    200,
+                    json!({
+                        "ok": true,
+                        "outcome": "continue",
+                        "game": "kessler",
+                        "verified": { "valid": true, "dead": true, "earnedUnits": 12000000, "extraFlights": 0, "checksum": 12345, "deathReason": "ground", "endTick": 90, "score": 4 },
+                        "arcade": { "enabled": true, "games": ["kessler", "scramble"], "session": { "active": true, "game": "kessler", "basket_units": 12000000, "free_tries_left": 2 } }
+                    }),
+                ))
+            }
+            _ => status_with(Value::Null),
+        });
+
+        let started = f.arcade_start(&s, &json!({ "game": "kessler" })).unwrap();
+        assert_eq!(started["started"], true);
+        let run_handle = started["run"].as_str().unwrap().to_string();
+        assert!(run_handle.starts_with("a_"), "raw server token must stay opaque");
+        assert!(started.get("run_token").is_none());
+
+        let retry = f
+            .arcade_finish(&s, &json!({ "run": run_handle, "end_tick": 90, "flap_deltas": [15, 20] }))
+            .unwrap();
+        assert_eq!(retry["outcome"], "retry");
+        assert!(lock(&f.state).arcade_runs.contains_key(&run_handle), "retryable 429/503 must preserve run handle");
+
+        let fin = f
+            .arcade_finish(&s, &json!({ "run": run_handle, "end_tick": 90, "flap_deltas": [15, 20] }))
+            .unwrap();
+        assert_eq!(fin["outcome"], "continue");
+        assert_eq!(fin["verified"]["earnedUnits"], 12_000_000);
+        assert!(lock(&f.state).arcade_runs.is_empty());
+    }
+
+    #[test]
+    fn arcade_finish_non_retryable_error_removes_handle_and_cooldown_retry_keeps_handle() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_c = Arc::clone(&calls);
+        let (f, s, _dir) = overlap_faucet("arcade-retry-err", move |path, _f| match path {
+            "/api/arcade/start" => Some((
+                200,
+                json!({
+                    "ok": true,
+                    "started": true,
+                    "mode": "demo",
+                    "run_token": "ar_secret_run_token_002",
+                    "game": "kessler",
+                    "seed": 777777,
+                    "config": { "runCapUnits": 100000000, "startBasketUnits": 0, "canSpawnExtraFlight": false, "maxTicks": 10800, "engineVersion": 2 },
+                    "arcade": { "enabled": true, "games": ["kessler", "scramble"], "session": { "active": true, "game": "kessler", "basket_units": 0, "free_tries_left": 2 } }
+                }),
+            )),
+            "/api/arcade/finish" => {
+                let n = calls_c.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    return Some((
+                        429,
+                        json!({
+                            "ok": false,
+                            "definitive": true,
+                            "game": "kessler",
+                            "reason": "cooldown_active",
+                            "error": "Cooldown active — your Nest was preserved; please retry after cooldown.",
+                            "cooldown": { "active": true, "retry_after_secs": 300, "reason": "bite" }
+                        }),
+                    ));
+                }
+                Some((
+                    409,
+                    json!({
+                        "ok": false,
+                        "game": "kessler",
+                        "error": "Arcade run expired — please start a fresh flight."
+                    }),
+                ))
+            }
+            _ => status_with(Value::Null),
+        });
+
+        let started = f.arcade_start(&s, &json!({ "game": "kessler" })).unwrap();
+        assert_eq!(started["config"]["engineVersion"], 2);
+        let run_handle = started["run"].as_str().unwrap().to_string();
+
+        // Retryable 429 cooldown_active keeps handle AND forwards cooldown to UI
+        let r1 = f
+            .arcade_finish(&s, &json!({ "run": run_handle, "end_tick": 90, "flap_deltas": [15, 20] }))
+            .unwrap();
+        assert_eq!(r1["outcome"], "retry");
+        assert_eq!(r1["cooldown"]["active"], true);
+        assert!(lock(&f.state).arcade_runs.contains_key(&run_handle));
+
+        // Non-retryable 409 returns structured outcome="error" (retryable=false) and removes handle cleanly
+        let r2 = f
+            .arcade_finish(&s, &json!({ "run": run_handle, "end_tick": 90, "flap_deltas": [15, 20] }))
+            .unwrap();
+        assert_eq!(r2["outcome"], "error");
+        assert_eq!(r2["retryable"], false);
+        assert!(lock(&f.state).arcade_runs.is_empty());
+    }
+
+    #[test]
+    fn arcade_cashout_sanitizes_retry_and_claim() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_c = Arc::clone(&calls);
+        let (f, s, _dir) = overlap_faucet("arcade-cashout", move |path, _f| match path {
+            "/api/arcade/cashout" => {
+                let n = calls_c.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    return Some((
+                        503,
+                        json!({
+                            "ok": false,
+                            "definitive": true,
+                            "game": "scramble",
+                            "reason": "payout_in_progress",
+                            "error": "Another payout is already in progress — your Nest was preserved; please retry in a moment."
+                        }),
+                    ));
+                }
+                Some((
+                    200,
+                    json!({
+                        "ok": true,
+                        "outcome": "claim",
+                        "auto_goal": false,
+                        "game": "scramble",
+                        "egg_type": "brown",
+                        "amount_goose": "0.30",
+                        "txid": "demo_".to_string() + &"b".repeat(56),
+                        "mode": "demo",
+                        "confirmed": true,
+                        "arcade": {
+                            "enabled": true,
+                            "games": ["kessler", "scramble"],
+                            "session": { "active": false, "game": "", "basket_units": 0, "free_tries_left": 3, "cashout_ready": false }
+                        },
+                        "cooldown": { "active": true, "retry_after_secs": 1200, "reason": "claim" }
+                    }),
+                ))
+            }
+            _ => status_with(Value::Null),
+        });
+
+        let r1 = f.arcade_cashout(&s, &json!({})).unwrap();
+        assert_eq!(r1["outcome"], "retry");
+        assert_eq!(r1["game"], "scramble");
+
+        let r2 = f.arcade_cashout(&s, &json!({})).unwrap();
+        assert_eq!(r2["outcome"], "claim");
+        assert_eq!(r2["amount_goose"], "0.3");
+        assert_eq!(r2["arcade"]["session"]["cashout_ready"], false);
     }
 }

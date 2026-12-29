@@ -994,7 +994,8 @@
   WIRE.pool = () => GOOSE_POOL.wire(PX);
   ACT['pool-miner'] = t => GOOSE_POOL.minerSheet(t);
   /* ================= FAUCET: Grab a Goose Egg (faucet.js, desktop capability only) ================= */
-  const FX = { S, call, esc, num, shortA, ago, head, every, onLeave, openSheet, pullWallet, copyText, toast, oops, openSend, setSet, show, $, RM };
+  const faucetHead = (tabsHtml, more = '') => `<header class="top gf-top"><div class="gf-top-play"><h1 class="title">Faucet</h1>${tabsHtml}</div>${bugBtn('fab')}${pills(more)}</header>`;
+  const FX = { S, call, esc, num, shortA, ago, head, faucetHead, every, onLeave, openSheet, pullWallet, copyText, toast, oops, openSend, setSet, show, $, RM };
   V.faucet = () => GOOSE_FAUCET.view(FX);
   WIRE.faucet = () => GOOSE_FAUCET.wire(FX);
   /* ================= LEADERBOARD: team 79's place on Kessler@Home and its climb (board.js) ================= */

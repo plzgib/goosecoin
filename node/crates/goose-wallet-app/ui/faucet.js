@@ -34,6 +34,7 @@ const GOOSE_FAUCET = (() => {
 
   let PX = null;
   let ST = null;
+  let LAST_GAME = 'sneak';
   let START_CHAIN = Promise.resolve();
   let INVOICE_CREATE_IN_FLIGHT = false;
   let PENDING_CLAIM = { address: '', round: null };
@@ -518,6 +519,7 @@ const GOOSE_FAUCET = (() => {
     };
     return {
       alive: true,
+      game: LAST_GAME,
       tab: 'odds',
       flipMode: null,
       fuelCelebrate: false,
@@ -565,7 +567,22 @@ const GOOSE_FAUCET = (() => {
         </section>`;
     }
     const devBadge = f.dev ? '<span class="pill gf-dev-pill"><i></i>Dev server</span>' : '';
-    return `${px.head('Faucet', 'Sneak slowly to the nest and grab a Goose egg', devBadge)}
+    const hasArcade = typeof GOOSE_FAUCET_ARCADE !== 'undefined';
+    const g = hasArcade ? LAST_GAME : 'sneak';
+    const sndOn = typeof GOOSE_ARCADE !== 'undefined' && GOOSE_ARCADE.SFX && !GOOSE_ARCADE.SFX.isMuted();
+    const sndVol = typeof GOOSE_ARCADE !== 'undefined' && GOOSE_ARCADE.SFX && GOOSE_ARCADE.SFX.getVolume ? Math.round(GOOSE_ARCADE.SFX.getVolume() * 100) : 80;
+    const sndLbl = sndOn ? 'Mute sound effects (hold for volume)' : 'Unmute sound effects (hold for volume)';
+    const tabsHtml = hasArcade
+      ? `<div class="arcade-seg" role="tablist" aria-label="Select faucet game">
+          <button type="button" data-gfgame="sneak" role="tab" aria-selected="${g === 'sneak' ? 'true' : 'false'}">Nest Raid</button>
+          <button type="button" data-gfgame="flappy" role="tab" aria-selected="${g === 'flappy' ? 'true' : 'false'}">Kessler Goose</button>
+          <button type="button" data-gfgame="scramble" role="tab" aria-selected="${g === 'scramble' ? 'true' : 'false'}">Campus Dash</button>
+        </div>`
+      : '';
+    const hdr = (hasArcade && px.faucetHead)
+      ? px.faucetHead(tabsHtml, devBadge)
+      : px.head('Faucet', 'Sneak slowly to the nest and grab a Goose egg', devBadge);
+    return `${hdr}
       <div class="gf-banner bad" id="gf-err" role="alert" hidden></div>
       <div class="gf-banner warn" id="gf-warn" hidden></div>
       <div class="gf-layout">
@@ -573,6 +590,7 @@ const GOOSE_FAUCET = (() => {
           <div class="card key gf-nest-card">
             <div class="gf-canvas-shell" id="gf-canvas-shell">
               <canvas id="gf-canvas" width="704" height="594" tabindex="0" aria-label="Goose nest faucet game. Press Enter or Space to start sneaking, use Arrow keys to move slowly to the egg and back to the bottom pad, or Escape to cancel."></canvas>
+              <canvas id="gf-arcade-canvas" width="768" height="540" hidden></canvas>
               <div class="gf-nest-overlay" id="gf-lock-overlay" hidden>
                 <div class="gf-overlay-card" id="gf-overlay-card"></div>
                 <div class="gf-overlay-status-pad" id="gf-overlay-status-pad" hidden>
@@ -588,21 +606,37 @@ const GOOSE_FAUCET = (() => {
                 <div class="gf-meter-fill" id="gf-meter-fill"></div>
               </div>
               <span class="mono gf-alert-pct" id="gf-meter-pct">0%</span>
+              <div class="gf-sound-wrap" id="gf-sound-wrap">
+                <div class="gf-vol-pop" id="gf-vol-pop" hidden>
+                  <span class="mono gf-vol-pct" id="gf-vol-pct">${sndOn ? sndVol : 0}%</span>
+                  <div class="gf-vol-track" id="gf-vol-track" role="slider" tabindex="0" aria-label="Sound volume" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${sndOn ? sndVol : 0}">
+                    <div class="gf-vol-fill" id="gf-vol-fill" style="height:${sndOn ? sndVol : 0}%"></div>
+                    <div class="gf-vol-thumb" id="gf-vol-thumb" style="bottom:${sndOn ? sndVol : 0}%"></div>
+                  </div>
+                </div>
+                <button type="button" class="gf-sound-btn" id="gf-sound-toggle" aria-pressed="${sndOn ? 'true' : 'false'}" aria-label="${sndLbl}" title="${sndLbl}">
+                  <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M4 9.5v5h4l5 4.5V5L8 9.5H4z"/>
+                    <path class="snd-wave" d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/>
+                    <path class="snd-mute" d="M16.5 9.5l5 5M21.5 9.5l-5 5"/>
+                  </svg>
+                </button>
+              </div>
             </div>
 
             <div class="gf-foot-bar">
               <div class="gf-mini-stats" aria-label="Nest activity">
                 <div class="gf-mini-stat">
                   <span class="gf-mini-num" id="gf-st-claims">0</span>
-                  <span class="gf-mini-lbl">Eggs claimed</span>
+                  <span class="gf-mini-lbl" id="gf-st-claims-lbl">Eggs claimed</span>
                 </div>
                 <div class="gf-mini-stat gf-mini-gold">
                   <span class="gf-mini-num" id="gf-st-golden">0</span>
-                  <span class="gf-mini-lbl">Golden eggs</span>
+                  <span class="gf-mini-lbl" id="gf-st-golden-lbl">Golden eggs</span>
                 </div>
                 <div class="gf-mini-stat gf-mini-clay">
                   <span class="gf-mini-num" id="gf-st-bites">0</span>
-                  <span class="gf-mini-lbl">Goose bites</span>
+                  <span class="gf-mini-lbl" id="gf-st-bites-lbl">Goose bites</span>
                 </div>
               </div>
             </div>
@@ -612,7 +646,7 @@ const GOOSE_FAUCET = (() => {
         <aside class="gf-info-col">
           <div class="gf-flip-tabs" role="tablist" aria-label="Nest info, odds, and latest payouts">
             <button type="button" class="gf-flip-tab" data-gftab="info" role="tab" aria-selected="false">Info</button>
-            <button type="button" class="gf-flip-tab" data-gftab="odds" role="tab" aria-selected="true">Odds</button>
+            <button type="button" class="gf-flip-tab" data-gftab="odds" id="gf-tab-odds" role="tab" aria-selected="true">${g === 'sneak' ? 'Odds' : 'Rewards'}</button>
             <button type="button" class="gf-flip-tab gf-tab-payouts" data-gftab="payouts" role="tab" aria-selected="false">
               Payouts
             </button>
@@ -625,7 +659,8 @@ const GOOSE_FAUCET = (() => {
             </div>
           </div>
 
-          <div class="gf-rk-flip-stage">
+          <section class="card gf-rocket-card gf-basket-compact" id="gf-arcade-nest" hidden></section>
+          <div class="gf-rk-flip-stage" id="gf-rk-stage">
             <div class="gf-rk-flip-inner" id="gf-rk-flip-inner">
               <section class="card gf-rocket-card gf-rk-flip-front" id="gf-rocket-card">
                 <div class="gf-rocket-head">
@@ -676,9 +711,169 @@ const GOOSE_FAUCET = (() => {
       st.scene.repairCampusIfNeeded();
       if (wasClaim) st.scene.triggerEggRefillAnim();
     }
+    if (st.game !== 'sneak' && typeof GOOSE_FAUCET_ARCADE !== 'undefined') {
+      GOOSE_FAUCET_ARCADE.onCooldownExpired();
+    }
     renderAll();
     requestSceneRender(st);
     pullStatus(false);
+  }
+
+  function isGameSwitchBusy(st) {
+    if (!isAliveState(st)) return true;
+    const a = st.app;
+    const sneakBusy = a.phase === 'sneaking' || a.phase === 'carrying' || a.phase === 'grabbed' || a.phase === 'holding' || a.phase === 'bitten'
+      || a.pickupPending || a.bitePending || a.verifyingClaim || st.launchHold.active || st.launchHold.busy || isRocketMidFlight(a);
+    const arcBusy = typeof GOOSE_FAUCET_ARCADE !== 'undefined' && GOOSE_FAUCET_ARCADE.isBusy();
+    return Boolean(sneakBusy || arcBusy);
+  }
+
+  function syncGameSwitcher(st) {
+    if (!isAliveState(st)) return;
+    const busy = isGameSwitchBusy(st);
+    document.querySelectorAll('[data-gfgame]').forEach(btn => {
+      btn.setAttribute('aria-selected', btn.dataset.gfgame === st.game ? 'true' : 'false');
+      btn.disabled = busy;
+    });
+    const oddsTab = PX.$('#gf-tab-odds');
+    if (oddsTab) setText(oddsTab, st.game === 'sneak' ? 'Odds' : 'Rewards');
+  }
+
+  function makeArcadeHost(st) {
+    const $ = PX.$;
+    return {
+      call: (method, args) => PX.call(method, args),
+      toast: (title, sub, ms, tone) => PX.toast(title, sub, ms, tone),
+      oops: e => PX.oops(e),
+      overlayEl: () => $('#gf-lock-overlay'),
+      overlayCardEl: () => $('#gf-overlay-card'),
+      overlayPadEl: () => $('#gf-overlay-status-pad'),
+      hideOverlay: () => {
+        const ov = $('#gf-lock-overlay');
+        if (ov) ov.hidden = true;
+        st.lastOverlayHtml = '';
+      },
+      inCooldown: () => Boolean(st.app.cooldown.active),
+      isPoolEmpty: () => Boolean(st.app.dailyPool.isEmpty),
+      getArcadeStatus: () => (st.status && st.status.arcade) || null,
+      syncSwitcherLock: () => syncGameSwitcher(st),
+      syncHostOverlay: () => syncOverlayAndHud(),
+      refreshSide: () => { st.lastFrontHtml = ''; renderFrontFace(); },
+      pullStatus: () => pullStatus(false),
+      switchToSneak: () => switchArcadeGame(st, 'sneak'),
+      setMeter: (label, pct, tone) => {
+        const p = Math.round(clamp(pct, 0, 100));
+        const lbl = $('#gf-meter-label'), pctEl = $('#gf-meter-pct'), fill = $('#gf-meter-fill');
+        if (lbl) setText(lbl, label);
+        if (pctEl) pctEl.textContent = p + '%';
+        if (fill) {
+          fill.style.width = p + '%';
+          fill.classList.toggle('warn', tone === 'warn');
+          fill.classList.toggle('danger', tone === 'danger');
+        }
+      },
+      setMiniStats: (v1, l1, v2, l2, v3, l3) => {
+        if ($('#gf-st-claims')) $('#gf-st-claims').textContent = v1;
+        if ($('#gf-st-claims-lbl')) setText($('#gf-st-claims-lbl'), l1);
+        if ($('#gf-st-golden')) $('#gf-st-golden').textContent = v2;
+        if ($('#gf-st-golden-lbl')) setText($('#gf-st-golden-lbl'), l2);
+        if ($('#gf-st-bites')) $('#gf-st-bites').textContent = v3;
+        if ($('#gf-st-bites-lbl')) setText($('#gf-st-bites-lbl'), l3);
+      },
+      applyServerMeta: r => {
+        if (!isAliveState(st) || !r) return;
+        st.mutationSeq += 1;
+        if (st.status) {
+          if (r.cooldown) st.status.cooldown = r.cooldown;
+          if (r.stats) st.status.stats = r.stats;
+          if (r.daily_pool) st.status.daily_pool = r.daily_pool;
+          if (r.odds) st.status.odds = r.odds;
+          if (r.arcade) st.status.arcade = r.arcade;
+        }
+        applyStatus(st, {
+          mode: r.mode || (st.status && st.status.mode) || 'live',
+          pending_verification: Boolean(r.pending_verification),
+          cooldown: r.cooldown || (st.status && st.status.cooldown),
+          daily_pool: r.daily_pool || (st.status && st.status.daily_pool),
+          config: st.status && st.status.config,
+          arcade: r.arcade || (st.status && st.status.arcade),
+        }, false);
+      },
+      watchPayout: (round, claim) => {
+        if (isAliveState(st) && round) startConfirmWatch(st, round, claim);
+      },
+      showRewardSheet: r => {
+        if (isAliveState(st) && r) openRewardSheet(r);
+      },
+      applyClaimResult: r => {
+        if (!isAliveState(st) || !r) return;
+        const isDemo = Boolean(r.mode === 'demo');
+        if (!isDemo && r.round) startConfirmWatch(st, r.round, r.confirmed === true ? r : null);
+        st.mutationSeq += 1;
+        if (st.status) {
+          if (r.cooldown) st.status.cooldown = r.cooldown;
+          if (r.stats) st.status.stats = r.stats;
+          if (r.recent_claims) st.status.recent_claims = r.recent_claims;
+          if (r.daily_pool) st.status.daily_pool = r.daily_pool;
+          if (r.odds) st.status.odds = r.odds;
+          if (r.arcade) st.status.arcade = r.arcade;
+        }
+        applyStatus(st, {
+          mode: r.mode || (st.status && st.status.mode) || 'live',
+          pending_verification: false,
+          cooldown: r.cooldown || (st.status && st.status.cooldown),
+          daily_pool: r.daily_pool || (st.status && st.status.daily_pool),
+          config: st.status && st.status.config,
+          arcade: r.arcade || (st.status && st.status.arcade),
+        }, false);
+        PX.pullWallet();
+        pullStatus(false);
+      },
+    };
+  }
+
+  function switchArcadeGame(st, nextGame) {
+    if (!isAliveState(st) || typeof GOOSE_FAUCET_ARCADE === 'undefined') return;
+    if (nextGame !== 'sneak' && nextGame !== 'flappy' && nextGame !== 'scramble') return;
+    if (nextGame !== st.game && isGameSwitchBusy(st)) return;
+    const $ = PX.$;
+    const sneakCanvas = $('#gf-canvas');
+    const arcCanvas = $('#gf-arcade-canvas');
+    const rkStage = $('#gf-rk-stage');
+    const arcNest = $('#gf-arcade-nest');
+
+    st.game = nextGame;
+    LAST_GAME = nextGame;
+    st.flipMode = null;
+    st.lastFrontHtml = '';
+    st.lastOverlayHtml = '';
+    if (st.shell) {
+      st.shell.classList.remove('hand-active', 'pad-hover');
+    }
+
+    if (nextGame === 'sneak') {
+      GOOSE_FAUCET_ARCADE.unmount();
+      if (arcCanvas) arcCanvas.hidden = true;
+      if (sneakCanvas) sneakCanvas.hidden = false;
+      if (arcNest) arcNest.hidden = true;
+      if (rkStage) rkStage.hidden = false;
+      if ($('#gf-st-claims-lbl')) setText($('#gf-st-claims-lbl'), 'Eggs claimed');
+      if ($('#gf-st-golden-lbl')) setText($('#gf-st-golden-lbl'), 'Golden eggs');
+      if ($('#gf-st-bites-lbl')) setText($('#gf-st-bites-lbl'), 'Goose bites');
+      syncGameSwitcher(st);
+      renderAll();
+      requestSceneRender(st);
+    } else {
+      clearRocketNotice(st);
+      if (sneakCanvas) sneakCanvas.hidden = true;
+      if (arcCanvas) arcCanvas.hidden = false;
+      if (rkStage) rkStage.hidden = true;
+      if (arcNest) arcNest.hidden = false;
+      GOOSE_FAUCET_ARCADE.mount(nextGame, arcCanvas, arcNest, makeArcadeHost(st));
+      syncGameSwitcher(st);
+      renderFrontFace();
+      syncOverlayAndHud();
+    }
   }
 
   function wire(px) {
@@ -730,6 +925,202 @@ const GOOSE_FAUCET = (() => {
     if (noticeBtn) noticeBtn.addEventListener('click', () => {
       if (isAliveState(st)) clearRocketNotice(st);
     });
+
+    document.querySelectorAll('[data-gfgame]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (!isAliveState(st)) return;
+        const next = btn.dataset.gfgame || 'sneak';
+        if (next !== st.game) switchArcadeGame(st, next);
+      });
+    });
+
+    const sndWrap = $('#gf-sound-wrap');
+    const sndBtn = $('#gf-sound-toggle');
+    const volPop = $('#gf-vol-pop');
+    const volTrack = $('#gf-vol-track');
+    const volFill = $('#gf-vol-fill');
+    const volThumb = $('#gf-vol-thumb');
+    const volPct = $('#gf-vol-pct');
+    let volHoldTimer = 0;
+    let volAutoHideTimer = 0;
+    let volHoldFired = false;
+    let volSuppressClick = false;
+    let volDragging = false;
+    let volHovering = false;
+    let lastNonZeroVol = 0.8;
+
+    function clearVolTimers() {
+      if (volHoldTimer) { clearTimeout(volHoldTimer); volHoldTimer = 0; }
+      if (volAutoHideTimer) { clearTimeout(volAutoHideTimer); volAutoHideTimer = 0; }
+    }
+    function syncSoundUi() {
+      if (!sndBtn || typeof GOOSE_ARCADE === 'undefined' || !GOOSE_ARCADE.SFX) return;
+      const muted = GOOSE_ARCADE.SFX.isMuted();
+      const rawV = GOOSE_ARCADE.SFX.getVolume ? GOOSE_ARCADE.SFX.getVolume() : 0.8;
+      if (rawV > 0.01) lastNonZeroVol = rawV;
+      const effOn = !muted && rawV > 0.005;
+      const pct = effOn ? Math.round(rawV * 100) : 0;
+      sndBtn.setAttribute('aria-pressed', String(effOn));
+      const label = effOn ? 'Mute sound effects (hold for volume)' : 'Unmute sound effects (hold for volume)';
+      sndBtn.setAttribute('aria-label', label);
+      sndBtn.title = label;
+      if (volFill) volFill.style.height = pct + '%';
+      if (volThumb) volThumb.style.bottom = pct + '%';
+      if (volPct) volPct.textContent = pct + '%';
+      if (volTrack) volTrack.setAttribute('aria-valuenow', String(pct));
+    }
+    function closeVolPop() {
+      if (volAutoHideTimer) { clearTimeout(volAutoHideTimer); volAutoHideTimer = 0; }
+      if (volPop) volPop.hidden = true;
+    }
+    function scheduleVolAutoHide(ms) {
+      if (volAutoHideTimer) { clearTimeout(volAutoHideTimer); volAutoHideTimer = 0; }
+      if (volDragging || volHovering) return;
+      volAutoHideTimer = setTimeout(() => {
+        volAutoHideTimer = 0;
+        if (!volDragging && !volHovering && volPop) volPop.hidden = true;
+      }, ms || 3400);
+    }
+    function openVolPop(autoHide) {
+      if (!volPop) return;
+      syncSoundUi();
+      volPop.hidden = false;
+      if (autoHide) scheduleVolAutoHide(3400);
+      else if (volAutoHideTimer) { clearTimeout(volAutoHideTimer); volAutoHideTimer = 0; }
+    }
+    function setVolumeFromFrac(frac) {
+      if (typeof GOOSE_ARCADE === 'undefined' || !GOOSE_ARCADE.SFX) return;
+      const clamped = Math.max(0, Math.min(1, frac));
+      const snapped = clamped < 0.02 ? 0 : Math.round(clamped * 20) / 20;
+      if (snapped > 0) {
+        lastNonZeroVol = snapped;
+        GOOSE_ARCADE.SFX.setVolume(snapped);
+        GOOSE_ARCADE.SFX.setMuted(false);
+      } else {
+        GOOSE_ARCADE.SFX.setVolume(0);
+        GOOSE_ARCADE.SFX.setMuted(true);
+      }
+      syncSoundUi();
+    }
+    function setVolumeFromPointer(clientY) {
+      if (!volTrack) return;
+      const r = volTrack.getBoundingClientRect();
+      if (!r || r.height <= 0) return;
+      setVolumeFromFrac((r.bottom - clientY) / r.height);
+    }
+    const onOutsideVolDown = e => {
+      if (!volPop || volPop.hidden) return;
+      if (sndWrap && sndWrap.contains(e.target)) return;
+      closeVolPop();
+    };
+    const onVolKeyEsc = e => {
+      if (e.key === 'Escape' && volPop && !volPop.hidden) closeVolPop();
+    };
+    if (sndBtn) {
+      syncSoundUi();
+      document.addEventListener('pointerdown', onOutsideVolDown);
+      document.addEventListener('keydown', onVolKeyEsc);
+      sndBtn.addEventListener('pointerdown', e => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        volHoldFired = false;
+        volSuppressClick = false;
+        try { sndBtn.setPointerCapture(e.pointerId); } catch (_) {}
+        if (volHoldTimer) clearTimeout(volHoldTimer);
+        volHoldTimer = setTimeout(() => {
+          volHoldTimer = 0;
+          volHoldFired = true;
+          volSuppressClick = true;
+          openVolPop(false);
+        }, 600);
+      });
+      const endBtnHold = (cancelled) => {
+        if (volHoldTimer) { clearTimeout(volHoldTimer); volHoldTimer = 0; }
+        if (volHoldFired) {
+          volHoldFired = false;
+          if (cancelled) volSuppressClick = false;
+          else setTimeout(() => { volSuppressClick = false; }, 120);
+          scheduleVolAutoHide(4200);
+        } else if (cancelled) {
+          volSuppressClick = false;
+        }
+      };
+      sndBtn.addEventListener('pointerup', () => endBtnHold(false));
+      sndBtn.addEventListener('pointercancel', () => endBtnHold(true));
+      sndBtn.addEventListener('lostpointercapture', () => endBtnHold(true));
+      sndBtn.addEventListener('pointerleave', () => {
+        if (volHoldTimer) { clearTimeout(volHoldTimer); volHoldTimer = 0; }
+      });
+      sndBtn.addEventListener('contextmenu', e => e.preventDefault());
+      sndBtn.addEventListener('click', () => {
+        if (volSuppressClick) { volSuppressClick = false; return; }
+        if (typeof GOOSE_ARCADE === 'undefined' || !GOOSE_ARCADE.SFX) return;
+        const nextOn = GOOSE_ARCADE.SFX.isMuted() || (GOOSE_ARCADE.SFX.getVolume && GOOSE_ARCADE.SFX.getVolume() <= 0.005);
+        if (nextOn) {
+          if (GOOSE_ARCADE.SFX.getVolume && GOOSE_ARCADE.SFX.getVolume() <= 0.005) {
+            GOOSE_ARCADE.SFX.setVolume(lastNonZeroVol || 0.8);
+          }
+          GOOSE_ARCADE.SFX.setMuted(false);
+          syncSoundUi();
+          if (GOOSE_ARCADE.SFX.volTick) GOOSE_ARCADE.SFX.volTick();
+          openVolPop(true);
+        } else {
+          GOOSE_ARCADE.SFX.setMuted(true);
+          syncSoundUi();
+          closeVolPop();
+        }
+      });
+    }
+    if (volPop) {
+      volPop.addEventListener('pointerenter', () => {
+        volHovering = true;
+        if (volAutoHideTimer) { clearTimeout(volAutoHideTimer); volAutoHideTimer = 0; }
+      });
+      volPop.addEventListener('pointerleave', () => {
+        volHovering = false;
+        if (!volDragging && !volPop.hidden) scheduleVolAutoHide(2400);
+      });
+    }
+    if (volTrack) {
+      volTrack.addEventListener('pointerdown', e => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        e.preventDefault();
+        volDragging = true;
+        if (volAutoHideTimer) { clearTimeout(volAutoHideTimer); volAutoHideTimer = 0; }
+        try { volTrack.setPointerCapture(e.pointerId); } catch (_) {}
+        setVolumeFromPointer(e.clientY);
+      });
+      volTrack.addEventListener('pointermove', e => {
+        if (!volDragging) return;
+        setVolumeFromPointer(e.clientY);
+      });
+      const endVolDrag = e => {
+        if (!volDragging) return;
+        volDragging = false;
+        try { if (e && e.pointerId != null) volTrack.releasePointerCapture(e.pointerId); } catch (_) {}
+        if (typeof GOOSE_ARCADE !== 'undefined' && GOOSE_ARCADE.SFX && !GOOSE_ARCADE.SFX.isMuted() && GOOSE_ARCADE.SFX.volTick) {
+          GOOSE_ARCADE.SFX.volTick();
+        }
+        scheduleVolAutoHide(2600);
+      };
+      volTrack.addEventListener('pointerup', endVolDrag);
+      volTrack.addEventListener('pointercancel', endVolDrag);
+      volTrack.addEventListener('wheel', e => {
+        e.preventDefault();
+        const cur = (typeof GOOSE_ARCADE !== 'undefined' && GOOSE_ARCADE.SFX && !GOOSE_ARCADE.SFX.isMuted()) ? GOOSE_ARCADE.SFX.getVolume() : 0;
+        setVolumeFromFrac(cur + (e.deltaY < 0 ? 0.05 : -0.05));
+        scheduleVolAutoHide(2600);
+      }, { passive: false });
+      volTrack.addEventListener('keydown', e => {
+        if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown' && e.key !== 'Home' && e.key !== 'End') return;
+        e.preventDefault();
+        const cur = (typeof GOOSE_ARCADE !== 'undefined' && GOOSE_ARCADE.SFX && !GOOSE_ARCADE.SFX.isMuted()) ? GOOSE_ARCADE.SFX.getVolume() : 0;
+        const next = e.key === 'Home' ? 0 : e.key === 'End' ? 1 : cur + (e.key === 'ArrowUp' ? 0.05 : -0.05);
+        setVolumeFromFrac(next);
+        if (typeof GOOSE_ARCADE !== 'undefined' && GOOSE_ARCADE.SFX && !GOOSE_ARCADE.SFX.isMuted() && GOOSE_ARCADE.SFX.volTick) {
+          GOOSE_ARCADE.SFX.volTick();
+        }
+      });
+    }
 
     document.querySelectorAll('[data-gftab]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -854,6 +1245,9 @@ const GOOSE_FAUCET = (() => {
     }, 1000);
 
     px.onLeave(() => {
+      clearVolTimers();
+      document.removeEventListener('pointerdown', onOutsideVolDown);
+      document.removeEventListener('keydown', onVolKeyEsc);
       window.removeEventListener('blur', onGlobalHoldCancel);
       window.removeEventListener('focus', onResumeRefresh);
       window.removeEventListener('resize', onViewportChange);
@@ -864,6 +1258,7 @@ const GOOSE_FAUCET = (() => {
       // The hand is back on the pad and only the answer to the pickup is missing: the round goes on without the tab.
       if (st.alive && a.phase === 'grabbed' && a.claimQueued && a.attemptToken) PENDING_CLAIM = { address: currentAddress(), round: a.attemptToken, busy: true };
       st.alive = false;
+      if (typeof GOOSE_FAUCET_ARCADE !== 'undefined') GOOSE_FAUCET_ARCADE.unmount();
       if (st.scene) st.scene.stop();
       cancelAnimationFrame(st.launchHold.raf);
       clearTimeout(st.invTimer);
@@ -876,6 +1271,11 @@ const GOOSE_FAUCET = (() => {
 
     renderFrontFace();
     renderRocketCard();
+    if (st.game !== 'sneak' && typeof GOOSE_FAUCET_ARCADE !== 'undefined') {
+      switchArcadeGame(st, st.game);
+    } else {
+      syncGameSwitcher(st);
+    }
     if (st.app.pendingVerification && st.app.attemptToken) {
       syncOverlayAndHud();
       scheduleClaimCheck(500);
@@ -894,6 +1294,7 @@ const GOOSE_FAUCET = (() => {
     RECENT_ROCKET_TXIDS.clear();
     if (ST && ST.alive) {
       ST.alive = false;
+      if (typeof GOOSE_FAUCET_ARCADE !== 'undefined') GOOSE_FAUCET_ARCADE.unmount();
       if (ST.scene) ST.scene.stop();
       cancelAnimationFrame(ST.launchHold.raf);
       clearTimeout(ST.invTimer);
@@ -1017,6 +1418,10 @@ const GOOSE_FAUCET = (() => {
       } else {
         a.cooldown = { active: false, untilPerfMs: 0, reason: null, title: null };
       }
+    }
+
+    if (r.arcade && st.game !== 'sneak' && typeof GOOSE_FAUCET_ARCADE !== 'undefined') {
+      GOOSE_FAUCET_ARCADE.onStatusUpdate(r.arcade);
     }
 
     if (r.rocket) {
@@ -1190,6 +1595,7 @@ const GOOSE_FAUCET = (() => {
     if ((errEl && errEl.hidden !== prevErrHidden) || (warnEl && warnEl.hidden !== prevWarnHidden)) {
       st.cachedRect = null;
     }
+    syncGameSwitcher(st);
     syncOverlayAndHud();
     updateMeterUI();
     renderFrontFace();
@@ -1200,7 +1606,7 @@ const GOOSE_FAUCET = (() => {
 
   function updateMeterUI() {
     const st = ST;
-    if (!isAliveState(st)) return;
+    if (!isAliveState(st) || st.game !== 'sneak') return;
     const $ = PX.$;
     const pct = Math.round(clamp(st.app.alertness, 0, 1) * 100);
     const lbl = $('#gf-meter-label'), pctEl = $('#gf-meter-pct'), fill = $('#gf-meter-fill');
@@ -1221,13 +1627,18 @@ const GOOSE_FAUCET = (() => {
     const a = st.app;
     const ov = $('#gf-lock-overlay'), card = $('#gf-overlay-card'), pad = $('#gf-overlay-status-pad');
 
-    if (st.shell) {
+    if (st.game === 'sneak' && st.shell) {
       st.shell.classList.toggle('hand-active', a.phase === 'sneaking' || a.phase === 'carrying');
       st.shell.classList.toggle('pad-hover', a.phase === 'ready' && a.padHover);
     }
 
     if (!ov || !card) return;
-    if (a.phase === 'bitten' || a.phase === 'sneaking' || a.phase === 'carrying' || a.phase === 'holding' || a.phase === 'grabbed') {
+    if (st.game !== 'sneak' && typeof GOOSE_FAUCET_ARCADE !== 'undefined' && GOOSE_FAUCET_ARCADE.isHoldingOverlay && GOOSE_FAUCET_ARCADE.isHoldingOverlay()) {
+      ov.hidden = true;
+      st.lastOverlayHtml = '';
+      return;
+    }
+    if (st.game === 'sneak' && (a.phase === 'bitten' || a.phase === 'sneaking' || a.phase === 'carrying' || a.phase === 'holding' || a.phase === 'grabbed')) {
       ov.hidden = true;
       return;
     }
@@ -1257,12 +1668,14 @@ const GOOSE_FAUCET = (() => {
       const chipTxt = rsn === 'claim' ? 'Cooldown' : (rsn === 'verifying' ? 'Verifying payout' : 'Goose alert');
       const titleTxt = rsn === 'claim'
         ? (a.cooldown.title || CLAIM_COOLDOWN_TITLES[0])
-        : (rsn === 'verifying' ? 'Checking last payout' : 'The goose caught you!');
+        : (rsn === 'verifying' ? 'Checking last payout' : (rsn === 'bust' ? 'Session Over' : 'The goose caught you!'));
       const bodyTxt = rsn === 'claim'
         ? 'Great grab! Give the goose a moment to lay a fresh egg.'
         : (rsn === 'verifying'
           ? 'Your previous payout is still being verified before the nest opens again.'
-          : 'The goose is watching closely after catching your hand.');
+          : (rsn === 'bust'
+            ? 'Out of flights before reaching 0.01 GOOSE. Shared faucet cooldown is active.'
+            : 'The goose is watching closely after catching your hand.'));
       const key = `cd:${rsn}:${titleTxt}`;
       if (st.lastOverlayHtml !== key) {
         card.innerHTML = `<span class="gf-chip ${chipCls}">${chipTxt}</span>
@@ -1279,7 +1692,7 @@ const GOOSE_FAUCET = (() => {
         pad.className = 'gf-overlay-status-pad ' + (rsn === 'claim' ? 'tone-mint' : (rsn === 'verifying' ? 'tone-yolk' : 'tone-clay'));
         setText($('#gf-ov-st-head'), rsn === 'claim'
           ? 'NEST REFILLING'
-          : (rsn === 'verifying' ? 'VERIFYING PAYOUT' : 'CHOMPED BY THE GOOSE'));
+          : (rsn === 'verifying' ? 'VERIFYING PAYOUT' : (rsn === 'bust' ? 'OUT OF FLIGHTS' : 'CHOMPED BY THE GOOSE')));
         setText($('#gf-ov-st-sub'), 'Come back when the timer hits 00:00');
       }
       return;
@@ -1330,6 +1743,18 @@ const GOOSE_FAUCET = (() => {
         if (rb) rb.addEventListener('click', () => { if (isAliveState(st)) pullStatus(true); });
       }
       if (pad) pad.hidden = true;
+      return;
+    }
+    if (st.game !== 'sneak') {
+      if (typeof GOOSE_FAUCET_ARCADE !== 'undefined' && GOOSE_FAUCET_ARCADE.hasPendingFinish && GOOSE_FAUCET_ARCADE.hasPendingFinish()) {
+        st.lastOverlayHtml = '';
+        GOOSE_FAUCET_ARCADE.restorePendingFinishOverlay();
+        return;
+      }
+      if (st.lastOverlayHtml) {
+        ov.hidden = true;
+        st.lastOverlayHtml = '';
+      }
       return;
     }
     ov.hidden = true;
@@ -1493,37 +1918,42 @@ const GOOSE_FAUCET = (() => {
 
     let html = '';
     if (st.tab === 'info') {
-      html = `<div class="gf-feed-head">
-          <div><p class="eyebrow">How it works</p><h3>Nest rules &amp; pacing</h3></div>
-          <span class="gf-chip y">Tips</span>
-        </div>
-        <div class="gf-info-scroll">
-          <div class="gf-rules-note">
-            <b>High-stakes escape:</b> Egg color reveals on pickup — rarer eggs raise goose sensitivity, and Bronze, Silver &amp; Golden eggs draw curious scientists for him to shoo off. Freeze completely when he passes; move too fast and he bites.
+      if (st.game !== 'sneak' && typeof GOOSE_FAUCET_ARCADE !== 'undefined') {
+        html = GOOSE_FAUCET_ARCADE.buildInfoHtml(st.game);
+      } else {
+        html = `<div class="gf-feed-head">
+            <div><h3>Nest rules &amp; pacing</h3></div>
           </div>
-          <div class="gf-info-block">
-            <b>Daily pool pacing</b>
-            <p>Odds adjust automatically to today’s remaining pool and time left in the day, resetting fresh every 24 hours.</p>
-          </div>
-          <div class="gf-info-block">
-            <b>Watch the skies</b>
-            <p>Rockets can drop a satellite — bonking scientists, denting buildings, wrecking the launchpad, smashing the egg, knocking out the sun into night cover, or knocking out the goose!</p>
-          </div>
-          <div class="gf-info-block">
-            <b>Wallet safety</b>
-            <p>Your wallet address is used automatically. Buying rockets or donating always opens the wallet’s Send review with this network’s trusted faucet address.</p>
-          </div>
-        </div>`;
+          <div class="gf-info-scroll">
+            <div class="gf-rules-note">
+              <b>High-stakes escape:</b> Egg color reveals on pickup — rarer eggs raise goose sensitivity, and Bronze, Silver &amp; Golden eggs draw curious scientists for him to shoo off. Freeze completely when he passes; move too fast and he bites.
+            </div>
+            <div class="gf-info-block">
+              <b>Daily pool pacing</b>
+              <p>Odds adjust automatically to today’s remaining pool and time left in the day, resetting fresh every 24 hours.</p>
+            </div>
+            <div class="gf-info-block">
+              <b>Watch the skies</b>
+              <p>Rockets can drop a satellite — bonking scientists, denting buildings, wrecking the launchpad, smashing the egg, knocking out the sun into night cover, or knocking out the goose!</p>
+            </div>
+            <div class="gf-info-block">
+              <b>Wallet safety</b>
+              <p>Your wallet address is used automatically. Buying rockets or donating always opens the wallet’s Send review with this network’s trusted faucet address.</p>
+            </div>
+          </div>`;
+      }
     } else if (st.tab === 'payouts') {
       const totalSent = (s && s.stats && s.stats.total_goose_sent) || '0.00';
+      const gameLabels = { nest_sneak: 'Nest Raid', kessler: 'Kessler Goose', scramble: 'Campus Dash' };
       html = `<div class="gf-feed-head">
-          <div><p class="eyebrow">Recent grabs</p><h3>Latest 25 payouts</h3></div>
+          <div><h3>Latest 25 payouts</h3></div>
           <span class="gf-chip" translate="no">${PX.esc(totalSent)} GOOSE</span>
         </div>
         <div class="gf-feed-scroll">
           ${rec.length ? rec.map(c => {
             const txid = typeof c.txid === 'string' && /^[0-9a-f]{64}$/i.test(c.txid) ? c.txid.toLowerCase() : '';
             const amount = PX.esc(c.amount_goose);
+            const gLabel = gameLabels[c.game] || 'Nest Raid';
             const address = String(c.address_masked ?? '');
             const addressParts = `<span>${PX.esc(address.slice(0, -8))}</span><span>${PX.esc(address.slice(-8))}</span>`;
             const addrEl = txid
@@ -1534,7 +1964,8 @@ const GOOSE_FAUCET = (() => {
             <span class="gf-egg-swatch gf-egg-${PX.esc(c.egg_type || 'white')}" aria-hidden="true"></span>
             <div class="gf-pay-mid">
               <div class="gf-pay-top">
-                <b translate="no">+${amount} GOOSE</b>
+                <b class="gf-pay-amt" translate="no">+${amount} GOOSE</b>
+                <span class="gf-pay-game">${PX.esc(gLabel)}</span>
                 <span class="gf-pay-ts">${c.ts ? PX.esc(PX.ago(c.ts)) : ''}</span>
               </div>
               ${addrEl}
@@ -1574,7 +2005,9 @@ const GOOSE_FAUCET = (() => {
             ${canFeed ? `<button type="button" class="gf-pool-feed-btn${urgentFeed ? ' urgent' : ''}" id="gf-pool-feed-btn"><span class="gf-pool-feed-egg" aria-hidden="true"></span><span>${(dp.isEmpty && !isDailyCapFull && !isNodeDown) ? 'Donate' : '+ Feed'}</span></button>` : ''}
           </div>
         </div>
-        <div class="gf-egg-tiers${grabbed ? ' has-grab' : ''}">
+        ${(st.game !== 'sneak' && typeof GOOSE_FAUCET_ARCADE !== 'undefined')
+          ? GOOSE_FAUCET_ARCADE.buildRewardsRowsHtml(st.game)
+          : `<div class="gf-egg-tiers${grabbed ? ' has-grab' : ''}">
           ${TIERS.map(t => {
             const o = oddsMap[t.id];
             const pctStr = o ? (o.pct_label || `${Number(o.chance_pct).toFixed(o.chance_pct < 5 ? 1 : 0)}%`) : '—';
@@ -1592,7 +2025,7 @@ const GOOSE_FAUCET = (() => {
               <span class="gf-chip ${t.chipCls}">${PX.esc(ch)}</span>
             </div>`;
           }).join('')}
-        </div>`;
+        </div>`}`;
     }
 
     if (st.lastFrontHtml === html) return;
@@ -1883,7 +2316,7 @@ const GOOSE_FAUCET = (() => {
 
   function renderStats() {
     const st = ST;
-    if (!isAliveState(st)) return;
+    if (!isAliveState(st) || st.game !== 'sneak') return;
     const stats = (st.status && st.status.stats) || {};
     const $ = PX.$;
     if ($('#gf-st-claims')) $('#gf-st-claims').textContent = PX.num(stats.total_claims || 0);
@@ -3793,6 +4226,12 @@ const GOOSE_FAUCET = (() => {
     PX.pullWallet();
     pullStatus(false);
 
+    openRewardSheet(r);
+  }
+
+  function openRewardSheet(r) {
+    const tier = TIER_MAP[r.egg_type] || TIERS[0];
+    const isDemo = Boolean(r.mode === 'demo' || (ST && ST.status && ST.status.mode === 'demo'));
     const myAddr = currentAddress();
     const txid = r.txid || '';
     const amtHtml = isDemo

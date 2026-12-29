@@ -126,7 +126,7 @@
       { kind: 'sent', amount_goose: '30', other: others[2], id: 'tx-09f3', height: 42990, time: now() - 172800, status: 'in block 42990' },
     ],
     mining: { on: !fresh && q.get('mining') !== 'off', threads: 12, max_threads: 23, mode: O.mode, shares: 412, blocks: O.mode === 'alone' ? 3 : 0 },
-    settings: { proxy: '', start_mining: true, mining_toasts: false, idle_lock: false, keep_in_tray: true, language: q.get('lang') || sessionStorage.getItem('mock-lang') || 'en' },
+    settings: { proxy: '', start_mining: true, mining_toasts: false, idle_lock: false, keep_in_tray: true, faucet_seen: q.get('faucet_seen') !== '0', language: q.get('lang') || sessionStorage.getItem('mock-lang') || 'en' },
     sci: { gpu: O.gpu, paused_until: O.gpu === 'paused' ? now() + 3 * 3600 : null, pause_on_battery: true, temp_limit_c: 80, gpu_pct: 100, gpu_pct_live: true, on_battery: O.battery,
       want: O.link === 'waiting' ? 4242 : O.link === 'switch' ? 777 : 0, seen: ['linked', 'move', 'switch'].includes(O.link) ? 4242 : null, moveTo: O.link === 'move' ? others[0] : null, allow: q.get('allow') === '1' ? others[1] : '', heard: '', timers: [],
       acct: O.client === 'bundled' && O.kessler !== 'none' ? 'signed in' : 'none', acctName: O.client === 'bundled' && O.kessler !== 'none' ? 'goose-fan' : null, team: O.kessler === 'in' ? 'joined' : 'not joined', setup: '' },
@@ -285,24 +285,26 @@
     pendingClaims: 0,
     stats: { total_claims: 142, golden_claims: 3, total_bites: 39, total_cents: 4185 },
     recent: [
-      { address_masked: others[0], egg_type: 'golden', amount_goose: '1.00', txid: hexOf(48210), ts: now() - 180 },
-      { address_masked: others[1], egg_type: 'silver', amount_goose: '0.82', txid: hexOf(48204), ts: now() - 720 },
-      { address_masked: others[2], egg_type: 'brown', amount_goose: '0.24', txid: hexOf(48192), ts: now() - 1600 },
-      { address_masked: fakeAddr(11), egg_type: 'white', amount_goose: '0.09', txid: hexOf(48188), ts: now() - 2340 },
-      { address_masked: fakeAddr(12), egg_type: 'bronze', amount_goose: '0.63', txid: hexOf(48181), ts: now() - 3180 },
-      { address_masked: fakeAddr(13), egg_type: 'speckled', amount_goose: '0.41', txid: hexOf(48175), ts: now() - 4020 },
-      { address_masked: fakeAddr(14), egg_type: 'white', amount_goose: '0.12', txid: hexOf(48169), ts: now() - 4980 },
-      { address_masked: fakeAddr(15), egg_type: 'brown', amount_goose: '0.19', txid: hexOf(48160), ts: now() - 6120 },
-      { address_masked: fakeAddr(16), egg_type: 'silver', amount_goose: '0.77', txid: hexOf(48152), ts: now() - 7340 },
-      { address_masked: fakeAddr(17), egg_type: 'white', amount_goose: '0.06', txid: hexOf(48144), ts: now() - 8650 },
-      { address_masked: fakeAddr(18), egg_type: 'speckled', amount_goose: '0.36', txid: hexOf(48135), ts: now() - 9800 },
-      { address_masked: fakeAddr(19), egg_type: 'brown', amount_goose: '0.28', txid: hexOf(48126), ts: now() - 11400 },
-      { address_masked: fakeAddr(20), egg_type: 'bronze', amount_goose: '0.54', txid: hexOf(48118), ts: now() - 13100 },
-      { address_masked: fakeAddr(21), egg_type: 'white', amount_goose: '0.14', txid: hexOf(48109), ts: now() - 14900 },
-      { address_masked: fakeAddr(22), egg_type: 'golden', amount_goose: '1.00', txid: hexOf(48098), ts: now() - 16800 },
+      { address_masked: others[0], egg_type: 'golden', amount_goose: '1.00', txid: hexOf(48210), ts: now() - 180, game: 'kessler' },
+      { address_masked: others[1], egg_type: 'silver', amount_goose: '0.82', txid: hexOf(48204), ts: now() - 720, game: 'scramble' },
+      { address_masked: others[2], egg_type: 'brown', amount_goose: '0.24', txid: hexOf(48192), ts: now() - 1600, game: 'nest_sneak' },
+      { address_masked: fakeAddr(11), egg_type: 'white', amount_goose: '0.09', txid: hexOf(48188), ts: now() - 2340, game: 'nest_sneak' },
+      { address_masked: fakeAddr(12), egg_type: 'bronze', amount_goose: '0.63', txid: hexOf(48181), ts: now() - 3180, game: 'kessler' },
+      { address_masked: fakeAddr(13), egg_type: 'speckled', amount_goose: '0.41', txid: hexOf(48175), ts: now() - 4020, game: 'scramble' },
+      { address_masked: fakeAddr(14), egg_type: 'white', amount_goose: '0.12', txid: hexOf(48169), ts: now() - 4980, game: 'nest_sneak' },
+      { address_masked: fakeAddr(15), egg_type: 'brown', amount_goose: '0.19', txid: hexOf(48160), ts: now() - 6120, game: 'kessler' },
+      { address_masked: fakeAddr(16), egg_type: 'silver', amount_goose: '0.77', txid: hexOf(48152), ts: now() - 7340, game: 'nest_sneak' },
+      { address_masked: fakeAddr(17), egg_type: 'white', amount_goose: '0.06', txid: hexOf(48144), ts: now() - 8650, game: 'scramble' },
+      { address_masked: fakeAddr(18), egg_type: 'speckled', amount_goose: '0.36', txid: hexOf(48135), ts: now() - 9800, game: 'nest_sneak' },
+      { address_masked: fakeAddr(19), egg_type: 'brown', amount_goose: '0.28', txid: hexOf(48126), ts: now() - 11400, game: 'kessler' },
+      { address_masked: fakeAddr(20), egg_type: 'bronze', amount_goose: '0.54', txid: hexOf(48118), ts: now() - 13100, game: 'scramble' },
+      { address_masked: fakeAddr(21), egg_type: 'white', amount_goose: '0.14', txid: hexOf(48109), ts: now() - 14900, game: 'nest_sneak' },
+      { address_masked: fakeAddr(22), egg_type: 'golden', amount_goose: '1.00', txid: hexOf(48098), ts: now() - 16800, game: 'nest_sneak' },
     ],
-    roundSeq: 0, invSeq: 0, revSeq: 0,
+    roundSeq: 0, invSeq: 0, revSeq: 0, arcadeRunSeq: 0,
     rounds: new Map(),
+    arcadeRuns: new Map(),
+    arcade: { active: false, game: '', basketUnits: 0, freeTriesLeft: 3, extraFlightUsed: false, loot: { coin: 0, white: 0, brown: 0, speckled: 0, bronze: 0, silver: 0, golden: 0 } },
     invoices: new Map(),
     drafts: new Map(),
     creditsReady: 0,
@@ -325,10 +327,44 @@
     const secsReset = Math.max(1, 86400 - (now() % 86400));
     return { cap_goose: (fst.capCents / 100).toFixed(2), used_goose: (fst.usedCents / 100).toFixed(2), remaining_goose: (rem / 100).toFixed(2), remaining_pct: Math.round((rem / fst.capCents) * 1000) / 10, reset_ts: now() + secsReset, secs_until_reset: secsReset, pacing_status: rem === 0 ? 'empty' : 'normal' };
   }
+  function faucetEmptyLoot() {
+    return { coin: 0, white: 0, brown: 0, speckled: 0, bronze: 0, silver: 0, golden: 0 };
+  }
+  function faucetResetArcade() {
+    fst.arcade = { active: false, game: '', basketUnits: 0, freeTriesLeft: 3, extraFlightUsed: false, loot: faucetEmptyLoot() };
+    fst.arcadeRuns.clear();
+  }
+  function faucetArcadeStatus() {
+    const a = fst.arcade;
+    return {
+      enabled: true,
+      games: ['kessler', 'scramble'],
+      max_free_tries: 3,
+      min_cashout_units: 1000000,
+      basket_cap_units: 100000000,
+      session: {
+        active: a.active,
+        game: a.game,
+        basket_units: a.basketUnits,
+        free_tries_left: a.freeTriesLeft,
+        extra_flight_used: a.extraFlightUsed,
+        cashout_ready: Boolean(a.active && a.freeTriesLeft <= 0 && a.basketUnits >= 1000000),
+        loot: Object.assign({}, a.loot),
+      },
+    };
+  }
+  function faucetTierForUnits(u) {
+    if (u >= 100000000) return 'golden';
+    if (u >= 70000000) return 'silver';
+    if (u >= 50000000) return 'bronze';
+    if (u >= 31000000) return 'speckled';
+    if (u >= 15000000) return 'brown';
+    return 'white';
+  }
   function faucetCooldown() {
     const left = Math.max(0, fst.cooldownUntil - now());
     if (!left) {
-      if (fst.cooldownUntil > 0) { fst.launchesUsed = 0; fst.padBroken = false; }
+      if (fst.cooldownUntil > 0) { fst.launchesUsed = 0; fst.padBroken = false; faucetResetArcade(); }
       fst.cooldownUntil = 0; fst.cooldownReason = null;
     }
     return { active: left > 0, retry_after_secs: left, reason: left > 0 ? fst.cooldownReason : null, until_ts: left > 0 ? fst.cooldownUntil : 0 };
@@ -500,6 +536,7 @@
           min_confs: 1, ko_active: koLeft > 0, ko_deferred: false, ko_remaining_secs: koLeft, pad_broken: Boolean(fst.padBroken), locked_reason: lockedReason,
           pending_invoice: inv && !mismatch ? { invoice: inv.handle, quantity: inv.quantity, amount_base: inv.amountBase.toString(), amount_goose: inv.amountGoose, expires_in_secs: Math.max(0, inv.expiresAt - now()), in_grace: inv.inGrace, min_confs: 1, paid_txid: inv.paidTx } : null,
         },
+        arcade: faucetArcadeStatus(),
         config: { bite_cooldown_secs: 1200, claim_cooldown_secs: 1200, sensitivity: { safe_speed_px: 158, danger_speed_px: 252, bite_speed_px: 387, max_step_px: 117, speed_window_ms: 240, min_roundtrip_ms: 2000, proximity_radius_px: 220, proximity_boost: 2.65, escape_mult: Object.fromEntries(F_TIERS.map(t => [t.egg_type, t.mult])) } },
       };
     },
@@ -572,6 +609,7 @@
     'faucet.attempt.bite': a => {
       faucetNeedConfigured();
       fst.rounds.delete(a.round);
+      faucetResetArcade();
       fst.stats.total_bites++;
       fst.cooldownUntil = now() + 1200; fst.cooldownReason = 'bite';
       return { bitten: true, cooldown: faucetCooldown(), stats: faucetStats(), daily_pool: faucetPool(), odds: F_TIERS.map(({ mult, ...x }) => x) };
@@ -657,8 +695,9 @@
       fst.usedCents = Math.min(fst.capCents, fst.usedCents + rd.amountCents);
       fst.stats.total_claims++; if (rd.egg.egg_type === 'golden') fst.stats.golden_claims++;
       fst.stats.total_cents += rd.amountCents;
-      fst.recent.unshift({ address_masked: st.address || others[0], egg_type: rd.egg.egg_type, amount_goose: amtStr, txid, ts: now() });
+      fst.recent.unshift({ address_masked: st.address || others[0], egg_type: rd.egg.egg_type, amount_goose: amtStr, txid, ts: now(), game: 'nest_sneak' });
       fst.recent = fst.recent.slice(0, 25);
+      faucetResetArcade();
       fst.launchesUsed = 0; fst.koUntil = 0; fst.padBroken = false;
       fst.cooldownUntil = now() + 1200; fst.cooldownReason = 'claim';
       st.balance += toBase(amtStr);
@@ -675,6 +714,127 @@
         return { outcome: 'claim', confirmed: true, confirmation_status: 'confirmed', claim: { egg_type: cl.egg_type, amount_goose: cl.amount_goose, txid: cl.txid, mode: 'live', confirmed: true, confirmation_status: 'confirmed' }, pending_verification: false, cooldown: cl.cooldown, stats: cl.stats, recent_claims: cl.recent_claims, daily_pool: cl.daily_pool, odds: cl.odds };
       }
       return { outcome: 'claiming', claim: null, pending_verification: fst.pendingCheck, cooldown: faucetCooldown() };
+    },
+    'faucet.arcade.start': a => {
+      faucetNeedConfigured();
+      const game = a && (a.game === 'kessler' || a.game === 'scramble') ? a.game : '';
+      if (!game) throw err('choose Kessler Goose or Campus Dash');
+      const cd = faucetCooldown();
+      if (cd.active || fst.pendingCheck) {
+        return { started: false, reason: 'Cooldown is active. Wait before trying again.', cooldown: cd, pending_verification: fst.pendingCheck, arcade: faucetArcadeStatus(), daily_pool: faucetPool(), odds: F_TIERS.map(({ mult, ...x }) => x) };
+      }
+      const remCents = Math.max(0, fst.capCents - fst.usedCents);
+      if (remCents < 1) {
+        return { started: false, reason: "Today's faucet pool is empty. Try again after reset.", cooldown: cd, arcade: faucetArcadeStatus(), daily_pool: faucetPool(), odds: F_TIERS.map(({ mult, ...x }) => x) };
+      }
+      if (fst.arcade.freeTriesLeft < 1) {
+        return { started: false, reason: 'No free flights remaining in this session.', cooldown: cd, arcade: faucetArcadeStatus(), daily_pool: faucetPool(), odds: F_TIERS.map(({ mult, ...x }) => x) };
+      }
+      const maxGoal = Math.min(100000000, Math.max(1000000, remCents * 1000000));
+      const allowExtra = fst.arcade.freeTriesLeft < 3 && !fst.arcade.extraFlightUsed;
+      fst.arcade.active = true;
+      fst.arcade.game = game;
+      fst.arcade.freeTriesLeft--;
+      const runCap = Math.max(1, Math.min(100000000, maxGoal - fst.arcade.basketUnits));
+      const startBasket = Math.max(0, Math.min(99999999, fst.arcade.basketUnits));
+      const maxTicks = game === 'kessler' ? (window.GOOSE_FLAPPY_ENGINE ? window.GOOSE_FLAPPY_ENGINE.MAX_TICKS : 10800) : (window.GOOSE_SCRAMBLE_ENGINE ? window.GOOSE_SCRAMBLE_ENGINE.MAX_TICKS : 10800);
+      const cfg = game === 'kessler'
+        ? { runCapUnits: runCap, startBasketUnits: startBasket, canSpawnExtraFlight: allowExtra, maxTicks }
+        : { runCapUnits: runCap, startBasketUnits: startBasket, canSpawnExtraFlight: allowExtra, escapeBonusMult: 5, maxTicks };
+      const seed = ((Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0);
+      const handle = 'a_mock_' + (++fst.arcadeRunSeq);
+      fst.arcadeRuns.clear();
+      fst.arcadeRuns.set(handle, { game, seed, cfg, allowExtra });
+      return { started: true, run: handle, mode: 'demo', game, seed, config: cfg, arcade: faucetArcadeStatus(), cooldown: cd, daily_pool: faucetPool(), odds: F_TIERS.map(({ mult, ...x }) => x) };
+    },
+    'faucet.arcade.finish': a => {
+      faucetNeedConfigured();
+      const rec = fst.arcadeRuns.get(a && a.run);
+      if (!rec) throw err('unknown or expired arcade run; start a fresh flight');
+      fst.arcadeRuns.delete(a.run);
+      const rep = rec.game === 'kessler'
+        ? window.GOOSE_FLAPPY_ENGINE.replayFlappyTape(rec.seed, rec.cfg, a.end_tick, a.flap_deltas || [])
+        : window.GOOSE_SCRAMBLE_ENGINE.replayScrambleTape(rec.seed, rec.cfg, a.end_tick, a.tape || []);
+      if (!rep || !rep.valid || !rep.dead) {
+        fst.arcade.freeTriesLeft = Math.min(3, fst.arcade.freeTriesLeft + 1);
+        return { outcome: 'rejected', valid: false, game: rec.game, reason: 'Run could not be verified.', arcade: faucetArcadeStatus() };
+      }
+      const earned = Math.max(0, Math.min(rec.cfg.runCapUnits, rep.earnedUnits || 0));
+      const extraF = rep.extraFlights || 0;
+      if (rec.game === 'kessler') fst.arcade.loot.coin += (rep.coins || 0);
+      if (rep.eggsByKind) {
+        for (const k of ['white', 'brown', 'speckled', 'bronze', 'silver', 'golden']) {
+          fst.arcade.loot[k] = (fst.arcade.loot[k] || 0) + (rep.eggsByKind[k] || 0);
+        }
+      }
+      if (extraF > 0 && rec.allowExtra && !fst.arcade.extraFlightUsed && fst.arcade.freeTriesLeft < 3) {
+        fst.arcade.extraFlightUsed = true;
+        fst.arcade.freeTriesLeft = Math.min(3, fst.arcade.freeTriesLeft + 1);
+      }
+      const remCents = Math.max(0, fst.capCents - fst.usedCents);
+      const maxGoal = Math.min(100000000, Math.max(1000000, remCents * 1000000));
+      fst.arcade.basketUnits = Math.min(maxGoal, fst.arcade.basketUnits + earned);
+      const autoGoal = fst.arcade.basketUnits >= maxGoal;
+      const verified = { valid: true, dead: true, earnedUnits: earned, extraFlights: extraF, checksum: (rep.checksum >>> 0), deathReason: rep.deathReason || '', endTick: rep.endTick || a.end_tick, score: rec.game === 'kessler' ? (rep.score || 0) : (rep.eggsCaught || 0) };
+
+      if (!autoGoal && fst.arcade.freeTriesLeft > 0) {
+        return { outcome: 'continue', game: rec.game, verified, arcade: faucetArcadeStatus(), cooldown: faucetCooldown(), daily_pool: faucetPool(), odds: F_TIERS.map(({ mult, ...x }) => x) };
+      }
+      const payCents = Math.min(remCents, Math.floor(fst.arcade.basketUnits / 1000000));
+      if (payCents < 1) {
+        faucetResetArcade();
+        fst.creditsReady = 0; fst.launchesUsed = 0; fst.koUntil = 0; fst.padBroken = false;
+        fst.cooldownUntil = now() + 1200; fst.cooldownReason = 'bust';
+        return { outcome: 'bust', game: rec.game, verified, arcade: faucetArcadeStatus(), cooldown: faucetCooldown(), stats: faucetStats(), daily_pool: faucetPool(), odds: F_TIERS.map(({ mult, ...x }) => x) };
+      }
+      const amtStr = (payCents / 100).toFixed(2);
+      const eggType = faucetTierForUnits(payCents * 1000000);
+      const txid = hexOf(st.height + 300 + fst.stats.total_claims);
+      fst.usedCents = Math.min(fst.capCents, fst.usedCents + payCents);
+      fst.stats.total_claims++;
+      if (eggType === 'golden') fst.stats.golden_claims++;
+      fst.stats.total_cents += payCents;
+      fst.recent.unshift({ address_masked: st.address || others[0], egg_type: eggType, amount_goose: amtStr, txid, ts: now(), game: rec.game });
+      fst.recent = fst.recent.slice(0, 25);
+      faucetResetArcade();
+      fst.creditsReady = 0; fst.launchesUsed = 0; fst.koUntil = 0; fst.padBroken = false;
+      fst.cooldownUntil = now() + 1200; fst.cooldownReason = 'claim';
+      st.balance += toBase(amtStr);
+      st.items.unshift({ kind: 'received', amount_goose: amtStr, other: FAUCET_A, id: txid, height: st.height, time: now(), status: 'in block ' + st.height });
+      emit('balance', balance());
+      return { outcome: 'claim', auto_goal: autoGoal, game: rec.game, mode: 'demo', confirmed: true, confirmation_status: 'confirmed', egg_type: eggType, amount_goose: amtStr, txid, verified, arcade: faucetArcadeStatus(), cooldown: faucetCooldown(), stats: faucetStats(), recent_claims: fst.recent, daily_pool: faucetPool(), odds: F_TIERS.map(({ mult, ...x }) => x) };
+    },
+    'faucet.arcade.cashout': () => {
+      faucetNeedConfigured();
+      const cd = faucetCooldown();
+      if (cd.active || fst.pendingCheck) {
+        return { outcome: 'retry', game: fst.arcade.game || 'kessler', reason: 'Cooldown active — your Nest was preserved.', cooldown: cd, daily_pool: faucetPool() };
+      }
+      const remCents = Math.max(0, fst.capCents - fst.usedCents);
+      if (remCents < 1) {
+        return { outcome: 'retry', game: fst.arcade.game || 'kessler', reason: "Today's daily faucet pool is empty — your Nest was preserved.", daily_pool: faucetPool() };
+      }
+      if (fst.arcade.freeTriesLeft > 0 || fst.arcade.basketUnits < 1000000) {
+        return { outcome: 'error', retryable: false, game: fst.arcade.game || 'kessler', reason: 'No banked Nest is ready to cash out right now.', arcade: faucetArcadeStatus() };
+      }
+      const payCents = Math.min(remCents, Math.floor(fst.arcade.basketUnits / 1000000));
+      const amtStr = (payCents / 100).toFixed(2);
+      const eggType = faucetTierForUnits(payCents * 1000000);
+      const g = fst.arcade.game || 'kessler';
+      const txid = hexOf(st.height + 300 + fst.stats.total_claims);
+      fst.usedCents = Math.min(fst.capCents, fst.usedCents + payCents);
+      fst.stats.total_claims++;
+      if (eggType === 'golden') fst.stats.golden_claims++;
+      fst.stats.total_cents += payCents;
+      fst.recent.unshift({ address_masked: st.address || others[0], egg_type: eggType, amount_goose: amtStr, txid, ts: now(), game: g });
+      fst.recent = fst.recent.slice(0, 25);
+      faucetResetArcade();
+      fst.creditsReady = 0; fst.launchesUsed = 0; fst.koUntil = 0; fst.padBroken = false;
+      fst.cooldownUntil = now() + 1200; fst.cooldownReason = 'claim';
+      st.balance += toBase(amtStr);
+      st.items.unshift({ kind: 'received', amount_goose: amtStr, other: FAUCET_A, id: txid, height: st.height, time: now(), status: 'in block ' + st.height });
+      emit('balance', balance());
+      return { outcome: 'claim', auto_goal: payCents >= 100, game: g, mode: 'demo', confirmed: true, confirmation_status: 'confirmed', egg_type: eggType, amount_goose: amtStr, txid, arcade: faucetArcadeStatus(), cooldown: faucetCooldown(), stats: faucetStats(), recent_claims: fst.recent, daily_pool: faucetPool(), odds: F_TIERS.map(({ mult, ...x }) => x) };
     },
     'faucet.rocket.invoice': a => {
       faucetNeedConfigured();
@@ -904,6 +1064,7 @@
     const toRes = a => { document.querySelector('[data-act="send"]').click(); const f = document.getElementById('s-to'); f.value = a; f.dispatchEvent(new Event('input', { bubbles: true })); };
     b2('Send to burn', () => toRes(BURN_A)); b2('Send to pool', () => toRes(POOL_A)); b2('Refuse a send', () => window.gooseMock.refuse());
     b2('Kessler: link shows', () => window.gooseMock.linkShows()); b2('Kessler: move asked', () => window.gooseMock.move()); b2('Kessler: move gone', () => window.gooseMock.moveGone());
+    b2('Reset faucet cooldown', () => { fst.cooldownUntil = 0; fst.cooldownReason = null; fst.pendingCheck = false; faucetResetArcade(); if (window.GOOSE_FAUCET && window.GOOSE_FAUCET.onBlock) window.GOOSE_FAUCET.onBlock(st.height); });
     bar.querySelector('form').addEventListener('submit', e => { e.preventDefault(); location.search = '?' + new URLSearchParams(new FormData(e.target)).toString(); });
     document.body.append(bar);
   });

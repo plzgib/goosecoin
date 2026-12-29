@@ -1824,6 +1824,18 @@ impl Backend {
                 let sess = self.faucet_session()?;
                 self.faucet.prepare(&sess, args)
             }
+            "faucet.arcade.start" => {
+                let sess = self.faucet_session()?;
+                self.faucet.arcade_start(&sess, args)
+            }
+            "faucet.arcade.finish" => {
+                let sess = self.faucet_session()?;
+                self.faucet.arcade_finish(&sess, args)
+            }
+            "faucet.arcade.cashout" => {
+                let sess = self.faucet_session()?;
+                self.faucet.arcade_cashout(&sess, args)
+            }
             "report.send" => self.report_send(args),
             "settings.get" => self.settings_get(),
             "settings.set" => self.settings_set(args),
