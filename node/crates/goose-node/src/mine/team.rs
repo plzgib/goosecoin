@@ -506,6 +506,7 @@ pub fn read(source: &Source, lim: &crate::net::limits::NetLimits) -> Option<Stan
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn unhex(s: &str) -> Vec<u8> {
         (0..s.len() / 2)
@@ -538,6 +539,66 @@ mod tests {
             }
         }
         assert_eq!(gunzip(b"<html>not a gzip file at all</html>", MAX_XML), None);
+    }
+
+    /// Gzip member of stored blocks, so a test can hit the 16 MiB unpacked bound without a compressor.
+    fn gzip_store(raw: &[u8]) -> Vec<u8> {
+        let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+        if raw.is_empty() {
+            out.extend_from_slice(&[1, 0, 0, 0xff, 0xff]);
+        } else {
+            let mut i = 0;
+            while i < raw.len() {
+                let n = (raw.len() - i).min(65535);
+                let last = i + n == raw.len();
+                out.push(if last { 1 } else { 0 });
+                out.extend_from_slice(&(n as u16).to_le_bytes());
+                out.extend_from_slice(&(!(n as u16)).to_le_bytes());
+                out.extend_from_slice(&raw[i..i + n]);
+                i += n;
+            }
+        }
+        out.extend_from_slice(&crc32(raw).to_le_bytes());
+        out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+        out
+    }
+
+    fn padded_team_xml(n: usize) -> Vec<u8> {
+        let mut xml = XML.as_bytes().to_vec();
+        assert!(n >= xml.len());
+        xml.resize(n, b' ');
+        xml
+    }
+
+    #[test]
+    fn unpack_keeps_the_sixteen_mib_bound_and_refuses_more_or_corrupt() {
+        let below = gzip_store(&padded_team_xml(MAX_XML - 1));
+        let at = gzip_store(&padded_team_xml(MAX_XML));
+        let above = gzip_store(&padded_team_xml(MAX_XML + 1));
+        assert_eq!(gunzip(&below, MAX_XML).map(|v| v.len()), Some(MAX_XML - 1));
+        assert_eq!(gunzip(&at, MAX_XML).map(|v| v.len()), Some(MAX_XML));
+        assert_eq!(gunzip(&above, MAX_XML), None, "unpacked over 16 MiB");
+        assert_eq!(gunzip(b"\x1f\x8b\x08not-a-valid-gzip-member", MAX_XML), None);
+        assert!(standing(&gunzip(&below, MAX_XML).unwrap(), TEAM).is_some());
+        assert!(standing(&gunzip(&at, MAX_XML).unwrap(), TEAM).is_some());
+    }
+
+    #[test]
+    fn a_failed_team_read_keeps_the_last_good_standing() {
+        let stats = TeamStats::default();
+        let dir = std::env::temp_dir().join(format!("goose-team-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        stats.watch(("http".into(), "127.0.0.1".into(), 9), &dir);
+        let good = standing(XML.as_bytes(), TEAM).unwrap();
+        stats.done(1_700_000_000, Some(good.clone()));
+        let kept = stats.answer(1_700_000_000);
+        stats.done(1_700_000_100, None);
+        let after = stats.answer(1_700_000_100);
+        assert_eq!(after["ready"], json!(true));
+        assert_eq!(after["credit"], kept["credit"]);
+        assert_eq!(after["rank"], kept["rank"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

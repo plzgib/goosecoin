@@ -196,10 +196,10 @@
 
   /* ---------- pulling data ---------- */
   // what comes from the wallet is made into plain numbers once, here, before any screen uses it
-  const tidyMining = m => Object.assign({}, m, { on: !!m.on, threads: int(m.threads), max_threads: Math.max(1, int(m.max_threads)), hashrate: Number(m.hashrate) || 0, shares: int(m.shares), blocks: int(m.blocks), state: String(m.state || '') });
+  const tidyMining = m => Object.assign({}, m, { on: !!m.on, threads: int(m.threads), max_threads: Math.max(1, int(m.max_threads)), hashrate: Number(m.hashrate) || 0, shares: int(m.shares), blocks: int(m.blocks), state: String(m.state || ''), huge_pages: ['on', 'off', 'unavailable', 'unknown'].includes(m.huge_pages) ? m.huge_pages : 'unknown', huge_pages_advice: String(m.huge_pages_advice == null ? '' : m.huge_pages_advice).slice(0, 280) });
   const tidySettings = s => Object.assign({}, s, { threads: int(s.threads), max_threads: Math.max(1, int(s.max_threads)), proxy: String(s.proxy || ''), start_mining: !!s.start_mining, open_alone: !!s.open_alone, mining_toasts: !!s.mining_toasts, idle_lock: !!s.idle_lock, idle_lock_minutes: Math.max(1, int(s.idle_lock_minutes) || 15), keep_in_tray: s.keep_in_tray !== false, own_node: !!s.own_node, classic_mining: !!s.classic_mining, unread: typeof s.unread === 'string' ? s.unread.slice(0, 300) : '' });
   const tidyScience = s => Object.assign({}, s, { temp_limit_c: int(s.temp_limit_c) || 80, gpu_pct: Math.max(30, Math.min(100, int(s.gpu_pct) || 100)), team: s.team == null ? 79 : int(s.team), paused_until: s.paused_until == null ? null : int(s.paused_until),
-    temp_c: s.temp_c == null || !Number.isFinite(Number(s.temp_c)) ? null : Math.round(Number(s.temp_c)), boinc: String(s.boinc == null ? 'connected' : s.boinc).slice(0, 90), stop_unsure: s.stop_unsure === true,
+    temp_c: s.temp_c == null || !Number.isFinite(Number(s.temp_c)) ? null : Math.round(Number(s.temp_c)), boinc: String(s.boinc == null ? 'connected' : s.boinc), stop_unsure: s.stop_unsure === true,
     link: LINKS.includes(s.link) ? s.link : s.linked ? 'linked' : 'none', user: s.user == null || s.user === '' ? null : String(s.user).slice(0, 20),
     code: typeof s.code === 'string' && s.code ? s.code.slice(0, 80) : null, allow_move_to: typeof s.allow_move_to === 'string' && s.allow_move_to ? s.allow_move_to.slice(0, 90) : null, link_note: String(s.link_note == null ? '' : s.link_note).slice(0, 900), note: String(s.note == null ? '' : s.note).slice(0, 900),
     // progress: how far the running task is, 0 to 1, or null when the wallet does not know. client: whose BOINC it is.
@@ -779,7 +779,8 @@
           <svg class="spark" id="mRateSpark" viewBox="0 0 300 46" preserveAspectRatio="none" aria-hidden="true"></svg><p class="mt-d" data-b="m-rl"></p></div>
         <div class="mt-grid">${tile('Shares this session', 'm-sh')}${tile('Blocks found', 'm-bl')}${tile('Earned this session', 'm-earn')}${tile('Mined today', 'm-day')}</div>
         <div class="mt-th"><label class="lvr-lbl" for="th"><span>CPU threads</span><b data-b="thk"></b></label>
-          <div class="stepper"><button class="btn sm" data-act="th-dn" aria-label="One thread fewer">−</button>${rng('acc', 'th', `min="1" max="${Math.max(1, m.max_threads)}" step="1" value="${m.threads}" aria-label="CPU threads for mining"`)}<button class="btn sm" data-act="th-up" aria-label="One more thread">+</button></div></div>
+          <div class="stepper"><button class="btn sm" data-act="th-dn" aria-label="One thread fewer">−</button>${rng('acc', 'th', `min="1" max="${Math.max(1, m.max_threads)}" step="1" value="${m.threads}" aria-label="CPU threads for mining"`)}<button class="btn sm" data-act="th-up" aria-label="One more thread">+</button></div>
+          <p class="mt-d" data-b="m-hp"></p><p class="mt-d" data-b="m-hpa"></p></div>
       </section>
     </div>
     <section class="card sx-gpu" id="mv-ctl" aria-label="Mining controls">
@@ -928,6 +929,7 @@
     put('m-earn', g4(SES.earned)); put('m-earn-d', SES.paid === 1 ? '1 payout reached you' : `${SES.paid} payouts reached you`);
     put('m-day', g4(minedIn('today', dayStart()))); put('m-day-d', sinceWords(dayStart(), 'GOOSE since midnight'));
     if (m) { const r = $('#th'); r.max = Math.max(1, m.max_threads); if (document.activeElement !== r || Date.now() > S.thLock) r.value = m.threads; paintRng(r); put('thk', `${m.threads} of ${m.max_threads}`); }
+    put('m-hp', !m ? '' : `Huge pages: ${m.huge_pages}`); put('m-hpa', !m ? '' : m.huge_pages_advice);
     // the chain strip
     const B = MINE.blocks, top = B[0], h = tipHeight();
     put('n-h', h == null ? '…' : num(h)); put('n-h-d', S.chain && S.chain.synced === false ? 'catching up' : 'the chain\'s tip');
@@ -2359,6 +2361,7 @@
     <a class="rb-pill" href="#science" hidden><i></i><span class="rb-long">Not connected to Kessler: this science may not be paid</span><span class="rb-short">Kessler not linked</span></a>
   </section>`;
   const rbFill = r => r.style.setProperty('--p', ((+r.value - +r.min) / Math.max(1, +r.max - +r.min) * 100) + '%');
+  const rbValueText = (r, text) => r.setAttribute('aria-valuetext', I18N?.t(text) ?? text);
   function rbPaint() {
     const bar = $('#runbar'); if (!bar) return;
     const m = S.mining, s = S.sci, st = s ? sciState(s) : '';
@@ -2367,14 +2370,14 @@
     mb.disabled = !m; mb.setAttribute('aria-checked', String(mon)); mg.classList.toggle('on', mon); mg.classList.toggle('wait', mon && !live);
     put('rb-mv', !m ? '…' : !mon ? 'Off' : live ? `${v} ${u}` : cap(m.state));
     const ml = $('.rb-sl', mg), th = $('#rb-th'); ml.hidden = !mon; mg.classList.toggle('has-sl', mon); mg.classList.toggle('sl', mon && live);
-    if (m) { th.max = m.max_threads; if (document.activeElement !== th || Date.now() > S.thLock) th.value = m.threads; rbFill(th); put('rb-mk', `${m.threads} of ${m.max_threads}`); th.setAttribute('aria-valuetext', `${+th.value} of ${m.max_threads} CPU threads`); }
+    if (m) { th.max = m.max_threads; if (document.activeElement !== th || Date.now() > S.thLock) th.value = m.threads; rbFill(th); put('rb-mk', `${m.threads} of ${m.max_threads}`); rbValueText(th, `${+th.value} of ${m.max_threads} CPU threads`); }
     // Science: on (running or waiting), paused, or off. A paused switch is still on: turning it off ends the pause too.
     const sg = $('#rb-s'), sb = $('.rb-sw', sg), son = st === 'run' || st === 'idle', held = st === 'paused', none = !!s && s.client === 'none';
     sb.disabled = !s || (none && st === 'off'); sb.setAttribute('aria-checked', String(son || held)); sg.classList.toggle('on', son); sg.classList.toggle('wait', held || (son && st !== 'run'));
     put('rb-sv', !s ? '…' : held ? ('Paused ' + sciUntil(s)).trim() : st === 'off' ? (none ? 'No BOINC found' : 'Off') : st === 'run' ? 'Running' : s.boinc !== 'connected' ? cap(s.boinc) : 'No task right now');
     $('[data-act="sci-pause"]', sg).hidden = !held;
     const sl = $('.rb-sl', sg), g = $('#rb-gpu'); sl.hidden = !son || none; sg.classList.toggle('has-sl', !sl.hidden); sg.classList.toggle('sl', !sl.hidden && (st === 'run' || s.boinc === 'connected'));
-    if (s) { if (document.activeElement !== g || Date.now() - RB.gAt > 2500) g.value = s.gpu_pct; rbFill(g); put('rb-sk', `${+g.value}%`); g.setAttribute('aria-valuetext', `${+g.value} percent of the time`);
+    if (s) { if (document.activeElement !== g || Date.now() - RB.gAt > 2500) g.value = s.gpu_pct; rbFill(g); put('rb-sk', `${+g.value}%`); rbValueText(g, `${+g.value} percent of the time`);
       sl.title = s.gpu_pct_live === false ? DIAL_KEPT : ''; }
     // Kessler: while no Kessler user pays this wallet, say so once, small. It opens the Science tab, where the link is made.
     $('.rb-pill', bar).hidden = !s || none || !!s.linked || !(son || held) || S.tab === 'science';

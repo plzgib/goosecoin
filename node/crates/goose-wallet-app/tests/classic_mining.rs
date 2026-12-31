@@ -44,6 +44,9 @@ fn classic_mining_is_off_by_default_and_is_saved() {
     assert_eq!(b.call("settings.get", &json!({}))["classic_mining"], Value::Bool(true), "kept after a restart");
     let s = b.call("settings.set", &json!({"classic_mining": false}));
     assert_eq!(s["classic_mining"], Value::Bool(false), "{s}");
+    let m = b.call("mining.status", &json!({}));
+    assert_eq!(m["huge_pages"], "unknown", "{m}");
+    assert!(m["huge_pages_advice"].as_str().unwrap_or("").contains("does not change"), "{m}");
     b.close();
     let _ = std::fs::remove_dir_all(&dir);
 }

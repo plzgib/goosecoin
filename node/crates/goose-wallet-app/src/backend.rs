@@ -3391,9 +3391,11 @@ impl Backend {
         } else {
             None
         };
+        let (huge_pages, huge_pages_advice) = goose_node::mine::rx::huge_pages();
         let mut v = json!({"on": on, "threads": threads, "max_threads": max_threads(), "mode": mode, "pool": pool,
                            "hashrate": 0, "shares": 0, "blocks": 0,
-                           "state": if on { "waiting for the chain" } else { "stopped" }});
+                           "state": if on { "waiting for the chain" } else { "stopped" },
+                           "huge_pages": huge_pages, "huge_pages_advice": huge_pages_advice});
         if let Some(f) = self.full() {
             let d = f.status();
             let mining = d.get("mining") == Some(&Value::Bool(true));
