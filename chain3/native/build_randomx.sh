@@ -7,7 +7,7 @@ set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 RX="$ROOT/node/vendor/randomx"
-PIN="$(awk '$1 == "randomx" { print $2 }' "$ROOT/node/vendor/PINS")"
+PIN="$(tr -d '\r' < "$ROOT/node/vendor/PINS" | awk '$1 == "randomx" { print $2 }')"
 if [ ! -f "$RX/CMakeLists.txt" ]; then
   echo "RandomX is missing: run  git submodule update --init node/vendor/randomx" >&2
   exit 1

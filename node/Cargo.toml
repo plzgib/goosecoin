@@ -8,6 +8,7 @@ members = ["crates/goose-ffi", "crates/goose-rules", "crates/goose-vectors", "cr
 opt-level = 2
 
 [profile.release]
+codegen-units = 1
 # Consensus code must never wrap silently: an arithmetic overflow stops the program instead (the
 # Python reference has no fixed widths at all, so a wrap would be a fork, a stop is only a fault).
 overflow-checks = true
