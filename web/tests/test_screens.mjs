@@ -241,13 +241,88 @@ async function poolWarning() {
     calls.filter((name) => name === 'pool.health').length === count, 'new wallet setup stays clear even when health would warn');
 }
 
+// Resolve the tab's flat author rules, with viewport and forced-colors media, specificity and source order.
+// The browser probe covers paint, system colors and real hover behavior.
+const navRules = [];
+{
+  const css = readFileSync(join(UI, 'app.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const blocks = [];
+  for (const [, open, body] of css.matchAll(/([^{}]*)\{|([^{}]*)\}/g)) {
+    if (open !== undefined) { blocks.push(open.trim()); continue; }
+    const selector = blocks.pop();
+    const declarations = [...body.matchAll(/(?:^|;)\s*(--[\w-]+|background(?:-color)?|color|forced-color-adjust)\s*:\s*([^;]+)/g)];
+    if (selector && !selector.startsWith('@') && declarations.length) {
+      navRules.push({ selectors: selector.split(',').map(s => s.trim()), declarations, media: blocks.map(s => s.slice(7)) });
+    }
+  }
+}
+function navColors(tab, width, forced, hover) {
+  const fitsMedia = query => query.split(',').some(part => part.trim().split(/\s+and\s+/).every(test => {
+    if (test === '(forced-colors:active)') return forced;
+    const size = /^\((min|max)-(width|height):\s*(\d+)px\)$/.exec(test);
+    if (!size) return false;
+    const actual = size[2] === 'width' ? width : 900;
+    return size[1] === 'min' ? actual >= +size[3] : actual <= +size[3];
+  }));
+  const winning = new Map();
+  if (hover) tab.setAttribute('data-test-hover', '');
+  for (const { selectors, declarations, media } of navRules) {
+    if (!media.every(fitsMedia)) continue;
+    for (const selector of selectors) {
+      const inherited = selector === ':root';
+      if (!inherited && !tab.matches(selector.replaceAll(':hover', '[data-test-hover]'))) continue;
+      const tokens = selector.replace(/:not\(([^()]*)\)/g, '$1').match(/\[[^\]]+\]|[#.:]?[\w-]+/g) || [];
+      const weight = inherited ? -1 : tokens.reduce((n, t) => n + (t[0] === '#' ? 10000 : '.[:'.includes(t[0]) ? 100 : 1), 0);
+      for (const [, property, value] of declarations) {
+        if (inherited && !property.startsWith('--')) continue;
+        const key = property === 'background' ? 'background-color' : property;
+        const rank = weight + (/!important\s*$/.test(value) ? 1000000 : 0);
+        if (!winning.has(key) || rank >= winning.get(key).rank) winning.set(key, { rank, value: value.replace(/!important\s*$/, '').trim() });
+      }
+    }
+  }
+  tab.removeAttribute('data-test-hover');
+  const get = key => winning.get(key)?.value;
+  const resolve = value => value?.replace(/^var\((--[\w-]+)\)$/, (_, key) => get(key));
+  return { color: resolve(get('color')), bg: resolve(get('background-color')) || 'transparent', adjust: get('forced-color-adjust') };
+}
+function tabContrast(color, bg) {
+  const luminance = hex => hex.slice(1).match(/../g).map(pair => parseInt(pair, 16) / 255)
+    .map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+    .reduce((n, v, i) => n + v * [0.2126, 0.7152, 0.0722][i], 0);
+  if (![color, bg].every(v => /^#[\da-f]{6}$/i.test(v))) return 0;
+  const a = luminance(color), b = luminance(bg);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+function checkNavHover(tab, nav, state) {
+  if (!tab) return check(false, `${nav} has a ${state} tab to hover`);
+  const width = nav === '#rail' ? 1280 : 390;
+  for (const forced of [false, true]) {
+    const mode = forced ? 'forced colors' : 'normal colors';
+    const rest = navColors(tab, width, forced, false), hover = navColors(tab, width, forced, true);
+    if (state === 'disabled') {
+      check(hover.bg === 'transparent' && hover.bg === rest.bg, `${nav} disabled Science has no hover background in ${mode}`);
+    } else if (state === 'selected') {
+      const legible = forced ? hover.bg === 'Highlight' && hover.color === 'HighlightText' && hover.adjust === 'none'
+        : tabContrast(hover.color, hover.bg) >= 4.5;
+      check(hover.bg === rest.bg && hover.color === rest.color && legible,
+        `${nav} selected tab keeps its readable colors on hover in ${mode} (${hover.color} on ${hover.bg})`);
+    } else {
+      check(hover.bg !== rest.bg && (forced || tabContrast(hover.color, hover.bg) >= 4.5),
+        `${nav} unselected tab gets a readable hover background in ${mode}`);
+    }
+  }
+}
+
+const quietSky = { createSky: () => ({ readColors() {}, setLevel() {}, setData() {}, setShown() {}, resize() {} }) };
+
 async function scienceAvailability() {
   const reason = 'Science is unavailable on macOS.';
   El.prototype.getContext = () => null;   // the Pool scene does not draw in the stand-in page
   try {
     for (const mac of [true, false]) {
       const p = domPage('#science', {
-        GOOSE_SKY: { createSky: () => ({ readColors() {}, setLevel() {}, setData() {}, setShown() {}, resize() {} }) },
+        GOOSE_SKY: quietSky,
         performance: { now: () => 0 }, devicePixelRatio: 1, setTimeout: () => 0,
         goose: {
           on() {},
@@ -276,6 +351,8 @@ async function scienceAvailability() {
         p.go('wallet');
         if (entry) follow(entry);
         check(tab() === (mac ? 'wallet' : 'science'), `${nav} follows a Science click only when it is available`);
+        checkNavHover(entry, nav, mac ? 'disabled' : 'selected');
+        if (!mac) checkNavHover($(`${nav} [data-tab="wallet"]`), nav, 'unselected');
       }
       p.go('wallet');
       check(!!$('#rb-s [data-act="sci-toggle"]') === !mac && !!$('#rb-m [data-act="mine-toggle"]'),
@@ -312,6 +389,86 @@ async function scienceAvailability() {
   } finally {
     delete El.prototype.getContext;
   }
+}
+
+async function scienceMoves() {
+  const allowed = 'goose1placeholder', refused = 'That other wallet address was refused.';
+  const linkNote = 'A Kessler move is waiting.';
+  const boot = (mac, link) => {
+    const linked = link === 'linked' || link === 'move waiting';
+    let status = { gpu: 'off', client: 'none', linked, link, user: link === 'none' ? null : '1234',
+      allow_move_to: linked ? allowed : null, code: '[goose:example]', link_note: link === 'move waiting' ? linkNote : '' };
+    const calls = [], events = {};
+    const p = domPage(mac ? '#settings' : '#science', {
+      GOOSE_SKY: quietSky, setTimeout: () => 0,
+      goose: {
+        on: (name, fn) => { events[name] = fn; },
+        call: async (name, args) => {
+          if (name === 'app.info') return { edition: 'mini', wallet: 'open', net: NET, address: to,
+            ...(mac ? { science_disabled_reason: 'Science is unavailable on macOS.' } : {}) };
+          if (name === 'science.status') return status;
+          if (name === 'science.allow_move') {
+            calls.push(args);
+            if (args.to === 'goose1refused') throw new Error(refused);
+            status = { ...status, allow_move_to: args.to };
+            return status;
+          }
+          return {};
+        },
+      },
+    });
+    for (const f of SCRIPTS) if (f !== 'sky.js') p.run(f);
+    return { p, calls, events, $: sel => p.document.querySelector(sel) };
+  };
+
+  for (const link of ['linked', 'move waiting']) {
+    const { p, calls, events, $ } = boot(true, link);
+    await p.settle(5);
+    const form = $('[data-form="sci-allow"]'), card = $('#sci-link'), msg = () => $('#lk-allow-s')?.textContent;
+    check(p.document.body.dataset.tab === 'settings' && !!form, `Mac ${link}: Allow a move is reachable in Settings`);
+    check(link === 'move waiting' ? card?.getAttribute('role') === 'alert' && card.textContent.includes(linkNote)
+      : card?.textContent.includes('Kessler@Home user 1234 pays this wallet'), `Mac ${link}: Settings shows the link status`);
+    check(msg()?.includes(allowed) && $('#lk-clear')?.hidden === false, `Mac ${link}: shows the previously allowed address and Clear`);
+    check(!$('#rb-s [data-act="sci-toggle"]') && !$('.st-kes') && !$('[data-form="sci-link"]'), `Mac ${link}: Settings offers neither Science start nor linking`);
+    if (!form) continue;
+
+    if (link === 'linked') {
+      const field = $('#lk-to');
+      field.focus(); p.type(field, to);
+      events.science_move({ user: '1234' });
+      check(card.getAttribute('role') === 'alert' && $('#lk-to')?.value === to && p.document.activeElement === $('#lk-to'),
+        'Mac Settings paints a move event immediately and preserves the typed address and focus');
+      await p.settle(5);
+    }
+    p.type($('#lk-to'), ' ' + to.toUpperCase() + ' ');
+    p.submit($('[data-form="sci-allow"]'));
+    await p.settle(5);
+    check(calls.at(-1)?.to === to, `Mac ${link}: Allow sends science.allow_move with the address`);
+    check(msg()?.includes(to) && $('#lk-to').value === '' && !$('#lk-clear').hidden, `Mac ${link}: Allow repaints from the reply`);
+
+    p.type($('#lk-to'), 'goose1refused');
+    p.submit($('[data-form="sci-allow"]'));
+    await p.settle(5);
+    check(msg() === refused && $('#lk-allow-s').classList.contains('bad'), `Mac ${link}: shows the command refusal`);
+
+    p.click($('#lk-clear'));
+    await p.settle(5);
+    check(calls.at(-1)?.to === null, `Mac ${link}: Clear sends science.allow_move with null`);
+    check($('#lk-clear').hidden && !msg().includes(to) && msg() !== refused, `Mac ${link}: Clear repaints from the reply`);
+  }
+  for (const link of ['none', 'waiting for the code']) {
+    const { p, $ } = boot(true, link);
+    await p.settle(5);
+    check(!$('[data-form="sci-allow"]') && !$('[data-form="sci-link"]') && !$('[data-act="lk-stop"]') && !$('[data-act="lk-copy"]'),
+      `Mac ${link}: Settings offers no move or linking controls`);
+  }
+
+  const { p, $ } = boot(false, 'linked');
+  await p.settle(5);
+  check(!!$('[data-form="sci-allow"]'), 'without the platform flag, Science shows Allow a move');
+  p.go('settings');
+  await p.settle(5);
+  check(!$('#sci-link') && !$('[data-form="sci-allow"]'), 'without the platform flag, Settings has no move controls');
 }
 
 async function mockPoolAndPayout() {
@@ -472,6 +629,7 @@ for (const [status, actions] of [
 ]) await paymentReview(status, actions);
 await poolWarning();
 await scienceAvailability();
+await scienceMoves();
 await mockPoolAndPayout();
 console.log(`wallet screens: ${ok} checks passed, ${bad} failed`);
 process.exit(bad ? 1 : 0);

@@ -1110,6 +1110,7 @@ GOOSE_I18N.pack('ar', {
     "Open a key file copy": "فتح نسخة ملف المفتاح",
     "Open in the Explorer": "فتح في المستكشف",
     "Open it now and keep it open until the warning on the Science tab is gone, then change your Kessler@Home password. A move that is not cancelled is made about # days after it was asked for.": "افتحها الآن وأبقها مفتوحة حتى يختفي التحذير في تبويب العلم، ثم غيّر كلمة مرور Kessler@Home. النقل الذي لا يُلغى يُنفَّذ بعد نحو {1} أيام من طلبه.",
+    "Open it now and keep it open until the warning in Settings is gone, then change your Kessler@Home password. A move that is not cancelled is made about # days after it was asked for.": "افتحها الآن وأبقها مفتوحة حتى يختفي التحذير في الإعدادات، ثم غيّر كلمة مرور Kessler@Home. النقل الذي لا يُلغى يُنفَّذ بعد نحو {1} أيام من طلبه.",
     "Open it now and keep it open until this warning is gone, then change your Kessler password.": "افتحها الآن وأبقها مفتوحة حتى يختفي هذا التحذير، ثم غيّر كلمة مرور Kessler.",
     "Open my wallet": "افتح محفظتي",
     "Open the chain explorer": "افتح مستكشف السلسلة",

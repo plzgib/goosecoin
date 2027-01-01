@@ -1109,6 +1109,7 @@ GOOSE_I18N.pack('id', {
     "Open a key file copy": "Buka salinan file kunci",
     "Open in the Explorer": "Buka di Penjelajah",
     "Open it now and keep it open until the warning on the Science tab is gone, then change your Kessler@Home password. A move that is not cancelled is made about # days after it was asked for.": "Buka sekarang dan biarkan terbuka sampai peringatan di tab Sains hilang, lalu ubah kata sandi Kessler@Home Anda. Pemindahan yang tidak dibatalkan dilakukan sekitar {1} hari setelah diminta.",
+    "Open it now and keep it open until the warning in Settings is gone, then change your Kessler@Home password. A move that is not cancelled is made about # days after it was asked for.": "Buka sekarang dan biarkan terbuka sampai peringatan di Pengaturan hilang, lalu ubah kata sandi Kessler@Home Anda. Pemindahan yang tidak dibatalkan dilakukan sekitar {1} hari setelah diminta.",
     "Open it now and keep it open until this warning is gone, then change your Kessler password.": "Buka sekarang dan biarkan terbuka sampai peringatan ini hilang, lalu ubah kata sandi Kessler Anda.",
     "Open my wallet": "Buka dompet saya",
     "Open the chain explorer": "Buka penjelajah blockchain",

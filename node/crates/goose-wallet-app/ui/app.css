@@ -46,7 +46,7 @@ body.has-faucet .rail{overflow-y:auto;overflow-x:hidden;scrollbar-width:thin}
 .nav{position:relative;width:76px;padding:10px 0 8px;border-radius:16px;color:var(--ink);text-decoration:none;display:flex;flex-direction:column;align-items:center;gap:6px;
   font-size:12.5px;font-weight:500;line-height:1.2;text-align:center;overflow-wrap:anywhere;transition:background .15s,transform .15s var(--bounce)}
 .nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
-.nav[href]:hover{background:var(--line)}
+.nav[href]:not(.on):hover{background:var(--line)}
 .nav[href]:active{transform:scale(.95)}
 .nav[aria-disabled=true]{opacity:.45;cursor:default}
 .nav.on{color:var(--paper);background:var(--ink);font-weight:600;box-shadow:var(--shadow-sm)}

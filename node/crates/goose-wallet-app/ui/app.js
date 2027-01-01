@@ -1549,7 +1549,7 @@
     $$('input', box).forEach(i => { typed[i.id] = i.value; });
     box.dataset.k = key; box.className = 'klink' + (st === 'move waiting' ? ' alarm' : '');
     if (st === 'move waiting') box.setAttribute('role', 'alert'); else box.removeAttribute('role');
-    box.innerHTML = linkHtml(s);
+    box.innerHTML = scienceDisabledReason() && st !== 'linked' && st !== 'move waiting' ? '' : linkHtml(s);
     $$('input', box).forEach(i => { if (typed[i.id]) i.value = typed[i.id]; });
     const f = at && document.getElementById(at); if (f) f.focus();
     lkMsgs();
@@ -1561,6 +1561,7 @@
     catch (e) { if (!coded(e)) { const m = e && e.message ? String(e.message).slice(0, 300) : 'That did not work. Try again in a moment.'; LK[slot] = m.charAt(0).toUpperCase() + m.slice(1); } }
     LK.busy = false; if (t && t.isConnected) t.disabled = false;
     if (S.tab === 'science') sciUpd();
+    else if (S.tab === 'settings') lkPaint();
   }
   ACT['lk-copy'] = t => copyText((S.sci && S.sci.code) || '', t);
   ACT['lk-stop'] = t => lkCall('science.link', { user_id: null }, t, 'err');
@@ -1580,7 +1581,7 @@
     if (m && m.locked) { if (S.mode === 'gate' && S.info) { S.info.science_move = u; gateMove(); } return; }
     toast('Change your Kessler@Home password', `Someone asked to move ${u ? 'Kessler@Home user ' + u : 'your Kessler@Home account'} to another wallet. This wallet cancels it by itself.`, 15000, 'calm');
     if (S.mode !== 'app') return;
-    S.moved = u; if (S.tab === 'science') sciUpd(); pullScience();
+    S.moved = u; if (S.tab === 'science') sciUpd(); else if (S.tab === 'settings') lkPaint(); pullScience();
   }
 
   /* ================= EXPLORER: the chain's blocks and sends (explorer.js) ================= */
@@ -1644,7 +1645,7 @@
           <div class="btns"><button class="btn" type="button" data-act="msg-check">Check a proof</button></div></div>
       </section>
 
-      ${scienceDisabledReason() ? '' : `<div class="sx st-kes">
+      ${scienceDisabledReason() ? '<div class="klink" id="sci-link" aria-label="Link to this wallet"></div>' : `<div class="sx st-kes">
         <section class="card sx-setup" aria-labelledby="sx-setup-title">
           <div class="sx-setup-head">
             <div class="sx-setup-name"><p class="eyebrow">Kessler@Home</p><h2 class="sx-setup-title st-h2" id="sx-setup-title" data-b="sx-stitle">Checking the science client</h2></div>
@@ -1855,7 +1856,8 @@
     const wr = $('#st-gpu'); wr.disabled = !sc || sc.client === 'none'; if (sc) { if (Date.now() - ST.workAt < 2500) sc.gpu_pct = Math.max(30, Math.min(100, +wr.value | 0)); else wr.value = sc.gpu_pct; } paintDial('p');
     const tr = $('#st-th'); tr.disabled = !s; if (s) { tr.max = Math.max(1, s.max_threads); if (document.activeElement !== tr) tr.value = s.threads; } paintDial('c'); markPresets();
     paintChecks(); schPaint(); swap($('#st-unread'), unreadCard(s));
-    if (sc && !scienceDisabledReason()) { setupPaint(sc); sxSheetPaint(); }
+    if (scienceDisabledReason()) lkPaint();
+    else if (sc) { setupPaint(sc); sxSheetPaint(); }
     if (!s) return;
     $('#st-start').checked = !!s.start_mining; const al = $('#st-alone'); al.checked = s.open_alone; al.disabled = !S.info || S.info.protected; $('#st-mtoast').checked = !!s.mining_toasts; $('#st-tray').checked = s.keep_in_tray !== false; $('#st-classic').checked = !!s.classic_mining; const idl = $('#st-idle'); if (idl) idl.checked = !!s.idle_lock;
     const px = $('#st-proxy'); if (document.activeElement !== px) px.value = s.proxy || '';
@@ -2330,7 +2332,7 @@
   }
   // the unlock screen's warning; only its own box is painted, so a password being typed stays
   function gateMove() { const e = $('#g-move'); if (!e) return; const u = S.info && S.info.science_move; e.hidden = !u; if (e.dataset.u === String(u || '')) return; e.dataset.u = String(u || '');
-    e.innerHTML = u ? `<b>Someone asked to move your science pay</b><p>Kessler@Home user ${esc(u)} is to be paid to another wallet. This wallet cannot cancel that while it is locked.</p><p>Open it now and keep it open until the warning on the Science tab is gone, then change your Kessler@Home password. A move that is not cancelled is made about 7 days after it was asked for.</p>` : ''; }
+    e.innerHTML = u ? `<b>Someone asked to move your science pay</b><p>Kessler@Home user ${esc(u)} is to be paid to another wallet. This wallet cannot cancel that while it is locked.</p><p>${scienceDisabledReason() ? 'Open it now and keep it open until the warning in Settings is gone, then change your Kessler@Home password. A move that is not cancelled is made about 7 days after it was asked for.' : 'Open it now and keep it open until the warning on the Science tab is gone, then change your Kessler@Home password. A move that is not cancelled is made about 7 days after it was asked for.'}</p>` : ''; }
   // an error shows under the fields, and the goose shakes his head
   const gateErr = m => { const e = $('#g-err'); if (e) e.textContent = m || ''; const g = $('#gate-goose'); if (m && g && !RM) { g.classList.remove('nope'); void g.getBoundingClientRect(); g.classList.add('nope'); } };
   ACT['g-kfile'] = () => { GATE.mode = 'kfile'; gate('kfile'); };
