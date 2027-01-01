@@ -162,8 +162,8 @@ set(CMAKE_CXX_FLAGS_RELEASE "/MT /EHsc /O2 /Ob2 /DNDEBUG" CACHE STRING "" FORCE)
 EOF
         CMAKE_ENV=("CMAKE_GENERATOR=Ninja" "CMAKE_TOOLCHAIN_FILE_x86_64-pc-windows-msvc=$(native_path "$TARGET/goose-static-crt.cmake")")
         # CMake refuses to switch generators in a build folder it has used: drop an earlier Visual Studio one
-        for cache in "$TARGET/$HOST_TARGET"/release/build/goose-ffi-*/out/build/CMakeCache.txt \
-                     "$TARGET"/release/build/goose-ffi-*/out/build/CMakeCache.txt; do
+        for cache in "$TARGET"/release/build/goose-ffi-*/out/build/CMakeCache.txt \
+                     "$TARGET"/release/build/goose-ffi/*/out/build/CMakeCache.txt; do
             [ -f "$cache" ] || continue
             grep -q '^CMAKE_GENERATOR:INTERNAL=Ninja' "$cache" || rm -rf "${cache%/out/build/CMakeCache.txt}"
         done
@@ -198,10 +198,30 @@ BUILD_ENV=("GOOSE_UPDATES=off" "CARGO_TARGET_DIR=$(native_path "$TARGET")" "CARG
 [ -z "$JOBS" ] || BUILD_ENV+=("CARGO_BUILD_JOBS=$JOBS")
 
 cd "$NODE"
-info "building $WHAT ($VERSION, commit ${COMMIT:0:12}$DIRTY, target $HOST_TARGET)"
-# Always pass --target explicitly so Cargo config [build] target cannot redirect output away from BUILT.
-env "${BUILD_ENV[@]}" "${CARGO[@]}" build --release --locked --target "$HOST_TARGET" "${PKGS[@]}"
+TARGET_ARGS=(--target "$HOST_TARGET")
 BUILT="$TARGET/$HOST_TARGET/release"
+if [ "$OS" = windows ]; then
+    # An explicit host triple adds a directory to RandomX's already deep CMake paths.
+    # Ask Cargo from the same working directory whether its effective config still
+    # writes to the unqualified release directory. The environment target was unset above.
+    (
+        probe="$(mktemp -d)"
+        trap 'rm -rf "$probe"' EXIT
+        printf '%s\n' '[package]' 'name = "goose-target-probe"' 'version = "0.0.0"' \
+            'edition = "2021"' '[lib]' 'path = "lib.rs"' '[workspace]' > "$probe/Cargo.toml"
+        : > "$probe/lib.rs"
+        probe_target="$(native_path "$probe/target")"
+        if ! env "${BUILD_ENV[@]}" "CARGO_TARGET_DIR=$probe_target" "CARGO_BUILD_BUILD_DIR=$probe_target" \
+                "${CARGO[@]}" build --release --offline --quiet --manifest-path "$(native_path "$probe/Cargo.toml")" \
+            || [ ! -f "$probe/target/release/libgoose_target_probe.rlib" ]; then
+            die "Windows self-builds need Cargo's implicit host target. Remove [build] target from Cargo config."
+        fi
+    )
+    TARGET_ARGS=()
+    BUILT="$TARGET/release"
+fi
+info "building $WHAT ($VERSION, commit ${COMMIT:0:12}$DIRTY, target $HOST_TARGET)"
+env "${BUILD_ENV[@]}" "${CARGO[@]}" build --release --locked "${TARGET_ARGS[@]}" "${PKGS[@]}"
 
 # Always verify a self-built wallet reports updates off and the expected version before copying to outputs/.
 if [ "$WHAT" != node ]; then
@@ -226,7 +246,7 @@ if [ "$TEST" -eq 1 ]; then
     # RandomX is the mining hash and the block check. Built with these settings it must give RandomX's own known
     # answers and the chain's golden vectors, in the interpreter and the JIT, or this wallet would fork.
     info "RandomX known answers (built the same way as the programs)"
-    env "${BUILD_ENV[@]}" "${CARGO[@]}" test --release --locked --target "$HOST_TARGET" -p goose-ffi --test randomx \
+    env "${BUILD_ENV[@]}" "${CARGO[@]}" test --release --locked "${TARGET_ARGS[@]}" -p goose-ffi --test randomx \
         || die "RandomX did not give the chain's known answers: do not use this build. Nothing was put in outputs/."
     ok "RandomX gives the chain's known answers"
 fi
