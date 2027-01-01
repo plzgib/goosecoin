@@ -949,6 +949,7 @@ GOOSE_I18N.pack('zh-CN', {
     "No blocks yet. They show up here as the chain finds them.": "还没有区块。区块链找到区块时，它们会显示在这里。",
     "No BOINC found": "未找到 BOINC",
     "No BOINC was found on this PC, so GPU science cannot run": "这台电脑上没有找到 BOINC，所以 GPU 科学计算无法运行",
+    "Science is unavailable on macOS.": "macOS 上无法使用科学计算。",
     "No BOINC was found on this PC, so there is no GPU science to hold back.": "这台电脑上没有找到 BOINC，所以没有需要限制的 GPU 科学计算。",
     "No BOINC was found on this PC, so there is no GPU science to turn up or down.": "这台电脑上没有找到 BOINC，所以没有可以调高或调低的 GPU 科学计算。",
     "No BOINC was found on this PC, so there is nothing to turn up or down.": "这台电脑上没有找到 BOINC，所以没有可以调高或调低的。",

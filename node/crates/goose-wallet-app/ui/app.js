@@ -104,6 +104,8 @@
   /* ---------- shell: the rail of tabs and the stage. Every tab starts with the same slim top, one row: its name,
      its one line beside it (shown only where it fits whole), and the chain pills. ---------- */
   const TABS = [['wallet', 'Wallet'], ['mine', 'Mine'], ['science', 'Science'], ['pool', 'Pool'], ['faucet', 'Faucet'], ['leaderboard', 'Leaderboard', 'Board'], ['explorer', 'Explorer'], ['settings', 'Settings']];
+  const scienceDisabledReason = () => S.info?.science_disabled_reason;
+  const tabDisabled = t => t === 'science' && !!scienceDisabledReason();
   const hasFaucet = () => !!(S.info && S.info.faucet && S.info.faucet.configured && typeof GOOSE_FAUCET !== 'undefined');   // no tab before the network has a faucet
   const activeTabs = () => TABS.filter(([t]) => t !== 'faucet' || hasFaucet());
   const V = Object.create(null), WIRE = Object.create(null);   // no inherited names: a tab is only what is listed here
@@ -127,7 +129,10 @@
   function shell() {
     document.body.classList.add('in-app');
     document.body.classList.toggle('has-faucet', hasFaucet());
-    const nav = activeTabs().map(([t, n, short]) => `<a class="nav" href="#${t}" data-tab="${t}"${short ? ` aria-label="${n}"` : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${A.ICON[t]}</svg>${short ? `<span class="long">${n}</span><span class="short" aria-hidden="true">${short}</span>` : `<span>${n}</span>`}</a>`).join('');   // a long name has a short one for a narrow phone
+    const nav = activeTabs().map(([t, n, short]) => {
+      const target = tabDisabled(t) ? `role="link" aria-disabled="true" title="${esc(scienceDisabledReason())}"` : `href="#${t}"`;
+      return `<a class="nav" ${target} data-tab="${t}"${short ? ` aria-label="${n}"` : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${A.ICON[t]}</svg>${short ? `<span class="long">${n}</span><span class="short" aria-hidden="true">${short}</span>` : `<span>${n}</span>`}</a>`;   // a long name has a short one for a narrow phone
+    }).join('');
     root.innerHTML = `<div class="app"><nav class="rail" id="rail" aria-label="Tabs"><div class="mark">${A.mark(46)}</div>${nav}
       <div class="rail-foot">${bugBtn('rail')}${testnet() ? '<span class="rtag">TESTNET</span>' : ''}<span class="rtag" data-b="edition"${edLabel() ? '' : ' hidden'}>${edLabel()}</span></div></nav>
       <main class="stage" id="stage"></main></div>
@@ -139,7 +144,7 @@
   function show() {
     if (S.mode !== 'app') return;
     clearTimers();
-    const [tab, ...path] = location.hash.slice(1).split('/'), id = (V[tab] && (tab !== 'faucet' || hasFaucet())) ? tab : 'wallet';   // "#explorer/blocks": a tab and a page of it
+    const [tab, ...path] = location.hash.slice(1).split('/'), id = (V[tab] && !tabDisabled(tab) && (tab !== 'faucet' || hasFaucet())) ? tab : 'wallet';   // "#explorer/blocks": a tab and a page of it
     const came = S.tab !== id;   // false when the same tab is only drawn again
     if (came && S.tab) S.prevTab = S.tab;   // a bug report (opened from Settings) names the tab the person came from
     S.tab = id; S.path = V[tab] ? path : []; closeSheet(); document.body.dataset.tab = id;
@@ -989,7 +994,7 @@
   };
 
   /* ================= POOL: the whole goose pool, mining and science side by side (pool.js) ================= */
-  const PX = { S, call, esc, num, shortA, ago, gpuTeam, gpuHead, hashParts, head, every, onLeave, openSheet, pullScience, $, RM, goose: nextGoose, cut: nextCut };
+  const PX = { S, call, esc, num, shortA, ago, gpuTeam, gpuHead, hashParts, head, every, onLeave, openSheet, pullScience, scienceDisabledReason, $, RM, goose: nextGoose, cut: nextCut };
   V.pool = () => GOOSE_POOL.view(PX);
   WIRE.pool = () => GOOSE_POOL.wire(PX);
   ACT['pool-miner'] = t => GOOSE_POOL.minerSheet(t);
@@ -1298,7 +1303,7 @@
   }
   function sxSheetPaint() { const b = $('#sx-sheet'); if (b) swap(b, sxSheetHTML()); }
   ACT['sx-setup'] = () => { openSheet('Kessler@Home', `<div class="sheet-body" id="sx-sheet">${sxSheetHTML()}</div>`); $('.sheet').classList.add('sh-sx'); };
-  ACT['sx-golink'] = () => { closeSheet(); const r = $('#sx-kessler'); if (!r) { SX.goLink = true; location.hash = 'science'; return; } r.scrollIntoView({ block: 'center', behavior: RM ? 'auto' : 'smooth' }); const i = $('#lk-id'); if (i) i.focus({ preventScroll: true }); };
+  ACT['sx-golink'] = () => { if (tabDisabled('science')) return; closeSheet(); const r = $('#sx-kessler'); if (!r) { SX.goLink = true; location.hash = 'science'; return; } r.scrollIntoView({ block: 'center', behavior: RM ? 'auto' : 'smooth' }); const i = $('#lk-id'); if (i) i.focus({ preventScroll: true }); };
   ACT['sx-join'] = async t => { if (SX.joining) return; SX.joining = true; await sciCmd('science.join_team', {}, t); SX.joining = false; };
   // #105: a sign-in of a wallet that is not linked yet (or that asks for the user signed in) puts this wallet's code in the
   // account's Kessler name (account.rs, auto_link): the sheet says so first, so that someone with two accounts picks the right one
@@ -1586,7 +1591,7 @@
           <div class="btns"><button class="btn" type="button" data-act="msg-check">Check a proof</button></div></div>
       </section>
 
-      <div class="sx st-kes">
+      ${scienceDisabledReason() ? '' : `<div class="sx st-kes">
         <section class="card sx-setup" aria-labelledby="sx-setup-title">
           <div class="sx-setup-head">
             <div class="sx-setup-name"><p class="eyebrow">Kessler@Home</p><h2 class="sx-setup-title st-h2" id="sx-setup-title" data-b="sx-stitle">Checking the science client</h2></div>
@@ -1595,7 +1600,7 @@
           <ol class="sx-steps" id="sx-steps"></ol>
           <p class="sx-setup-busy" id="sx-busy" role="status"></p>
         </section>
-      </div>
+      </div>`}
 
       <section class="card key st-hero" aria-labelledby="st-hero-h">
         <div class="st-hero-top"><div class="st-hero-txt"><p class="eyebrow">Mining intensity</p><h2 class="st-h2" id="st-hero-h">How hard should this PC work?</h2>
@@ -1749,7 +1754,9 @@
     else if (m.on && m.state === 'waiting for the chain') A1.push(['wait', 'Mining waits for the chain']);
     else if (m.mode === 'alone') A1.push(m.on ? ['ok', 'Mining alone on your own node'] : ['info', 'Mining is off. When it runs, it mines alone on your own node.']);
     else A1.push(m.on ? ['ok', 'Mining with the RandomX pool'] : ['info', 'Mining is off. When it runs, it mines with the RandomX pool.']);
-    if (!s) A1.push(['wait', 'Checking Kessler@Home']);
+    const scienceDisabled = scienceDisabledReason();
+    if (scienceDisabled) A1.push(['info', esc(scienceDisabled)]);
+    else if (!s) A1.push(['wait', 'Checking Kessler@Home']);
     else {
       const team = `the GOOSECOIN team (team ${int(s.team)})`;
       if (s.client === 'none') A1.push(['bad', 'No BOINC was found on this PC, so GPU science cannot run']);
@@ -1795,7 +1802,7 @@
     const wr = $('#st-gpu'); wr.disabled = !sc || sc.client === 'none'; if (sc) { if (Date.now() - ST.workAt < 2500) sc.gpu_pct = Math.max(30, Math.min(100, +wr.value | 0)); else wr.value = sc.gpu_pct; } paintDial('p');
     const tr = $('#st-th'); tr.disabled = !s; if (s) { tr.max = Math.max(1, s.max_threads); if (document.activeElement !== tr) tr.value = s.threads; } paintDial('c'); markPresets();
     paintChecks(); schPaint(); swap($('#st-unread'), unreadCard(s));
-    if (sc) { setupPaint(sc); sxSheetPaint(); }
+    if (sc && !scienceDisabledReason()) { setupPaint(sc); sxSheetPaint(); }
     if (!s) return;
     $('#st-start').checked = !!s.start_mining; const al = $('#st-alone'); al.checked = s.open_alone; al.disabled = !S.info || S.info.protected; $('#st-mtoast').checked = !!s.mining_toasts; $('#st-tray').checked = s.keep_in_tray !== false; $('#st-classic').checked = !!s.classic_mining; const idl = $('#st-idle'); if (idl) idl.checked = !!s.idle_lock;
     const px = $('#st-proxy'); if (document.activeElement !== px) px.value = s.proxy || '';
@@ -2350,13 +2357,13 @@
      nothing is sent before the wallet has said what the state is; science only turns on from the person's own click on
      its switch; a pause is ended only by "Resume"; the GPU slider never turns science on (science.set gpu_pct). ---------- */
   const RB = { gAt: 0 };
-  const rbHTML = () => `<section class="runbar" id="runbar" aria-label="Mining and science">
+  const rbHTML = () => `<section class="runbar" id="runbar" aria-label="${scienceDisabledReason() ? 'Mining' : 'Mining and science'}">
     <div class="rb-grp" id="rb-m"><button class="rb-sw" role="switch" aria-checked="false" aria-describedby="rb-mv" data-act="mine-toggle" disabled><i class="rb-tr"><i></i></i><span>Mining</span></button>
       <span class="rb-v" id="rb-mv" data-b="rb-mv">…</span><label class="rb-sl" hidden><input type="range" id="rb-th" aria-label="CPU threads for mining" min="1" max="1" step="1" value="1"><output><span data-b="rb-mk"></span><span class="rb-u"> threads</span></output></label></div>
-    <div class="rb-grp" id="rb-s"><button class="rb-sw" role="switch" aria-checked="false" aria-describedby="rb-sv" data-act="sci-toggle" disabled><i class="rb-tr"><i></i></i><span>Science</span></button>
+    ${scienceDisabledReason() ? '' : `<div class="rb-grp" id="rb-s"><button class="rb-sw" role="switch" aria-checked="false" aria-describedby="rb-sv" data-act="sci-toggle" disabled><i class="rb-tr"><i></i></i><span>Science</span></button>
       <span class="rb-v" id="rb-sv" data-b="rb-sv">…</span><button class="btn sm go" data-act="sci-pause" data-h="0" hidden>Resume</button>
       <label class="rb-sl" hidden><input type="range" id="rb-gpu" aria-label="GPU work for science, in percent of the time" min="30" max="100" step="5" value="100"><output><span data-b="rb-sk"></span><span class="rb-u"> GPU</span></output></label></div>
-    <a class="rb-pill" href="#science" hidden><i></i><span class="rb-long">Not connected to Kessler: this science may not be paid</span><span class="rb-short">Kessler not linked</span></a>
+    <a class="rb-pill" href="#science" hidden><i></i><span class="rb-long">Not connected to Kessler: this science may not be paid</span><span class="rb-short">Kessler not linked</span></a>`}
   </section>`;
   const rbFill = r => r.style.setProperty('--p', ((+r.value - +r.min) / Math.max(1, +r.max - +r.min) * 100) + '%');
   function rbPaint() {
@@ -2368,6 +2375,7 @@
     put('rb-mv', !m ? '…' : !mon ? 'Off' : live ? `${v} ${u}` : cap(m.state));
     const ml = $('.rb-sl', mg), th = $('#rb-th'); ml.hidden = !mon; mg.classList.toggle('has-sl', mon); mg.classList.toggle('sl', mon && live);
     if (m) { th.max = m.max_threads; if (document.activeElement !== th || Date.now() > S.thLock) th.value = m.threads; rbFill(th); put('rb-mk', `${m.threads} of ${m.max_threads}`); th.setAttribute('aria-valuetext', `${+th.value} of ${m.max_threads} CPU threads`); }
+    if (scienceDisabledReason()) return;
     // Science: on (running or waiting), paused, or off. A paused switch is still on: turning it off ends the pause too.
     const sg = $('#rb-s'), sb = $('.rb-sw', sg), son = st === 'run' || st === 'idle', held = st === 'paused', none = !!s && s.client === 'none';
     sb.disabled = !s || (none && st === 'off'); sb.setAttribute('aria-checked', String(son || held)); sg.classList.toggle('on', son); sg.classList.toggle('wait', held || (son && st !== 'run'));
