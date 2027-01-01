@@ -960,6 +960,7 @@ GOOSE_I18N.pack('es', {
     "No blocks yet. They show up here as the chain finds them.": "Aún no hay bloques. Aparecen aquí a medida que la cadena los encuentra.",
     "No BOINC found": "No se encontró BOINC",
     "No BOINC was found on this PC, so GPU science cannot run": "No se encontró BOINC en esta PC, así que la ciencia en GPU no puede funcionar",
+    "Science is unavailable on macOS.": "La ciencia no está disponible en macOS.",
     "No BOINC was found on this PC, so there is no GPU science to hold back.": "No se encontró BOINC en esta PC, así que no hay ciencia en GPU que frenar.",
     "No BOINC was found on this PC, so there is no GPU science to turn up or down.": "No se encontró BOINC en esta PC, así que no hay ciencia en GPU que subir ni bajar.",
     "No BOINC was found on this PC, so there is nothing to turn up or down.": "No se encontró BOINC en esta PC, así que no hay nada que subir ni bajar.",

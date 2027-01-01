@@ -961,6 +961,7 @@ GOOSE_I18N.pack('bn', {
     "No blocks yet. They show up here as the chain finds them.": "এখনও কোনো ব্লক নেই। চেইন পেলে সেগুলো এখানে আসবে।",
     "No BOINC found": "কোনো BOINC পাওয়া যায়নি",
     "No BOINC was found on this PC, so GPU science cannot run": "এই পিসিতে কোনো BOINC পাওয়া যায়নি, তাই GPU সায়েন্স চলতে পারে না",
+    "Science is unavailable on macOS.": "macOS-এ সায়েন্স উপলভ্য নয়।",
     "No BOINC was found on this PC, so there is no GPU science to hold back.": "এই পিসিতে কোনো BOINC পাওয়া যায়নি, তাই থামিয়ে রাখার মতো কোনো GPU সায়েন্স নেই।",
     "No BOINC was found on this PC, so there is no GPU science to turn up or down.": "এই পিসিতে কোনো BOINC পাওয়া যায়নি, তাই বাড়ানো বা কমানোর মতো কোনো GPU সায়েন্স নেই।",
     "No BOINC was found on this PC, so there is nothing to turn up or down.": "এই পিসিতে কোনো BOINC পাওয়া যায়নি, তাই বাড়ানো বা কমানোর মতো কিছু নেই।",

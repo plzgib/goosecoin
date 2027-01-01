@@ -189,6 +189,47 @@ pub fn default_pool(net: &str) -> Option<&'static str> {
     }
 }
 
+enum Platform {
+    Windows,
+    Linux,
+    MacOs,
+}
+
+impl Platform {
+    fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else if cfg!(windows) {
+            Self::Windows
+        } else {
+            Self::Linux
+        }
+    }
+
+    fn science_availability(self) -> ScienceAvailability {
+        let reason = match self {
+            Self::MacOs => "Science is unavailable on macOS.",
+            Self::Windows | Self::Linux => return ScienceAvailability::Enabled,
+        };
+        ScienceAvailability::Disabled { reason }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ScienceAvailability {
+    Enabled,
+    Disabled { reason: &'static str },
+}
+
+impl ScienceAvailability {
+    fn disabled_reason(self) -> Option<&'static str> {
+        match self {
+            Self::Enabled => None,
+            Self::Disabled { reason } => Some(reason),
+        }
+    }
+}
+
 pub struct Config {
     /// The way to start: None takes the saved `own_node` setting (one app, switched in Settings).
     pub edition: Option<Edition>,
@@ -207,6 +248,7 @@ pub struct Config {
 pub struct Backend {
     pub cfg: Config,
     pub p: Arc<Params>,
+    science_availability: ScienceAvailability,
     file: PathBuf,
     /// Where a key file copy goes, best first; empty: the person's Documents folder, then their home folder.
     copy_dirs: Mutex<Vec<PathBuf>>,
@@ -1556,7 +1598,7 @@ impl Backend {
         save: bool,
         faucet_override: Option<crate::faucet::DevOverride>,
     ) -> Result<Arc<Backend>, String> {
-        Self::open_from_with_faucet(cfg, save, Self::default_updater, faucet_override, None, true)
+        Self::open_from_with_faucet(cfg, save, Self::default_updater, faucet_override, None, true, Platform::current())
     }
 
     pub fn open_with_faucet(
@@ -1574,7 +1616,7 @@ impl Backend {
         faucet_override: Option<crate::faucet::DevOverride>,
         run_pool: Option<String>,
     ) -> Result<Arc<Backend>, String> {
-        Self::open_from_with_faucet(cfg, save, Self::default_updater, faucet_override, run_pool, false)
+        Self::open_from_with_faucet(cfg, save, Self::default_updater, faucet_override, run_pool, false, Platform::current())
     }
 
     /// `updater` makes the updater on the data folder, and is told whether this start counts (a test brings its
@@ -1586,7 +1628,9 @@ impl Backend {
         faucet_override: Option<crate::faucet::DevOverride>,
         mut run_pool: Option<String>,
         test_http_payments: bool,
+        platform: Platform,
     ) -> Result<Arc<Backend>, String> {
+        let science_availability = platform.science_availability();
         make_data_dir(&cfg.data)?;
         // a light start saves the pool from --pool, so a typo is refused here: before the settings change, and before
         // the start is counted (it says nothing about an update)
@@ -1617,6 +1661,10 @@ impl Backend {
         #[cfg(not(test))]
         let _ = test_http_payments;
         let mut settings = Settings::load(&cfg.data);
+        if science_availability.disabled_reason().is_some() {
+            settings.gpu_on = false;
+            settings.paused_until = 0;
+        }
         // The last run on this folder ended without a quit (a crash, a kill, a power cut): this start turns nothing
         // on by itself (#158). Mining waits for the person (`Settings::mining_waits`, saved below with the rest), and
         // science reads "off" as after a quit (below). A look (--check) is no start: it reads the mark and changes
@@ -1692,7 +1740,14 @@ impl Backend {
         if trouble.is_some() {
             again.failed();
         }
-        let watch = crate::science::Watch::with_bundle(crate::bundle::Bundle::find(&cfg.net));
+        let watch = match science_availability {
+            ScienceAvailability::Enabled => crate::science::Watch::with_bundle(crate::bundle::Bundle::find(&cfg.net)),
+            ScienceAvailability::Disabled { .. } => {
+                let mut watch = crate::science::Watch::default();
+                watch.client = "none";
+                watch
+            }
+        };
         // a restart into an update: mining and science carry on as they were. Science resumes only if the
         // person's own switch still says on (never a pause, never science that was off).
         // After a crash nothing carries on, whatever a note says.
@@ -1743,6 +1798,7 @@ impl Backend {
             events: Mutex::new(Vec::new()),
             p,
             cfg,
+            science_availability,
             engine: Mutex::new(engine),
             engine_gate: Mutex::new(()),
             trouble: Mutex::new(trouble),
@@ -1789,6 +1845,13 @@ impl Backend {
     }
 
     fn dispatch(&self, name: &str, args: &Value) -> R {
+        if let Some(reason) = self.science_availability.disabled_reason() {
+            match name {
+                "science.sign_in" | "science.create_account" | "science.sign_in_key" | "science.use_installed_account"
+                | "science.join_team" | "science.sign_out" => return Err(reason.into()),
+                _ => {}
+            }
+        }
         match name {
             "app.info" => self.info(),
             "app.open_link" => self.open_link(args),
@@ -2395,8 +2458,7 @@ impl Backend {
             (false, Some(_)) => "locked",
             (false, None) => "none",
         };
-        Ok(
-            json!({"edition": self.edition().name(), "version": VERSION, "net": self.cfg.net, "wallet": wallet,
+        let mut info = json!({"edition": self.edition().name(), "version": VERSION, "net": self.cfg.net, "wallet": wallet,
                   "protected": head.as_ref().is_some_and(|h| h.protected),
                   "passphrase": head.as_ref().is_some_and(|h| h.passphrase),
                   "address": head.map(|h| h.addr), "key_file_gone": file == KeyFile::Gone, "key_file_wrong": file == KeyFile::Wrong,
@@ -2404,8 +2466,11 @@ impl Backend {
                   "settings_unread": lock(&self.inner).settings.unread.is_some(),
                   "faucet": self.faucet.info(),
                   "links": {"kessler_team": LINKS[0], "source": LINKS[1], "explorer": LINKS[2], "kessler_signup": LINKS[3]},
-                  "kessler_invite": crate::kessler::INVITE}),
-        )
+                  "kessler_invite": crate::kessler::INVITE});
+        if let Some(reason) = self.science_availability.disabled_reason() {
+            info["science_disabled_reason"] = json!(reason);
+        }
+        Ok(info)
     }
 
     fn open_link(&self, a: &Value) -> R {
@@ -3583,6 +3648,9 @@ impl Backend {
     /// wallet then mines with at least one CPU thread and refuses to stop it.
     /// Not while the schedule's Rest holds science: mining rests with it.
     fn science_needs_cpu(&self) -> bool {
+        if self.science_availability.disabled_reason().is_some() {
+            return false;
+        }
         let on = {
             let i = lock(&self.inner);
             i.settings.gpu_on && i.settings.paused_until == 0
@@ -4542,6 +4610,9 @@ impl Backend {
 
     /// `resume`: the person just turned science on or resumed it here; only then is BOINC's GPU given back.
     fn science_step_with(&self, force: bool, resume: bool) -> crate::science::Want {
+        if self.science_availability.disabled_reason().is_some() {
+            return crate::science::Want::Off;
+        }
         // a turn-on or resume the person just made counts for whichever look comes first
         let resume = resume | self.science_resume.swap(false, Ordering::SeqCst);
         let undoing = lock(&self.science).resume_pending();
@@ -4652,7 +4723,13 @@ impl Backend {
         let acct = self.account_view();
         self.settle_sign_out();
         let (link, user, code, link_note) = self.link_words();
-        let note = if note.is_empty() { link_note.clone() } else { note };
+        let note = if let Some(reason) = self.science_availability.disabled_reason() {
+            reason.into()
+        } else if note.is_empty() {
+            link_note.clone()
+        } else {
+            note
+        };
         // looked up before the science lock is held again: nothing that touches the disk waits inside it
         let installed_account = {
             let (offer, dirs) = {
@@ -4857,6 +4934,13 @@ impl Backend {
     }
 
     fn science_set(&self, a: &Value) -> R {
+        if let Some(reason) = self.science_availability.disabled_reason() {
+            return if a["gpu"] == "off" && a["pause_hours"].as_u64() != Some(0) {
+                self.science_status()
+            } else {
+                Err(reason.into())
+            };
+        }
         if a.get("gpu").and_then(Value::as_str) == Some("on") {
             self.settings_known()?;
         }
@@ -5324,6 +5408,9 @@ impl Backend {
     /// `science::EVERY`; the thread wakes every second so that a look is never late by more than that. It ends
     /// when the wallet closes.
     pub fn start_science(self: &Arc<Self>) {
+        if self.science_availability.disabled_reason().is_some() {
+            return;
+        }
         let b = Arc::downgrade(self);
         let started = std::thread::Builder::new().name("science".into()).spawn(move || loop {
             let Some(b) = b.upgrade() else { return };
@@ -6252,7 +6339,7 @@ impl Backend {
         self.account.cancel.store(true, Ordering::SeqCst);
         lock(&self.throttle).release(); // thawed before BOINC is asked to stop
         let mut held = lock(&self.inner).settings.science_held;
-        let stopped_it = lock(&self.science).stop(&mut held);
+        let stopped_it = self.science_availability.disabled_reason().is_none() && lock(&self.science).stop(&mut held);
         let mut i = lock(&self.inner);
         i.settings.science_held = held;
         if !crashed {
@@ -6422,7 +6509,7 @@ mod early_start_tests {
             let src = Sources { package: Some("goosecoin-wallet-test".into()), ..Sources::official() };
             Updater::with_launch(data.to_path_buf(), src, Some(dir.join("goosecoin-wallet")), "1.0.1", true, count_start)
         };
-        let r = Backend::open_from_with_faucet(cfg, save, updater, None, run_pool, false);
+        let r = Backend::open_from_with_faucet(cfg, save, updater, None, run_pool, false, super::Platform::current());
         r.err().expect("this open fails")
     }
 
@@ -6485,6 +6572,157 @@ mod team_state_tests {
         assert_eq!(team_from_client(" goosecoin "), "joined");
         assert_eq!(team_from_client("Another team"), "not joined");
         assert_eq!(team_from_client(""), "unknown");
+    }
+}
+
+#[cfg(test)]
+mod science_platform_tests {
+    use super::{lock, now, Backend, Config, Edition, Platform, Settings, RESTART_FILE};
+    use crate::kessler::{Page, Web};
+    use crate::science::Want;
+    use serde_json::json;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    fn data(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("goose-app-science-{name}-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    fn open(dir: &Path, platform: Platform) -> Arc<Backend> {
+        let cfg = Config {
+            edition: Some(Edition::Mini),
+            data: dir.to_path_buf(),
+            net: "goosecoin-3-test".into(),
+            test_params: vec![],
+            genesis_time: None,
+            peers: vec![],
+            pool_url: Some("http://127.0.0.1:9".into()),
+            allow_private_peers: true,
+        };
+        let b = Backend::open_from_with_faucet(cfg, true, Backend::default_updater, None, None, false, platform)
+            .unwrap();
+        b.set_science_port(9);
+        b.set_science_boinccmd(dir.join("missing-boinccmd"));
+        b.set_installed_dirs(vec![dir.to_path_buf()]);
+        b
+    }
+
+    #[test]
+    fn mac_rejects_every_science_start_before_settings_or_account_work() {
+        let dir = data("mac-start");
+        let b = open(&dir, Platform::MacOs);
+        let info = b.call("app.info", &json!({}));
+        let reason = info["science_disabled_reason"].as_str().unwrap();
+        assert_eq!(reason, "Science is unavailable on macOS.");
+        let settings = fs::read(dir.join("settings.json")).unwrap();
+        for (name, args) in [
+            ("science.set", json!({"gpu": "on", "gpu_pct": 50})),
+            ("science.set", json!({"pause_hours": 0, "gpu_pct": 50})),
+            ("science.set", json!({"gpu": "off", "pause_hours": 0})),
+            ("science.sign_in", json!({})),
+            ("science.create_account", json!({})),
+            ("science.sign_in_key", json!({})),
+            ("science.use_installed_account", json!({})),
+            ("science.join_team", json!({})),
+            ("science.sign_out", json!({})),
+        ] {
+            let reply = b.call(name, &args);
+            assert_eq!(reply["ok"], false, "{name}: {reply}");
+            assert_eq!(reply["error"], reason, "{name}: {reply}");
+        }
+        assert_eq!(fs::read(dir.join("settings.json")).unwrap(), settings);
+        assert!(b.account.snapshot().phase.is_empty());
+        assert!(lock(&b.science).last.is_none());
+        assert!(!b.science_resume.load(Ordering::SeqCst));
+        b.close();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn mac_discards_saved_science_and_can_turn_it_off_and_quit() {
+        let dir = data("mac-restart");
+        fs::write(dir.join("settings.json"), br#"{"gpu_on":true,"science_held":true}"#).unwrap();
+        assert!(Settings::load(&dir).gpu_on);
+        fs::write(dir.join(RESTART_FILE), json!({"time": now(), "mining": false, "science": true}).to_string()).unwrap();
+        let b = open(&dir, Platform::MacOs);
+        assert!(!lock(&b.inner).settings.gpu_on);
+        assert!(!Settings::load(&dir).gpu_on);
+        assert!(!b.science_needs_cpu());
+        assert!(!b.science_resume.load(Ordering::SeqCst));
+
+        assert_eq!(b.science_step_with(true, true), Want::Off);
+        b.science_tick();
+        let status = b.call("science.status", &json!({}));
+        assert_eq!(status["gpu"], "off");
+        assert_eq!(status["client"], "none");
+        assert_eq!(status["note"], "Science is unavailable on macOS.");
+        assert_eq!(b.call("science.set", &json!({"gpu": "off"}))["ok"], true);
+        assert_eq!(b.call("app.quit", &json!({}))["ok"], true);
+        assert!(b.closed.load(Ordering::SeqCst));
+        assert!(lock(&b.science).last.is_none());
+        assert!(!lock(&b.science).resume_pending());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    struct OfflineKessler;
+
+    impl Web for OfflineKessler {
+        fn get(&self, _: &str, _: Option<&str>) -> Result<Page, String> {
+            Err("test site is offline".into())
+        }
+
+        fn post(&self, _: &str, _: &str, _: &str) -> Result<Page, String> {
+            Err("test site is offline".into())
+        }
+    }
+
+    #[test]
+    fn windows_and_linux_still_accept_science_switches_and_account_jobs() {
+        for (name, platform) in [("windows", Platform::Windows), ("linux", Platform::Linux)] {
+            let dir = data(name);
+            let b = open(&dir, platform);
+            let info = b.call("app.info", &json!({}));
+            assert_eq!(info["ok"], true);
+            assert!(info.get("science_disabled_reason").is_none());
+            assert_eq!(b.call("science.set", &json!({"gpu": "on", "pause_on_battery": false}))["gpu"], "on");
+            assert!(b.science_needs_cpu());
+            assert_eq!(b.call("science.set", &json!({"pause_hours": 1}))["gpu"], "paused");
+            assert!(!b.science_needs_cpu());
+            assert_eq!(b.call("science.set", &json!({"pause_hours": 0}))["gpu"], "on");
+            assert!(b.science_needs_cpu());
+            assert_eq!(b.call("science.set", &json!({"gpu": "off"}))["gpu"], "off");
+            assert!(!b.science_needs_cpu());
+
+            let missing = dir.join("missing-boinc");
+            let blocked = dir.join("blocked");
+            fs::write(&blocked, "").unwrap();
+            b.set_science_bundle(crate::bundle::Bundle::at(missing.clone(), missing, blocked));
+            b.set_science_web(Arc::new(OfflineKessler));
+            fs::write(dir.join(format!("account_{}.xml", crate::kessler::HOST)), "<account/>").unwrap();
+            for (command, args) in [
+                ("science.sign_in", json!({"email": "sample@example.org", "password": "test input"})),
+                ("science.create_account", json!({"name": "Sample", "email": "sample@example.org", "password": "test input", "invite": "test"})),
+                ("science.sign_in_key", json!({"key": "0".repeat(32)})),
+                ("science.use_installed_account", json!({})),
+                ("science.join_team", json!({})),
+                ("science.sign_out", json!({})),
+            ] {
+                let reply = b.call(command, &args);
+                assert_eq!(reply["ok"], true, "{name}: {command}: {reply}");
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while b.account.busy() {
+                    assert!(Instant::now() < deadline, "{name}: {command} did not finish");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            b.close();
+            fs::remove_dir_all(dir).unwrap();
+        }
     }
 }
 

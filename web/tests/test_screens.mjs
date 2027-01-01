@@ -241,6 +241,79 @@ async function poolWarning() {
     calls.filter((name) => name === 'pool.health').length === count, 'new wallet setup stays clear even when health would warn');
 }
 
+async function scienceAvailability() {
+  const reason = 'Science is unavailable on macOS.';
+  El.prototype.getContext = () => null;   // the Pool scene does not draw in the stand-in page
+  try {
+    for (const mac of [true, false]) {
+      const p = domPage('#science', {
+        GOOSE_SKY: { createSky: () => ({ readColors() {}, setLevel() {}, setData() {}, setShown() {}, resize() {} }) },
+        performance: { now: () => 0 }, devicePixelRatio: 1, setTimeout: () => 0,
+        goose: {
+          on() {},
+          call: async (name) => {
+            if (name === 'app.info') return { edition: 'mini', wallet: 'open', net: NET, address: to,
+              ...(mac ? { science_disabled_reason: reason } : {}) };
+            if (name === 'science.status') return mac ? { gpu: 'off', client: 'none', note: reason }
+              : { gpu: 'on', client: 'bundled', boinc: 'connected', account: 'signed in', team_state: 'joined' };
+            if (name === 'pool.stats') return { blocks: { day: 0 } };
+            return {};
+          },
+        },
+      });
+      for (const f of SCRIPTS) if (f !== 'sky.js') p.run(f);
+      await p.settle(5);
+      const $ = (sel) => p.document.querySelector(sel), tab = () => p.document.body.dataset.tab;
+      const follow = el => { p.click(el); const href = el.getAttribute('href'); if (href) p.go(href); };
+      check(tab() === (mac ? 'wallet' : 'science'), `${mac ? 'Mac' : 'default'} handles a restored Science route`);
+
+      for (const nav of ['#rail', '#tabbar']) {
+        const entry = $(`${nav} [data-tab="science"]`);
+        check(entry?.textContent === 'Science' && entry.getAttribute('aria-disabled') === (mac ? 'true' : null),
+          `${nav} keeps Science visible with its platform state`);
+        check(entry?.getAttribute('href') === (mac ? null : '#science') && entry.getAttribute('tabindex') === null,
+          `${nav} contributes a Science Tab stop only when science is available`);
+        p.go('wallet');
+        if (entry) follow(entry);
+        check(tab() === (mac ? 'wallet' : 'science'), `${nav} follows a Science click only when it is available`);
+      }
+      p.go('wallet');
+      check(!!$('#rb-s [data-act="sci-toggle"]') === !mac && !!$('#rb-m [data-act="mine-toggle"]'),
+        'the bottom bar offers the Science switch only when available and keeps the Mining switch');
+      const pill = $('.rb-pill');
+      check(mac ? !pill : !pill?.hidden && pill?.getAttribute('href') === '#science',
+        'the Kessler pill links to Science only when available');
+      if (pill) follow(pill);
+      check(tab() === (mac ? 'wallet' : 'science'), 'the Kessler pill opens Science only when available');
+
+      p.go('settings');
+      await p.settle(5);
+      check(!!$('.st-kes [data-act="sx-setup"]') === !mac, 'Settings offers Kessler setup only when science is available');
+      const link = $('.st-kes [data-act="sx-golink"]');
+      check(!!link === !mac, 'the Kessler setup jump appears only when science is available');
+      const oldLink = p.document.createElement('button');
+      oldLink.dataset.act = 'sx-golink';
+      p.click(link || oldLink);
+      check(tab() === (mac ? 'settings' : 'science'), 'a Kessler setup click opens Science only when available');
+
+      p.go('pool');
+      await p.settle(5);
+      const poolLink = $('#pGpu a[href="#science"]');
+      check(!!poolLink === !mac, 'the Pool tab links to Science only when available');
+      if (poolLink) follow(poolLink);
+      check(tab() === (mac ? 'pool' : 'science'), 'the Pool jump opens Science only when available');
+
+      for (const hash of ['science', 'science/anything']) {
+        p.go('settings');
+        p.go(hash);
+        check(tab() === (mac ? 'wallet' : 'science'), `${hash} opens only when science is available`);
+      }
+    }
+  } finally {
+    delete El.prototype.getContext;
+  }
+}
+
 async function mockPoolAndPayout() {
   const demo = (search) => {
     let time = 0;
@@ -398,6 +471,7 @@ for (const [status, actions] of [
   ['on its way', { unconfirmed: true }],
 ]) await paymentReview(status, actions);
 await poolWarning();
+await scienceAvailability();
 await mockPoolAndPayout();
 console.log(`wallet screens: ${ok} checks passed, ${bad} failed`);
 process.exit(bad ? 1 : 0);
