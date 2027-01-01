@@ -950,6 +950,7 @@ GOOSE_I18N.pack('id', {
     "No blocks yet. They show up here as the chain finds them.": "Belum ada blok. Blok muncul di sini saat ditemukan blockchain.",
     "No BOINC found": "BOINC tidak ditemukan",
     "No BOINC was found on this PC, so GPU science cannot run": "BOINC tidak ditemukan di PC ini, jadi sains GPU tidak bisa berjalan",
+    "Science is unavailable on macOS.": "Sains tidak tersedia di macOS.",
     "No BOINC was found on this PC, so there is no GPU science to hold back.": "BOINC tidak ditemukan di PC ini, jadi tidak ada sains GPU yang perlu ditahan.",
     "No BOINC was found on this PC, so there is no GPU science to turn up or down.": "BOINC tidak ditemukan di PC ini, jadi tidak ada sains GPU yang bisa dinaikkan atau diturunkan.",
     "No BOINC was found on this PC, so there is nothing to turn up or down.": "BOINC tidak ditemukan di PC ini, jadi tidak ada yang bisa dinaikkan atau diturunkan.",

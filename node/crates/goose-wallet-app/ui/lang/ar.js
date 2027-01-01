@@ -950,6 +950,7 @@ GOOSE_I18N.pack('ar', {
     "No blocks yet. They show up here as the chain finds them.": "لا كتل بعد. ستظهر هنا عندما تجدها السلسلة.",
     "No BOINC found": "لم يُعثر على BOINC",
     "No BOINC was found on this PC, so GPU science cannot run": "لم يُعثر على BOINC في هذا الكمبيوتر، لذا لا يعمل علم GPU",
+    "Science is unavailable on macOS.": "الحوسبة العلمية غير متاحة على macOS.",
     "No BOINC was found on this PC, so there is no GPU science to hold back.": "لم يُعثر على BOINC في هذا الكمبيوتر، لذا لا يوجد علم GPU لإيقافه.",
     "No BOINC was found on this PC, so there is no GPU science to turn up or down.": "لم يُعثر على BOINC في هذا الكمبيوتر، لذا لا يوجد علم GPU لرفعه أو خفضه.",
     "No BOINC was found on this PC, so there is nothing to turn up or down.": "لم يُعثر على BOINC في هذا الكمبيوتر، لذا لا شيء لرفعه أو خفضه.",
