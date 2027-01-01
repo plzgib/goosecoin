@@ -23,10 +23,10 @@ use std::sync::Arc;
 use goose_node::net::jobs::Class;
 use goose_node::net::node::{Node, TxStatus};
 use goose_rules::params::Params;
-use goose_wallet::node::NodeClient;
+use goose_wallet::node::{CallError, NodeClient};
 use serde_json::Value;
 
-use crate::store::Item;
+use crate::store::{Item, RefusalCheck};
 
 /// A send is "settled" when its block is this many blocks down, the most a node reorganises (07 §5): its
 /// signed bytes are let go.
@@ -44,6 +44,10 @@ const RECHECK_PER_LOOK: usize = 16;
 /// A send refused over its number is asked about again at every block for this many blocks, so that one that
 /// lands after all does not go on showing "refused".
 const RECHECK_BLOCKS: u64 = 120;
+
+pub(crate) fn definitive_send_refusal(code: &str) -> bool {
+    matches!(code, "E_TX_AMOUNT" | "E_TX_FEE" | "E_TX_ADDR" | "E_TX_KEY" | "E_TX_SIG")
+}
 
 /// What the activity list says of a send (`wallet.activity`, UI-CONTRACT.md), kept as a value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,18 +85,9 @@ impl Status {
         }
     }
 
-    /// Refused over its number ("number used elsewhere", or a gap) or for lack of funds at the time: a refusal
-    /// that a send found in a block after all corrects (the node's view then was behind, or the money came in
-    /// before the send was seen by a block).
+    /// A refusal that can be corrected when the original send is found in a block.
     pub fn refused_over_number(&self) -> bool {
-        matches!(
-            self,
-            Status::Refused(c)
-                if c == "nonce_used_elsewhere"
-                    || c == "E_TX_NONCE"
-                    || c == "E_TX_FUNDS"
-                    || c == "invoice_expired"
-        )
+        matches!(self, Status::Refused(code) if !definitive_send_refusal(code))
     }
 
     pub fn is_pending(&self) -> bool {
@@ -116,7 +111,8 @@ pub enum Answer {
 pub enum Fail {
     /// The node has no such call (an older pool).
     NoCall,
-    /// It did not answer, or not in words that can be trusted: ask again.
+    Offline,
+    /// Its answer cannot be trusted: ask again.
     Down(String),
 }
 
@@ -124,6 +120,8 @@ pub enum Fail {
 #[derive(Default, Debug)]
 pub struct Looked {
     pub answers: HashMap<String, Answer>,
+    attempted: Vec<String>,
+    skipped: Vec<String>,
     /// Every id was answered: nothing is left undecided.
     pub complete: bool,
     /// The answers come from the node's own lookup, so "unknown" is the node's word. False when only
@@ -189,30 +187,44 @@ impl Eyes<'_> {
             None => {
                 let o = self
                     .client
-                    .call("GET", &format!("/api/tx?id={id}"), None)
-                    .map_err(|e| {
-                        // a node without the call answers "no such call" (404) or "method not allowed" (400)
-                        if e.contains("refused: not_found") || e.contains("refused: bad_request") {
-                            Fail::NoCall
-                        } else {
-                            Fail::Down(e)
-                        }
+                    .call_with_status("GET", &format!("/api/tx?id={id}"), None)
+                    .map_err(|error| match error {
+                        CallError::NoAnswer(_) => Fail::Offline,
+                        CallError::Refused { status, ref code }
+                            if matches!((status, code.as_str()), (404, "not_found") | (400, "bad_request")) => Fail::NoCall,
+                        _ => Fail::Down(error.to_string()),
                     })?;
+                if o.get("id").is_some_and(|echo| !echo.as_str().is_some_and(|echo| echo.eq_ignore_ascii_case(id))) {
+                    return Err(Fail::Down("the node's answer does not identify this transaction".into()));
+                }
+                if o.get("ok").is_some_and(|ok| ok != &Value::Bool(true)) {
+                    return Err(Fail::Down("the node's answer is not believable".into()));
+                }
+                if o.get("block").is_some_and(|block| !block.as_str().is_some_and(|id| id_bytes(id).is_some())) {
+                    return Err(Fail::Down("the node's answer has an invalid block ID".into()));
+                }
                 match o.get("status").and_then(Value::as_str) {
                     Some("mined") => match (num(&o, "height"), num(&o, "confirmations")) {
                         (Some(height), Some(confirmations)) => Answer::Mined { height, confirmations },
                         _ => return Err(Fail::Down("the node's answer has no height".into())),
                     },
-                    Some("waiting") => Answer::Waiting,
-                    Some("unknown") => Answer::Unknown,
-                    _ => return Err(Fail::NoCall),
+                    Some(status @ ("waiting" | "unknown")) if !["height", "confirmations", "block"].iter().any(|k| o.contains_key(*k)) => {
+                        if status == "waiting" { Answer::Waiting } else { Answer::Unknown }
+                    }
+                    _ => return Err(Fail::Down("the node's transaction answer is incomplete".into())),
                 }
             }
         };
         match a {
             // a block above the tip, or at a height no chain has, is not an answer to act on
-            Answer::Mined { height, .. } if !believable(height) || height > tip => {
-                Err(Fail::Down("the node's answer is not believable".into()))
+            Answer::Mined { height, confirmations } => {
+                let claimed_tip = confirmations.checked_sub(1).and_then(|n| height.checked_add(n));
+                let valid = height > self.p.genesis_height && claimed_tip.is_some_and(|claimed| {
+                    believable(claimed) && (claimed == tip || claimed > tip && self.client.status().ok()
+                        .and_then(|latest| num(&latest, "height"))
+                        .is_some_and(|current| claimed == current))
+                });
+                if valid { Ok(a) } else { Err(Fail::Down("the node's answer is not believable".into())) }
             }
             a => Ok(a),
         }
@@ -221,34 +233,53 @@ impl Eyes<'_> {
     /// Where each of these sends is: `(id, time it was made)`. One lookup each; a pool that has no such
     /// call is looked through block by block instead (for the sends `scan_ok` allows), which can only
     /// find sends.
-    pub fn look(&self, sends: &[(String, u64)], tip: u64, scan_ok: &dyn Fn(&str) -> bool) -> Looked {
+    pub fn look(&self, sends: &[(String, u64)], tip: u64, scan_ok: &dyn Fn(&str) -> bool, offer_tips: &HashMap<String, u64>) -> Looked {
         let mut out = Looked {
             answers: HashMap::new(),
+            attempted: vec![],
+            skipped: vec![],
             complete: true,
             exact: true,
             tip,
             scanned: vec![],
         };
-        for (id, _) in sends {
+        let mut missing_route = 0;
+        for (index, (id, _)) in sends.iter().enumerate() {
             // a stored send whose id is not an id (a damaged file) is never asked about, and keeps no other
             // send from being asked about
             if id_bytes(id).is_none() {
                 continue;
             }
+            out.attempted.push(id.clone());
             match self.ask(id, tip) {
+                Ok(Answer::Mined { height, .. }) if offer_tips.get(id).is_some_and(|&floor| height < floor) => {
+                    out.complete = false;
+                }
                 Ok(a) => {
                     out.answers.insert(id.clone(), a);
                 }
-                Err(Fail::Down(_)) => {
-                    // nothing more is asked of a node that does not answer: the rest waits for the next look
-                    out.complete = false;
-                    break;
-                }
                 Err(Fail::NoCall) => {
-                    let some: Vec<(String, u64)> = sends.iter().filter(|s| scan_ok(&s.0)).cloned().collect();
-                    return self.scan(&some, tip);
+                    missing_route += 1;
+                    out.complete = false;
                 }
+                Err(Fail::Offline) => {
+                    out.complete = false;
+                    out.skipped.extend(sends[index + 1..].iter().map(|(id, _)| id.clone()));
+                    return out;
+                }
+                Err(Fail::Down(_)) => out.complete = false,
             }
+        }
+        if missing_route != 0 && missing_route == out.attempted.len() {
+            let some: Vec<_> = sends.iter().filter(|s| scan_ok(&s.0)).cloned().collect();
+            let mut scanned = self.scan(&some, tip);
+            let found = scanned.answers.len();
+            scanned.answers.retain(|id, answer| {
+                !matches!(answer, Answer::Mined { height, .. } if offer_tips.get(id).is_some_and(|floor| *height < *floor))
+            });
+            scanned.complete &= scanned.answers.len() == found;
+            scanned.attempted = out.attempted;
+            return scanned;
         }
         out
     }
@@ -257,6 +288,8 @@ impl Eyes<'_> {
     fn scan(&self, sends: &[(String, u64)], tip: u64) -> Looked {
         let mut out = Looked {
             answers: HashMap::new(),
+            attempted: vec![],
+            skipped: vec![],
             complete: true,
             exact: false,
             tip,
@@ -470,6 +503,7 @@ pub fn apply(items: &mut [Item], looked: &Looked, acc_nonce: u64) -> Moves {
                 }
                 x.status = Status::InBlock(height);
                 x.height = Some(height);
+                x.refusal_check = None;
                 if !x.absorbed {
                     m.out += cost;
                 }
@@ -497,8 +531,6 @@ pub struct Key {
 pub struct Schedule {
     done_at: Option<Key>,
     scans: HashMap<String, u32>,
-    /// Refused sends (over their number) and the tip height until which each is asked about at every block.
-    recheck_until: HashMap<String, u64>,
     /// The tip height, tip id and account number the last tick saw.
     seen: Option<(u64, Option<String>, u64)>,
     /// The highest tip this run has seen.
@@ -508,6 +540,40 @@ pub struct Schedule {
     /// asked about, a few at a look.
     reorg: bool,
     checked: HashSet<String>,
+}
+
+fn next_recheck_position(items: &[Item]) -> u64 {
+    items.iter()
+        .filter_map(|item| item.refusal_check.map(|check| check.position))
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1)
+}
+
+pub fn rechecked(items: &mut [Item], looked: &Looked) -> bool {
+    let attempted: HashSet<&str> = looked.attempted.iter().chain(&looked.scanned).map(String::as_str).collect();
+    if attempted.is_empty() {
+        return false;
+    }
+    let position = next_recheck_position(items);
+    let mut changed = false;
+    let skipped: HashSet<&str> = looked.skipped.iter().map(String::as_str).collect();
+    for item in items {
+        let (Some(id), Some(check)) = (&item.id, &mut item.refusal_check) else { continue };
+        if attempted.contains(id.as_str()) {
+            if check.retry == Some(true) || looked.tip >= check.until {
+                check.retry = Some(check.is_last(looked.tip) && !looked.answers.contains_key(id));
+            }
+            check.on_load = false;
+            check.position = position;
+            changed = true;
+        } else if check.is_last(looked.tip) && skipped.contains(id.as_str()) {
+            check.retry = Some(true);
+            check.on_load = false;
+            changed = true;
+        }
+    }
+    changed
 }
 
 impl Schedule {
@@ -586,32 +652,36 @@ impl Schedule {
         }
     }
 
-    /// Sends refused over their number ("number used elsewhere", or a gap) or for lack of funds that are still within
-    /// [`RECHECK_BLOCKS`] of the highest tip this run saw when it first asked (a few at a look, the newest
-    /// first): the node is asked where they are, so one that lands after all is corrected. Nothing is asked,
-    /// and no window starts, while the node's tip (`tip`) is below `floor`, the highest block this wallet has seen for
-    /// itself, or is None (the node does not say it, or has not come as far as the wallet's last look): a node that is
-    /// still syncing has not reached the place a send would be.
-    pub fn recheck(&mut self, items: &[Item], tip: Option<u64>, floor: u64) -> Vec<(String, u64)> {
-        // a window that ended is kept (so that it does not start again) as long as the send is listed
-        self.recheck_until.retain(|id, _| {
-            items
-                .iter()
-                .any(|x| x.kind == "sent" && x.status.refused_over_number() && x.id.as_ref() == Some(id))
-        });
+    /// New provisional refusals join the back of the Activity lookup queue. Their window is kept
+    /// even after it expires. A node still syncing starts no window.
+    pub fn recheck(&self, items: &mut [Item], tip: Option<u64>, floor: u64) -> (Vec<(String, u64)>, bool) {
         let Some(tip) = tip.filter(|t| *t >= floor) else {
-            return Vec::new();
+            return (Vec::new(), false);
         };
         let until = self.high.max(tip).saturating_add(RECHECK_BLOCKS);
-        let mut v: Vec<(String, u64)> = items
-            .iter()
+        let position = next_recheck_position(items);
+        let mut changed = false;
+        let mut v: Vec<_> = items
+            .iter_mut()
             .filter(|x| x.kind == "sent" && x.status.refused_over_number())
-            .filter_map(|x| Some((x.id.clone()?, x.time)))
-            .filter(|(id, _)| tip <= *self.recheck_until.entry(id.clone()).or_insert(until))
+            .filter_map(|x| {
+                let id = x.id.as_ref().filter(|id| id_bytes(id).is_some())?;
+                let check = x.refusal_check.get_or_insert_with(|| {
+                    changed = true;
+                    RefusalCheck { until, position, retry: None, on_load: false }
+                });
+                if !check.on_load && check.retry.is_none() && tip > check.until {
+                    check.retry = Some(false);
+                    changed = true;
+                }
+                let retry = check.retry == Some(true);
+                let last = check.is_last(tip);
+                (retry || last || tip < check.until).then(|| (!(retry || last), check.position, x.time, id.clone()))
+            })
             .collect();
-        v.reverse();
-        v.truncate(RECHECK_PER_LOOK);
-        v
+        v.sort_unstable();
+        let asks = v.into_iter().take(RECHECK_PER_LOOK).map(|(_, _, time, id)| (id, time)).collect();
+        (asks, changed)
     }
 }
 
@@ -630,8 +700,11 @@ mod tests {
             height: None,
             time: 0,
             status,
+            refusal_check: None,
+            offer_tip: None,
             raw: raw.then(|| "00".into()),
             absorbed: false,
+            send_intents: vec![],
             faucet_invoice: None,
             faucet_invoice_expires_at: None,
         }
@@ -644,6 +717,8 @@ mod tests {
     fn looked_at(a: Answer, exact: bool, tip: u64) -> Looked {
         Looked {
             answers: [("aa".repeat(32), a)].into(),
+            attempted: vec![],
+            skipped: vec![],
             complete: true,
             exact,
             tip,
@@ -824,7 +899,7 @@ mod tests {
     #[test]
     fn a_send_an_earlier_version_called_refused_is_found_in_its_block() {
         let mut v = vec![item(Status::Refused("nonce_used_elsewhere".into()), 3, false)];
-        assert_eq!(Schedule::default().recheck(&v, Some(100), 0).len(), 1);
+        assert_eq!(Schedule::default().recheck(&mut v, Some(100), 0).0.len(), 1);
         v[0].absorbed = true;
         let m = apply(
             &mut v,
@@ -841,7 +916,7 @@ mod tests {
         assert_eq!((m.out, m.landed.len()), (0, 1), "the balance changed long ago");
         // another refusal is left alone
         let mut v = vec![item(Status::Refused("E_TX_AMOUNT".into()), 3, false)];
-        assert!(Schedule::default().recheck(&v, Some(100), 0).is_empty());
+        assert!(Schedule::default().recheck(&mut v, Some(100), 0).0.is_empty());
         apply(
             &mut v,
             &looked(
@@ -863,7 +938,7 @@ mod tests {
             confirmations: 1,
         };
         let mut v = vec![item(Status::Refused("E_TX_FUNDS".into()), 3, false)];
-        assert_eq!(Schedule::default().recheck(&v, Some(100), 0).len(), 1, "it is asked about again");
+        assert_eq!(Schedule::default().recheck(&mut v, Some(100), 0).0.len(), 1, "it is asked about again");
         let m = apply(&mut v, &looked(mined, true), 4);
         assert_eq!((m.out, m.landed.len()), (101, 1));
         assert_eq!(v[0].status, Status::InBlock(9));
@@ -897,16 +972,85 @@ mod tests {
 
     #[test]
     fn a_send_refused_over_its_number_is_asked_about_for_a_while() {
-        let v = vec![item(Status::Refused("E_TX_NONCE".into()), 3, false)];
-        let mut s = Schedule::default();
-        assert_eq!(s.recheck(&v, Some(100), 0).len(), 1);
-        assert_eq!(s.recheck(&v, Some(100 + RECHECK_BLOCKS), 0).len(), 1);
-        assert!(s.recheck(&v, Some(100 + RECHECK_BLOCKS + 1), 0).is_empty());
-        // the window does not start again, and goes when the send is no longer listed
-        assert!(s.recheck(&v, Some(100), 0).len() == 1 && s.recheck(&v, Some(300), 0).is_empty());
-        assert_eq!(s.recheck_until.len(), 1);
-        assert!(s.recheck(&[], Some(300), 0).is_empty());
-        assert!(s.recheck_until.is_empty());
+        let mut v = vec![item(Status::Refused("E_TX_NONCE".into()), 3, false)];
+        let s = Schedule::default();
+        assert_eq!(s.recheck(&mut v, Some(100), 0).0.len(), 1);
+        assert_eq!(s.recheck(&mut v, Some(100 + RECHECK_BLOCKS), 0).0.len(), 1);
+        assert!(s.recheck(&mut v, Some(100 + RECHECK_BLOCKS + 1), 0).0.is_empty());
+        assert_eq!(Schedule::default().recheck(&mut v, Some(300), 0), (vec![], false));
+    }
+
+    #[test]
+    fn a_refusal_loaded_after_its_window_gets_one_last_check() {
+        let mut v = vec![item(Status::Refused("E_TX_FUNDS".into()), 3, false)];
+        v[0].refusal_check = Some(RefusalCheck { until: 320, position: 1, retry: None, on_load: true });
+        let s = Schedule::default();
+        let (asks, _) = s.recheck(&mut v, Some(400), 0);
+        assert_eq!(asks.len(), 1);
+        assert!(rechecked(&mut v, &Looked {
+            attempted: vec![asks[0].0.clone()],
+            ..looked_at(Answer::Unknown, true, 400)
+        }));
+        let check = v[0].refusal_check.unwrap();
+        assert_eq!(check.retry, Some(false));
+        assert!(!check.on_load);
+        assert_eq!(s.recheck(&mut v, Some(401), 0), (vec![], false));
+    }
+
+    #[test]
+    fn an_activity_record_can_be_rechecked() {
+        for status in ["refused ()", "refused (?)", "refused (busy)", "refused (E_TX_BUSY)"] {
+            let mut v = vec![item(Status::parse(status), 3, true)];
+            let s = Schedule::default();
+            assert!(watched(&v, &s, 100).is_empty());
+            assert_eq!(s.recheck(&mut v, Some(100), 0).0.len(), 1, "{status}");
+            assert!(s.recheck(&mut v, Some(100 + RECHECK_BLOCKS + 1), 0).0.is_empty());
+            let answer = Answer::Mined { height: 101, confirmations: 1 };
+            assert_eq!(apply(&mut v, &looked(answer, true), 4).landed.len(), 1);
+            assert_eq!(v[0].status, Status::InBlock(101));
+            assert!(v[0].refusal_check.is_none());
+        }
+    }
+
+    #[test]
+    fn receipt_lookup_order_tracks_completed_attempts() {
+        let mut items: Vec<_> = (1..=17)
+            .rev()
+            .map(|time| {
+                let mut receipt = item(Status::Refused("busy".into()), 3, false);
+                receipt.id = Some(format!("{time:064x}"));
+                receipt.time = time;
+                receipt
+            })
+            .collect();
+        let mut invalid = item(Status::Refused("busy".into()), 3, false);
+        invalid.id = Some("invalid".into());
+        items.push(invalid);
+
+        let s = Schedule::default();
+        let (first, changed) = s.recheck(&mut items, Some(100), 0);
+        assert!(changed);
+        assert_eq!(first.len(), RECHECK_PER_LOOK);
+        assert_eq!(first[0].1, 1);
+        assert_eq!(s.recheck(&mut items, Some(100), 0), (first.clone(), false));
+
+        assert!(rechecked(&mut items, &Looked {
+            answers: [(first[0].0.clone(), Answer::Unknown)].into(),
+            attempted: vec![first[0].0.clone(), first[1].0.clone()],
+            ..Looked::default()
+        }));
+        let (next, _) = s.recheck(&mut items, Some(101), 0);
+        assert_eq!(
+            next.iter().map(|(_, time)| *time).collect::<Vec<_>>(),
+            (3u64..=17).chain([1]).collect::<Vec<_>>(),
+        );
+
+        assert!(rechecked(&mut items, &Looked { scanned: vec![next[0].0.clone()], ..Looked::default() }));
+        let (after_scan, _) = s.recheck(&mut items, Some(102), 0);
+        assert_eq!(
+            after_scan.iter().map(|(_, time)| *time).collect::<Vec<_>>(),
+            (4u64..=17).chain([1, 2]).collect::<Vec<_>>(),
+        );
     }
 
     #[test]
@@ -924,17 +1068,17 @@ mod tests {
 
     #[test]
     fn a_node_that_is_still_syncing_starts_no_window() {
-        let v = vec![item(Status::Refused("E_TX_NONCE".into()), 3, false)];
+        let mut v = vec![item(Status::Refused("E_TX_NONCE".into()), 3, false)];
         let mut s = Schedule::default();
         // the tip is not known, or is below the highest block the wallet has seen
-        assert!(s.recheck(&v, None, 0).is_empty());
-        assert!(s.recheck(&v, Some(50), 400).is_empty());
-        assert!(s.recheck_until.is_empty());
+        assert_eq!(s.recheck(&mut v, None, 0), (vec![], false));
+        assert_eq!(s.recheck(&mut v, Some(50), 400), (vec![], false));
+        assert!(v[0].refusal_check.is_none());
         // the node catches up: the window starts then, from the highest tip seen
         s.note(400, None, 0);
-        assert_eq!(s.recheck(&v, Some(400), 400).len(), 1);
-        assert_eq!(s.recheck(&v, Some(400 + RECHECK_BLOCKS), 400).len(), 1);
-        assert!(s.recheck(&v, Some(400 + RECHECK_BLOCKS + 1), 400).is_empty());
+        assert_eq!(s.recheck(&mut v, Some(400), 400).0.len(), 1);
+        assert_eq!(s.recheck(&mut v, Some(400 + RECHECK_BLOCKS), 400).0.len(), 1);
+        assert!(s.recheck(&mut v, Some(400 + RECHECK_BLOCKS + 1), 400).0.is_empty());
     }
 
     #[test]

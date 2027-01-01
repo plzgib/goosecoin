@@ -10,17 +10,19 @@ let ok = 0, bad = 0;
 const check = (cond, what) => { if (cond) ok++; else { bad++; console.error('FAIL', what); } };
 
 const REFUSED = 'The GOOSE stays in your wallet. ', CHECK = 'Check with the person you paid before you pay again.';
+const PROVISIONAL = 'Payment status may still change. ';
 const WHY = ['not enough GOOSE for the amount and the fee', 'the amount must be more than zero', 'the fee is below the smallest fee', 'the chain does not take a send to this address',
   'its number does not fit: another send used it, or an earlier one has not landed', 'the node did not accept its signature'];
 const SAID = [
   'wrong password, or the key file was changed', 'word 5 is not on the list', 'the words do not check out: one is wrong or out of order',
   'is on its way. It lands in the next block. The goose honks when it does, and Activity shows the block.',
+  'Paid', 'arrived in block 11.', 'Waiting for confirmation', 'The chain will never take it.', 'Step 3 of 3',
   'Landed in block 12,345', 'In block', '1 peer', '1 peer, catching up', '8 peers, catching up', 'Of circulating', 'Kind of lines', 'The explorer server is 1,200 blocks ahead of the node.',
   'The explorer server has not reached this block yet, so this is not shown.', '3 sends landed', '1.5 GOOSE reached goose1qqqq…zzzz', '3 sends were refused',
-  'They did not land. ' + REFUSED + 'Some could still land until your next send uses their numbers.', 'They did not land. ' + REFUSED + CHECK,
-  'It did not land. ' + REFUSED + 'It could still land until your next send uses its number.',
-  ...WHY.map(w => '1.5 GOOSE did not land. ' + REFUSED + (w === WHY[0] || w === WHY[4] ? 'It could still land until your next send uses its number.' : 'The chain will never take it.') + ' Reason: ' + w + '.'),
-  '1.5 GOOSE did not land. ' + REFUSED + CHECK + ' Reason: another send used its number.',
+  PROVISIONAL + 'Some could still land until your next send uses their numbers.', PROVISIONAL + CHECK, 'They did not land. ' + REFUSED + CHECK,
+  PROVISIONAL + 'It could still land until your next send uses its number.',
+  ...WHY.map(w => (w === WHY[0] || w === WHY[4] ? PROVISIONAL + 'It could still land until your next send uses its number.' : '1.5 GOOSE did not land. ' + REFUSED + 'The chain will never take it.') + ' Reason: ' + w + '.'),
+  PROVISIONAL + CHECK + ' Reason: another send used its number.',
   'The node refused an earlier send, but it may have arrived after all, or may still arrive. Check with the person you paid, or on another node, before you send again.',
   'Open and mine by itself each time the wallet starts', 'Science carries on. Mining stops when the wallet locks after 15 minutes. To stop everything, choose Quit from the goose icon’s menu.',
   'Mining and science carry on. To stop everything, choose Quit from the goose icon’s menu.',

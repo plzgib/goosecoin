@@ -95,7 +95,10 @@ await click('activity');
 check(el('#sheet-root').innerHTML.includes('data-b="held">–<') && el('#sheet-root').innerHTML.includes('data-b="drip">–<'), 'no 0.00 where no balance was read');
 listeners.refused.forEach((fn) => fn({ id: 'c'.repeat(64), code: 'nonce_used_elsewhere' }));
 const said = [...els.values()].map((e) => e.innerHTML).find((h) => h.startsWith('<b>A send was refused'));
-check(said.includes('Check with the person you paid before you pay again.') && !said.includes('never'), `the refusal does not say too much (${said})`);
+check(said.includes('Payment status may still change.') && said.includes('Check with the person you paid before you pay again.') && !/did not land|stays in your wallet|never/.test(said), 'the toast explains a provisional payment status');
+listeners.refused.forEach((fn) => fn({ id: 'd'.repeat(64), code: 'E_TX_FEE' }));
+const grouped = [...els.values()].map((e) => e.innerHTML).find((h) => h.startsWith('<b>2 sends were refused'));
+check(grouped?.includes('Payment status may still change.') && !/did not land|stays in your wallet/.test(grouped), 'a grouped toast preserves the provisional status');
 state = 'locked';
 await click('lock');
 check(el('#root').innerHTML.includes('data-form="unlock"') && toasts() === 0, `"Lock now" takes the toasts, with their amounts and addresses, off the screen (${toasts()} left)`);
@@ -290,6 +293,110 @@ async function mockPoolAndPayout() {
     'the mock faucet payout feed renders the fictional address');
 }
 
+const finalPaymentCodes = ['E_TX_AMOUNT', 'E_TX_FEE', 'E_TX_ADDR', 'E_TX_KEY', 'E_TX_SIG'];
+async function paymentReview(status, { back = false, returnDuringSigning = false, reconciled = false, unconfirmed = false } = {}) {
+  const events = {}, sent = [], id = 'a'.repeat(64);
+  let items = [], quotes = 0, intent, finish, unlocked = true;
+  const signing = new Promise(resolve => { finish = resolve; });
+  const p = domPage('', {
+    goose: {
+      on: (event, fn) => { events[event] = fn; },
+      call: async (name, args) => {
+        if (name === 'app.info') return { edition: 'mini', wallet: unlocked ? 'open' : 'locked', net: NET, address: 'goose1sender' };
+        if (name === 'wallet.check_address') return { address: args.to, own: false };
+        if (name === 'wallet.quote') {
+          intent = (++quotes).toString(16).padStart(32, '0');
+          return { amount_goose: args.amount, fee_goose: '0.01', total_goose: '0.51', enough: true, intent_id: intent };
+        }
+        if (name === 'wallet.activity') return { items };
+        if (name === 'wallet.send') {
+          sent.push(args.intent_id);
+          if (returnDuringSigning) await signing;
+          const warnings = reconciled || unconfirmed ? ['The node did not answer. The send is saved and offered again every minute; do not send it again.'] : [];
+          return { id, amount_goose: '0.5', status, warnings };
+        }
+        return {};
+      },
+    },
+  });
+  for (const f of SCRIPTS) if (f !== 'raid.js') p.run(f);
+  const $ = (sel) => p.document.querySelector(sel);
+  await p.settle();
+  p.click($('[data-act="send"]'));
+  await p.settle();
+  p.type($('#s-to'), to);
+  p.type($('#s-amt'), '0.5');
+  await new Promise(resolve => setTimeout(resolve, 400));
+  p.submit($('form[data-form="send-review"]'));
+  if (back) {
+    p.click($('[data-act="send-back"]'));
+    await new Promise(resolve => setTimeout(resolve, 400));
+    check(Boolean($('form[data-form="send-review"]')) && sent.length === 0, 'returning to the draft leaves it unsent');
+    p.submit($('form[data-form="send-review"]'));
+  }
+  const reviewed = intent;
+  const confirm = () => {
+    const button = $('#s-now');
+    if (button) p.document.on.click.forEach(fn => fn({ target: button, detail: 0, preventDefault() {} }));
+  };
+  check(Boolean($('#s-now')), 'the send review opens');
+  confirm();
+  await p.settle();
+  const title = () => $('#sheet-body')?.querySelector('h2')?.textContent;
+  const message = () => $('#sheet-body')?.querySelector('.donetxt')?.textContent;
+  if (returnDuringSigning) {
+    check($('[data-act="send-back"]')?.disabled, 'Back is disabled while signing');
+    p.click($('[data-act="send-back"]'));
+    confirm();
+    await p.settle();
+    const form = $('form[data-form="send-review"]');
+    if (form) { p.submit(form); confirm(); await p.settle(); }
+    check(sent.length === 1 && $('#s-now-l')?.textContent === 'Signing…', 'the current review stays open while signing');
+    finish();
+    await p.settle();
+    check(title() === 'Sent' && message()?.includes('Activity shows the block.'), 'the completed review shows the normal receipt');
+  } else if (finalPaymentCodes.some(code => status === `refused (${code})`)) {
+    check(title() === 'A send was refused' && message() === 'The chain will never take it.', 'the receipt explains a final result');
+    items = [{ kind: 'sent', id: 'b'.repeat(64), status: 'in block 41', height: 41, amount_goose: '0.5', other: to }];
+    events.block({ height: 41 });
+    await p.settle();
+    check(title() === 'A send was refused', 'another Activity record leaves the result as it was');
+  } else {
+    if (reconciled) {
+      check(Boolean($('#sheet-body .warn')), 'the original receipt explains the missing reply');
+      items = [
+        { kind: 'sent', id: 'b'.repeat(64), status: 'in block 41', height: 41, amount_goose: '0.5', other: to },
+        { kind: 'sent', id, status: 'refused (nonce_used_elsewhere)', amount_goose: '0.5', other: to },
+      ];
+      events.block({ height: 41 });
+      await p.settle();
+      check(title() === 'Waiting for confirmation' && message() === 'Check with the person you paid before you pay again.', 'the receipt explains the current result');
+      check(!$('#sheet-body .warn'), 'the receipt clears the previous warning');
+    } else if (status === 'refused (nonce_used_elsewhere)') {
+      check(title() === 'Waiting for confirmation' && message() === 'Check with the person you paid before you pay again.', 'the receipt explains the nonce result');
+    } else {
+      check(title() === 'Waiting for confirmation' && message()?.includes('It can still appear in a block.'), 'the receipt explains a pending result');
+    }
+    items = [{ kind: 'sent', id, status: 'in block 42', height: 42, amount_goose: '0.5', other: to }];
+    events.block({ height: 42 });
+    await p.settle();
+    confirm();
+    await p.settle();
+    check(title() === 'Paid' && message()?.includes('arrived in block 42.'), 'the send review shows the paid receipt');
+  }
+  check(sent.length === 1 && sent[0] === reviewed, `one send was confirmed (${sent.length} calls)`);
+  unlocked = false;
+  await events.locked({ why: 'idle' });
+  await p.settle();
+  check(!title() && Boolean($('form[data-form="unlock"]')), 'locking dismisses the payment receipt');
+}
+
+for (const [status, actions] of [
+  ...['E_TX_FUNDS', 'E_TX_NONCE', 'nonce_used_elsewhere', ...finalPaymentCodes].map(code => [`refused (${code})`, {}]),
+  ['on its way', { back: true, returnDuringSigning: true }],
+  ['on its way', { reconciled: true }],
+  ['on its way', { unconfirmed: true }],
+]) await paymentReview(status, actions);
 await poolWarning();
 await mockPoolAndPayout();
 console.log(`wallet screens: ${ok} checks passed, ${bad} failed`);

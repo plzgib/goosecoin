@@ -343,8 +343,10 @@ pub struct Item {
     pub id: Option<String>,
     pub nonce: Option<u64>,
     pub height: Option<u64>,
+    pub offer_tip: Option<u64>,
     pub time: u64,
     pub status: Status, // "on its way", "in block N", "refused (CODE)"
+    pub refusal_check: Option<RefusalCheck>,
     /// The signed send while it is on its way, and until its block is deep (hex, public once sent): sent
     /// again if a node lost it or a reorganisation dropped it. A refused one keeps it while it may still land
     /// (`Backend::refused_may_land`).
@@ -352,11 +354,32 @@ pub struct Item {
     /// Not kept in the file: the account's number passed this send in a tick that found nothing, so what it
     /// cost is already in the balance the wallet measures changes from.
     pub absorbed: bool,
+    /// Local confirmation ids prefixed with the sender address in hex.
+    pub send_intents: Vec<String>,
     /// Optional faucet rocket invoice identifier durably bound to a sent payment before broadcast.
     pub faucet_invoice: Option<String>,
     /// Optional unix deadline (seconds) after which a pending faucet rocket payment is no longer
     /// freshly rebroadcast by the ordinary retry loop (still tracked if already submitted).
     pub faucet_invoice_expires_at: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RefusalCheck {
+    pub until: u64,
+    pub position: u64,
+    pub retry: Option<bool>,
+    /// A saved check has not yet been tried in this session. Kept in memory only.
+    pub on_load: bool,
+}
+
+impl RefusalCheck {
+    pub fn is_last(&self, tip: u64) -> bool {
+        self.retry.is_none() && (tip == self.until || (self.on_load && tip > self.until))
+    }
+
+    pub fn is_urgent(&self, tip: u64) -> bool {
+        self.retry == Some(true) || self.is_last(tip)
+    }
 }
 
 impl Item {
@@ -380,6 +403,8 @@ pub struct Seen {
     pub addr: String,
     pub balance: u64,
     pub nonce: u64,
+    /// Recorded payment changes since this balance baseline.
+    pub pending_balance: PendingBalance,
     /// The chain height of that look: a node that is behind never replaces a later look.
     pub height: u64,
     /// The id of that look's block, empty when it was not known.
@@ -394,6 +419,12 @@ pub struct Seen {
     pub owed_mined: u64,
     /// How much uncertain mining income to list as received.
     pub doubt: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PendingBalance {
+    pub out: i128,
+    pub nonce_delta: i128,
 }
 
 /// A past look's block and the mining and pool payouts it explained before debts and doubt were taken out.
@@ -465,6 +496,7 @@ pub struct Activity {
     pub totals: BTreeMap<String, Totals>,
     /// What the Activity tab says about the file, when something was wrong with it (`wallet.activity`'s `notice`).
     pub notice: Option<String>,
+    pub unsaved: bool,
     /// activity.json could not be read (another program holds it) or a damaged one could not be copied aside:
     /// nothing is written over it. The list lives in memory, and each save tries the file again.
     hold: bool,
@@ -484,8 +516,19 @@ const SAFE: &str = "Your GOOSE is safe: it is on the chain, not in this file.";
 fn item_of(x: &Value) -> Option<Item> {
     let s = |k: &str| x.get(k).and_then(Value::as_str).map(str::to_string);
     let n = |k: &str| x.get(k).and_then(Value::as_str).and_then(|t| t.parse::<u64>().ok());
+    let kind = s("kind")?;
+    let status = Status::parse(&s("status").unwrap_or_default());
+    let refusal_check = x.get("refusal_check")
+        .filter(|_| kind == "sent" && status.refused_over_number())
+        .and_then(|check| Some(RefusalCheck {
+            until: check.get("until")?.as_str()?.parse().ok()?,
+            position: check.get("position")?.as_str()?.parse().ok()?,
+            retry: check.get("retry").and_then(Value::as_bool),
+            on_load: true,
+        }));
     Some(Item {
-        kind: s("kind")?,
+        offer_tip: n("offer_tip").filter(|_| kind == "sent"),
+        kind,
         amount: n("amount")?,
         fee: n("fee").unwrap_or(0),
         other: s("other"),
@@ -493,9 +536,18 @@ fn item_of(x: &Value) -> Option<Item> {
         nonce: n("nonce"),
         height: n("height"),
         time: n("time").unwrap_or(0),
-        status: Status::parse(&s("status").unwrap_or_default()),
+        status,
+        refusal_check,
         raw: s("raw").filter(|r| r.len() <= 16_384 && r.bytes().all(|b| b.is_ascii_hexdigit())),
         absorbed: false,
+        send_intents: x.get("send_intents")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|s| s.len() == 96 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(str::to_string)
+            .collect(),
         faucet_invoice: s("faucet_invoice").filter(|v| {
             (6..=128).contains(&v.len())
                 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
@@ -562,8 +614,13 @@ fn read_activity(path: &Path) -> Read {
     let bad = list.len() - items.len();
     let seen = v.get("seen").and_then(|x| {
         let n = |k: &str| x.get(k).and_then(Value::as_str).and_then(|t| t.parse::<u64>().ok());
+        let pending = |k: &str| x.get("pending_balance").and_then(|p| p.get(k))
+            .and_then(Value::as_str).and_then(|n| n.parse::<i128>().ok())
+            .filter(|n| n.unsigned_abs() <= u128::from(u64::MAX) * 4096)
+            .unwrap_or(0);
         Some(Seen {
             addr: x.get("addr")?.as_str()?.to_string(), balance: n("balance")?, nonce: n("nonce")?, height: n("height").unwrap_or(0),
+            pending_balance: PendingBalance { out: pending("out"), nonce_delta: pending("nonce_delta") },
             tip: x.get("tip").and_then(Value::as_str).filter(|id| valid_tip(id)).unwrap_or("").into(),
             trail: x.get("trail").and_then(trail_of).unwrap_or_default(),
             owed: n("owed").unwrap_or(0), owed_at: n("owed_at").unwrap_or(0),
@@ -875,6 +932,12 @@ impl Activity {
     /// An error only when nothing could be written at all (then a send is not posted: it must be written down
     /// before it goes out). While activity.json is on hold the list goes to activity.json.held instead.
     pub fn save(&mut self, dir: &Path) -> Result<(), String> {
+        let saved = self.save_to_disk(dir);
+        self.unsaved = saved.is_err();
+        saved
+    }
+
+    fn save_to_disk(&mut self, dir: &Path) -> Result<(), String> {
         if self.held_keep {
             self.read_held_again(dir);
         }
@@ -1004,6 +1067,15 @@ impl Activity {
                 let mut m = json!({"kind": i.kind, "amount": i.amount.to_string(), "fee": i.fee.to_string(), "other": i.other,
                        "id": i.id, "nonce": i.nonce.map(|x| x.to_string()), "height": i.height.map(|x| x.to_string()),
                        "time": i.time.to_string(), "status": i.status.text(), "raw": i.raw});
+                if let Some(check) = i.refusal_check {
+                    m["refusal_check"] = json!({"until": check.until.to_string(), "position": check.position.to_string(), "retry": check.retry});
+                }
+                if let Some(tip) = i.offer_tip {
+                    m["offer_tip"] = Value::String(tip.to_string());
+                }
+                if !i.send_intents.is_empty() {
+                    m["send_intents"] = json!(i.send_intents);
+                }
                 if let Some(inv) = &i.faucet_invoice {
                     m["faucet_invoice"] = Value::String(inv.clone());
                 }
@@ -1015,9 +1087,16 @@ impl Activity {
             .collect();
         let seen = self.seen.as_ref().map(|s| {
             let trail: Vec<_> = s.trail.iter().map(|m| json!({"height": m.height.to_string(), "id": m.id, "mining": m.mining.to_string()})).collect();
-            json!({"addr": s.addr, "balance": s.balance.to_string(), "nonce": s.nonce.to_string(), "height": s.height.to_string(),
+            let mut value = json!({"addr": s.addr, "balance": s.balance.to_string(), "nonce": s.nonce.to_string(), "height": s.height.to_string(),
                    "tip": s.tip, "trail": trail,
-                   "owed": s.owed.to_string(), "owed_at": s.owed_at.to_string(), "owed_mined": s.owed_mined.to_string(), "doubt": s.doubt.to_string()})
+                   "owed": s.owed.to_string(), "owed_at": s.owed_at.to_string(), "owed_mined": s.owed_mined.to_string(), "doubt": s.doubt.to_string()});
+            if s.pending_balance != PendingBalance::default() {
+                value["pending_balance"] = json!({
+                    "out": s.pending_balance.out.to_string(),
+                    "nonce_delta": s.pending_balance.nonce_delta.to_string(),
+                });
+            }
+            value
         });
         let totals: serde_json::Map<_, _> = self.totals.iter().map(|(addr, t)| {
             let days: serde_json::Map<_, _> = t.days.iter()
@@ -1102,8 +1181,11 @@ mod tests {
             status: Status::Refused("E_TX_NONCE".into()),
             raw: raw.map(String::from),
             absorbed: false,
+            send_intents: vec![],
             faucet_invoice: None,
             faucet_invoice_expires_at: None,
+            refusal_check: None,
+            offer_tip: None,
         };
         // the file cannot be read (a folder stands in its place) while the wallet starts
         std::fs::create_dir_all(dir.join("activity.json")).unwrap();
@@ -1222,7 +1304,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(Activity::load(&dir).seen, None);
-        let mut seen = Seen { addr: "goose1x".into(), balance: 7, nonce: 2, height: 9, owed: 5, owed_at: 8, owed_mined: 3, doubt: 1, tip: "aa".repeat(32), trail: vec![] };
+        let mut seen = Seen { addr: "goose1x".into(), balance: 7, nonce: 2, height: 9, owed: 5, owed_at: 8, owed_mined: 3, doubt: 1, tip: "aa".repeat(32), trail: vec![], ..Seen::default() };
+        seen.pending_balance = PendingBalance { out: -4, nonce_delta: -1 };
         seen.mark(9, Some(&"aa".repeat(32)), 3);
         let mut a = Activity { seen: Some(seen.clone()), ..Activity::default() };
         a.save(&dir).unwrap();
@@ -1261,8 +1344,11 @@ mod tests {
             status: Status::InBlock(n),
             raw: None,
             absorbed: false,
+            send_intents: vec![],
             faucet_invoice: None,
             faucet_invoice_expires_at: None,
+            refusal_check: None,
+            offer_tip: None,
         };
         let mut a = Activity::default();
         a.push(item("sent", Some("a"), 1));
@@ -1289,7 +1375,8 @@ mod tests {
 
     fn sent(id: &str, status: Status, raw: Option<String>) -> Item {
         Item { kind: "sent".into(), amount: 5, fee: 1, other: None, id: Some(id.into()), nonce: Some(1), height: None,
-               time: 9, status, raw, absorbed: false, faucet_invoice: None, faucet_invoice_expires_at: None }
+               time: 9, status, raw, absorbed: false, send_intents: vec![], faucet_invoice: None, faucet_invoice_expires_at: None,
+               refusal_check: None, offer_tip: None }
     }
 
     fn damaged(dir: &std::path::Path) -> Vec<String> {
@@ -1751,7 +1838,9 @@ mod tests {
     fn line_of(kind: &str, amount: u64, n: u64) -> Item {
         Item {
             kind: kind.into(), amount, fee: 0, other: None, id: None, nonce: None, height: Some(n), time: n,
-            status: Status::InBlock(n), raw: None, absorbed: false, faucet_invoice: None, faucet_invoice_expires_at: None,
+            status: Status::InBlock(n), raw: None, absorbed: false, send_intents: vec![], faucet_invoice: None, faucet_invoice_expires_at: None,
+            refusal_check: None,
+            offer_tip: None,
         }
     }
 

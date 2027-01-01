@@ -266,6 +266,7 @@
     }
     got.forEach((g, kind) => { if (kind === 'mined') minedToast(0, g.n, g.base); else if (mtoasts() || !QUIET.has(kind)) gotToast(kind, g.n, g.base, g.one, g.other, g.h); if (PAYK.has(kind)) paidIn(kind, g); if (kind === 'vault') sxCallout(g); });
     S.seen = seen; S.items = items;
+    updateSendReceipt(items);
   }
   function onLanded(l, item) {
     if (!l || S.landed.has(l.id)) return; S.landed.add(l.id); S.pend.delete(l.id);
@@ -298,9 +299,12 @@
     if (!r || S.refused.has(r.id)) return; S.refused.add(r.id); S.pend.delete(r.id);
     const a = item || S.items.find(x => x.id === r.id);
     const t = liveToast('refused'), n = t ? t.n + 1 : 1, may = canLand(r.code) || !!(t && t.may);
+    const provisional = may || r.code === 'nonce_used_elsewhere' || Boolean(t?.provisional);
+    const outcome = provisional ? 'Payment status may still change.'
+      : (n > 1 ? 'They did not land. ' : (a ? fmt(a.amount_goose) + ' GOOSE did not land. ' : 'It did not land. ')) + 'The GOOSE stays in your wallet.';
     const end = n > 1 ? (may ? 'Some could still land until your next send uses their numbers.' : ASK_THEM)
       : canLand(r.code) ? MAY_LAND : r.code === 'nonce_used_elsewhere' ? ASK_THEM : 'The chain will never take it.';
-    toast(n === 1 ? 'A send was refused' : n + ' sends were refused', (n > 1 ? 'They did not land. ' : (a ? fmt(a.amount_goose) + ' GOOSE did not land. ' : 'It did not land. ')) + 'The GOOSE stays in your wallet. ' + end + (n === 1 && r.code ? ' Reason: ' + why(r.code) + '.' : ''), 10000, 'calm', 'refused', { n, may });
+    toast(n === 1 ? 'A send was refused' : n + ' sends were refused', outcome + ' ' + end + (n === 1 && r.code ? ' Reason: ' + why(r.code) + '.' : ''), 10000, 'calm', 'refused', { n, may, provisional });
     if (!item) pullWallet();
   }
   function onBlock(b) {
@@ -492,7 +496,7 @@
   /* ---- send, in three steps: the amount and the address, one more look, done. The wallet checks the address and
      gives the quote; the last step waits for a held button, and for a switch when the address is the burn address
      or the goose pool's account, or when the fee is very high. ---- */
-  const SEND = { to: '', addr: null, amt: '', quote: null, seq: 0, qseq: 0, gen: 0, draft: null };
+  const SEND = { to: '', addr: null, amt: '', quote: null, seq: 0, qseq: 0, gen: 0, draft: null, receipt: null, signing: false };
   const TO_HINT = 'A goose address starts with goose1.', RES_HINT = 'This is not a person\'s address.';
   const OWN_HINT = 'That is your own address. You cannot send GOOSE to yourself.';
   const RES_YES = { burn: 'Yes, send to the burn address', pool: 'Yes, send to the goose pool\'s account' };
@@ -529,6 +533,7 @@
       SEND.quote = null;
       SEND.qfor = null;
       SEND.draft = null;
+      SEND.receipt = null;
     }
   }
   function reopenSendSheet(title) {
@@ -541,6 +546,7 @@
     sendForm();
   }
   async function openSend(draft = null) {
+    if (SEND.signing) return;
     const myGen = ++SEND.gen;
     const frozenDraft = draft ? Object.freeze(Object.assign({}, draft)) : null;
     await bkLoad();
@@ -557,6 +563,7 @@
       quote: null,
       qfor: null,
       draft: frozenDraft,
+      receipt: null,
     });
     openSheet(frozenDraft && frozenDraft.title ? frozenDraft.title : 'Send', '', () => clearSendSheet(myGen));
     sendForm();
@@ -611,11 +618,44 @@
       <p class="center strong">Once it is in a block it cannot be undone.</p>${dots(2)}`);
     const f = $('#s-res-ok') || $('#s-fee-ok') || $('#s-again-ok') || $('#s-now'); if (f) f.focus(); };
   // Send wakes up only when every switch on this screen is on (a high fee, a burn or pool address, a refused send that may have landed)
-  CH['s-fee-ok'] = CH['s-res-ok'] = CH['s-again-ok'] = () => { const b = $('#s-now'); if (b) b.disabled = $$('#s-fee-ok,#s-res-ok,#s-again-ok').some(x => !x.checked); };
-  ACT['send-back'] = sendForm;
+  CH['s-fee-ok'] = CH['s-res-ok'] = CH['s-again-ok'] = () => { const b = $('#s-now'); if (b) b.disabled = SEND.signing || $$('#s-fee-ok,#s-res-ok,#s-again-ok').some(x => !x.checked); };
+  ACT['send-back'] = () => { if (!SEND.signing) sendForm(); };
+  const sendLanded = status => /^in block \d+$/.test(status);
+  const sendRefused = status => /^refused\b/.test(status);
+  function notifySend(receipt) {
+    const onSent = receipt.onSent;
+    receipt.onSent = null;
+    if (onSent) { try { onSent(receipt.id); } catch (_) {} }
+  }
+  function showSendReceipt(r) {
+    const paid = sendLanded(r.status), refused = sendRefused(r.status), code = refusedCode(r.status);
+    const checkRecipient = code === 'nonce_used_elsewhere';
+    const finalRefusal = refused && !checkRecipient && !canLand(code);
+    const waiting = refused || Boolean(r.warnings?.length);
+    const title = paid ? 'Paid' : finalRefusal ? 'A send was refused' : waiting ? 'Waiting for confirmation' : 'Sent';
+    const amount = `<b>${esc(fmt(r.amount_goose || SEND.amt, 0, 8))} GOOSE</b>`;
+    const message = paid ? `${amount} arrived ${esc(r.status)}.`
+      : finalRefusal ? 'The chain will never take it.'
+      : checkRecipient ? ASK_THEM
+      : waiting ? 'Check Activity for this payment. It can still appear in a block.'
+      : `${amount} is ${esc(r.status || 'on its way')}. It lands in the next block. The goose honks when it does, and Activity shows the block.`;
+    const mark = waiting && !paid ? '' : '<svg class="done" viewBox="0 0 84 84" aria-hidden="true"><circle class="d-sh" cx="46" cy="46" r="36"/><circle class="d-fc" cx="42" cy="42" r="36"/><path d="M27 43l10.5 10.5L58 31"/></svg>';
+    sheetBody(`${mark}<h2 class="center sent">${title}</h2><p class="center donetxt">${message}</p>${paid ? '' : warnUL(r.warnings)}<div class="btns" style="justify-content:center"><button class="btn go big" data-act="close" data-focus>Done</button></div>${dots(3)}`);
+    const focus = $('.sheet [data-focus]'); if (focus) focus.focus();
+  }
+  function updateSendReceipt(items) {
+    const r = SEND.receipt;
+    if (!r || !r.id) return;
+    const item = items.find(a => a.kind === 'sent' && a.id === r.id);
+    if (!item || !item.status || item.status === r.status) return;
+    r.status = item.status;
+    r.warnings = [];
+    if (sendLanded(r.status)) notifySend(r);
+    showSendReceipt(r);
+  }
   ACT['send-now'] = async t => {
-    if (!quoteFits()) return;   // what goes out is what the review screen showed
-    const d = SEND.draft;
+    if (SEND.signing || !quoteFits()) return;   // what goes out is what the review screen showed
+    const d = SEND.draft, q = SEND.quote;
     if (d && d.isFaucet && !d.review_id) {
       const m = $('#s-err');
       if (m) m.textContent = 'This faucet payment draft is no longer valid; start it again from the Faucet tab.';
@@ -623,23 +663,34 @@
     }
     const args = { to: SEND.qfor.to, amount: SEND.qfor.amt }, lab = $('#s-now-l');
     if (d && d.review_id) args.review_id = d.review_id;
+    if (q.intent_id) args.intent_id = q.intent_id;
     // a high fee goes out only after the person ticked the box on this very screen
     if (SEND.quote && SEND.quote.fee_high) { const ok = $('#s-fee-ok'); if (!ok || !ok.checked) return; args.fee_high_ok = true; }
     // the same for the burn or pool address: reserved_ok goes out only with its switch on
     if (SEND.quote && SEND.quote.reserved) { const ok = $('#s-res-ok'); if (!ok || !ok.checked) return; args.reserved_ok = true; }
     if (SEND.quote && SEND.quote.maybe_paid) { const ok = $('#s-again-ok'); if (!ok || !ok.checked) return; args.again_ok = true; }
-    const sendGen = SEND.gen;
+    const sendGen = SEND.gen, back = $('[data-act="send-back"]');
+    SEND.signing = true;
+    if (back) back.disabled = true;
     t.disabled = true; if (lab) lab.textContent = 'Signing…';
-    const onSent = d && d.onSent;
-    try { const r = await call('wallet.send', args); if (r.id) S.pend.add(r.id);
+    try {
+      const r = { ...await call('wallet.send', args), onSent: d && d.onSent };
+      if (!sendRefused(r.status) && r.id) S.pend.add(r.id);
       if (SEND.gen === sendGen) SEND.draft = null;
-      if (onSent) { try { onSent(r.id); } catch (_) {} }
+      if (!sendRefused(r.status)) notifySend(r);
       if (SEND.gen === sendGen) {
-        sheetBody(`<svg class="done" viewBox="0 0 84 84" aria-hidden="true"><circle class="d-sh" cx="46" cy="46" r="36"/><circle class="d-fc" cx="42" cy="42" r="36"/><path d="M27 43l10.5 10.5L58 31"/></svg><h2 class="center sent">Sent</h2><p class="center donetxt"><b>${esc(fmt(r.amount_goose || SEND.amt, 0, 8))} GOOSE</b> is ${esc(r.status || 'on its way')}. It lands in the next block. The goose honks when it does, and Activity shows the block.</p>${warnUL(r.warnings)}<div class="btns" style="justify-content:center"><button class="btn go big" data-act="close" data-focus>Done</button></div>${dots(3)}`);
-        const dEl = $('.sheet [data-focus]'); if (dEl) dEl.focus();
+        SEND.receipt = r;
+        showSendReceipt(r);
       }
-      pullWallet(); }
-    catch (e) { if (SEND.gen === sendGen) { const m = $('#s-err'); if (m) m.textContent = e.message; if (t.isConnected) { t.disabled = false; if (lab) lab.textContent = 'Hold to send'; } } }
+      pullWallet(true); }
+    catch (e) { if (SEND.gen === sendGen) { const m = $('#s-err'); if (m) m.textContent = e.message; if (t.isConnected && lab) lab.textContent = 'Hold to send'; } }
+    finally {
+      SEND.signing = false;
+      if (t.isConnected) {
+        if (back) back.disabled = false;
+        CH['s-fee-ok']();
+      }
+    }
   };
   /* ---- the address book: named goose addresses the wallet keeps in its data folder (contacts.list, contacts.save,
      contacts.delete). The wallet checks each address when it is saved. It is only a convenience: it never blocks an
