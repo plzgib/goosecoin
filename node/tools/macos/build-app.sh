@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds an UNSIGNED macOS test app of the wallet for this Mac's CPU (Apple Silicon or Intel):
+# Builds an UNSIGNED macOS test app of the wallet for Apple Silicon or Intel:
 #   outputs/macos/goosecoin-wallet-<version>-macos-<arm64|x86_64>-UNSIGNED.zip
 # holding "Goosecoin Wallet UNSIGNED.app" and UNSIGNED-TEST-BUILD.txt (also inside the app).
 #
@@ -9,23 +9,26 @@
 #
 # The .app layout and Info.plist follow SidGrip's build script (community PR 75).
 #
-# Usage, on a Mac, from anywhere in the repository:  node/tools/macos/build-app.sh [--out FOLDER]
+# Usage, on a Mac, from anywhere in the repository:  node/tools/macos/build-app.sh [--intel] [--out FOLDER]
+# Builds for this Mac's CPU by default. Use --intel to build x86_64, including on Apple Silicon.
 # Needs: Xcode Command Line Tools (xcode-select --install), cmake, rustup. Stock macOS Bash 3.2 is enough.
 set -euo pipefail
 
 die() { echo "build-app: $*" >&2; exit 1; }
 
 OUT=""
+INTEL=0
 while [ $# -gt 0 ]; do
     case "$1" in
+        --intel) INTEL=1; shift ;;
         --out) [ $# -ge 2 ] || die "--out needs a folder"; OUT="$2"; shift 2 ;;
-        -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
         *) die "unknown option: $1 (see --help)" ;;
     esac
 done
 
 [ "$(uname -s)" = Darwin ] || die "this builds the Mac app and runs only on macOS"
-for t in cargo rustup cmake clang codesign iconutil ditto git; do
+for t in cargo rustup cmake clang codesign iconutil ditto git lipo; do
     command -v "$t" >/dev/null 2>&1 || die "missing $t (Xcode Command Line Tools, cmake and rustup are needed)"
 done
 
@@ -50,6 +53,12 @@ esac
 if [ "$ARCH" = x86_64 ] && [ "$(sysctl -in sysctl.proc_translated 2>/dev/null || echo 0)" = 1 ]; then
     die "this shell runs under Rosetta; open a native Terminal (arm64) and run it again"
 fi
+CROSS_INTEL=0
+if [ "$INTEL" = 1 ] && [ "$ARCH" = arm64 ]; then
+    ARCH=x86_64
+    TRIPLE=x86_64-apple-darwin
+    CROSS_INTEL=1
+fi
 
 # The vendored sources (RandomX, ML-DSA) must be the pinned ones.
 (cd "$NODE" && ./vendor/check-pins.sh) || die "vendored sources are not at the pinned commits (git submodule update --init --recursive)"
@@ -69,13 +78,20 @@ SEP="$(printf '\037')"
 )
 BIN="$NODE/target/$TRIPLE/release/goosecoin-wallet"
 [ -f "$BIN" ] || die "the build made no program at $BIN"
+bin_arch="$(lipo -archs "$BIN")" || die "could not read the program architecture"
+[ "$bin_arch" = "$ARCH" ] || die "expected a $ARCH program, got $bin_arch"
 
-# The program starts, says its version, and does not update itself.
-check="$(mktemp -d)"
-info="$("$BIN" --data "$check/w" --light --pool http://127.0.0.1:9 --check)" || die "the program did not start (--check)"
-rm -rf "$check"
-case "$info" in *'"updates":"off"'*) ;; *) die "the program would update itself: refusing to package it" ;; esac
-case "$info" in *"\"version\":\"$VER\""*) ;; *) die "the program does not say version $VER" ;; esac
+# Probe Rosetta separately so a failing wallet check still stops packaging.
+if [ "$CROSS_INTEL" = 1 ] && ! /usr/bin/arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
+    echo 'Skipped --check: Rosetta is unavailable for x86_64 execution on this Mac.' >&2
+    echo 'The version and "updates off" were not confirmed by running the program.' >&2
+else
+    check="$(mktemp -d)"
+    info="$("$BIN" --data "$check/w" --light --pool http://127.0.0.1:9 --check)" || die "the program did not start (--check)"
+    rm -rf "$check"
+    case "$info" in *'"updates":"off"'*) ;; *) die "the program would update itself: refusing to package it" ;; esac
+    case "$info" in *"\"version\":\"$VER\""*) ;; *) die "the program does not say version $VER" ;; esac
+fi
 
 NAME="goosecoin-wallet-$VER-macos-$ARCH-UNSIGNED"
 STAGE="$OUT/$NAME"
@@ -120,6 +136,12 @@ PLIST
 commit="$(git -C "$ROOT" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
 dirty=""
 [ -z "$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null)" ] || dirty=" (with local changes)"
+macos_note="Needs macOS 12 or newer."
+intel_note="This build was not run on Intel hardware."
+if [ "$CROSS_INTEL" = 1 ]; then
+    macos_note="$macos_note
+Built for Intel on Apple Silicon. $intel_note"
+fi
 cat > "$STAGE/UNSIGNED-TEST-BUILD.txt" <<NOTE
 GOOSECOIN WALLET $VER for macOS ($ARCH): UNSIGNED TEST BUILD
 
@@ -129,9 +151,13 @@ are on the project's GitHub releases page.
 
 Built from commit $commit$dirty with Rust $RUST.
 
-Needs macOS 12 or newer (checked on macOS 15). To open it the first time: double-click the app, then open
-System Settings > Privacy & Security (System Preferences > Security & Privacy on macOS 12) and click
-"Open Anyway".
+$macos_note
+
+To open it the first time:
+- macOS 12 to 14: Control-click or right-click the app, choose Open, then click Open again.
+- macOS 15 and newer: Double-click the app, then go to System Settings > Privacy & Security
+  and click Open Anyway.
+
 Not on Mac yet: GPU science (BOINC), the GPU dial and temperature, and pausing on battery.
 NOTE
 
@@ -145,3 +171,6 @@ ditto -c -k --keepParent "$STAGE" "$OUT/$NAME.zip"
 rm -rf "$STAGE"
 echo "Made $OUT/$NAME.zip"
 echo "SHA-256 $(shasum -a 256 "$OUT/$NAME.zip" | cut -d' ' -f1)"
+if [ "$CROSS_INTEL" = 1 ]; then
+    echo "$intel_note"
+fi
