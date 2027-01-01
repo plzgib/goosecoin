@@ -85,7 +85,36 @@ const later = () => { const l = {}; l.answer = () => new Promise((give, fail) =>
 const GONE = () => { throw new Error('unknown or expired round; start again from the bottom pad'); };
 const BITE = { active: true, retry_after_secs: 60, reason: 'bite' }, NO = 'Claim could not complete', SLOW = { ...STATUS, config: { sensitivity: { min_roundtrip_ms: 8000 } } };
 const last = (g) => g.apps.at(-1), told = (g, what) => g.toasts.filter((t) => t.startsWith(what)).length;
+{
+  const pending = { outcome: 'pending', pending_verification: true };
+  let checks = 0;
+  const g = await game({ 'faucet.attempt.claim': pending,
+    'faucet.attempt.check': () => (++checks === 1 ? pending : GONE()) });
+  await g.grab(); await g.pass(3500); await g.pass(4500); await g.pass(1000);
+  check(checks === 3 && told(g, 'Could not verify payout') === 1 && last(g).phase === 'ready',
+    `a pending reply leaves room to retry a dropped round (got ${checks} checks, expected 3)`);
+}
 // the rounds are r_1, r_2 ...; the wallet has dropped r_1 and knows the others
+{
+  const pending = { outcome: 'pending', pending_verification: true };
+  const g = await game({ 'faucet.attempt.claim': pending, 'faucet.attempt.check': pending });
+  await g.grab();
+  for (let i = 0; i < 16; i++) await g.passAll();
+  check(g.asked('faucet.attempt.check').length === 12 && told(g, 'Could not verify payout') === 1 &&
+    !last(g).pendingVerification && last(g).phase === 'ready', 'pending replies stop and let the player recover');
+  check(g.asked('faucet.attempt.claim').length === 1, 'polling never repeats a pending claim');
+}
+{
+  const g = await game({ 'faucet.status': { ...STATUS, pending_confirm_rounds: ['r_watch'] },
+    'faucet.attempt.check': { outcome: 'pending' } });
+  for (let i = 0; i < 45; i++) await g.passAll();
+  await g.poll(15000);
+  await g.passAll();
+  check(g.asked('faucet.attempt.check').length === 40 && told(g, 'Could not verify payout') === 1,
+    'background payout checks pause even if status still lists the round');
+  g.leave(); await g.show(); await g.pass(15000);
+  check(g.asked('faucet.attempt.check').length === 41, 'returning to the tab resumes the payout check');
+}
 const rounds = () => { let n = 0; return { 'faucet.attempt.start': () => ({ started: true, round: 'r_' + (++n) }), 'faucet.attempt.check': (c) => (c.round === 'r_1' ? GONE() : { outcome: 'active', claim: null }) }; };
 // the answer to a claim comes after the tab was left: while it is closed, or in the next visit
 for (const back of [true, false]) for (const [name, reply, seen] of [
@@ -178,6 +207,64 @@ for (const [name, end, seen] of [
   check(g.asked('faucet.rocket.check').length === 1, 'an order past its end is not asked about every second');
   await g.key('x', 41); await g.poll(1000);
   check(g.asked('faucet.rocket.check').length === 2, 'but it is asked about again');
+}
+{ // a sent order can leave confirmation without a second payment
+  let checks = 0;
+  const inv = { invoice: 'i_sent', quantity: 1, amount_goose: '0.0100005', expires_in_secs: 600, in_grace: false, min_confs: 1, paid_txid: TX };
+  const rocket = { available: true, max_launches: 2, launches_remaining: 2, buyable_remaining: 2, cost_goose: '0.01', pending_invoice: inv };
+  const status = { ...STATUS, payments_ready: true, rocket_payments_ready: true, rocket };
+  const g = await game({
+    'faucet.status': status,
+    'faucet.rocket.check': () => {
+      if (++checks < 3) throw new Error('Invoice not found.');
+      return { confirmation_unavailable: true };
+    },
+    'faucet.rocket.cancel': () => {
+      g.say['faucet.status'] = { ...status, rocket: { ...rocket, pending_invoice: null } };
+      return { dismissed: true };
+    },
+  });
+  g.$('#gf-rk-buy').on.click.forEach((fn) => fn()); await g.p.settle(3);
+  await g.pass(3500); await g.pass(9000); await g.pass(9000);
+  check(g.box.textContent.includes('Can’t Confirm Order') && !g.$('#gf-inv-pay') &&
+    g.$('#gf-inv-cancel')?.textContent === 'Dismiss', 'a sent order offers Dismiss after three inconclusive checks');
+  inv.confirmation_unavailable = true;
+  await g.poll(15000); g.F.onBlock(); await g.passAll();
+  check(checks === 3, 'status refreshes and blocks leave automatic checks paused');
+  g.$('#gf-inv-check')?.on.click.forEach((fn) => fn()); await g.p.settle(5);
+  check(checks === 4 && g.$('#gf-inv-cancel')?.textContent === 'Dismiss', 'Check again checks the same sent order and keeps Dismiss available when it is still unresolved');
+  g.$('#gf-inv-cancel')?.on.click.forEach((fn) => fn()); await g.p.settle(5);
+  check(g.asked('faucet.rocket.cancel').length === 1 && !last(g).rocketPaid.invoice, 'dismissing leaves the order screen');
+  g.say['faucet.status'] = { ...status, rocket: { ...rocket, pending_invoice: null, credits_ready: 1, credits_usable: 1 } };
+  await g.poll(15000);
+  check(last(g).rocketPaid.creditsUsable === 1 && g.asked('faucet.prepare').length === 0, 'later status credits the payment without preparing another');
+}
+{ // a user can check for late credit while automatic checks are paused
+  const inv = { invoice: 'i_late', quantity: 1, amount_goose: '0.0100005', expires_in_secs: 0, in_grace: true, min_confs: 1, paid_txid: TX, confirmation_unavailable: true };
+  const rocket = { available: true, max_launches: 2, launches_remaining: 2, buyable_remaining: 2, cost_goose: '0.01', pending_invoice: inv };
+  const status = { ...STATUS, payments_ready: true, rocket_payments_ready: true, rocket };
+  const g = await game({ 'faucet.status': status, 'faucet.rocket.check': () => {
+    g.say['faucet.status'] = { ...status, rocket: { ...rocket, pending_invoice: null, credits_ready: 1, credits_usable: 1 } };
+    return { paid: true, credits_ready: 1, credits_granted: 1 };
+  } });
+  g.$('#gf-rk-buy').on.click.forEach((fn) => fn()); await g.p.settle(3);
+  g.$('#gf-inv-check')?.on.click.forEach((fn) => fn()); await g.p.settle(5);
+  check(!last(g).rocketPaid.invoice && last(g).rocketPaid.creditsUsable === 1 && g.asked('faucet.prepare').length === 0,
+    'Check again shows late credit without preparing another payment');
+}
+{ // an inconclusive unpaid order can be dismissed without opening Send
+  const inv = { invoice: 'i_unpaid', quantity: 1, amount_goose: '0.0100005', expires_in_secs: 240, confirmation_unavailable: true };
+  const rocket = { available: true, max_launches: 2, launches_remaining: 2, buyable_remaining: 2, cost_goose: '0.01', pending_invoice: inv };
+  const g = await game({
+    'faucet.status': { ...STATUS, payments_ready: true, rocket_payments_ready: true, rocket },
+    'faucet.rocket.cancel': { dismissed: true },
+  });
+  g.$('#gf-rk-buy').on.click.forEach((fn) => fn()); await g.p.settle(3);
+  check(g.$('#gf-inv-cancel')?.textContent === 'Dismiss' && g.$('#gf-inv-check') && !g.$('#gf-inv-pay'),
+    'an unpaid order with paused checks offers Dismiss and Check again');
+  g.$('#gf-inv-cancel')?.on.click.forEach((fn) => fn()); await g.p.settle(5);
+  check(g.asked('faucet.rocket.cancel')[0]?.invoice === inv.invoice && !last(g).rocketPaid.invoice &&
+    g.asked('faucet.prepare').length === 0, 'dismissing an unpaid quote leaves the order screen without preparing a payment');
 }
 { // a bar above the page moves the field: the hand follows at once
   const g = await game(), cv = g.$('#gf-canvas'), SC = g.p.window.GOOSE_FAUCET_SCENE; let top = 0;
@@ -1004,6 +1091,28 @@ for (const [name, end, seen] of [
     };
   }
 
+  { // A timer can lock the game after touch down, before the hold completes.
+    let answer, initial = true;
+    const r = await bootRealScene(async (name, _, def) => name === 'faucet.status' && !initial
+      ? new Promise(resolve => { answer = active => resolve({ ...def, cooldown: { active, retry_after_secs: 60 } }); })
+      : name === 'faucet.status' ? def : { started: true, round: 'r_touch' });
+    initial = false;
+    await r.visRefresh();
+    r.cv.on.pointerdown.forEach(fn => fn({ pointerType: 'touch', pointerId: 2, clientX: 320, clientY: 468, preventDefault() {} }));
+    check(r.app.phase === 'holding', 'touch starts the hold');
+    answer(true);
+    await r.p.settle(8);
+    for (let i = 0; i < 30; i++) await r.step(16);
+    check(!r.calls.some(([name]) => name === 'faucet.attempt.start'), 'no sneak starts during cooldown');
+    await r.visRefresh();
+    answer(false);
+    await r.p.settle(8);
+    await r.step(16);
+    check(r.app.phase === 'ready' && !r.calls.some(([name]) => name === 'faucet.attempt.start'),
+      'a hold interrupted by cooldown cannot start a round on its own');
+    r.leave();
+  }
+
   // 1. Real pad & truck launches: upright before impact, protected during fast sprint, full 10s KO on impact, wake re-arms bite
   for (const preloaded of [true, false]) {
     const label = preloaded ? 'pad' : 'truck';
@@ -1245,12 +1354,18 @@ for (const [name, end, seen] of [
     for (let i = 0; i < 240 && r.app.rocketPaid.creditsUsable === 2; i++) await r.step(16);
     await r.p.settle(6);
     check(r.app.rocketPaid.creditsUsable === 1 && r.app.rocketPaid.koActive === true, 'successful fire decrements credits to 1 and activates paid KO');
+    statusCalls = 0; // stale no-KO snapshot after a successful fire
+    await r.visRefresh();
+    check(r.app.rocketPaid.koActive && r.app.goose.koLeft === 0, 'a late negative status preserves the paid hit in flight');
     // Trigger rejected /start mid-flight (native shape has NO rocket field)
     r.key('Enter');
     await r.p.settle(8);
     check(r.app.rocketPaid.creditsUsable === 1 && r.app.rocketPaid.koActive === true, 'rejected /start does NOT replay stale pre-launch credits or wipe active paid KO');
     for (let f = 0; f < 400 && r.app.goose.koLeft === 0; f++) await r.step(16);
     check(r.app.goose.koLeft >= 9.9, 'satellite still lands and delivers 10s KO after rejected mid-flight /start');
+    statusCalls = 0;
+    await r.visRefresh();
+    check(r.app.goose.koLeft > 9 && r.app.goose.koSource === 'paid', 'a late negative status cannot wake the goose early');
     r.leave();
   }
 

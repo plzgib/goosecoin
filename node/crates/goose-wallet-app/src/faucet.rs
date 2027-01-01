@@ -65,6 +65,7 @@ const TRAJ_MAX_POINTS: usize = 1100;
 const RECENT_MAX: usize = 25;
 const EGG_TIERS_MAX: usize = 6;
 const PAID_INVOICES_MAX: usize = 200;
+const CONFIRMATION_CHECK_LIMIT: u8 = 3;
 const DRAFT_TTL_SECS: u64 = 180;
 
 const EGG_TYPES: [&str; 6] = ["white", "brown", "speckled", "bronze", "silver", "golden"];
@@ -346,18 +347,17 @@ pub struct SendReservation<'a> {
     faucet: &'a Faucet,
     review_id: String,
     wallet_address: String,
-    invoice_id: Option<String>,
-    invoice_expires_at: Option<u64>,
+    invoice: Option<TrackedInvoice>,
     committed: bool,
 }
 
 impl<'a> SendReservation<'a> {
     pub fn invoice_id(&self) -> Option<&str> {
-        self.invoice_id.as_deref()
+        self.invoice.as_ref().map(|invoice| invoice.invoice_id.as_str())
     }
 
     pub fn invoice_expires_at(&self) -> Option<u64> {
-        self.invoice_expires_at
+        self.invoice.as_ref().map(|invoice| invoice.expires_at)
     }
 
     pub fn commit(mut self, txid: &str, amount_base: u64) {
@@ -365,7 +365,7 @@ impl<'a> SendReservation<'a> {
         self.faucet.commit_reserved(
             &self.review_id,
             &self.wallet_address,
-            self.invoice_id.as_deref(),
+            self.invoice.take(),
             txid,
             amount_base,
         );
@@ -375,7 +375,7 @@ impl<'a> SendReservation<'a> {
 impl Drop for SendReservation<'_> {
     fn drop(&mut self) {
         if !self.committed {
-            if let Some(inv_id) = &self.invoice_id {
+            if let Some(inv_id) = self.invoice_id() {
                 lock(&self.faucet.in_flight_invoices).remove(inv_id);
             }
         }
@@ -406,6 +406,8 @@ struct PaidInvoice {
     txid: String,
     amount_base: u64,
     created_at: u64,
+    dismissed: bool,
+    legacy_recorded: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -416,11 +418,109 @@ struct TrackedInvoice {
     amount_base: u64,
     amount_goose: String,
     expires_at: u64,
+    expired_unpaid: bool,
     in_grace: bool,
     min_confs: u64,
     mode_live: bool,
     pay_to_ok: bool,
     cookie_seq: u64,
+    failed_checks: u8,
+}
+
+impl TrackedInvoice {
+    fn recheck_limit_reached(&self) -> bool {
+        self.failed_checks >= CONFIRMATION_CHECK_LIMIT
+    }
+
+    fn confirmation_unavailable(&self, now: u64, recorded: bool) -> bool {
+        self.recheck_limit_reached() || (recorded || self.failed_checks != 0) && self.expires_at <= now
+    }
+
+    fn paused_confirmation(&self) -> Value {
+        json!({"confirmation_unavailable": true, "expired_unpaid": self.expired_unpaid})
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RocketCheckPhase {
+    Quoted,
+    Reserved,
+    Recorded,
+}
+
+enum RocketCheckTransition {
+    Recheck(String),
+    Busy,
+    Pending { in_grace: bool, expires_in: Option<u64> },
+    Paid,
+    ExpireQuote,
+    OfferDismissal,
+}
+
+fn rocket_check_transition(
+    phase: RocketCheckPhase,
+    invoice_id: &str,
+    status: u16,
+    obj: &Map<String, Value>,
+) -> RocketCheckTransition {
+    use RocketCheckTransition::*;
+    let identified = match obj.get("invoice_id") {
+        None => false,
+        Some(id) if id.as_str() == Some(invoice_id) => true,
+        Some(_) => return Recheck("the faucet returned a different rocket invoice".into()),
+    };
+    if status == 429 {
+        return Recheck("polling too fast; wait a moment".into());
+    }
+
+    let quoted = phase == RocketCheckPhase::Quoted;
+    let ok = obj.get("ok").and_then(Value::as_bool);
+    let paid = obj.get("paid").and_then(Value::as_bool);
+    let expired = obj.get("expired").and_then(Value::as_bool) == Some(true);
+    let in_grace = obj.get("in_grace").and_then(Value::as_bool);
+    let busy = obj.get("node_busy").and_then(Value::as_bool) == Some(true);
+    let error = obj.get("error").and_then(Value::as_str);
+    let has_message = |key| obj.get(key).is_some_and(|v| !v.is_null() && v.as_str() != Some(""));
+    let normal = status == 200 && ok == Some(true) && !has_message("error") && !has_message("message");
+    let invoice_error = matches!(status, 200 | 404 | 410)
+        && ok == Some(false)
+        && identified
+        && matches!(error, Some("Unknown invoice." | "Invoice expired."))
+        && !has_message("message");
+    if !normal && !invoice_error {
+        return Recheck(server_error_words(obj, "could not check the rocket payment"));
+    }
+    if busy {
+        return Busy;
+    }
+    let timer = obj.get("expires_in_secs");
+    let expires_in = timer.and_then(Value::as_u64);
+    if in_grace == Some(true) && paid != Some(true) {
+        return Pending { in_grace: true, expires_in };
+    }
+    if expired && paid == Some(false) && identified {
+        return if quoted { ExpireQuote } else { OfferDismissal };
+    }
+    if quoted && paid != Some(true)
+        && ((normal && expired) || (invoice_error && status == 404 && error == Some("Unknown invoice.")))
+    {
+        return ExpireQuote;
+    }
+    if normal && !expired {
+        match (paid, in_grace, expires_in) {
+            (Some(true), None | Some(false), _) if identified
+                && obj.get("in_grace").is_none_or(Value::is_boolean)
+                && obj.get("expired").is_none_or(Value::is_boolean)
+                && (timer.is_none() || expires_in.is_some()) => return Paid,
+            (Some(false), _, None) if quoted && timer.is_none() => return ExpireQuote,
+            (Some(false) | None, _, Some(0)) if quoted && (paid.is_some() || in_grace.is_some()) => return ExpireQuote,
+            (Some(false) | None, _, Some(_)) if paid.is_some() || in_grace.is_some() => {
+                return Pending { in_grace: false, expires_in };
+            }
+            _ => {}
+        }
+    }
+    Recheck("the faucet did not return the rocket payment status".into())
 }
 
 #[derive(Debug, Clone)]
@@ -495,6 +595,38 @@ struct State {
 impl State {
     fn has_persisted_cookie(&self, now: u64) -> bool {
         self.cookie_persisted && self.cookie.as_ref().is_some_and(|c| c.expires_at > now)
+    }
+
+    fn keep_sent_orders_on_cookie_change(&mut self, in_flight: &HashSet<String>) {
+        self.invoices.retain(|_, tr| {
+            if self.paid_invoices.iter().any(|p| p.invoice_id == tr.invoice_id && !p.dismissed) {
+                tr.cookie_seq = self.cookie_seq;
+                tr.failed_checks = CONFIRMATION_CHECK_LIMIT;
+                true
+            } else {
+                in_flight.contains(&tr.invoice_id)
+            }
+        });
+        self.invoice_by_remote.retain(|_, handle| self.invoices.contains_key(handle));
+    }
+
+    fn dismissed_invoice(&self, id: &str) -> bool {
+        self.paid_invoices.iter().any(|p| p.invoice_id == id && p.dismissed)
+    }
+
+    fn can_record_rocket_payment(&self) -> bool {
+        self.paid_invoices.iter().filter(|p| p.dismissed).count() < PAID_INVOICES_MAX
+    }
+
+    fn pending_paid_order(&self) -> Option<&TrackedInvoice> {
+        self.invoices.values().filter(|tr| {
+            self.paid_invoices.iter().any(|p| p.invoice_id == tr.invoice_id && !p.dismissed)
+        }).max_by_key(|tr| (tr.expires_at, tr.invoice_id.as_str()))
+    }
+
+    fn track_invoice(&mut self, invoice: TrackedInvoice) {
+        self.invoice_by_remote.insert(invoice.invoice_id.clone(), invoice.handle.clone());
+        self.invoices.insert(invoice.handle.clone(), invoice);
     }
 }
 
@@ -589,20 +721,14 @@ impl Faucet {
         if let Some(ep) = &self.endpoint {
             self.load_persisted_into(&mut st, ep, wallet_address);
             let mut merged = false;
-            let active_set: HashSet<&str> = recovered
-                .iter()
-                .filter(|r| {
-                    r.to == ep.address
-                        && valid_remote_id(&r.invoice_id)
-                        && valid_hex64(&r.txid)
-                        && r.amount_base > 0
-                })
-                .map(|r| r.invoice_id.as_str())
-                .collect();
-            for id in &active_set {
-                st.active_activity_invoices.insert((*id).to_string());
-            }
+            let recovered = recovered.iter().rev().filter(|r| {
+                r.to == ep.address
+                    && valid_remote_id(&r.invoice_id)
+                    && valid_hex64(&r.txid)
+                    && r.amount_base > 0
+            });
             if !refused_invoice_ids.is_empty() {
+                let active_set: HashSet<&str> = recovered.clone().map(|r| r.invoice_id.as_str()).collect();
                 let refused_set: HashSet<&str> = refused_invoice_ids
                     .iter()
                     .map(String::as_str)
@@ -610,19 +736,37 @@ impl Faucet {
                     .collect();
                 let before = st.paid_invoices.len();
                 st.paid_invoices
-                    .retain(|p| !refused_set.contains(p.invoice_id.as_str()));
+                    .retain(|p| p.dismissed || !refused_set.contains(p.invoice_id.as_str()));
                 if st.paid_invoices.len() != before {
+                    st.invoices.retain(|_, tr| !refused_set.contains(tr.invoice_id.as_str()));
+                    let st = &mut *st;
+                    st.invoice_by_remote.retain(|_, handle| st.invoices.contains_key(handle));
                     merged = true;
                 }
             }
+            let mut recovery_failed = false;
+            // Activity appends each send. The latest active transaction owns its invoice.
             for r in recovered {
-                if r.to != ep.address || !valid_remote_id(&r.invoice_id) || !valid_hex64(&r.txid) || r.amount_base == 0 {
+                if !st.active_activity_invoices.insert(r.invoice_id.clone()) {
+                    continue;
+                }
+                if st.dismissed_invoice(&r.invoice_id) || self.closed_invoice_archived(ep, wallet_address, &r.invoice_id) {
                     continue;
                 }
                 let created = if r.created_at > 0 { r.created_at } else { now_secs() };
+                let mut payment_changed = false;
                 if let Some(existing) = st.paid_invoices.iter_mut().find(|p| p.invoice_id == r.invoice_id) {
-                    if created > existing.created_at {
+                    payment_changed = existing.txid != r.txid || existing.amount_base != r.amount_base;
+                    // 1.0.8 saved the payment but had no pending-order field.
+                    // Keep an exact match in history unless status identifies it as active.
+                    if existing.legacy_recorded && !payment_changed {
+                        continue;
+                    }
+                    if payment_changed || existing.created_at != created {
+                        existing.txid.clone_from(&r.txid);
+                        existing.amount_base = r.amount_base;
                         existing.created_at = created;
+                        existing.legacy_recorded = false;
                         merged = true;
                     }
                 } else {
@@ -631,13 +775,20 @@ impl Faucet {
                         txid: r.txid.clone(),
                         amount_base: r.amount_base,
                         created_at: created,
+                        dismissed: false,
+                        legacy_recorded: false,
                     });
                     merged = true;
                 }
+                match self.restore_activity_order(&mut st, ep, r, payment_changed) {
+                    Ok(restored) => merged |= restored,
+                    Err(_) => recovery_failed = true,
+                }
             }
-            if merged {
+            if merged || !st.can_record_rocket_payment() {
                 self.persist_state(&mut st, ep, wallet_address);
             }
+            st.storage_failed |= recovery_failed;
             // Restore any unsaved watches cached across lock/unlock for this same wallet and retry saving.
             let pending_unsaved = lock(&self.unsaved_watches).get(wallet_address).cloned();
             if let Some(list) = pending_unsaved {
@@ -658,6 +809,37 @@ impl Faucet {
                 }
             }
         }
+    }
+
+    fn restore_activity_order(
+        &self, st: &mut State, ep: &ResolvedEndpoint, payment: &RecoveredPayment, payment_changed: bool,
+    ) -> Result<bool, String> {
+        let existing = st.invoice_by_remote.get(&payment.invoice_id).and_then(|h| st.invoices.get(h));
+        if !payment_changed && existing.is_some_and(|invoice| invoice.amount_base == payment.amount_base) {
+            return Ok(false);
+        }
+        // Activity carries the exact sent amount, but may predate the saved quote.
+        // Restore a paused, non-payable order so only an explicit reply can resolve it.
+        let handle = match existing {
+            Some(invoice) => invoice.handle.clone(),
+            None => new_handle("i")?,
+        };
+        st.track_invoice(TrackedInvoice {
+            handle,
+            invoice_id: payment.invoice_id.clone(),
+            quantity: (payment.amount_base / ep.rocket_unit_base).clamp(1, ROCKET_MAX_QTY),
+            amount_base: payment.amount_base,
+            amount_goose: send::show_amount(payment.amount_base, self.coin),
+            expires_at: 0,
+            expired_unpaid: false,
+            in_grace: false,
+            min_confs: 1,
+            mode_live: true,
+            pay_to_ok: true,
+            cookie_seq: st.cookie_seq,
+            failed_checks: CONFIRMATION_CHECK_LIMIT,
+        });
+        Ok(true)
     }
 
     pub fn on_lock(&self) {
@@ -706,6 +888,38 @@ impl Faucet {
         let digest = goose_update::sha256(key_material.as_bytes());
         let short = &to_hex(&digest)[..24];
         self.data_dir.join(format!("faucet-session-{short}.json"))
+    }
+
+    fn closed_invoice_path(&self, ep: &ResolvedEndpoint, wallet_address: &str, id: &str) -> PathBuf {
+        let digest = to_hex(&goose_update::sha256(id.as_bytes()));
+        // Keep finding dismissal records from older wallets.
+        self.session_path(ep, wallet_address).with_extension(format!("{digest}.dismissed.json"))
+    }
+
+    fn closed_invoice_archived(&self, ep: &ResolvedEndpoint, wallet_address: &str, id: &str) -> bool {
+        // A failed lookup must not make a closed payment payable.
+        self.closed_invoice_path(ep, wallet_address, id).try_exists().unwrap_or(true)
+    }
+
+    fn invoice_payment_blocked(&self, st: &State, ep: &ResolvedEndpoint, wallet_address: &str, id: &str) -> bool {
+        st.paid_invoices.iter().any(|payment| payment.invoice_id == id)
+            || st.active_activity_invoices.contains(id)
+            || lock(&self.in_flight_invoices).contains(id)
+            || self.closed_invoice_archived(ep, wallet_address, id)
+    }
+
+    fn archive_closed_invoice(
+        &self, ep: &ResolvedEndpoint, wallet_address: &str, invoice_id: &str, payment: Option<&PaidInvoice>,
+    ) -> bool {
+        let path = self.closed_invoice_path(ep, wallet_address, invoice_id);
+        let payload = match payment {
+            Some(payment) => json!({
+                "invoice_id": invoice_id, "txid": payment.txid,
+                "amount_base": payment.amount_base, "created_at": payment.created_at,
+            }),
+            None => json!({"invoice_id": invoice_id}),
+        };
+        goose_update::save(&path, payload.to_string().as_bytes()).is_ok()
     }
 
     fn watch_scope_prefix(&self, ep: &ResolvedEndpoint, wallet_address: &str) -> String {
@@ -952,6 +1166,8 @@ impl Faucet {
                 st.pending_fire_key = Some(fk.to_string());
             }
         }
+        let pending_order = obj.get("pending_paid_order").and_then(Value::as_object);
+        let pending_id = pending_order.and_then(|p| p.get("invoice_id")).and_then(Value::as_str);
         if let Some(arr) = obj.get("paid_invoices").and_then(Value::as_array) {
             for item in arr.iter().take(PAID_INVOICES_MAX) {
                 let Some(m) = item.as_object() else { continue };
@@ -959,13 +1175,40 @@ impl Faucet {
                 let Some(txid) = m.get("txid").and_then(Value::as_str).filter(|s| valid_hex64(s)) else { continue };
                 let Some(amt) = m.get("amount_base").and_then(Value::as_u64).filter(|&a| a > 0) else { continue };
                 let created = m.get("created_at").and_then(Value::as_u64).unwrap_or(0);
-                if now.saturating_sub(created) <= 7 * 86_400 {
+                let dismissed = m.get("dismissed").and_then(Value::as_bool).unwrap_or(false);
+                let legacy_recorded = pending_id != Some(inv) && m.get("legacy_recorded").and_then(Value::as_bool)
+                    .unwrap_or_else(|| !obj.contains_key("pending_paid_order") && !m.contains_key("dismissed"));
+                if dismissed || legacy_recorded || pending_id == Some(inv) || now.saturating_sub(created) <= 7 * 86_400 {
                     st.paid_invoices.push(PaidInvoice {
                         invoice_id: inv.to_string(),
                         txid: txid.to_string(),
                         amount_base: amt,
                         created_at: created,
+                        dismissed,
+                        legacy_recorded,
                     });
+                }
+            }
+        }
+        // Only a sent order still awaiting a final check gets a new, non-payable handle.
+        if let Some(order) = pending_order {
+            if let Some(paid) = st.paid_invoices.iter().find(|p| {
+                !p.dismissed && pending_id == Some(p.invoice_id.as_str())
+                    && order.get("amount_atomic").and_then(Value::as_u64) == Some(p.amount_base)
+                    && !self.closed_invoice_archived(ep, wallet_address, &p.invoice_id)
+            }) {
+                // Older snapshots used zero as a placeholder, without saving the deadline.
+                let expires_at = order.get("expires_at").and_then(Value::as_u64)
+                    .unwrap_or_else(|| paid.created_at.saturating_add(86_400));
+                let expired_unpaid = order.get("expired_unpaid").and_then(Value::as_bool).unwrap_or(false);
+                let failures = clamp_u64(order.get("failed_checks"), 0, CONFIRMATION_CHECK_LIMIT.into(), 0);
+                let mut order = order.clone();
+                order.insert("expires_in_secs".into(), json!(expires_at.saturating_sub(now)));
+                if let Ok(tr) = self.validate_and_track_invoice(st, &order, ep, None, Instant::now(), st.cookie_seq) {
+                    if let Some(tr) = st.invoices.get_mut(&tr.handle) {
+                        tr.failed_checks = if st.cookie.is_some() { failures as u8 } else { CONFIRMATION_CHECK_LIMIT };
+                        tr.expired_unpaid = expired_unpaid;
+                    }
                 }
             }
         }
@@ -1025,27 +1268,62 @@ impl Faucet {
 
     fn persist_state(&self, st: &mut State, ep: &ResolvedEndpoint, wallet_address: &str) -> bool {
         let now = now_secs();
-        st.paid_invoices.retain(|p| {
-            now.saturating_sub(p.created_at) <= 7 * 86_400
-                || st.active_activity_invoices.contains(&p.invoice_id)
-        });
         st.paid_invoices
             .sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.invoice_id.cmp(&b.invoice_id)));
+        // Leave room in the session for a fresh payment. Move older dismissals to
+        // durable per-invoice records before removing them from the bounded session.
+        while !st.can_record_rocket_payment() {
+            let Some(index) = st.paid_invoices.iter().position(|p| {
+                p.dismissed && !st.invoice_by_remote.contains_key(&p.invoice_id)
+            }) else {
+                st.storage_failed = true;
+                return false;
+            };
+            let payment = &st.paid_invoices[index];
+            if !self.archive_closed_invoice(ep, wallet_address, &payment.invoice_id, Some(payment)) {
+                st.storage_failed = true;
+                return false;
+            }
+            st.paid_invoices.remove(index);
+        }
+        let pending = st.pending_paid_order().cloned();
+        let protected = |p: &PaidInvoice| p.dismissed || pending.as_ref().is_some_and(|tr| tr.invoice_id == p.invoice_id);
+        st.paid_invoices.retain(|p| {
+            protected(p) || now.saturating_sub(p.created_at) <= 7 * 86_400
+                || st.active_activity_invoices.contains(&p.invoice_id)
+        });
         if st.paid_invoices.len() > PAID_INVOICES_MAX {
             let mut over = st.paid_invoices.len() - PAID_INVOICES_MAX;
             st.paid_invoices.retain(|p| {
-                if over > 0 && !st.active_activity_invoices.contains(&p.invoice_id) {
+                if over > 0 && !protected(p) && !st.active_activity_invoices.contains(&p.invoice_id) {
                     over -= 1;
                     false
                 } else {
                     true
                 }
             });
-            if st.paid_invoices.len() > PAID_INVOICES_MAX {
-                let drop_n = st.paid_invoices.len() - PAID_INVOICES_MAX;
-                st.paid_invoices.drain(..drop_n);
-            }
         }
+        // Activity restores its own payments on reopen. Keep them in memory even
+        // when the session file can only hold a subset.
+        let protected_count = st.paid_invoices.iter().filter(|p| protected(p)).count();
+        let mut cache_slots = PAID_INVOICES_MAX.saturating_sub(protected_count);
+        let paid_cache: Vec<_> = st.paid_invoices.iter().rev().filter(|p| {
+            if protected(p) {
+                true
+            } else if cache_slots > 0 {
+                cache_slots -= 1;
+                true
+            } else {
+                false
+            }
+        }).map(|p| json!({
+            "invoice_id": p.invoice_id,
+            "txid": p.txid,
+            "amount_base": p.amount_base,
+            "created_at": p.created_at,
+            "dismissed": p.dismissed,
+            "legacy_recorded": p.legacy_recorded,
+        })).collect();
         let payload = json!({
             "version": 1,
             "origin": ep.origin,
@@ -1054,12 +1332,13 @@ impl Faucet {
             "cookie_value": st.cookie.as_ref().map(|c| c.value.as_str()),
             "cookie_expires_at": st.cookie.as_ref().map(|c| c.expires_at),
             "pending_fire_key": st.pending_fire_key.as_deref(),
-            "paid_invoices": st.paid_invoices.iter().map(|p| json!({
-                "invoice_id": p.invoice_id,
-                "txid": p.txid,
-                "amount_base": p.amount_base,
-                "created_at": p.created_at,
-            })).collect::<Vec<_>>(),
+            "pending_paid_order": pending.map(|tr| json!({
+                "invoice_id": tr.invoice_id, "quantity": tr.quantity, "min_confs": tr.min_confs,
+                "amount_atomic": tr.amount_base, "amount_goose": tr.amount_goose,
+                "mode": "live", "pay_to": ep.address, "expires_at": tr.expires_at,
+                "failed_checks": tr.failed_checks, "in_grace": tr.in_grace, "expired_unpaid": tr.expired_unpaid,
+            })),
+            "paid_invoices": paid_cache,
         });
         let Ok(bytes) = serde_json::to_vec(&payload) else {
             st.storage_failed = true;
@@ -1134,8 +1413,8 @@ impl Faucet {
                     self.invoice_seq.fetch_add(1, Ordering::SeqCst);
                     let in_flight = lock(&self.in_flight_invoices);
                     st.drafts.retain(|_, d| d.kind != DraftKind::Rocket);
-                    st.invoices.retain(|_, tr| in_flight.contains(&tr.invoice_id));
-                    st.invoice_by_remote.retain(|id, _| in_flight.contains(id));
+                    st.keep_sent_orders_on_cookie_change(&in_flight);
+                    self.persist_state(&mut st, ep, &ticket.wallet_address);
                 }
                 (st.cookie.as_ref().map(|c| format!("gf_id={}", c.value)), st.cookie_seq)
             };
@@ -1242,8 +1521,7 @@ impl Faucet {
             self.invoice_seq.fetch_add(1, Ordering::SeqCst);
             st.drafts.retain(|_, d| d.kind != DraftKind::Rocket);
             let in_flight = lock(&self.in_flight_invoices);
-            st.invoices.retain(|_, tr| in_flight.contains(&tr.invoice_id));
-            st.invoice_by_remote.retain(|id, _| in_flight.contains(id));
+            st.keep_sent_orders_on_cookie_change(&in_flight);
             self.persist_state(&mut st, ep, &ticket.wallet_address);
             return Ok(st.cookie_seq);
         }
@@ -1282,9 +1560,6 @@ impl Faucet {
         if owner_changed {
             self.invoice_seq.fetch_add(1, Ordering::SeqCst);
             st.drafts.clear();
-            let in_flight = lock(&self.in_flight_invoices);
-            st.invoices.retain(|_, tr| in_flight.contains(&tr.invoice_id));
-            st.invoice_by_remote.retain(|id, _| in_flight.contains(id));
         }
         let need_persist = match (&st.cookie, &update) {
             (Some(a), Some(b)) => {
@@ -1301,6 +1576,23 @@ impl Faucet {
         }
         if value_changed {
             st.cookie_seq = st.cookie_seq.wrapping_add(1);
+        }
+        if owner_changed || value_changed {
+            let in_flight = lock(&self.in_flight_invoices);
+            if owner_changed {
+                st.keep_sent_orders_on_cookie_change(&in_flight);
+            } else {
+                // The first cookie can arrive after a successful check without a session.
+                let st = &mut *st;
+                let seq = st.cookie_seq;
+                let paid = &st.paid_invoices;
+                for tr in st.invoices.values_mut().filter(|tr| {
+                    paid.iter().any(|p| p.invoice_id == tr.invoice_id && !p.dismissed)
+                }) {
+                    tr.cookie_seq = seq;
+                    tr.failed_checks = CONFIRMATION_CHECK_LIMIT;
+                }
+            }
         }
         st.last_cookie_owner = update.as_ref().map(|c| c.value.clone());
         st.cookie = update;
@@ -1348,7 +1640,7 @@ impl Faucet {
             st.last_address_mismatch = true;
         }
 
-        let (rocket_val, inv_mismatch) = self.sanitize_rocket_status(
+        let (rocket_val, inv_mismatch, payment_changed) = self.sanitize_rocket_status(
             &mut st,
             obj.get("rocket"),
             ep,
@@ -1362,6 +1654,9 @@ impl Faucet {
         );
         if inv_mismatch {
             st.last_address_mismatch = true;
+        }
+        if payment_changed {
+            self.persist_state(&mut st, ep, &ticket.wallet_address);
         }
 
         let any_storage_failed = st.storage_failed || st.watch_storage_failed;
@@ -1767,6 +2062,15 @@ impl Faucet {
             if !st.has_persisted_cookie(now_secs()) {
                 return Err("the faucet session cookie is not established yet; refresh status first".into());
             }
+            if !st.can_record_rocket_payment() {
+                return Err("the wallet has no space to safely record another rocket payment".into());
+            }
+            if st.pending_paid_order().is_some() {
+                return Err("another rocket payment is still being confirmed".into());
+            }
+            if !lock(&self.in_flight_invoices).is_empty() {
+                return Err("another rocket payment is still being sent or confirmed".into());
+            }
         }
         struct CreateGuard<'a>(&'a std::sync::atomic::AtomicUsize);
         impl Drop for CreateGuard<'_> {
@@ -1800,7 +2104,16 @@ impl Faucet {
         if !st.has_persisted_cookie(now_secs()) {
             return Err("the faucet session cookie is not established yet; refresh status first".into());
         }
+        if st.pending_paid_order().is_some() {
+            return Err("another rocket payment is still being confirmed".into());
+        }
+        if !lock(&self.in_flight_invoices).is_empty() {
+            return Err("another rocket payment is still being sent or confirmed".into());
+        }
         if let Some(inv_id) = obj.get("invoice_id").and_then(Value::as_str) {
+            if self.invoice_payment_blocked(&st, ep, &ticket.wallet_address, inv_id) {
+                return Err("this rocket invoice already has a sent payment".into());
+            }
             if st.cancelling_invoices.contains(inv_id)
                 || st.cancelled_invoices.get(inv_id).is_some_and(|&seq| seq > invoice_seq_before)
                 || st.cancel_uncertain_invoices.get(inv_id).is_some_and(|&m| m > cancel_seq_before)
@@ -1811,26 +2124,24 @@ impl Faucet {
         let tracked =
             self.validate_and_track_invoice(&mut st, &obj, ep, Some(quantity), req_started, accepted_cookie_seq)?;
         let seq = self.invoice_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        // Creating a new rocket order supersedes any prior unpaid invoice on the server; prune and
-        // tombstone other non-in-flight rocket handles and drafts so only one order stays payable.
-        let in_flight = lock(&self.in_flight_invoices);
+        // Creating a new rocket order supersedes prior unpaid quotes.
+        let st = &mut *st;
         let superseded: Vec<String> = st
             .invoices
             .values()
-            .filter(|tr| tr.invoice_id != tracked.invoice_id && !in_flight.contains(&tr.invoice_id))
+            .filter(|tr| tr.invoice_id != tracked.invoice_id)
             .map(|tr| tr.invoice_id.clone())
             .collect();
         for old_id in &superseded {
             st.cancelled_invoices.insert(old_id.clone(), seq);
             st.cancel_uncertain_invoices.remove(old_id);
         }
-        let keep = |id: &str| id == tracked.invoice_id || in_flight.contains(id);
+        let keep = |id: &str| id == tracked.invoice_id;
         st.invoices.retain(|_, tr| keep(&tr.invoice_id));
         st.invoice_by_remote.retain(|id, _| keep(id));
         st.drafts.retain(|_, d| {
             d.kind != DraftKind::Rocket || d.invoice_id.as_deref().is_some_and(keep)
         });
-        drop(in_flight);
         if st.cancelled_invoices.get(&tracked.invoice_id).is_some_and(|&s| s <= invoice_seq_before) {
             st.cancelled_invoices.remove(&tracked.invoice_id);
         }
@@ -1855,99 +2166,132 @@ impl Faucet {
     }
 
     pub fn rocket_check(&self, ticket: &SessionTicket, args: &Value) -> Result<Value, String> {
+        use RocketCheckTransition::*;
+
         reject_unknown_keys(args, &["invoice"])?;
         let ep = self.endpoint()?;
         let handle = req_str(args, "invoice")?;
-        let invoice_id = self.resolve_invoice_id(ticket, handle)?;
-        let cancel_seq_before = self.cancel_seq.load(Ordering::SeqCst);
-        let invoice_seq_before = self.invoice_seq.load(Ordering::SeqCst);
+        let (invoice_id, request_cookie_seq, cancel_seq_before, invoice_seq_before) = {
+            let st = lock(&self.state);
+            self.verify_ticket_state(&st, ticket)?;
+            let tr = st.invoices.get(handle).ok_or("unknown rocket invoice")?;
+            (
+                tr.invoice_id.clone(),
+                st.cookie_seq,
+                self.cancel_seq.load(Ordering::SeqCst),
+                self.invoice_seq.load(Ordering::SeqCst),
+            )
+        };
+        let invoice_id = invoice_id.as_str();
         let body = json!({ "invoice_id": invoice_id });
         let req_started = Instant::now();
-        let (status, obj, accepted_cookie_seq) =
-            self.http_json_with_cookie_seq(ticket, "POST", "/api/rocket/check", Some(&body), 20.0, 10.0)?;
-        if obj.get("expired").and_then(Value::as_bool) == Some(true) {
-            let mut st = lock(&self.state);
-            self.verify_ticket_state(&st, ticket)?;
-            if st.cookie_seq != accepted_cookie_seq {
-                return Err("the faucet session changed while checking; refresh status".into());
+        let reply = self.http_json_with_cookie_seq(ticket, "POST", "/api/rocket/check", Some(&body), 20.0, 10.0);
+
+        let mut st = lock(&self.state);
+        self.verify_ticket_state(&st, ticket)?;
+        let tr = st.invoices.get(handle).ok_or("unknown rocket invoice")?;
+        let phase = if lock(&self.in_flight_invoices).contains(invoice_id) {
+            RocketCheckPhase::Reserved
+        } else if st.active_activity_invoices.contains(invoice_id) || st.paid_invoices.iter().any(|p| p.invoice_id == invoice_id) {
+            RocketCheckPhase::Recorded
+        } else {
+            RocketCheckPhase::Quoted
+        };
+        let recorded = phase == RocketCheckPhase::Recorded;
+        if phase == RocketCheckPhase::Reserved {
+            return Err("another rocket payment is still being sent or confirmed".into());
+        }
+        if st.cookie_seq != request_cookie_seq || reply.as_ref().is_ok_and(|(_, _, seq)| *seq != request_cookie_seq) {
+            if recorded && tr.confirmation_unavailable(now_secs(), true) {
+                return Ok(tr.paused_confirmation());
             }
-            let stale_vs_cancel = st
-                .cancel_uncertain_invoices
-                .get(&invoice_id)
-                .is_some_and(|&m| m > cancel_seq_before)
-                || self.invoice_seq.load(Ordering::SeqCst) != invoice_seq_before;
-            if stale_vs_cancel {
-                return Err("rocket invoice status changed while checking; refresh status".into());
-            }
-            let seq = self.invoice_seq.fetch_add(1, Ordering::SeqCst) + 1;
-            st.invoices.remove(handle);
-            st.invoice_by_remote.remove(&invoice_id);
-            st.cancel_uncertain_invoices.remove(&invoice_id);
-            st.cancelled_invoices.insert(invoice_id.clone(), seq);
-            st.drafts.retain(|_, d| d.invoice_id.as_deref() != Some(invoice_id.as_str()));
-            return Ok(json!({
-                "paid": false,
-                "expired": true,
-                "in_grace": false,
-                "node_busy": false,
-                "txid": Value::Null,
-                "credits_granted": 0,
-                "credits_ready": 0,
-                "credits_next_round": 0,
-                "expires_in_secs": 0,
-                "min_confs": 1,
-            }));
+            return Err("the faucet session changed while checking; refresh status".into());
         }
-        if status == 429 {
-            return Err("polling too fast; wait a moment".into());
-        }
-        if status != 200 || obj.get("ok") != Some(&Value::Bool(true)) {
-            return Err(server_error_words(&obj, "could not check the rocket payment"));
-        }
-        let paid = obj.get("paid").and_then(Value::as_bool).unwrap_or(false);
-        let in_grace = obj.get("in_grace").and_then(Value::as_bool).unwrap_or(false);
-        let raw_expires_in = obj.get("expires_in_secs").and_then(Value::as_u64).unwrap_or(0).min(86_400);
-        let adj_expires_in = remaining_after_rtt(raw_expires_in, req_started);
-        let now = now_secs();
-        let mut remaining_secs = adj_expires_in;
+        if st.cancel_uncertain_invoices.get(invoice_id).is_some_and(|&mark| mark > cancel_seq_before)
+            || self.invoice_seq.load(Ordering::SeqCst) != invoice_seq_before
         {
-            let mut st = lock(&self.state);
-            self.verify_ticket_state(&st, ticket)?;
-            if st.cookie_seq != accepted_cookie_seq {
-                return Err("the faucet session changed while checking; refresh status".into());
-            }
-            let stale_vs_cancel = st
-                .cancel_uncertain_invoices
-                .get(&invoice_id)
-                .is_some_and(|&m| m > cancel_seq_before)
-                || self.invoice_seq.load(Ordering::SeqCst) != invoice_seq_before;
-            if stale_vs_cancel {
-                return Err("rocket invoice status changed while checking; refresh status".into());
-            }
-            if paid {
-                let seq = self.invoice_seq.fetch_add(1, Ordering::SeqCst) + 1;
-                st.invoices.remove(handle);
-                st.invoice_by_remote.remove(&invoice_id);
-                st.cancel_uncertain_invoices.remove(&invoice_id);
-                st.cancelled_invoices.insert(invoice_id.clone(), seq);
-                st.drafts.retain(|_, d| d.invoice_id.as_deref() != Some(invoice_id.as_str()));
-            } else if let Some(tr) = st.invoices.get_mut(handle) {
-                tr.in_grace = in_grace;
-                let fresh_exp = now.saturating_add(adj_expires_in);
-                tr.expires_at = tr.expires_at.min(fresh_exp);
-                remaining_secs = tr.expires_at.saturating_sub(now);
-                st.cancel_uncertain_invoices.remove(&invoice_id);
-                if in_grace || remaining_secs <= 15 {
-                    st.drafts.retain(|_, d| d.invoice_id.as_deref() != Some(invoice_id.as_str()));
-                }
-            }
+            return Err("rocket invoice status changed while checking; refresh status".into());
         }
+
+        let (transition, obj) = match reply {
+            Ok((status, fields, _)) => (rocket_check_transition(phase, invoice_id, status, &fields), fields),
+            Err(error) => (Recheck(error), Map::new()),
+        };
+        let now = now_secs();
+        let (paid, expired, in_grace, node_busy, remaining_secs) = match transition {
+            Paid | ExpireQuote => {
+                let paid = matches!(transition, Paid);
+                if paid {
+                    let payment = st.paid_invoices.iter().find(|p| p.invoice_id == invoice_id);
+                    if !self.archive_closed_invoice(ep, &ticket.wallet_address, invoice_id, payment) {
+                        st.storage_failed = true;
+                        return Err("the wallet could not save faucet state on disk, so payments are disabled".into());
+                    }
+                }
+                self.close_rocket_order(&mut st, handle, invoice_id);
+                if recorded {
+                    self.persist_state(&mut st, ep, &ticket.wallet_address);
+                }
+                (paid, !paid, false, false, 0)
+            }
+            OfferDismissal => {
+                let tr = st.invoices.get_mut(handle).unwrap();
+                tr.expires_at = tr.expires_at.min(now);
+                tr.expired_unpaid = true;
+                tr.failed_checks = CONFIRMATION_CHECK_LIMIT;
+                let result = tr.paused_confirmation();
+                self.persist_state(&mut st, ep, &ticket.wallet_address);
+                return Ok(result);
+            }
+            Recheck(_) | Busy | Pending { .. } => {
+                let tr = st.invoices.get_mut(handle).unwrap();
+                let was = (tr.expires_at, tr.in_grace, tr.failed_checks);
+                let in_grace = match transition {
+                    Pending { in_grace, expires_in } => {
+                        tr.failed_checks = 0;
+                        tr.in_grace = in_grace;
+                        if let Some(secs) = expires_in {
+                            let adjusted = remaining_after_rtt(secs.min(86_400), req_started);
+                            tr.expires_at = tr.expires_at.min(now.saturating_add(adjusted));
+                        }
+                        in_grace
+                    }
+                    _ => {
+                        tr.failed_checks = (tr.failed_checks + 1).min(CONFIRMATION_CHECK_LIMIT);
+                        tr.in_grace
+                    }
+                };
+                let remaining = tr.expires_at.saturating_sub(now);
+                let unavailable = tr.confirmation_unavailable(now, recorded);
+                if unavailable {
+                    tr.failed_checks = CONFIRMATION_CHECK_LIMIT;
+                }
+                let changed = was != (tr.expires_at, tr.in_grace, tr.failed_checks);
+                let paused = unavailable.then(|| tr.paused_confirmation());
+                if matches!(transition, Pending { .. }) {
+                    st.cancel_uncertain_invoices.remove(invoice_id);
+                    if in_grace || remaining <= 15 {
+                        st.drafts.retain(|_, d| d.invoice_id.as_deref() != Some(invoice_id));
+                    }
+                }
+                if recorded && changed {
+                    self.persist_state(&mut st, ep, &ticket.wallet_address);
+                }
+                if let Some(result) = paused {
+                    return Ok(result);
+                }
+                if let Recheck(error) = transition {
+                    return Err(error);
+                }
+                (false, false, in_grace, matches!(transition, Busy), remaining)
+            }
+        };
         let is_live = clean_mode(obj.get("mode")) == "live" || !ep.dev;
         Ok(json!({
             "paid": paid,
-            "expired": !paid && !in_grace && raw_expires_in == 0, // by the faucet's clock: ours ends a moment earlier
+            "expired": expired,
             "in_grace": in_grace,
-            "node_busy": obj.get("node_busy").and_then(Value::as_bool).unwrap_or(false),
+            "node_busy": node_busy,
             "txid": sanitize_txid(obj.get("txid"), is_live),
             "credits_granted": clamp_u64(obj.get("credits_granted"), 0, 20, 0),
             "credits_ready": clamp_u64(obj.get("credits_ready"), 0, 20, 0),
@@ -1959,9 +2303,18 @@ impl Faucet {
         }))
     }
 
+    fn close_rocket_order(&self, st: &mut State, handle: &str, invoice_id: &str) {
+        let seq = self.invoice_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        st.invoices.remove(handle);
+        st.invoice_by_remote.remove(invoice_id);
+        st.cancel_uncertain_invoices.remove(invoice_id);
+        st.cancelled_invoices.insert(invoice_id.to_string(), seq);
+        st.drafts.retain(|_, d| d.invoice_id.as_deref() != Some(invoice_id));
+    }
+
     pub fn rocket_cancel(&self, ticket: &SessionTicket, args: &Value) -> Result<Value, String> {
         reject_unknown_keys(args, &["invoice"])?;
-        let _ep = self.endpoint()?;
+        let ep = self.endpoint()?;
         let handle = req_str(args, "invoice")?;
         let invoice_id = {
             let mut st = lock(&self.state);
@@ -1971,13 +2324,35 @@ impl Faucet {
                 .get(handle)
                 .ok_or_else(|| "unknown rocket invoice".to_string())?
                 .clone();
-            if st.paid_invoices.iter().any(|p| p.invoice_id == tr.invoice_id)
-                || st.active_activity_invoices.contains(&tr.invoice_id)
-            {
-                return Err("this invoice already has a sent payment; wait for it to confirm".into());
-            }
             if lock(&self.in_flight_invoices).contains(&tr.invoice_id) {
                 return Err("a payment for this invoice is being signed right now; wait a moment".into());
+            }
+            if let Some(paid) = st.paid_invoices.iter_mut().find(|p| p.invoice_id == tr.invoice_id) {
+                if !tr.confirmation_unavailable(now_secs(), true) {
+                    return Err("this invoice already has a sent payment; wait for it to confirm".into());
+                }
+                paid.dismissed = true;
+                if !self.persist_state(&mut st, ep, &ticket.wallet_address) {
+                    if let Some(paid) = st.paid_invoices.iter_mut().find(|p| p.invoice_id == tr.invoice_id) {
+                        paid.dismissed = false;
+                    }
+                    return Err("the wallet could not save the dismissed rocket order".into());
+                }
+                self.invoice_seq.fetch_add(1, Ordering::SeqCst);
+                st.invoices.remove(handle);
+                st.invoice_by_remote.remove(&tr.invoice_id);
+                st.drafts.retain(|_, d| d.invoice_id.as_deref() != Some(&tr.invoice_id));
+                return Ok(json!({"dismissed": true}));
+            }
+            if st.active_activity_invoices.contains(&tr.invoice_id) {
+                return Err("this invoice already has a sent payment; wait for it to confirm".into());
+            }
+            if tr.confirmation_unavailable(now_secs(), false) {
+                if !self.archive_closed_invoice(ep, &ticket.wallet_address, &tr.invoice_id, None) {
+                    return Err("the wallet could not save the dismissed rocket order".into());
+                }
+                self.close_rocket_order(&mut st, handle, &tr.invoice_id);
+                return Ok(json!({"dismissed": true}));
             }
             if !st.cancelling_invoices.insert(tr.invoice_id.clone()) {
                 return Err("this invoice is already being cancelled".into());
@@ -2165,13 +2540,10 @@ impl Faucet {
                 if tr.cookie_seq != st.cookie_seq {
                     return Err("the faucet session changed; create a fresh invoice to try again".into());
                 }
-                if tr.in_grace || tr.expires_at <= now.saturating_add(PAY_TIME_LEFT) {
+                if tr.in_grace || tr.recheck_limit_reached() || tr.expires_at <= now.saturating_add(PAY_TIME_LEFT) {
                     return Err("This invoice has expired. Do not pay it.".into());
                 }
-                if st.paid_invoices.iter().any(|p| p.invoice_id == tr.invoice_id)
-                    || st.active_activity_invoices.contains(&tr.invoice_id)
-                    || lock(&self.in_flight_invoices).contains(&tr.invoice_id)
-                {
+                if self.invoice_payment_blocked(&st, ep, &ticket.wallet_address, &tr.invoice_id) {
                     return Err("This invoice already has a payment on its way.".into());
                 }
                 if st.cancelling_invoices.contains(&tr.invoice_id) {
@@ -2243,7 +2615,7 @@ impl Faucet {
         wallet_address: &str,
         to: &Addr,
         amount_base: u64,
-    ) -> Result<Option<(String, u64)>, String> {
+    ) -> Result<Option<TrackedInvoice>, String> {
         if !ep.allow_payments {
             return Err("payments are disabled on plain HTTP development servers".into());
         }
@@ -2281,15 +2653,15 @@ impl Faucet {
                 if !st.has_persisted_cookie(now) {
                     return Err("the faucet session cookie is not established yet; refresh status first".into());
                 }
+                if !st.can_record_rocket_payment() {
+                    return Err("the wallet has no space to safely record another rocket payment".into());
+                }
                 let exact = d.amount_base.ok_or("this rocket payment draft is invalid")?;
                 if amount_base != exact {
                     return Err("the payment amount does not match the faucet rocket invoice".into());
                 }
                 let inv_id = d.invoice_id.as_deref().ok_or("this rocket payment draft is invalid")?;
-                if st.paid_invoices.iter().any(|p| p.invoice_id == inv_id)
-                    || st.active_activity_invoices.contains(inv_id)
-                    || lock(&self.in_flight_invoices).contains(inv_id)
-                {
+                if self.invoice_payment_blocked(st, ep, wallet_address, inv_id) {
                     return Err("this rocket invoice already has a payment on its way".into());
                 }
                 if st.cancelling_invoices.contains(inv_id) {
@@ -2315,10 +2687,10 @@ impl Faucet {
                 if tr.amount_base != exact {
                     return Err("the payment amount does not match the faucet rocket invoice".into());
                 }
-                if tr.in_grace || tr.expires_at <= now.saturating_add(PAY_TIME_LEFT) {
+                if tr.in_grace || tr.recheck_limit_reached() || tr.expires_at <= now.saturating_add(PAY_TIME_LEFT) {
                     return Err("This invoice has expired. Do not pay it.".into());
                 }
-                Ok(Some((inv_id.to_string(), tr.expires_at)))
+                Ok(Some(tr.clone()))
             }
         }
     }
@@ -2349,20 +2721,19 @@ impl Faucet {
     ) -> Result<SendReservation<'_>, String> {
         let ep = self.endpoint()?;
         let st = lock(&self.state);
-        let reserved = self.validate_draft_locked(&st, ep, review_id, wallet_address, to, amount_base)?;
-        let (invoice_id, invoice_expires_at) = match reserved {
-            Some((id, exp)) => {
-                lock(&self.in_flight_invoices).insert(id.clone());
-                (Some(id), Some(exp))
+        let invoice = self.validate_draft_locked(&st, ep, review_id, wallet_address, to, amount_base)?;
+        if let Some(invoice) = &invoice {
+            let mut in_flight = lock(&self.in_flight_invoices);
+            if !in_flight.is_empty() || st.pending_paid_order().is_some() {
+                return Err("another rocket payment is still being sent or confirmed".into());
             }
-            None => (None, None),
-        };
+            in_flight.insert(invoice.invoice_id.clone());
+        }
         Ok(SendReservation {
             faucet: self,
             review_id: review_id.to_string(),
             wallet_address: wallet_address.to_string(),
-            invoice_id,
-            invoice_expires_at,
+            invoice,
             committed: false,
         })
     }
@@ -2371,44 +2742,54 @@ impl Faucet {
         &self,
         review_id: &str,
         wallet_address: &str,
-        invoice_id: Option<&str>,
+        invoice: Option<TrackedInvoice>,
         txid: &str,
         amount_base: u64,
     ) {
         let mut st = lock(&self.state);
         st.drafts.remove(review_id);
-        if let (Some(ep), Some(inv_id)) = (&self.endpoint, invoice_id) {
+        if let (Some(ep), Some(mut invoice)) = (&self.endpoint, invoice) {
+            let inv_id = invoice.invoice_id.clone();
             if st.wallet_address.as_deref() == Some(wallet_address) {
                 self.invoice_seq.fetch_add(1, Ordering::SeqCst);
-                st.active_activity_invoices.insert(inv_id.to_string());
+                st.active_activity_invoices.insert(inv_id.clone());
                 if !st.paid_invoices.iter().any(|p| p.invoice_id == inv_id) {
                     st.paid_invoices.push(PaidInvoice {
-                        invoice_id: inv_id.to_string(),
+                        invoice_id: inv_id.clone(),
                         txid: txid.to_string(),
                         amount_base,
                         created_at: now_secs(),
+                        dismissed: false,
+                        legacy_recorded: false,
                     });
+                    if invoice.cookie_seq != st.cookie_seq || !st.invoices.contains_key(&invoice.handle) {
+                        invoice.cookie_seq = st.cookie_seq;
+                        invoice.failed_checks = CONFIRMATION_CHECK_LIMIT;
+                    }
+                    st.track_invoice(invoice);
                     self.persist_state(&mut st, ep, wallet_address);
                 }
             }
-        }
-        if let Some(inv_id) = invoice_id {
-            lock(&self.in_flight_invoices).remove(inv_id);
+            lock(&self.in_flight_invoices).remove(&inv_id);
         }
     }
 
     /// Removes a persisted rocket invoice association after its Activity transaction is
     /// definitively refused by the node so the user is not stuck unable to retry.
-    pub fn forget_paid_invoice(&self, invoice_id: &str) {
+    pub fn forget_paid_invoice(&self, invoice_id: &str, txid: &str) {
         let mut st = lock(&self.state);
-        st.active_activity_invoices.remove(invoice_id);
-        let before = st.paid_invoices.len();
-        st.paid_invoices.retain(|p| p.invoice_id != invoice_id);
-        if st.paid_invoices.len() != before {
-            if let (Some(ep), Some(addr)) = (&self.endpoint, st.wallet_address.clone()) {
-                self.persist_state(&mut st, ep, &addr);
-            }
+        let (Some(ep), Some(addr)) = (&self.endpoint, st.wallet_address.clone()) else { return };
+        if lock(&self.in_flight_invoices).contains(invoice_id)
+            || self.closed_invoice_archived(ep, &addr, invoice_id)
+        {
+            return;
         }
+        let Some(index) = st.paid_invoices.iter().position(|p| {
+            p.invoice_id == invoice_id && p.txid == txid && !p.dismissed
+        }) else { return };
+        st.paid_invoices.remove(index);
+        st.active_activity_invoices.remove(invoice_id);
+        self.persist_state(&mut st, ep, &addr);
     }
 
     // ------------------------------------------------------------------ internal helpers
@@ -2492,15 +2873,6 @@ impl Faucet {
         }
     }
 
-    fn resolve_invoice_id(&self, ticket: &SessionTicket, handle: &str) -> Result<String, String> {
-        let st = lock(&self.state);
-        self.verify_ticket_state(&st, ticket)?;
-        st.invoices
-            .get(handle)
-            .map(|i| i.invoice_id.clone())
-            .ok_or_else(|| "unknown rocket invoice".to_string())
-    }
-
     fn validate_and_track_invoice(
         &self,
         st: &mut State,
@@ -2545,6 +2917,9 @@ impl Faucet {
             .and_then(Value::as_u64)
             .filter(|&a| a > 0)
             .ok_or("the faucet sent an invalid rocket invoice amount")?;
+        if st.paid_invoices.iter().any(|p| p.legacy_recorded && p.invoice_id == inv_id && p.amount_base != amount_atomic) {
+            return Err("the faucet sent an invalid rocket invoice amount".into());
+        }
         let amount_goose_raw = obj
             .get("amount_goose")
             .and_then(Value::as_str)
@@ -2569,19 +2944,18 @@ impl Faucet {
         let adj_expires_in = remaining_after_rtt(raw_expires_in, req_started);
         let min_confs = clamp_u64(obj.get("min_confs"), 1, 100, 1);
 
-        let handle = if let Some(existing) = st.invoice_by_remote.get(&inv_id).cloned() {
-            existing
-        } else {
-            let h = new_handle("i")?;
-            st.invoice_by_remote.insert(inv_id.clone(), h.clone());
-            h
+        let handle = match st.invoice_by_remote.get(&inv_id) {
+            Some(existing) => existing.clone(),
+            None => new_handle("i")?,
         };
         let now = now_secs();
         let mut expires_at = now.saturating_add(adj_expires_in);
         let mut terms_changed = false;
+        let mut failed_checks = 0;
         if let Some(prev) = st.invoices.get(&handle) {
             if prev.invoice_id == inv_id {
                 expires_at = prev.expires_at.min(expires_at);
+                failed_checks = prev.failed_checks;
                 terms_changed = prev.amount_base != amount_atomic
                     || prev.quantity != quantity
                     || prev.mode_live != mode_live
@@ -2598,18 +2972,19 @@ impl Faucet {
             amount_base: amount_atomic,
             amount_goose: send::show_amount(amount_atomic, self.coin),
             expires_at,
+            expired_unpaid: false,
             in_grace,
             min_confs,
             mode_live,
             pay_to_ok: true,
             cookie_seq,
+            failed_checks,
         };
         if st.invoices.len() >= 16 && !st.invoices.contains_key(&handle) {
             st.invoices.clear();
             st.invoice_by_remote.clear();
-            st.invoice_by_remote.insert(tracked.invoice_id.clone(), handle.clone());
         }
-        st.invoices.insert(handle, tracked.clone());
+        st.track_invoice(tracked.clone());
         Ok(tracked)
     }
 
@@ -2621,37 +2996,45 @@ impl Faucet {
         is_live: bool,
         seqs: StatusSeqs,
         req_started: Instant,
-    ) -> (Value, bool) {
+    ) -> (Value, bool, bool) {
         let cancel_seq_before = seqs.cancel_before;
         let invoice_seq_before = seqs.invoice_before;
         let accepted_cookie_seq = seqs.accepted_cookie;
         let invoice_mutated = self.invoice_seq.load(Ordering::SeqCst) != invoice_seq_before;
-        let Some(m) = raw.and_then(Value::as_object) else {
-            if !invoice_mutated {
-                if self.in_flight_invoice_creates.load(Ordering::SeqCst) == 0 {
-                    st.cancel_uncertain_invoices
-                        .retain(|_, &mut marked_at| marked_at > cancel_seq_before);
-                    st.cancelled_invoices.retain(|_, &mut seq| seq > invoice_seq_before);
+        // A status snapshot cannot replace the payment terms after the wallet reserves the invoice.
+        let in_flight = lock(&self.in_flight_invoices);
+        let reserving = !in_flight.is_empty();
+        let reserved_order = st.invoices.values().find(|tr| in_flight.contains(&tr.invoice_id))
+            .map(|tr| tr.invoice_id.clone());
+        drop(in_flight);
+        let paid_order = st.pending_paid_order().map(|tr| tr.invoice_id.clone());
+        let empty = Map::new();
+        let m = raw.and_then(Value::as_object).unwrap_or(&empty);
+        let reported_expiry = m.get("pending_invoice").and_then(Value::as_object).filter(|p| {
+            !invoice_mutated && p.get("expires_in_secs").and_then(Value::as_u64) == Some(0)
+        }).and_then(|p| p.get("invoice_id")).and_then(Value::as_str);
+        let mut payment_changed = false;
+        if let Some(id) = paid_order.as_deref().filter(|id| reported_expiry == Some(*id)) {
+            if let Some(tr) = st.invoice_by_remote.get(id).and_then(|h| st.invoices.get_mut(h)) {
+                let now = now_secs();
+                if tr.expires_at > now {
+                    tr.expires_at = now;
+                    payment_changed = true;
                 }
-                let in_flight = lock(&self.in_flight_invoices);
-                st.invoices.retain(|_, tr| in_flight.contains(&tr.invoice_id));
-                st.invoice_by_remote.retain(|id, _| in_flight.contains(id));
-                st.drafts.retain(|_, d| {
-                    d.kind != DraftKind::Rocket
-                        || d.invoice_id.as_deref().is_some_and(|id| in_flight.contains(id))
-                });
             }
-            return (json!({ "available": false }), false);
-        };
+        }
         let mut mismatch = false;
-        let mut active_invoice_id: Option<String> = None;
-        let pending_invoice = if invoice_mutated {
+        let mut active_invoice_id = reserved_order.or(paid_order);
+        let pending_invoice = if reserving && active_invoice_id.is_none() {
+            // A lock/unlock can clear the quote while its reservation still owns it.
+            Value::Null
+        } else if invoice_mutated || active_invoice_id.is_some() {
             let now = now_secs();
             st.invoices
                 .values()
                 .filter(|tr| {
-                    (tr.expires_at > now || tr.in_grace || st.paid_invoices.iter().any(|p| p.invoice_id == tr.invoice_id))
-                        && tr.cookie_seq == st.cookie_seq
+                    active_invoice_id.as_ref().map_or(tr.expires_at > now || tr.in_grace, |id| id == &tr.invoice_id)
+                        && (tr.cookie_seq == st.cookie_seq || active_invoice_id.as_deref() == Some(tr.invoice_id.as_str()))
                         && !st.cancelled_invoices.contains_key(&tr.invoice_id)
                 })
                 .max_by_key(|tr| tr.expires_at)
@@ -2669,33 +3052,45 @@ impl Faucet {
                         "expires_in_secs": tr.expires_at.saturating_sub(now),
                         "in_grace": tr.in_grace,
                         "min_confs": tr.min_confs,
+                        "confirmation_unavailable": tr.confirmation_unavailable(now, paid_tx.is_some()),
                         "paid_txid": paid_tx,
                     })
                 })
                 .unwrap_or(Value::Null)
+        } else if !is_live {
+            // Only a live status can restore a quote or reattach a payment from history.
+            Value::Null
         } else {
             match m.get("pending_invoice").and_then(Value::as_object) {
                 None => Value::Null,
                 Some(inv_obj) => {
                     let inv_id_opt = inv_obj.get("invoice_id").and_then(Value::as_str);
                     // An order still being cancelled stays: the cancel can fail, and it can't be paid meanwhile.
-                    let skip_cancelled = inv_id_opt.is_some_and(|id| st.cancelled_invoices.contains_key(id));
+                    let skip_cancelled = inv_id_opt.is_some_and(|id| {
+                        st.cancelled_invoices.contains_key(id) || st.dismissed_invoice(id)
+                            || st.wallet_address.as_deref().is_some_and(|address| {
+                                self.closed_invoice_archived(ep, address, id)
+                            })
+                    });
                     if skip_cancelled {
                         Value::Null
                     } else {
-                        // Ensure the restored invoice carries the top-level mode if omitted.
+                        // An omitted invoice mode inherits the live status mode.
                         let mut cloned = inv_obj.clone();
                         if !cloned.contains_key("mode") {
-                            cloned.insert("mode".into(), Value::String(if is_live { "live" } else { "demo" }.into()));
+                            cloned.insert("mode".into(), Value::String("live".into()));
                         }
                         match self.validate_and_track_invoice(st, &cloned, ep, None, req_started, accepted_cookie_seq) {
                             Ok(tr) => {
                                 active_invoice_id = Some(tr.invoice_id.clone());
                                 let paid_tx = st
                                     .paid_invoices
-                                    .iter()
+                                    .iter_mut()
                                     .find(|p| p.invoice_id == tr.invoice_id)
-                                    .map(|p| p.txid.clone());
+                                    .map(|p| {
+                                        payment_changed |= std::mem::replace(&mut p.legacy_recorded, false);
+                                        p.txid.clone()
+                                    });
                                 json!({
                                     "invoice": tr.handle,
                                     "quantity": tr.quantity,
@@ -2704,6 +3099,7 @@ impl Faucet {
                                     "expires_in_secs": tr.expires_at.saturating_sub(now_secs()),
                                     "in_grace": tr.in_grace,
                                     "min_confs": tr.min_confs,
+                                    "confirmation_unavailable": tr.confirmation_unavailable(now_secs(), paid_tx.is_some()),
                                     "paid_txid": paid_tx,
                                 })
                             }
@@ -2723,12 +3119,18 @@ impl Faucet {
         // for that invoice is currently in flight.
         if !invoice_mutated {
             if self.in_flight_invoice_creates.load(Ordering::SeqCst) == 0 {
-                st.cancel_uncertain_invoices
-                    .retain(|_, &mut marked_at| marked_at > cancel_seq_before);
-                st.cancelled_invoices.retain(|_, &mut seq| seq > invoice_seq_before);
+                // Missing, unrelated and repeated cancelled orders do not acknowledge a cancellation.
+                if m.get("pending_invoice") == Some(&Value::Null) {
+                    st.cancelled_invoices.retain(|_, &mut seq| seq > invoice_seq_before);
+                }
+                if let Some(id) = &active_invoice_id {
+                    st.cancel_uncertain_invoices.retain(|key, marked_at| key != id || *marked_at > cancel_seq_before);
+                }
             }
             let in_flight = lock(&self.in_flight_invoices);
-            let keep = |id: &str| active_invoice_id.as_deref() == Some(id) || in_flight.contains(id);
+            let st = &mut *st;
+            let keep = |id: &str| active_invoice_id.as_deref() == Some(id) || in_flight.contains(id)
+                || st.paid_invoices.iter().any(|p| p.invoice_id == id && !p.dismissed);
             st.invoices.retain(|_, tr| keep(&tr.invoice_id));
             st.invoice_by_remote.retain(|id, _| keep(id));
             st.drafts.retain(|_, d| {
@@ -2762,7 +3164,7 @@ impl Faucet {
             "locked_reason": locked_reason,
             "pending_invoice": pending_invoice,
         });
-        (val, mismatch)
+        (val, mismatch, payment_changed)
     }
 }
 
@@ -5028,11 +5430,13 @@ mod tests {
                     amount_base: amount,
                     amount_goose: send::show_amount(amount, params.coin),
                     expires_at: now + 600,
+                    expired_unpaid: false,
                     in_grace: false,
                     min_confs: 1,
                     mode_live: true,
                     pay_to_ok: true,
                     cookie_seq: cseq,
+                    failed_checks: 0,
                 },
             );
             st.invoice_by_remote.insert(inv_id.clone(), handle.clone());
@@ -5065,11 +5469,13 @@ mod tests {
                     amount_base: amount,
                     amount_goose: send::show_amount(amount, params.coin),
                     expires_at: now + 600,
+                    expired_unpaid: false,
                     in_grace: false,
                     min_confs: 1,
                     mode_live: true,
                     pay_to_ok: true,
                     cookie_seq: cseq,
+                    failed_checks: 0,
                 },
             );
             st.invoice_by_remote.insert(inv_id.clone(), handle.clone());
@@ -5154,11 +5560,13 @@ mod tests {
                     amount_base: amount,
                     amount_goose: send::show_amount(amount, params.coin),
                     expires_at: now + 600,
+                    expired_unpaid: false,
                     in_grace: false,
                     min_confs: 1,
                     mode_live: true,
                     pay_to_ok: true,
                     cookie_seq: cseq,
+                    failed_checks: 0,
                 },
             );
             st.invoice_by_remote.insert(inv_id.clone(), handle.clone());
@@ -5322,11 +5730,13 @@ mod tests {
                     amount_base: 1_000_050,
                     amount_goose: "0.0100005".into(),
                     expires_at: now + 600,
+                    expired_unpaid: false,
                     in_grace: false,
                     min_confs: 1,
                     mode_live: true,
                     pay_to_ok: true,
                     cookie_seq: cseq,
+                    failed_checks: 0,
                 },
             );
             st.invoice_by_remote.insert("inv_owner_a".into(), "i_a".into());
@@ -5435,11 +5845,13 @@ mod tests {
                 txid: "b".repeat(64),
                 amount_base: 1_000_050,
                 created_at: now_secs(),
+                dismissed: false,
+                legacy_recorded: false,
             });
             let ep = f.endpoint.as_ref().unwrap();
             f.persist_state(&mut st, ep, &player);
         }
-        f.forget_paid_invoice("inv_refused_01");
+        f.forget_paid_invoice("inv_refused_01", &"b".repeat(64));
         assert!(lock(&f.state).paid_invoices.is_empty());
 
         // Non-ok HTTP 200 on rocket_fire must retain pending_fire_key for idempotent retry.
@@ -5896,6 +6308,8 @@ mod tests {
                     txid: format!("{k:064x}"),
                     amount_base: 1_000_010,
                     created_at: base_ts + k,
+                    dismissed: false,
+                    legacy_recorded: false,
                 });
             }
             assert!(f.persist_state(&mut st, ep, &player));
@@ -6209,11 +6623,13 @@ mod tests {
                     amount_base: amount,
                     amount_goose: send::show_amount(amount, params.coin),
                     expires_at: now + 600,
+                    expired_unpaid: false,
                     in_grace: false,
                     min_confs: 1,
                     mode_live: true,
                     pay_to_ok: true,
                     cookie_seq: cseq,
+                    failed_checks: 0,
                 },
             );
             st.invoice_by_remote.insert(inv_id.clone(), handle.clone());
@@ -6605,11 +7021,13 @@ mod tests {
                     amount_base: 1_000_020,
                     amount_goose: "0.0100002".into(),
                     expires_at: orig_exp,
+                    expired_unpaid: false,
                     in_grace: false,
                     min_confs: 1,
                     mode_live: true,
                     pay_to_ok: true,
                     cookie_seq: cseq,
+                    failed_checks: 0,
                 },
             );
             st.invoice_by_remote.insert(inv_id.clone(), inv_handle.clone());
@@ -7074,6 +7492,15 @@ mod tests {
         name: &str,
         answer: impl Fn(&str, &Faucet) -> Option<(u16, Value)> + Send + Sync + 'static,
     ) -> (Arc<Faucet>, SessionTicket, TempDir) {
+        overlap_faucet_with_cookie(name, move |path, f| {
+            answer(path, f).map(|(status, body)| (status, body, ""))
+        })
+    }
+
+    fn overlap_faucet_with_cookie(
+        name: &str,
+        answer: impl Fn(&str, &Faucet) -> Option<(u16, Value, &'static str)> + Send + Sync + 'static,
+    ) -> (Arc<Faucet>, SessionTicket, TempDir) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         let later: Later = Arc::default();
@@ -7087,8 +7514,8 @@ mod tests {
                     let n = s.read(&mut buf).unwrap_or(0);
                     let req = String::from_utf8_lossy(&buf[..n]).to_string();
                     let path = req.split(' ').nth(1).unwrap_or("").split('?').next().unwrap_or("").to_string();
-                    let Some((status, body)) = answer(&path, seen.get().unwrap()) else { return };
-                    let cookie = if req.contains("Cookie: gf_id=") { "" } else {
+                    let Some((status, body, cookie)) = answer(&path, seen.get().unwrap()) else { return };
+                    let cookie = if !cookie.is_empty() || req.contains("Cookie: gf_id=") { cookie } else {
                         "Set-Cookie: gf_id=overlap123456789.0123456789abcdef01234567; Path=/; HttpOnly; Max-Age=86400\r\n"
                     };
                     let body = body.to_string();
@@ -7123,6 +7550,571 @@ mod tests {
             "ok": true, "mode": "live", "donation": { "address": test_addr(71), "is_demo_placeholder": false },
             "rocket": { "available": true, "cost_atomic": 1_000_000u64, "pending_invoice": pending }
         })))
+    }
+
+    #[test]
+    fn rocket_check_follows_the_order_lifecycle_matrix() {
+        const ID: &str = "inv_overlap_01";
+        const COOKIE: &str = "Set-Cookie: gf_id=overlap123456789.0123456789abcdef01234567; Path=/; Max-Age=86400\r\n";
+        const ROTATED: &str = "Set-Cookie: gf_id=rotated123456789.fedcba9876543210fedcba98; Path=/; Max-Age=86400\r\n";
+        use Phase::*;
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Phase {
+            Quote, Grace, QuoteRecheck, Reserved, Sent, Recheck, Paused, ExpiryNotice, Paid, Expired, Dismissed,
+        }
+        let phases = [Quote, Grace, QuoteRecheck, Reserved, Sent, Recheck, Paused, ExpiryNotice, Paid, Expired, Dismissed];
+        let retry = [QuoteRecheck, QuoteRecheck, QuoteRecheck, Reserved, Recheck, Paused, Paused, ExpiryNotice, Paid, Expired, Dismissed];
+        let expire_quote = [Expired, Expired, Expired, Reserved, Recheck, Paused, Paused, ExpiryNotice, Paid, Expired, Dismissed];
+        let expiry = [Expired, Expired, Expired, Reserved, ExpiryNotice, ExpiryNotice, ExpiryNotice, ExpiryNotice, Paid, Expired, Dismissed];
+        let pending = [Quote, Quote, Quote, Reserved, Sent, Sent, Sent, ExpiryNotice, Paid, Expired, Dismissed];
+        let pause = [Expired, Expired, Expired, Reserved, Paused, Paused, Paused, ExpiryNotice, Paid, Expired, Dismissed];
+        let rows = [
+            ("unknown identified", 404, json!({"ok":false,"error":"Unknown invoice.","invoice_id":ID}), expire_quote),
+            ("order expired 404", 404, json!({"ok":false,"error":"Invoice expired.","invoice_id":ID,"expired":true,"paid":false}), expiry),
+            ("order expired 410", 410, json!({"ok":false,"error":"Invoice expired.","invoice_id":ID,"expired":true,"paid":false}), expiry),
+            ("unknown without id", 404, json!({"ok":false,"error":"Unknown invoice."}), retry),
+            ("generic json 404", 404, json!({"ok":false,"error":"Invoice not found.","invoice_id":ID}), retry),
+            ("proxy json 404", 404, json!({"message":"No route matched."}), retry),
+            ("html 404", 404, Value::Null, retry),
+            ("session expired", 404, json!({"ok":false,"error":"Session expired.","invoice_id":ID,"expired":true,"paid":false}), retry),
+            ("cookie rotated", 404, json!({"ok":false,"error":"Invoice expired.","invoice_id":ID,"expired":true,"paid":false}), pause),
+            ("bare 200", 200, json!({"ok":true}), retry),
+            ("paid with id", 200, json!({"ok":true,"invoice_id":ID,"paid":true,"credits_granted":1}),
+                [Paid, Paid, Paid, Reserved, Paid, Paid, Paid, Paid, Paid, Expired, Dismissed]),
+            ("paid without id", 200, json!({"ok":true,"paid":true,"credits_granted":1}), retry),
+            ("paid and expired", 200, json!({"ok":true,"invoice_id":ID,"paid":true,"expired":true}), retry),
+            ("paid and in grace", 200, json!({"ok":true,"invoice_id":ID,"paid":true,"in_grace":true}), retry),
+            ("paid with malformed expiry", 200, json!({"ok":true,"invoice_id":ID,"paid":true,"expired":"true"}), retry),
+            ("paid with malformed deadline", 200, json!({"ok":true,"invoice_id":ID,"paid":true,"expires_in_secs":"later"}), retry),
+            ("expired with id", 200, json!({"ok":true,"invoice_id":ID,"expired":true,"paid":false}), expiry),
+            ("expired without id", 200, json!({"ok":true,"expired":true,"paid":false}), expire_quote),
+            ("legacy expired flag only", 200, json!({"ok":true,"expired":true}), expire_quote),
+            ("pending with id", 200, json!({"ok":true,"invoice_id":ID,"paid":false,"expires_in_secs":300}), pending),
+            ("pending without id", 200, json!({"ok":true,"paid":false,"expires_in_secs":300}), pending),
+            ("timer at zero", 200, json!({"ok":true,"paid":false,"expires_in_secs":0}), pause),
+            ("grace", 200, json!({"ok":true,"in_grace":true}),
+                [Grace, Grace, Grace, Reserved, Sent, Sent, Sent, ExpiryNotice, Paid, Expired, Dismissed]),
+            ("unpaid with no timer", 200, json!({"ok":true,"paid":false}), expire_quote),
+            ("timer without payment or grace", 200, json!({"ok":true,"expires_in_secs":300}), retry),
+            ("node busy", 200, json!({"ok":true,"paid":false,"node_busy":true}), retry),
+            ("rate limited", 429, json!({"ok":false}), retry),
+            ("unavailable", 503, json!({"ok":true,"invoice_id":ID,"paid":true}), retry),
+            ("disconnected", 0, Value::Null, retry),
+            ("wrong invoice", 200, json!({"ok":true,"invoice_id":"inv_someone_else","paid":true}), retry),
+            ("malformed invoice", 200, json!({"ok":true,"invoice_id":null,"paid":true}), retry),
+        ];
+        let pair_count = rows.len() * phases.len();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let reply = Arc::new(Mutex::new(String::new()));
+        let wire = reply.clone();
+        let server = std::thread::spawn(move || {
+            for mut stream in listener.incoming().map_while(Result::ok) {
+                let mut buf = [0; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                match String::from_utf8_lossy(&buf[..n]).split_whitespace().nth(1) {
+                    Some("/api/rocket/check") => {
+                        let _ = stream.write_all(lock(&wire).as_bytes());
+                    }
+                    Some("/stop") => break,
+                    _ => {}
+                }
+            }
+        });
+        let params = goose_wallet::params_for("goosecoin-3-test", &[], Some(1_800_000_000)).unwrap();
+        let ov = DevOverride { origin: format!("http://{addr}"), address: test_addr(71), rocket_unit_base: None };
+        let player = test_addr(72);
+        let txid = "a".repeat(64);
+        let mut failures = Vec::new();
+        for (row, (name, code, body, expected)) in rows.into_iter().enumerate() {
+            let (content_type, body) = if name == "html 404" {
+                ("text/html", "<h1>404 Not Found</h1>".into())
+            } else {
+                ("application/json", body.to_string())
+            };
+            let cookie = if name == "cookie rotated" { ROTATED } else { "" };
+            *lock(&reply) = if code == 0 { String::new() } else {
+                format!("HTTP/1.1 {code} X\r\nContent-Type: {content_type}\r\n{cookie}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+            };
+            for (col, (phase, want)) in phases.into_iter().zip(expected).enumerate() {
+                let dir = TempDir::new(&format!("rocket-matrix-{row}-{col}"));
+                let mut f = Faucet::new(dir.0.clone(), "goosecoin-3-test".into(), &params, &[], Some(1_800_000_000), Some(&ov)).unwrap();
+                f.enable_test_http_payments();
+                f.on_open(&player, &[], &[]);
+                let s = f.capture_session(&player).unwrap();
+                let ep = f.endpoint.as_ref().unwrap();
+                let now = now_secs();
+                let recorded = matches!(phase, Sent | Recheck | Paused | ExpiryNotice | Paid | Dismissed);
+                let closed = matches!(phase, Paid | Expired | Dismissed);
+                let (handle, previous_deadline) = {
+                    let cookie_reply = JsonReply {
+                        status: 200,
+                        content_type: Some("application/json".into()),
+                        set_cookies: vec![COOKIE.trim_end().trim_start_matches("Set-Cookie: ").into()],
+                        body: b"{}".to_vec(),
+                    };
+                    f.apply_cookies(&s, ep, &cookie_reply).unwrap();
+                    let mut st = lock(&f.state);
+                    let quote = order(600, phase == Grace);
+                    let seq = st.cookie_seq;
+                    let tr = f.validate_and_track_invoice(&mut st, quote.as_object().unwrap(), ep, None, Instant::now(), seq).unwrap();
+                    let inv = st.invoices.get_mut(&tr.handle).unwrap();
+                    inv.failed_checks = match phase { QuoteRecheck | Recheck => 2, Paused | ExpiryNotice => 3, _ => 0 };
+                    if phase == ExpiryNotice {
+                        inv.expires_at = now;
+                        inv.expired_unpaid = true;
+                    }
+                    let deadline = inv.expires_at;
+                    if recorded {
+                        st.paid_invoices.push(PaidInvoice {
+                            invoice_id: ID.into(), txid: txid.clone(), amount_base: 1_000_050,
+                            created_at: now, dismissed: phase == Dismissed, legacy_recorded: false,
+                        });
+                    }
+                    if closed {
+                        st.invoices.remove(&tr.handle);
+                        st.invoice_by_remote.remove(ID);
+                        st.cancelled_invoices.insert(ID.into(), 0);
+                    }
+                    (tr.handle, deadline)
+                };
+                if phase == Reserved {
+                    lock(&f.in_flight_invoices).insert(ID.into());
+                }
+                let check_started = Instant::now();
+                let result = f.rocket_check(&s, &json!({"invoice":handle}));
+                let st = lock(&f.state);
+                let returned = result.as_ref().ok();
+                let field = |key| returned.and_then(|r| r.get(key)).and_then(Value::as_bool) == Some(true);
+                let invoice = st.invoices.get(&handle);
+                let has_record = st.paid_invoices.iter().any(|p| p.invoice_id == ID && p.txid == txid && p.dismissed == (phase == Dismissed));
+                let got = match invoice {
+                    None if closed && result.is_err() => phase,
+                    None if field("paid") => Paid,
+                    None if field("expired") || name == "cookie rotated" => Expired,
+                    Some(_) if phase == Reserved && result.is_err() => Reserved,
+                    Some(_) if recorded && field("confirmation_unavailable") && field("expired_unpaid") => ExpiryNotice,
+                    Some(_) if recorded && field("confirmation_unavailable") => Paused,
+                    Some(tr) if recorded && tr.failed_checks > 0 && (result.is_err() || field("node_busy")) => Recheck,
+                    Some(tr) if recorded && tr.failed_checks == 0 && result.is_ok() => Sent,
+                    Some(tr) if !recorded && tr.failed_checks > 0 => QuoteRecheck,
+                    Some(tr) if !recorded && tr.in_grace && result.is_ok() => Grace,
+                    Some(_) if !recorded && result.is_ok() => Quote,
+                    _ => {
+                        failures.push(format!("{name} / {phase:?}: expected {want:?}, unexpected {result:?}"));
+                        continue;
+                    }
+                };
+                let deadline_matches = |deadline| match (want, name) {
+                    (ExpiryNotice, _) | (Paused, "timer at zero") => (now..=now_secs()).contains(&deadline),
+                    (Quote | Sent | Paused, "pending with id" | "pending without id") => {
+                        let earliest = now + remaining_after_rtt(300, check_started);
+                        (earliest..=now_secs() + 300).contains(&deadline)
+                    }
+                    _ => deadline == previous_deadline,
+                };
+                let deadline = invoice.map(|tr| tr.expires_at);
+                if got != want || has_record != recorded || !deadline.is_none_or(deadline_matches) {
+                    failures.push(format!("{name} / {phase:?}: expected {want:?}, got {got:?}, record {has_record}, deadline {previous_deadline} -> {deadline:?}: {result:?}"));
+                }
+            }
+        }
+        std::net::TcpStream::connect(addr).unwrap().write_all(b"GET /stop HTTP/1.1\r\n\r\n").unwrap();
+        server.join().unwrap();
+        let pair_count = pair_count + check_order_lifecycle_events(&mut failures);
+        assert!(failures.is_empty(), "{} of {pair_count} lifecycle pairs diverged:\n{}", failures.len(), failures.join("\n"));
+    }
+
+    fn check_order_lifecycle_events(failures: &mut Vec<String>) -> usize {
+        const ID: &str = "inv_overlap_01";
+        const OTHER_ID: &str = "inv_overlap_02";
+        const AMOUNT: u64 = 1_000_050;
+
+        let events = [
+            "restart before reserve",
+            "restart before Activity save",
+            "restart after Activity save",
+            "restart after commit",
+            "restart with older payment in cache",
+            "status replacement while reserved",
+            "status amount change while reserved",
+            "purchase amount change while reserved",
+            "late replacement purchase reply while reserved",
+            "late changed amount reply while reserved",
+            "replies after dismissal",
+            "refusal after dismissal",
+            "refusal first seen on restart after dismissal",
+            "unpaid dismissal",
+            "confirmed payment on restart",
+            "confirmed quote cannot be reused",
+            "confirmed grace quote cannot be reused",
+            "ambiguous paid reply offers dismissal",
+            "explicit expiry survives restart",
+            "older live refusal",
+            "current live refusal",
+            "confirmed 1.0.8 payment on upgrade",
+            "demo status after 1.0.8 upgrade",
+            "multiple Activity payments on restart",
+        ];
+        for event in events {
+            let run = || -> Result<(), String> {
+                let statuses = AtomicUsize::new(0);
+                let purchases = AtomicUsize::new(0);
+                let checks = AtomicUsize::new(0);
+                let (f, s, dir) = overlap_faucet("rocket-local-event", move |path, _| match path {
+                    "/api/status" if statuses.fetch_add(1, Ordering::SeqCst) == 0 => status_with(order(600, false)),
+                    "/api/status" if event == "status replacement while reserved" => {
+                        let mut replacement = order(600, false);
+                        replacement["invoice_id"] = json!(OTHER_ID);
+                        status_with(replacement)
+                    }
+                    "/api/status" if event == "status amount change while reserved" => {
+                        let mut replacement = order(600, false);
+                        replacement["amount_atomic"] = json!(1_000_060);
+                        replacement["amount_goose"] = json!("0.0100006");
+                        status_with(replacement)
+                    }
+                    "/api/status" if event.contains("dismissal") || event.starts_with("confirmed ") && event.ends_with("reused")
+                        || event.ends_with("live refusal") || event == "confirmed payment on restart" => status_with(order(600, false)),
+                    "/api/status" if event == "demo status after 1.0.8 upgrade"
+                        && statuses.load(Ordering::SeqCst) == 2 => {
+                        let (code, mut reply) = status_with(order(600, false)).unwrap();
+                        reply["mode"] = json!("demo");
+                        Some((code, reply))
+                    }
+                    "/api/status" if event == "confirmed 1.0.8 payment on upgrade" => {
+                        match statuses.load(Ordering::SeqCst) {
+                            4 => {
+                                let mut replacement = order(600, false);
+                                replacement["amount_atomic"] = json!(1_000_060);
+                                replacement["amount_goose"] = json!("0.0100006");
+                                status_with(replacement)
+                            }
+                            5 => status_with(order(600, false)),
+                            _ => status_with(Value::Null),
+                        }
+                    }
+                    "/api/status" => status_with(Value::Null),
+                    "/api/rocket/invoice" => {
+                        let mut replacement = order(600, false);
+                        if matches!(event, "purchase amount change while reserved" | "late changed amount reply while reserved") {
+                            replacement["amount_atomic"] = json!(1_000_060);
+                            replacement["amount_goose"] = json!("0.0100006");
+                        } else if event.ends_with("reused") {
+                            if purchases.fetch_add(1, Ordering::SeqCst) >= 2 {
+                                replacement["invoice_id"] = json!(OTHER_ID);
+                            }
+                        } else if !(event.contains("dismissal") || event == "confirmed 1.0.8 payment on upgrade")
+                            || purchases.fetch_add(1, Ordering::SeqCst) != 0
+                        {
+                            replacement["invoice_id"] = json!(OTHER_ID);
+                        }
+                        Some((200, replacement))
+                    }
+                    "/api/rocket/check" if event == "unpaid dismissal" => Some((200, json!({"ok":true}))),
+                    "/api/rocket/check" if event == "ambiguous paid reply offers dismissal" => {
+                        Some((200, json!({"ok":true,"invoice_id":ID,"paid":true,"expired":true})))
+                    }
+                    "/api/rocket/check" if event == "explicit expiry survives restart"
+                        && checks.fetch_add(1, Ordering::SeqCst) > 0 => {
+                        Some((200, json!({"ok":true})))
+                    }
+                    "/api/rocket/check" if event == "confirmed grace quote cannot be reused"
+                        && checks.fetch_add(1, Ordering::SeqCst) == 0 => {
+                        Some((200, json!({"ok":true,"invoice_id":ID,"paid":false,"in_grace":true})))
+                    }
+                    "/api/rocket/check" if event == "confirmed payment on restart" || event.ends_with("reused") => {
+                        Some((200, json!({"ok":true,"invoice_id":ID,"paid":true,"credits_granted":1})))
+                    }
+                    "/api/rocket/check" => Some((200, json!({
+                        "ok":true,"invoice_id":ID,"expired":true,"paid":false,
+                    }))),
+                    _ => None,
+                });
+                let pending = |f: &Faucet, s: &SessionTicket| -> Result<Value, String> {
+                    Ok(f.status(s, &json!({}))?["rocket"]["pending_invoice"].clone())
+                };
+                let handle = pending(&f, &s)?["invoice"].clone();
+                let draft = f.prepare(&s, &json!({"kind":"rocket","invoice":handle}))?;
+                let ep = f.endpoint.as_ref().unwrap();
+                let rid = draft["review_id"].as_str().unwrap();
+                let reserve = || f.reserve_draft(rid, &s.wallet_address, &ep.address_bytes, AMOUNT);
+                let reopen = |recovered: &[RecoveredPayment], refused: &[String]| -> Result<_, String> {
+                    let params = goose_wallet::params_for("goosecoin-3-test", &[], Some(1_800_000_000)).unwrap();
+                    let ov = DevOverride { origin: ep.origin.clone(), address: ep.address.clone(), rocket_unit_base: None };
+                    let mut fresh = Faucet::new(dir.0.clone(), "goosecoin-3-test".into(), &params, &[], Some(1_800_000_000), Some(&ov))?;
+                    fresh.enable_test_http_payments();
+                    fresh.on_open(&s.wallet_address, recovered, refused);
+                    let ticket = fresh.capture_session(&s.wallet_address)?;
+                    Ok((fresh, ticket))
+                };
+                let txid = "a".repeat(64);
+                let payment = RecoveredPayment {
+                    invoice_id: ID.into(), txid: txid.clone(), to: ep.address.clone(),
+                    amount_base: AMOUNT, created_at: now_secs(),
+                };
+                if event.ends_with("reused") {
+                    let (mut stale_quote, mut stale_draft) = {
+                        let st = lock(&f.state);
+                        (st.invoices[handle.as_str().unwrap()].clone(), st.drafts[rid].clone())
+                    };
+                    if event == "confirmed grace quote cannot be reused"
+                        && f.rocket_check(&s, &json!({"invoice":handle}))?["in_grace"] != true
+                    {
+                        return Err("the quote did not enter grace".into());
+                    }
+                    if f.rocket_check(&s, &json!({"invoice":handle}))?["paid"] != true {
+                        return Err("the quote did not confirm".into());
+                    }
+                    if pending(&f, &s)? != Value::Null
+                        || f.rocket_invoice(&s, &json!({"quantity":1})).is_ok()
+                        || reserve().is_ok()
+                    {
+                        return Err("confirmed invoice could be used in the current session".into());
+                    }
+                    let (fresh, ticket) = reopen(&[], &[])?;
+                    let shown = pending(&fresh, &ticket)?;
+                    let replay = fresh.rocket_invoice(&ticket, &json!({"quantity":1}));
+                    if !shown.is_null() || replay.is_ok() {
+                        return Err(format!("confirmed invoice reopened after restart: {shown}, {replay:?}"));
+                    }
+                    let new_order = fresh.rocket_invoice(&ticket, &json!({"quantity":1}))?;
+                    if new_order["invoice"].is_null() {
+                        return Err("the closed invoice held up a fresh purchase".into());
+                    }
+                    {
+                        // Exercise both guards with a cached quote and draft even when ingress rejects replay.
+                        let mut st = lock(&fresh.state);
+                        stale_quote.cookie_seq = st.cookie_seq;
+                        stale_draft.cookie_seq = Some(st.cookie_seq);
+                        st.track_invoice(stale_quote);
+                        st.drafts.insert(rid.to_string(), stale_draft);
+                    }
+                    if fresh.prepare(&ticket, &json!({"kind":"rocket","invoice":handle})).is_ok()
+                        || fresh.reserve_draft(rid, &ticket.wallet_address, &ep.address_bytes, AMOUNT).is_ok()
+                    {
+                        return Err("a cached quote or draft bypassed the permanent payment block".into());
+                    }
+                    return Ok(());
+                }
+                if event.ends_with("live refusal") {
+                    reserve()?.commit(&txid, AMOUNT);
+                    let refused = if event == "older live refusal" { "b".repeat(64) } else { txid.clone() };
+                    f.forget_paid_invoice(ID, &refused);
+                    let shown = pending(&f, &s)?;
+                    let draft = f.prepare(&s, &json!({"kind":"rocket","invoice":shown["invoice"]}));
+                    let should_release = event == "current live refusal";
+                    if (shown["paid_txid"] == txid) == should_release || draft.is_ok() != should_release {
+                        return Err(format!("refusal did not respect the active attempt: {shown}, {draft:?}"));
+                    }
+                    return Ok(());
+                }
+                if event == "ambiguous paid reply offers dismissal" {
+                    reserve()?.commit(&txid, AMOUNT);
+                    for _ in 0..2 {
+                        if f.rocket_check(&s, &json!({"invoice":handle})).is_ok() {
+                            return Err("the payment left confirmation before the third check".into());
+                        }
+                    }
+                    let checked = f.rocket_check(&s, &json!({"invoice":handle}))?;
+                    if checked["confirmation_unavailable"] != true || checked["expired_unpaid"] == true
+                        || f.rocket_cancel(&s, &json!({"invoice":handle}))?["dismissed"] != true
+                    {
+                        return Err(format!("conflicting receipt did not offer Dismiss: {checked}"));
+                    }
+                    return Ok(());
+                }
+                if event == "explicit expiry survives restart" {
+                    reserve()?.commit(&txid, AMOUNT);
+                    let checked = f.rocket_check(&s, &json!({"invoice":handle}))?;
+                    let (fresh, ticket) = reopen(&[payment], &[])?;
+                    let shown = pending(&fresh, &ticket)?;
+                    let retried = fresh.rocket_check(&ticket, &json!({"invoice":shown["invoice"]}))?;
+                    if checked["expired_unpaid"] != true || shown["paid_txid"] != txid
+                        || shown["expires_in_secs"] != 0 || retried["expired_unpaid"] != true
+                    {
+                        return Err(format!("explicit expiry was lost after restart: {checked}, {shown}, {retried}"));
+                    }
+                    return Ok(());
+                }
+                if matches!(event, "confirmed 1.0.8 payment on upgrade" | "demo status after 1.0.8 upgrade") {
+                    let path = f.session_path(ep, &s.wallet_address);
+                    let mut old: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                    old.as_object_mut().unwrap().remove("pending_paid_order");
+                    old["paid_invoices"] = json!([{
+                        "invoice_id": ID, "txid": txid, "amount_base": AMOUNT, "created_at": payment.created_at,
+                    }]);
+                    goose_update::save(&path, old.to_string().as_bytes()).unwrap();
+                    let (fresh, ticket) = reopen(std::slice::from_ref(&payment), &[])?;
+                    if event == "demo status after 1.0.8 upgrade" {
+                        let demo = fresh.status(&ticket, &json!({}))?;
+                        let (fresh, ticket) = reopen(&[payment], &[])?;
+                        let restored = pending(&fresh, &ticket)?;
+                        let purchase = fresh.rocket_invoice(&ticket, &json!({"quantity":1}));
+                        if demo["mode"] != "demo" || !demo["rocket"]["pending_invoice"].is_null()
+                            || !restored.is_null() || purchase.is_err()
+                        {
+                            return Err(format!("demo status reopened a legacy payment: {demo}, {restored}, {purchase:?}"));
+                        }
+                        return Ok(());
+                    }
+                    let shown = pending(&fresh, &ticket)?;
+                    let replay = fresh.rocket_invoice(&ticket, &json!({"quantity":1}));
+                    if !shown.is_null() || !replay.as_ref().is_err_and(|e| e.contains("already has a sent payment")) {
+                        return Err(format!("1.0.8 payment reopened or lost replay protection: {shown}, {replay:?}"));
+                    }
+                    fresh.rocket_invoice(&ticket, &json!({"quantity":1}))?;
+                    if !fresh.persist_state(&mut lock(&fresh.state), ep, &s.wallet_address) {
+                        return Err("upgraded session failed to save".into());
+                    }
+                    let (fresh, ticket) = reopen(std::slice::from_ref(&payment), &[])?;
+                    if !pending(&fresh, &ticket)?.is_null() {
+                        return Err("legacy payment reopened after saving the upgraded session".into());
+                    }
+                    if !pending(&fresh, &ticket)?.is_null() {
+                        return Err("a status reply attached the legacy payment to a different amount".into());
+                    }
+                    let reattached = pending(&fresh, &ticket)?;
+                    let (fresh, ticket) = reopen(&[payment], &[])?;
+                    let restored = pending(&fresh, &ticket)?;
+                    if reattached["paid_txid"] != txid || restored["paid_txid"] != txid {
+                        return Err(format!("a live legacy payment was not restored: {reattached}, {restored}"));
+                    }
+                    return Ok(());
+                }
+                let held = if matches!(event, "late replacement purchase reply while reserved" | "late changed amount reply while reserved") {
+                    let entered = Arc::new(std::sync::Barrier::new(2));
+                    let received = entered.clone();
+                    let release = Arc::new(std::sync::Barrier::new(2));
+                    let proceed = release.clone();
+                    *lock(&f.post_invoice_http_hook) = Some(Arc::new(move || {
+                        received.wait();
+                        proceed.wait();
+                    }));
+                    let (held, reply) = std::thread::scope(|scope| {
+                        let request = scope.spawn(|| f.rocket_invoice(&s, &json!({"quantity":1})));
+                        entered.wait();
+                        let held = reserve();
+                        release.wait();
+                        (held, request.join().unwrap())
+                    });
+                    if reply.is_ok() {
+                        return Err(format!("replacement was accepted during signing: {reply:?}"));
+                    }
+                    Some(held?)
+                } else if matches!(event, "restart before reserve" | "unpaid dismissal") {
+                    None
+                } else {
+                    Some(reserve()?)
+                };
+
+                if matches!(event, "restart before reserve" | "restart before Activity save") {
+                    let (fresh, ticket) = reopen(&[], &[])?;
+                    if !pending(&fresh, &ticket)?.is_null() || fresh.rocket_invoice(&ticket, &json!({"quantity":1})).is_err() {
+                        return Err("an unrecorded reservation blocked a fresh purchase after restart".into());
+                    }
+                    return Ok(());
+                }
+
+                let mut unexpected_purchase = None;
+                if event == "purchase amount change while reserved" {
+                    unexpected_purchase = f.rocket_invoice(&s, &json!({"quantity":1})).ok();
+                } else if event.starts_with("status ") {
+                    let shown = pending(&f, &s)?;
+                    if shown["invoice"] != handle || shown["amount_base"] != AMOUNT.to_string() {
+                        return Err(format!("reserved terms changed: {shown}"));
+                    }
+                }
+                let activity_only = matches!(event, "restart after Activity save" | "multiple Activity payments on restart");
+                if !activity_only && event != "unpaid dismissal" {
+                    held.unwrap().commit(&txid, AMOUNT);
+                }
+                if event == "restart with older payment in cache" {
+                    let mut st = lock(&f.state);
+                    let cached = st.paid_invoices.iter_mut().find(|p| p.invoice_id == ID).unwrap();
+                    cached.txid = "c".repeat(64);
+                    cached.amount_base = 1_000_060;
+                    let quote = st.invoices.get_mut(handle.as_str().unwrap()).unwrap();
+                    quote.amount_base = 1_000_060;
+                    quote.amount_goose = "0.0100006".into();
+                    if !f.persist_state(&mut st, ep, &s.wallet_address) {
+                        return Err("older snapshot fixture could not save".into());
+                    }
+                }
+                if event == "confirmed payment on restart" {
+                    let checked = f.rocket_check(&s, &json!({"invoice":handle}))?;
+                    let (fresh, ticket) = reopen(&[payment], &[])?;
+                    let shown = pending(&fresh, &ticket)?;
+                    if checked["paid"] != true || !shown.is_null() || fresh.rocket_invoice(&ticket, &json!({"quantity":1})).is_err() {
+                        return Err(format!("confirmed Activity payment was reopened: {checked}, {shown}"));
+                    }
+                    return Ok(());
+                }
+                if event.contains("dismissal") {
+                    let checks = if event == "unpaid dismissal" { 3 } else { 1 };
+                    for _ in 0..checks {
+                        let _ = f.rocket_check(&s, &json!({"invoice":handle}));
+                    }
+                    let dismissal = f.rocket_cancel(&s, &json!({"invoice":handle}));
+                    if !dismissal.as_ref().is_ok_and(|reply| reply["dismissed"] == true) {
+                        return Err(format!("local paid-order dismissal unavailable: {dismissal:?}"));
+                    }
+                    if event == "refusal after dismissal" {
+                        f.forget_paid_invoice(ID, &txid);
+                    }
+                    let refused = [ID.to_string()];
+                    let (recovered, refused): (&[_], &[_]) = if event == "replies after dismissal" {
+                        (std::slice::from_ref(&payment), &[])
+                    } else if event == "unpaid dismissal" {
+                        (&[], &[])
+                    } else {
+                        (&[], &refused)
+                    };
+                    let (fresh, ticket) = reopen(recovered, refused)?;
+                    let check = f.rocket_check(&s, &json!({"invoice":handle}));
+                    let shown = pending(&fresh, &ticket)?;
+                    let replay = fresh.rocket_invoice(&ticket, &json!({"quantity":1}));
+                    if check.is_ok() || !shown.is_null() || replay.is_ok() {
+                        return Err(format!("dismissed invoice reopened: status {shown}, replay {replay:?}"));
+                    }
+                    let new_order = fresh.rocket_invoice(&ticket, &json!({"quantity":1}))?;
+                    if !new_order["paid_txid"].is_null() {
+                        return Err(format!("dismissal held up a fresh purchase: {new_order}"));
+                    }
+                    return Ok(());
+                }
+
+                let mut recovered = vec![payment];
+                if event == "multiple Activity payments on restart" {
+                    recovered.push(RecoveredPayment {
+                        invoice_id: OTHER_ID.into(), txid: "b".repeat(64), ..recovered[0].clone()
+                    });
+                }
+                let (fresh, ticket) = reopen(&recovered, &[])?;
+                let shown = pending(&fresh, &ticket)?;
+                let purchase = fresh.rocket_invoice(&ticket, &json!({"quantity":1}));
+                if shown["paid_txid"] != txid && !(recovered.len() == 2 && shown["paid_txid"] == recovered[1].txid)
+                    || shown["amount_base"] != AMOUNT.to_string()
+                    || (activity_only || event == "restart with older payment in cache") && shown["confirmation_unavailable"] != true
+                    || purchase.is_ok() || unexpected_purchase.is_some()
+                {
+                    return Err(format!("status {shown}, fresh purchase {purchase:?}, purchase during signing {unexpected_purchase:?}"));
+                }
+                if recovered.len() == 2 {
+                    let dismissed = fresh.rocket_cancel(&ticket, &json!({"invoice":shown["invoice"]}))?;
+                    let next = pending(&fresh, &ticket)?;
+                    if dismissed["dismissed"] != true || next["paid_txid"] == shown["paid_txid"] || next["paid_txid"].is_null() {
+                        return Err(format!("second Activity payment was lost: {dismissed}, {next}"));
+                    }
+                }
+                Ok(())
+            };
+            match run() {
+                Ok(()) => println!("{event}: matched"),
+                Err(error) => failures.push(format!("{event}: {error}")),
+            }
+        }
+        events.len()
     }
 
     #[test]
@@ -7196,6 +8188,7 @@ mod tests {
         lock(&f.state).invoices.get_mut(&handle).unwrap().in_grace = false;
         lock(&f.state).paid_invoices.push(PaidInvoice {
             invoice_id: "inv_overlap_01".into(), txid: "d".repeat(64), amount_base: 1_000_050, created_at: now_secs(),
+            dismissed: false, legacy_recorded: false,
         });
         assert_eq!(shown(&f)["paid_txid"], json!("d".repeat(64)));
     }
@@ -7221,6 +8214,520 @@ mod tests {
         drop(held);
         f.status(&s, &json!({})).unwrap();
         assert!(lock(&f.state).invoices.is_empty(), "once it is over, the faucet's word counts");
+    }
+
+    #[test]
+    fn an_expired_sent_order_can_be_dismissed_after_its_own_check() {
+        let (f, s, _dir) = overlap_faucet("unknown-order", |path, _| match path {
+            "/api/status" => status_with(order(600, false)),
+            "/api/rocket/check" => Some((404, json!({
+                "ok": false, "error": "Invoice expired.", "invoice_id": "inv_overlap_01", "expired": true, "paid": false
+            }))),
+            _ => None,
+        });
+        let shown = || f.status(&s, &json!({})).unwrap()["rocket"]["pending_invoice"].clone();
+        let inv = shown()["invoice"].clone();
+        let draft = f.prepare(&s, &json!({"kind":"rocket", "invoice":inv})).unwrap();
+        let to = f.endpoint.as_ref().unwrap().address_bytes;
+        let tx = "a".repeat(64);
+        f.reserve_draft(draft["review_id"].as_str().unwrap(), &test_addr(72), &to, 1_000_050)
+            .unwrap().commit(&tx, 1_000_050);
+        assert_eq!(shown()["paid_txid"], tx);
+
+        let check = f.rocket_check(&s, &json!({"invoice":inv}));
+        assert!(check.as_ref().is_ok_and(|r| r["confirmation_unavailable"] == true), "{check:?}");
+        assert_eq!(shown()["paid_txid"], tx);
+        assert_eq!(f.rocket_cancel(&s, &json!({"invoice":inv})).unwrap()["dismissed"], true);
+        assert!(shown().is_null());
+        f.on_open(&s.wallet_address, &[], &[]);
+        let s = f.capture_session(&s.wallet_address).unwrap();
+        assert!(f.status(&s, &json!({})).unwrap()["rocket"]["pending_invoice"].is_null());
+        assert!(lock(&f.state).dismissed_invoice("inv_overlap_01"));
+    }
+
+    #[test]
+    fn an_unpaid_check_without_a_timer_ends_the_order() {
+        let (f, s, _dir) = overlap_faucet("missing-order-timer", |path, _| match path {
+            "/api/status" => status_with(order(600, false)),
+            "/api/rocket/check" => Some((200, json!({"ok":true, "paid":false, "in_grace":false}))),
+            _ => None,
+        });
+        let inv = f.status(&s, &json!({})).unwrap()["rocket"]["pending_invoice"]["invoice"].clone();
+        assert_eq!(f.rocket_check(&s, &json!({"invoice":inv})).unwrap()["expired"], true);
+    }
+
+    #[test]
+    fn sent_order_survives_an_unknown_invoice_reply_without_an_id() {
+        assert_sent_order_survives_check(
+            "unknown-invoice-without-id",
+            404,
+            json!({"ok":false, "error":"Unknown invoice."}),
+        );
+    }
+
+    #[test]
+    fn sent_order_survives_a_proxy_json_404() {
+        assert_sent_order_survives_check(
+            "proxy-json-404",
+            404,
+            json!({"message":"no Route matched with those values"}),
+        );
+    }
+
+    #[test]
+    fn sent_order_survives_an_incomplete_success() {
+        assert_sent_order_survives_check("incomplete-check", 200, json!({"ok":true}));
+    }
+
+    #[test]
+    fn confirmation_exit_preserves_sent_order_without_a_timer() {
+        assert_sent_order_survives_check(
+            "sent-without-timer",
+            200,
+            json!({"ok":true,"paid":false,"in_grace":false}),
+        );
+    }
+
+    #[test]
+    fn confirmation_exit_preserves_sent_order_on_a_session_expiry_reply() {
+        assert_sent_order_survives_check(
+            "session-expiry-not-order-expiry",
+            404,
+            json!({"ok":false,"error":"Session expired.","expired":true}),
+        );
+    }
+
+    fn assert_sent_order_survives_check(name: &str, status: u16, reply: Value) {
+        let n = AtomicUsize::new(0);
+        let (f, s, _dir) = overlap_faucet(name, move |path, _| match path {
+            "/api/status" if n.fetch_add(1, Ordering::SeqCst) == 0 => status_with(order(600, false)),
+            "/api/status" => status_with(Value::Null),
+            "/api/rocket/check" => Some((status, reply.clone())),
+            _ => None,
+        });
+        let shown = |s| f.status(s, &json!({})).unwrap()["rocket"]["pending_invoice"].clone();
+        let inv = shown(&s)["invoice"].clone();
+        let draft = f.prepare(&s, &json!({"kind":"rocket", "invoice":inv})).unwrap();
+        let to = f.endpoint.as_ref().unwrap().address_bytes;
+        let tx = "a".repeat(64);
+        f.reserve_draft(draft["review_id"].as_str().unwrap(), &test_addr(72), &to, 1_000_050)
+            .unwrap().commit(&tx, 1_000_050);
+        assert_eq!(shown(&s)["paid_txid"], tx);
+
+        let check = f.rocket_check(&s, &json!({"invoice":inv}));
+        f.on_open(&test_addr(72), &[], &[]);
+        let reopened = f.capture_session(&test_addr(72)).unwrap();
+        assert_eq!(shown(&reopened)["paid_txid"], tx, "sent order disappeared after {check:?}");
+        assert!(check.is_err(), "{check:?}");
+    }
+
+    #[test]
+    fn a_busy_check_is_not_an_expiry_notice() {
+        let (f, s, _dir) = overlap_faucet("busy-check", |path, _| match path {
+            "/api/status" => status_with(order(600, false)),
+            _ => Some((200, json!({"ok":true, "paid":false, "node_busy":true}))),
+        });
+        let inv = f.status(&s, &json!({})).unwrap()["rocket"]["pending_invoice"]["invoice"].clone();
+        assert_eq!(f.rocket_check(&s, &json!({"invoice":inv})).unwrap()["expired"], false);
+    }
+
+    fn send_mock_rocket_payment(f: &Faucet, s: &SessionTicket) -> Value {
+        let inv = f.status(s, &json!({})).unwrap()["rocket"]["pending_invoice"]["invoice"].clone();
+        let draft = f.prepare(s, &json!({"kind":"rocket", "invoice":inv})).unwrap();
+        let to = f.endpoint.as_ref().unwrap().address_bytes;
+        f.reserve_draft(draft["review_id"].as_str().unwrap(), &test_addr(72), &to, 1_000_050)
+            .unwrap().commit(&"a".repeat(64), 1_000_050);
+        inv
+    }
+
+    #[test]
+    fn round_six_reserved_order_survives_inconclusive_checks() {
+        let mut lost = Vec::new();
+        for (name, code, reply) in [
+            ("reserved-unknown", 404, json!({"ok":false,"error":"Unknown invoice."})),
+            ("reserved-no-timer", 200, json!({"ok":true,"paid":false,"in_grace":false})),
+        ] {
+            let statuses = AtomicUsize::new(0);
+            let (f, s, _dir) = overlap_faucet(name, move |path, _| match path {
+                "/api/status" if statuses.fetch_add(1, Ordering::SeqCst) == 0 => status_with(order(600, false)),
+                "/api/status" => status_with(Value::Null),
+                "/api/rocket/check" => Some((code, reply.clone())),
+                _ => None,
+            });
+            let inv = f.status(&s, &json!({})).unwrap()["rocket"]["pending_invoice"]["invoice"].clone();
+            let draft = f.prepare(&s, &json!({"kind":"rocket","invoice":inv})).unwrap();
+            let ep = f.endpoint.as_ref().unwrap();
+            let held = f.reserve_draft(draft["review_id"].as_str().unwrap(), &s.wallet_address, &ep.address_bytes, 1_000_050).unwrap();
+            let check = f.rocket_check(&s, &json!({"invoice":inv}));
+            let txid = "a".repeat(64);
+            held.commit(&txid, 1_000_050);
+            f.on_open(&s.wallet_address, &[RecoveredPayment {
+                invoice_id: "inv_overlap_01".into(), txid: txid.clone(), to: ep.address.clone(),
+                amount_base: 1_000_050, created_at: now_secs(),
+            }], &[]);
+            let reopened = f.capture_session(&s.wallet_address).unwrap();
+            let shown = f.status(&reopened, &json!({})).unwrap()["rocket"]["pending_invoice"].clone();
+            if shown["paid_txid"] != txid {
+                lost.push(format!("{name}: sent order disappeared after {check:?}"));
+            }
+        }
+        assert!(lost.is_empty(), "{}", lost.join("\n"));
+    }
+
+    #[test]
+    fn round_six_session_error_with_invoice_fields_keeps_the_sent_order() {
+        assert_sent_order_survives_check("session-error-with-order-fields", 404, json!({
+            "ok":false, "error":"Session expired.", "invoice_id":"inv_overlap_01", "expired":true, "paid":false,
+        }));
+    }
+
+    #[test]
+    fn round_six_unpaid_reply_without_grace_or_timer_ends_the_order() {
+        let (f, s, _dir) = overlap_faucet("unpaid-no-grace-no-timer", |path, _| match path {
+            "/api/status" => status_with(order(600, false)),
+            "/api/rocket/check" => Some((200, json!({"ok":true,"paid":false}))),
+            _ => None,
+        });
+        let inv = f.status(&s, &json!({})).unwrap()["rocket"]["pending_invoice"]["invoice"].clone();
+        assert_eq!(f.rocket_check(&s, &json!({"invoice":inv})).unwrap()["expired"], true);
+        assert!(f.prepare(&s, &json!({"kind":"rocket","invoice":inv})).is_err());
+    }
+
+    #[test]
+    fn round_six_dismissed_history_does_not_exhaust_invoice_capacity() {
+        let creates = AtomicUsize::new(0);
+        let (f, s, _dir) = overlap_faucet("dismissed-invoice-capacity", move |path, _| match path {
+            "/api/rocket/invoice" => {
+                let mut invoice = order(600, false);
+                if creates.fetch_add(1, Ordering::SeqCst) > 0 {
+                    invoice["invoice_id"] = json!("inv_dismissed_0000");
+                }
+                Some((200, invoice))
+            }
+            _ => status_with(Value::Null),
+        });
+        f.status(&s, &json!({})).unwrap();
+        let ep = f.endpoint.as_ref().unwrap();
+        let now = now_secs();
+        let recovered: Vec<_> = (0..PAID_INVOICES_MAX).map(|n| RecoveredPayment {
+            invoice_id: format!("inv_dismissed_{n:04}"), txid: format!("{n:064x}"), to: ep.address.clone(),
+            amount_base: 1_000_050, created_at: now.saturating_sub(8 * 86_400),
+        }).collect();
+        {
+            let mut st = lock(&f.state);
+            for payment in &recovered {
+                st.paid_invoices.push(PaidInvoice {
+                    invoice_id: payment.invoice_id.clone(), txid: payment.txid.clone(),
+                    amount_base: payment.amount_base, created_at: payment.created_at, dismissed: true, legacy_recorded: false,
+                });
+            }
+            assert!(f.persist_state(&mut st, ep, &s.wallet_address));
+        }
+        f.on_open(&s.wallet_address, &recovered, &[]);
+        let s = f.capture_session(&s.wallet_address).unwrap();
+        f.status(&s, &json!({})).unwrap();
+        let fresh = f.rocket_invoice(&s, &json!({"quantity":1})).unwrap();
+        assert!(fresh["paid_txid"].is_null());
+        let draft = f.prepare(&s, &json!({"kind":"rocket","invoice":fresh["invoice"]})).unwrap();
+        drop(f.reserve_draft(draft["review_id"].as_str().unwrap(), &s.wallet_address, &ep.address_bytes, 1_000_050).unwrap());
+        assert_eq!(lock(&f.state).active_activity_invoices.len(), recovered.len());
+        // The oldest payment can leave the bounded Activity list too. A replay still cannot be paid.
+        f.on_open(&s.wallet_address, &recovered[1..], &[]);
+        let s = f.capture_session(&s.wallet_address).unwrap();
+        let replay = f.rocket_invoice(&s, &json!({"quantity":1})).unwrap_err();
+        assert!(replay.contains("already has a sent payment"), "{replay}");
+    }
+
+    #[test]
+    fn confirmation_exit_after_unrecognized_order_checks() {
+        let n = AtomicUsize::new(0);
+        let (f, s, _dir) = overlap_faucet("unknown-wording", move |path, _| match path {
+            "/api/status" => match n.fetch_add(1, Ordering::SeqCst) {
+                0 => status_with(order(600, false)),
+                1 | 2 => status_with(Value::Null),
+                _ => {
+                    let (code, mut status) = status_with(order(600, false)).unwrap();
+                    status["rocket"]["credits_ready"] = json!(1);
+                    Some((code, status))
+                }
+            },
+            "/api/rocket/check" => Some((404, json!({
+                "ok": false, "error": "Invoice not found.", "invoice_id": "inv_overlap_01"
+            }))),
+            "/api/rocket/invoice" => Some((200, order(600, false))),
+            _ => panic!("dismiss must not call the faucet: {path}"),
+        });
+        let inv = send_mock_rocket_payment(&f, &s);
+        assert!(f.rocket_cancel(&s, &json!({"invoice":inv})).is_err());
+        for _ in 0..2 {
+            assert!(f.rocket_check(&s, &json!({"invoice":inv})).is_err());
+        }
+        let check = f.rocket_check(&s, &json!({"invoice":inv})).unwrap();
+        assert_eq!(check["confirmation_unavailable"], true);
+        assert_ne!(check["paid"], true);
+        assert_ne!(check["expired"], true);
+        assert!(f.prepare(&s, &json!({"kind":"rocket","invoice":inv})).is_err());
+        let shown = f.status(&s, &json!({})).unwrap()["rocket"]["pending_invoice"].clone();
+        assert_eq!(shown["confirmation_unavailable"], true, "{shown}");
+        assert_eq!(shown["paid_txid"], "a".repeat(64));
+        assert_eq!(f.rocket_cancel(&s, &json!({"invoice":inv})).unwrap()["dismissed"], true);
+        f.on_open(&test_addr(72), &[], &[]);
+        let s = f.capture_session(&test_addr(72)).unwrap();
+        assert!(f.status(&s, &json!({})).unwrap()["rocket"]["pending_invoice"].is_null());
+        let status = f.status(&s, &json!({})).unwrap();
+        assert!(status["rocket"]["pending_invoice"].is_null());
+        assert_eq!(status["rocket"]["credits_ready"], 1);
+        let reused = f.rocket_invoice(&s, &json!({"quantity":1})).unwrap_err();
+        assert!(reused.contains("already has a sent payment"), "{reused}");
+    }
+
+    #[test]
+    fn confirmation_exit_when_status_repeats_an_expired_sent_order() {
+        let n = AtomicUsize::new(0);
+        let (f, s, _dir) = overlap_faucet("repeated-expired-paid", move |path, _| match path {
+            "/api/status" => match n.fetch_add(1, Ordering::SeqCst) {
+                0 => status_with(order(600, false)),
+                1 => status_with(order(0, false)),
+                _ => status_with(Value::Null),
+            },
+            _ => panic!("dismiss must not call the faucet: {path}"),
+        });
+        send_mock_rocket_payment(&f, &s);
+        let ep = f.endpoint.as_ref().unwrap();
+        {
+            let mut st = lock(&f.state);
+            st.paid_invoices[0].created_at = now_secs().saturating_sub(8 * 86_400);
+            assert!(f.persist_state(&mut st, ep, &s.wallet_address));
+        }
+        let shown = f.status(&s, &json!({})).unwrap()["rocket"]["pending_invoice"].clone();
+        assert_eq!(shown["confirmation_unavailable"], true, "{shown}");
+        let reopen = || {
+            f.on_open(&test_addr(72), &[], &[]);
+            f.capture_session(&test_addr(72)).unwrap()
+        };
+        let s = reopen();
+        let shown = f.status(&s, &json!({})).unwrap()["rocket"]["pending_invoice"].clone();
+        assert_eq!(shown["confirmation_unavailable"], true, "{shown}");
+        assert_eq!(shown["paid_txid"], "a".repeat(64));
+        assert_eq!(f.rocket_cancel(&s, &json!({"invoice":shown["invoice"]})).unwrap()["dismissed"], true);
+        for _ in 0..3 {
+            let s = reopen();
+            assert!(f.status(&s, &json!({})).unwrap()["rocket"]["pending_invoice"].is_null());
+        }
+    }
+
+    #[test]
+    fn confirmation_exit_when_check_cannot_connect_after_expiry() {
+        let (f, s, _dir) = overlap_faucet("offline-expired-paid", |path, _| match path {
+            "/api/status" => status_with(order(600, false)),
+            "/api/rocket/check" => None,
+            _ => panic!("dismiss must not call the faucet: {path}"),
+        });
+        let inv = send_mock_rocket_payment(&f, &s);
+        lock(&f.state).invoices.get_mut(inv.as_str().unwrap()).unwrap().expires_at = now_secs();
+        let check = f.rocket_check(&s, &json!({"invoice":inv})).unwrap();
+        assert_eq!(check["confirmation_unavailable"], true);
+        assert_eq!(f.rocket_cancel(&s, &json!({"invoice":inv})).unwrap()["dismissed"], true);
+    }
+
+    #[test]
+    fn confirmation_exit_keeps_sent_order_when_cookie_rotates() {
+        assert_sent_order_survives_cookie_change(
+            "paid-cookie-rotate",
+            404,
+            json!({"message":"no Route matched with those values"}),
+            "Set-Cookie: gf_id=rotated123456789.0123456789abcdef01234567; Path=/; HttpOnly; Max-Age=86400\r\n",
+            false,
+        );
+    }
+
+    #[test]
+    fn confirmation_exit_keeps_sent_order_when_cookie_clears() {
+        assert_sent_order_survives_cookie_change(
+            "paid-cookie-clear",
+            401,
+            json!({"ok":false,"error":"Session expired."}),
+            "Set-Cookie: gf_id=; Path=/; HttpOnly; Max-Age=0\r\n",
+            false,
+        );
+    }
+
+    #[test]
+    fn confirmation_exit_keeps_sent_order_when_check_bootstraps_a_new_cookie() {
+        assert_sent_order_survives_cookie_change(
+            "paid-cookie-bootstrap",
+            401,
+            json!({"ok":false,"error":"Session expired."}),
+            "Set-Cookie: gf_id=; Path=/; HttpOnly; Max-Age=0\r\n",
+            true,
+        );
+    }
+
+    #[test]
+    fn confirmation_exit_keeps_sent_order_after_a_cookie_free_check() {
+        let checks = AtomicUsize::new(0);
+        let statuses = AtomicUsize::new(0);
+        let (f, s, _dir) = overlap_faucet_with_cookie("paid-cookie-after-check", move |path, _| match path {
+            "/api/status" if statuses.fetch_add(1, Ordering::SeqCst) == 0 => {
+                status_with(order(600, false)).map(|(code, body)| (code, body, ""))
+            }
+            "/api/status" => status_with(Value::Null).map(|(code, body)| (code, body,
+                "Set-Cookie: gf_id=restored123456789.0123456789abcdef01234567; Path=/; HttpOnly; Max-Age=86400\r\n")),
+            "/api/rocket/check" if checks.fetch_add(1, Ordering::SeqCst) == 0 => Some((401,
+                json!({"ok":false,"error":"Session expired."}), "Set-Cookie: gf_id=; Path=/; HttpOnly; Max-Age=0\r\n")),
+            "/api/rocket/check" => Some((200, json!({"ok":true,"paid":false,"expires_in_secs":500}),
+                "X-Test-Fixture: no session cookie\r\n")),
+            _ => None,
+        });
+        let inv = send_mock_rocket_payment(&f, &s);
+        assert_eq!(f.rocket_check(&s, &json!({"invoice":inv})).unwrap()["confirmation_unavailable"], true);
+        assert_eq!(f.rocket_check(&s, &json!({"invoice":inv})).unwrap()["paid"], false);
+        let shown = f.status(&s, &json!({})).unwrap()["rocket"]["pending_invoice"].clone();
+        assert_eq!(shown["paid_txid"], "a".repeat(64), "{shown}");
+        assert_eq!(shown["confirmation_unavailable"], true, "{shown}");
+        f.on_open(&test_addr(72), &[], &[]);
+        let s = f.capture_session(&test_addr(72)).unwrap();
+        let shown = f.status(&s, &json!({})).unwrap()["rocket"]["pending_invoice"].clone();
+        assert_eq!(shown["paid_txid"], "a".repeat(64), "{shown}");
+        assert!(f.prepare(&s, &json!({"kind":"rocket","invoice":shown["invoice"]})).is_err());
+    }
+
+    #[test]
+    fn confirmation_exit_keeps_order_when_cookie_clears_during_signing() {
+        let statuses = AtomicUsize::new(0);
+        let (f, s, _dir) = overlap_faucet_with_cookie("paid-cookie-signing", move |path, _| {
+            assert_eq!(path, "/api/status");
+            let (pending, cookie) = match statuses.fetch_add(1, Ordering::SeqCst) {
+                0 => (order(600, false), ""),
+                1 => (Value::Null, "Set-Cookie: gf_id=; Path=/; HttpOnly; Max-Age=0\r\n"),
+                _ => (Value::Null, ""),
+            };
+            status_with(pending).map(|(code, body)| (code, body, cookie))
+        });
+        let inv = f.status(&s, &json!({})).unwrap()["rocket"]["pending_invoice"]["invoice"].clone();
+        let draft = f.prepare(&s, &json!({"kind":"rocket","invoice":inv})).unwrap();
+        let to = f.endpoint.as_ref().unwrap().address_bytes;
+        let held = f.reserve_draft(draft["review_id"].as_str().unwrap(), &s.wallet_address, &to, 1_000_050).unwrap();
+        f.status(&s, &json!({})).unwrap();
+        held.commit(&"a".repeat(64), 1_000_050);
+        let shown = f.status(&s, &json!({})).unwrap()["rocket"]["pending_invoice"].clone();
+        assert_eq!(shown["paid_txid"], "a".repeat(64), "{shown}");
+        assert_eq!(shown["confirmation_unavailable"], true, "{shown}");
+        assert!(f.rocket_invoice(&s, &json!({"quantity":1})).unwrap_err().contains("still being confirmed"));
+        f.on_open(&test_addr(72), &[], &[]);
+        let s = f.capture_session(&test_addr(72)).unwrap();
+        let shown = f.status(&s, &json!({})).unwrap()["rocket"]["pending_invoice"].clone();
+        assert_eq!(shown["paid_txid"], "a".repeat(64), "{shown}");
+        assert_eq!(shown["confirmation_unavailable"], true, "{shown}");
+    }
+
+    #[test]
+    fn confirmation_exit_recovers_after_the_node_is_available() {
+        let checks = AtomicUsize::new(0);
+        let (f, s, _dir) = overlap_faucet("paid-node-recovery", move |path, _| match path {
+            "/api/status" => status_with(order(600, false)),
+            "/api/rocket/check" => {
+                let node_busy = checks.fetch_add(1, Ordering::SeqCst) < 3;
+                Some((200, json!({"ok":true,"paid":false,"in_grace":false,"node_busy":node_busy,"expires_in_secs":500})))
+            }
+            _ => None,
+        });
+        let inv = send_mock_rocket_payment(&f, &s);
+        for _ in 0..2 {
+            assert_eq!(f.rocket_check(&s, &json!({"invoice":inv})).unwrap()["node_busy"], true);
+        }
+        assert_eq!(f.rocket_check(&s, &json!({"invoice":inv})).unwrap()["confirmation_unavailable"], true);
+        let check = f.rocket_check(&s, &json!({"invoice":inv})).unwrap();
+        assert_eq!(check["paid"], false, "{check}");
+        assert_eq!(check["node_busy"], false, "{check}");
+        let shown = f.status(&s, &json!({})).unwrap()["rocket"]["pending_invoice"].clone();
+        assert_eq!(shown["confirmation_unavailable"], false, "{shown}");
+        assert_eq!(shown["paid_txid"], "a".repeat(64), "{shown}");
+    }
+
+    fn assert_sent_order_survives_cookie_change(name: &str, code: u16, reply: Value, cookie: &'static str, bootstrap: bool) {
+        let statuses = AtomicUsize::new(0);
+        let checks = AtomicUsize::new(0);
+        let (f, s, _dir) = overlap_faucet_with_cookie(name, move |path, _| {
+            match path {
+                "/api/status" => {
+                    let pending = if statuses.fetch_add(1, Ordering::SeqCst) == 0 { order(600, false) } else { Value::Null };
+                    status_with(pending).map(|(status, body)| (status, body, ""))
+                }
+                "/api/rocket/check" if checks.fetch_add(1, Ordering::SeqCst) == 0 => Some((code, reply.clone(), cookie)),
+                "/api/rocket/check" if bootstrap => Some((404, json!({"ok":false,"error":"Unknown invoice."}), "")),
+                _ => None,
+            }
+        });
+        let inv = send_mock_rocket_payment(&f, &s);
+        let check = f.rocket_check(&s, &json!({"invoice":inv})).unwrap();
+        assert_eq!(check["confirmation_unavailable"], true);
+        if bootstrap {
+            for _ in 0..2 {
+                let check = f.rocket_check(&s, &json!({"invoice":inv})).unwrap();
+                assert_eq!(check["confirmation_unavailable"], true, "{check}");
+            }
+        }
+        f.on_open(&test_addr(72), &[], &[]);
+        let s = f.capture_session(&test_addr(72)).unwrap();
+        let shown = f.status(&s, &json!({})).unwrap()["rocket"]["pending_invoice"].clone();
+        assert_eq!(shown["paid_txid"], "a".repeat(64), "after HTTP {code}: {shown}");
+        assert_eq!(shown["confirmation_unavailable"], true);
+        assert!(f.prepare(&s, &json!({"kind":"rocket","invoice":shown["invoice"]})).is_err());
+    }
+
+    #[test]
+    fn paid_order_survives_absent_status_and_restart_until_checked() {
+        let n = AtomicUsize::new(0);
+        let (f, s, _dir) = overlap_faucet("paid-restart", move |path, _| match path {
+            "/api/status" if n.fetch_add(1, Ordering::SeqCst) == 0 => status_with(order(600, false)),
+            "/api/status" => status_with(Value::Null),
+            _ => Some((200, json!({"ok": true, "invoice_id": "inv_overlap_01", "paid": true, "credits_granted": 1}))),
+        });
+        let inv = f.status(&s, &json!({})).unwrap()["rocket"]["pending_invoice"]["invoice"].clone();
+        let draft = f.prepare(&s, &json!({"kind":"rocket", "invoice":inv})).unwrap();
+        let to = f.endpoint.as_ref().unwrap().address_bytes;
+        let tx = "a".repeat(64);
+        f.reserve_draft(draft["review_id"].as_str().unwrap(), &test_addr(72), &to, 1_000_050)
+            .unwrap().commit(&tx, 1_000_050);
+        let shown = |s| f.status(s, &json!({})).unwrap()["rocket"]["pending_invoice"].clone();
+        assert_eq!(shown(&s)["paid_txid"], tx);
+        let reopen = || {
+            f.on_open(&test_addr(72), &[], &[]);
+            f.capture_session(&test_addr(72)).unwrap()
+        };
+        let s = reopen();
+        let restored = shown(&s);
+        assert_eq!(restored["paid_txid"], tx);
+        assert_eq!(restored["quantity"], 1);
+        let inv = &restored["invoice"];
+        assert!(f.prepare(&s, &json!({"kind":"rocket", "invoice":inv})).is_err());
+        assert_eq!(f.rocket_check(&s, &json!({"invoice":inv})).unwrap()["paid"], true);
+        assert!(shown(&reopen()).is_null());
+    }
+
+    #[test]
+    fn cancelled_order_stays_gone_after_unrelated_and_repeated_stale_status() {
+        let n = AtomicUsize::new(0);
+        let (f, s, _dir) = overlap_faucet("cancel-stale", move |path, _| match path {
+            "/api/status" => match n.fetch_add(1, Ordering::SeqCst) {
+                1 => Some((200, json!({"ok":true, "mode":"live"}))),
+                2 => {
+                    let mut other = order(600, false);
+                    other["invoice_id"] = json!("inv_unrelated");
+                    status_with(other)
+                }
+                _ => status_with(order(600, false)),
+            },
+            _ => Some((200, json!({"ok":true}))),
+        });
+        let shown = || f.status(&s, &json!({})).unwrap()["rocket"]["pending_invoice"].clone();
+        let inv = shown()["invoice"].clone();
+        assert_eq!(f.rocket_cancel(&s, &json!({"invoice":inv})).unwrap()["cancelled"], true);
+        assert!(shown().is_null());
+        assert!(shown()["invoice"].is_string());
+        assert!(shown().is_null(), "old order returned after unrelated status");
+        assert!(shown().is_null(), "old order returned on a repeated reply");
     }
 
     #[test]

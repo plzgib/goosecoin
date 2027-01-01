@@ -5851,7 +5851,7 @@ impl Backend {
                     x.status = Status::Refused(code.clone());
                     if !x.status.refused_over_number() {
                         if let Some(inv_id) = x.faucet_invoice.clone() {
-                            refused_invoices.push(inv_id);
+                            refused_invoices.push((inv_id, id));
                         }
                     }
                 }
@@ -5860,8 +5860,8 @@ impl Backend {
         let saved_ok = i.activity.save(&self.cfg.data).is_ok();
         drop(i);
         if saved_ok {
-            for inv_id in refused_invoices {
-                self.faucet.forget_paid_invoice(&inv_id);
+            for (inv_id, txid) in refused_invoices {
+                self.faucet.forget_paid_invoice(&inv_id, txid);
             }
         }
         for (id, code) in refused {
@@ -7088,7 +7088,7 @@ mod faucet_rocket_send_tests {
                     continue;
                 };
                 let _ = s.set_nonblocking(false);
-                let Some((_method, target, _body)) = read_http(&s) else { continue };
+                let Some((_method, target, request_body)) = read_http(&s) else { continue };
                 let (extra_hdr, body) = if target.starts_with("/api/status") {
                     (
                         "Set-Cookie: gf_id=abcdefghij.0123456789abcdef01234567; Path=/; HttpOnly; Max-Age=86400\r\n",
@@ -7116,6 +7116,17 @@ mod faucet_rocket_send_tests {
                             "min_confs": 1,
                         }),
                     )
+                } else if target == "/api/rocket/check" {
+                    let request = serde_json::from_slice::<Value>(&request_body).unwrap();
+                    let id = &request["invoice_id"];
+                    let reply = match id.as_str() {
+                        Some("inv_deadline_02") => json!({"ok": true, "invoice_id": id, "paid": true, "credits_granted": 1}),
+                        Some("inv_deadline_03" | "inv_deadline_04" | "inv_deadline_05") => {
+                            json!({"ok": true, "invoice_id": id, "paid": false, "expired": true})
+                        }
+                        _ => json!({"ok": false, "error": "not found"}),
+                    };
+                    ("", reply)
                 } else if target == "/api/rocket/cancel" {
                     ("", json!({"ok": true}))
                 } else {
@@ -7244,6 +7255,10 @@ mod faucet_rocket_send_tests {
             .find(|x| x["id"].as_str() == Some(rk_txid.as_str()))
             .unwrap();
         assert_eq!(row["status"], "in block 200", "already-submitted expired rocket tx must still track to confirmation");
+        let blocked = w.call("faucet.rocket.invoice", &json!({"quantity": 1}));
+        assert_eq!(blocked["ok"], false, "the prior order still awaits faucet confirmation: {blocked}");
+        let confirmed = w.call("faucet.rocket.check", &json!({"invoice": h2}));
+        assert_eq!(confirmed["paid"], true, "{confirmed}");
 
         // 5. Expired rocket order that NEVER reached the node (status=unknown, node_nonce == 2),
         //    with BOTH a stale lower pending row (nonce=0 < node_nonce=2) AND an ordinary send
@@ -7255,6 +7270,7 @@ mod faucet_rocket_send_tests {
         //        MUST ALSO clear as refused (E_TX_NONCE) in the very same sweep (never left stalled!);
         //      - a fresh ordinary send immediately claims freed nonce=2 and is accepted by the node!
         let inv3 = w.call("faucet.rocket.invoice", &json!({"quantity": 1}));
+        assert_eq!(inv3["ok"], true, "{inv3}");
         let h3 = inv3["invoice"].as_str().unwrap().to_string();
         let prep3 = w.call("faucet.prepare", &json!({"kind": "rocket", "invoice": h3}));
         post_drop.store(true, Ordering::SeqCst);
@@ -7375,6 +7391,12 @@ mod faucet_rocket_send_tests {
 
         // 6. Expired rocket order whose nonce was taken elsewhere (node_nonce > n, unknown):
         //    resend() detects nonce_used_elsewhere WITHOUT calling post_tx!
+        let blocked = w.call("faucet.rocket.invoice", &json!({"quantity": 1}));
+        assert_eq!(blocked["ok"], false, "local refusal still awaits faucet confirmation: {blocked}");
+        let check = w.call("faucet.rocket.check", &json!({"invoice": h3}));
+        assert_eq!(check["confirmation_unavailable"], true, "{check}");
+        let dismiss = w.call("faucet.rocket.cancel", &json!({"invoice": h3}));
+        assert_eq!(dismiss["dismissed"], true, "{dismiss}");
         let inv4 = w.call("faucet.rocket.invoice", &json!({"quantity": 1}));
         let h4 = inv4["invoice"].as_str().unwrap().to_string();
         let prep4 = w.call("faucet.prepare", &json!({"kind": "rocket", "invoice": h4}));
@@ -7418,6 +7440,10 @@ mod faucet_rocket_send_tests {
         // 7. Older light-wallet pool without GET /api/tx?id= (Fail::NoCall):
         //    new rocket payments are refused before broadcast, and an existing expired rocket tx
         //    is NOT falsely marked invoice_expired while lookup is unavailable.
+        let check = w.call("faucet.rocket.check", &json!({"invoice": h4}));
+        assert_eq!(check["confirmation_unavailable"], true, "{check}");
+        let dismiss = w.call("faucet.rocket.cancel", &json!({"invoice": h4}));
+        assert_eq!(dismiss["dismissed"], true, "{dismiss}");
         let inv5 = w.call("faucet.rocket.invoice", &json!({"quantity": 1}));
         let h5 = inv5["invoice"].as_str().unwrap().to_string();
         let prep5 = w.call("faucet.prepare", &json!({"kind": "rocket", "invoice": h5}));
@@ -7470,6 +7496,10 @@ mod faucet_rocket_send_tests {
         assert_eq!(row5["status"], "refused (invoice_expired)", "{act5}");
 
         // Clear rk5 so next rocket send is not behind an earlier send, then confirm new rocket payment is refused on NoCall pool.
+        let check = w.call("faucet.rocket.check", &json!({"invoice": h5}));
+        assert_eq!(check["confirmation_unavailable"], true, "{check}");
+        let dismiss = w.call("faucet.rocket.cancel", &json!({"invoice": h5}));
+        assert_eq!(dismiss["dismissed"], true, "{dismiss}");
         {
             let mut i = lock(&w.inner);
             i.activity.items.retain(|x| x.id.as_deref() != Some(rk5_txid.as_str()));
