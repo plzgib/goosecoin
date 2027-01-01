@@ -1099,6 +1099,7 @@ GOOSE_I18N.pack('hi', {
     "Open a key file copy": "कुंजी फ़ाइल की कॉपी खोलें",
     "Open in the Explorer": "एक्सप्लोरर में खोलें",
     "Open it now and keep it open until the warning on the Science tab is gone, then change your Kessler@Home password. A move that is not cancelled is made about # days after it was asked for.": "इसे अभी खोलें और साइंस टैब की चेतावनी हटने तक खुला रखें, फिर अपना Kessler@Home पासवर्ड बदलें। जो मूव रद्द नहीं होता, वह माँगे जाने के लगभग {1} दिन बाद हो जाता है।",
+    "Open it now and keep it open until the warning in Settings is gone, then change your Kessler@Home password. A move that is not cancelled is made about # days after it was asked for.": "इसे अभी खोलें और सेटिंग्स की चेतावनी हटने तक खुला रखें, फिर अपना Kessler@Home पासवर्ड बदलें। जो मूव रद्द नहीं होता, वह माँगे जाने के लगभग {1} दिन बाद हो जाता है।",
     "Open it now and keep it open until this warning is gone, then change your Kessler password.": "इसे अभी खोलें और यह चेतावनी हटने तक खुला रखें, फिर अपना Kessler पासवर्ड बदलें।",
     "Open my wallet": "मेरा वॉलेट खोलें",
     "Open the chain explorer": "चेन एक्सप्लोरर खोलें",

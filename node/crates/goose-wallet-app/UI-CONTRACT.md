@@ -40,7 +40,8 @@ be unlocked first), "no_wallet" (there is none yet), or null.
 | `app.touch` | | the person is using the wallet now (the screens send it on their clicks and keys, at most twice a minute, while `idle_lock` is on). Nothing else |
 
 On macOS, `app.info` also gives `science_disabled_reason` (a sentence). The screens keep the Science tab
-visible and disabled and fall back to Wallet for Science routes. An absent field means science is available.
+visible and disabled and fall back to Wallet for Science routes. Settings shows the link status and Allow a move
+for an existing Kessler link in the `linked` or `move waiting` state. An absent field means science is available.
 
 ### The wallet
 
@@ -477,7 +478,8 @@ wallet has no network listener for any of this.
 - The foot of the side rail has no edition tag in light mode; a wallet that runs its own node shows "NODE" there (it changes when "Run my own node" is switched).
 - While a newer version waits out its day before it installs by itself and "Update now" may install it (`update.check` `state` "waiting" with `update_now` true; not while it installs, not when this version was withdrawn), the Wallet tab shows one small line among its pills: "1.0.x is ready · Update now". Its button sends `update.now`, as the Settings card does; the line then reads "Installing 1.0.x…" until the wallet answers, and a calm toast says so if the install did not go through. The screens ask `update.check` once when the wallet opens, so a waiting version shows without opening Settings.
 - In light mode ("mini") every balance is labeled "reported by the pool"; before the pool has told one, a "–" stands there. Settings has a plain "Run my own node" switch (`own_node`) that says what each side means: light and quick but trusting the goose pool, or checking everything itself with more disk and memory. The window title is "GOOSE" and the running version, for example "GOOSE 1.0.4".
-- Settings order, top to bottom: Your wallet (Backup, Sign a message, Check a proof, three tiles), the Kessler@Home setup steps,
+- Settings order, top to bottom: Your wallet (Backup, Sign a message, Check a proof, three tiles), the Kessler@Home setup steps
+  (on macOS, the existing link status and Allow a move if linked or a move is waiting),
   Mining intensity, "Everything else looks after itself", Security with Updates, then Advanced. Only the order moved: each button keeps its command.
 - A passphrase is an advanced choice at setup, off by default and typed twice. The screen shows the warning from
   `wallet.create`. A new passphrase needs at least 10 Unicode scalar values. Restore and recovery also accept shorter

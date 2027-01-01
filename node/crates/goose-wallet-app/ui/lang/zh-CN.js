@@ -1098,6 +1098,7 @@ GOOSE_I18N.pack('zh-CN', {
     "Open a key file copy": "打开密钥文件副本",
     "Open in the Explorer": "在浏览器中打开",
     "Open it now and keep it open until the warning on the Science tab is gone, then change your Kessler@Home password. A move that is not cancelled is made about # days after it was asked for.": "请现在打开它，并保持打开，直到“科学”标签页上的警告消失，然后修改你的 Kessler@Home 密码。没有被取消的转移会在请求后约 {1} 天执行。",
+    "Open it now and keep it open until the warning in Settings is gone, then change your Kessler@Home password. A move that is not cancelled is made about # days after it was asked for.": "请现在打开它，并保持打开，直到“设置”中的警告消失，然后修改你的 Kessler@Home 密码。没有被取消的转移会在请求后约 {1} 天执行。",
     "Open it now and keep it open until this warning is gone, then change your Kessler password.": "请现在打开它，并保持打开，直到这条警告消失，然后修改你的 Kessler 密码。",
     "Open my wallet": "打开我的钱包",
     "Open the chain explorer": "打开区块浏览器",

@@ -1099,6 +1099,7 @@ GOOSE_I18N.pack('fr', {
     "Open a key file copy": "Ouvrir une copie du fichier de clé",
     "Open in the Explorer": "Ouvrir dans l’Explorateur",
     "Open it now and keep it open until the warning on the Science tab is gone, then change your Kessler@Home password. A move that is not cancelled is made about # days after it was asked for.": "Ouvrez-le maintenant et gardez-le ouvert jusqu’à ce que l’avertissement de l’onglet Science disparaisse, puis changez votre mot de passe Kessler@Home. Un transfert qui n’est pas annulé est effectué environ {1} jours après sa demande.",
+    "Open it now and keep it open until the warning in Settings is gone, then change your Kessler@Home password. A move that is not cancelled is made about # days after it was asked for.": "Ouvrez-le maintenant et gardez-le ouvert jusqu’à ce que l’avertissement des paramètres disparaisse, puis changez votre mot de passe Kessler@Home. Un transfert qui n’est pas annulé est effectué environ {1} jours après sa demande.",
     "Open it now and keep it open until this warning is gone, then change your Kessler password.": "Ouvrez-le maintenant et gardez-le ouvert jusqu’à ce que cet avertissement disparaisse, puis changez votre mot de passe Kessler.",
     "Open my wallet": "Ouvrir mon portefeuille",
     "Open the chain explorer": "Ouvrir l’explorateur de chaîne",
