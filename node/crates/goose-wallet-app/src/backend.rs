@@ -7130,6 +7130,10 @@ mod faucet_rocket_send_tests {
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
 
+    mod desktop_rc_recheck {
+        include!("recheck_tests.rs");
+    }
+
     mod payment_matrix_fixture {
         include!("payment_matrix_fixture.rs");
     }
@@ -7174,7 +7178,7 @@ mod faucet_rocket_send_tests {
     }
 
     fn with_receipt_server(
-        reply: impl Fn(&str, &str) -> (&'static str, Value) + Send + 'static,
+        reply: impl Fn(&str, &str) -> Option<(&'static str, Value)> + Send + 'static,
         run: impl FnOnce(String),
     ) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -7189,7 +7193,7 @@ mod faucet_rocket_send_tests {
                 };
                 stream.set_nonblocking(false).unwrap();
                 let Some((method, target, _)) = read_http(&stream) else { continue };
-                let (headers, body) = reply(&method, &target);
+                let Some((headers, body)) = reply(&method, &target) else { continue };
                 let body = body.to_string();
                 let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             }
@@ -7238,7 +7242,7 @@ mod faucet_rocket_send_tests {
                 n.posts += usize::from(method == "POST" && target == "/api/tx");
                 json!({"ok": false, "code": "not_found"})
             };
-            ("", body)
+            Some(("", body))
         }, |url| {
             let keys = Arc::new(Keys::generate(None).unwrap());
             let refused = "refused (E_TX_FUNDS)";
@@ -7327,6 +7331,138 @@ mod faucet_rocket_send_tests {
     }
 
     #[test]
+    fn desktop_rc_mined_refusal_survives_failed_followups() {
+        #[derive(Clone, Copy)]
+        enum Reply {
+            Mined,
+            Unknown,
+            Drop,
+            Inconsistent,
+        }
+
+        let net = "goosecoin-3-test";
+        let genesis = now() as i128 - 120;
+        let params = goose_wallet::params_for(net, &[], Some(genesis)).unwrap();
+        let chain = goose_rules::codec::to_hex(&params.chain_id());
+        let txid = "ab".repeat(32);
+        let target_tx = format!("/api/tx?id={txid}");
+        let posts = Arc::new(AtomicUsize::new(0));
+        let remote_posts = Arc::clone(&posts);
+        let lookups = Arc::new(AtomicUsize::new(0));
+        let remote_lookups = Arc::clone(&lookups);
+        // Tip, account number, mined height and the current transaction reply.
+        let state = Arc::new(Mutex::new((200u64, 0u64, 0u64, Reply::Unknown)));
+        let remote = Arc::clone(&state);
+        with_receipt_server(move |method, target| {
+            let (tip, nonce, mined, reply) = *lock(&remote);
+            let body = if target.starts_with("/api/status") {
+                json!({"ok": true, "chain_id": chain, "height": tip.to_string(), "tip": format!("{tip:064x}"), "time": now().to_string()})
+            } else if target.starts_with("/api/account") {
+                json!({"ok": true, "balance": "500000000", "nonce": nonce.to_string()})
+            } else if target == target_tx {
+                remote_lookups.fetch_add(1, Ordering::SeqCst);
+                match reply {
+                    Reply::Mined => json!({"ok": true, "status": "mined", "height": mined.to_string(), "confirmations": (tip - mined + 1).to_string()}),
+                    Reply::Unknown => json!({"ok": true, "status": "unknown"}),
+                    Reply::Drop => return None,
+                    Reply::Inconsistent => json!({"ok": true, "status": "mined", "height": (tip + 1).to_string(), "confirmations": "1"}),
+                }
+            } else {
+                if method == "POST" && target == "/api/tx" {
+                    remote_posts.fetch_add(1, Ordering::SeqCst);
+                }
+                json!({"ok": false, "code": "not_found"})
+            };
+            Some(("", body))
+        }, |url| {
+            let keys = Arc::new(Keys::generate(None).unwrap());
+            let refused = "refused (E_TX_FUNDS)";
+            let mut failures = Vec::new();
+            for (case, mined, followup, reopen, legacy, faults, unknown) in [
+                ("jump and reopen", 319, 321, true, false, &[Reply::Drop][..], false),
+                ("jump in one session", 319, 321, false, false, &[Reply::Drop][..], false),
+                ("deadline and reopen", 320, 320, true, false, &[Reply::Drop][..], false),
+                ("deadline in one session", 320, 320, false, false, &[Reply::Drop][..], false),
+                ("past deadline", 320, 321, false, false, &[Reply::Drop][..], false),
+                ("inconsistent reply", 320, 320, false, false, &[Reply::Inconsistent][..], false),
+                ("two drops", 319, 321, false, false, &[Reply::Drop, Reply::Drop][..], false),
+                ("candidate 3 retry on disk", 319, 321, true, true, &[Reply::Drop, Reply::Drop][..], false),
+                ("unknown after mining", 319, 321, true, false, &[][..], true),
+            ] {
+                *lock(&state) = (200, 0, 0, Reply::Unknown);
+                lookups.store(0, Ordering::SeqCst);
+                let dir = test_dir("refusal-followup");
+                let path = dir.join("activity.json");
+                let row = json!({"kind": "sent", "id": txid, "amount": "100", "fee": "1",
+                    "nonce": "0", "time": now().to_string(), "status": refused, "raw": null});
+                std::fs::write(&path, json!({"items": [row], "seen": null, "totals": {}}).to_string()).unwrap();
+                std::fs::write(dir.join("settings.json"), r#"{"start_mining":false}"#).unwrap();
+                let open = || {
+                    let wallet = Backend::open(Config {
+                        edition: Some(Edition::Mini), data: dir.clone(), net: net.into(), test_params: vec![],
+                        genesis_time: Some(genesis), peers: vec![], pool_url: Some(url.clone()), allow_private_peers: true,
+                    }).unwrap();
+                    assert!(!wallet.take_keys(Arc::clone(&keys), Zeroizing::new(String::new()), false));
+                    wallet
+                };
+                let status = |wallet: &Backend| {
+                    let activity = wallet.call("wallet.activity", &json!({}));
+                    activity["items"].as_array().unwrap().iter().find(|row| row["id"] == txid)
+                        .unwrap()["status"].clone()
+                };
+                let mut wallet = open();
+                wallet.tick_once();
+                *lock(&state) = (mined, 0, mined, Reply::Mined);
+                wallet.tick_once();
+                assert_eq!(status(&wallet), refused, "{case}: account is still behind");
+                assert_eq!(lookups.load(Ordering::SeqCst), 2, "{case}");
+
+                if reopen {
+                    wallet.stop_engines();
+                    drop(wallet);
+                    if legacy {
+                        let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                        saved["items"][0]["refusal_check"] = json!({"until": "320", "position": "1", "retry": true});
+                        std::fs::write(&path, saved.to_string()).unwrap();
+                    }
+                    wallet = open();
+                }
+                for &fault in faults {
+                    *lock(&state) = (followup, 1, mined, fault);
+                    wallet.tick_once();
+                    assert_eq!(status(&wallet), refused, "{case}: lookup failed");
+                }
+                *lock(&state) = (followup, 1, mined, if unknown { Reply::Unknown } else { Reply::Mined });
+                wallet.tick_once();
+                let expected = if unknown { refused.to_owned() } else { format!("in block {mined}") };
+                let expected_lookups = 3 + faults.len();
+                let actual = status(&wallet);
+                let count = lookups.load(Ordering::SeqCst);
+                println!("{case}: healthy follow-up {actual}, {count} lookups");
+                if actual != expected || count != expected_lookups {
+                    failures.push(format!("{case}: expected {expected} and {expected_lookups} lookups, got {actual} and {count}"));
+                }
+                wallet.stop_engines();
+                drop(wallet);
+                *lock(&state) = (481, 1, mined, Reply::Mined);
+                let wallet = open();
+                wallet.tick_once();
+                let actual = status(&wallet);
+                let count = lookups.load(Ordering::SeqCst);
+                println!("{case}: reopened at 481 {actual}, {count} lookups");
+                if actual != expected || count != expected_lookups {
+                    failures.push(format!("{case}: after reopen expected {expected} and {expected_lookups} lookups, got {actual} and {count}"));
+                }
+                assert_eq!(posts.load(Ordering::SeqCst), 0, "{case}: no payment POSTs");
+                wallet.stop_engines();
+                drop(wallet);
+                std::fs::remove_dir_all(dir).unwrap();
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        });
+    }
+
+    #[test]
     fn desktop_rc_faucet_order_recovery_distinguishes_upgrade_history() {
         let net = "goosecoin-3-test";
         let genesis = now() as i128 - 120;
@@ -7336,9 +7472,9 @@ mod faucet_rocket_send_tests {
         let pinned = payee.clone();
         with_receipt_server(move |_, target| {
             assert!(target.starts_with("/api/status?address="), "{target}");
-            ("Set-Cookie: gf_id=upgrade123456789.0123456789abcdef01234567; Path=/; Max-Age=86400\r\n",
+            Some(("Set-Cookie: gf_id=upgrade123456789.0123456789abcdef01234567; Path=/; Max-Age=86400\r\n",
              json!({"ok": true, "mode": "live", "donation": {"address": pinned, "is_demo_placeholder": false},
-                    "rocket": {"available": true, "cost_atomic": 1_000_000, "pending_invoice": null}}))
+                    "rocket": {"available": true, "cost_atomic": 1_000_000, "pending_invoice": null}})))
         }, |url| {
             let sender = Arc::new(Keys::generate(None).unwrap());
             let other = Arc::new(Keys::generate(None).unwrap());
