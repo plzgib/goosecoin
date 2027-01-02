@@ -106,6 +106,7 @@ impl std::ops::Drop for Fixture {
 enum History {
     Single,
     Pending,
+    Pair(u64),
     SameNumber,
     DeferredBatch,
     Legacy,
@@ -132,12 +133,13 @@ impl Fixture {
         let genesis = now() as i128 - 120;
         let p = goose_wallet::params_for(NET, &[], Some(genesis)).unwrap();
         let keys = Arc::new(Keys::generate(None).unwrap());
-        let (tx, raw) = send::build_send(&p, &keys, [88; 32], 10_000_000, 1_000_000, 0).unwrap();
+        let first = if let History::Pair(n) = history { n } else { 0 };
+        let (tx, raw) = send::build_send(&p, &keys, [88; 32], 10_000_000, 1_000_000, first).unwrap();
         let id = to_hex(&tx);
         let dir = test_dir("recheck");
         let time = now();
         let mut payment = json!({"kind":"sent","amount":"10000000","fee":"1000000","id":id,
-            "nonce":"0","status":REFUSED,"time":(time-1).to_string(),"offer_tip":"200","raw":to_hex(&raw)});
+            "nonce":first.to_string(),"status":REFUSED,"time":(time-1).to_string(),"offer_tip":"200","raw":to_hex(&raw)});
         let mut rows = vec![];
         let extra = |n: u64, nonce: u64, at: u64, status: &str| {
             json!({"kind":"sent","amount":"100",
@@ -145,6 +147,15 @@ impl Fixture {
         };
         match history {
             History::Single => {}
+            History::Pair(n) => {
+                payment["status"] = json!("on its way");
+                let (tx, raw) = send::build_send(&p, &keys, [88; 32], 10_000_000, 1_000_000, n + 1).unwrap();
+                let mut second = payment.clone();
+                second["nonce"] = json!((n + 1).to_string());
+                second["id"] = json!(to_hex(&tx));
+                second["raw"] = json!(to_hex(&raw));
+                rows.push(second);
+            }
             History::Pending => rows.push(extra(1, 1, time, "on its way")),
             History::SameNumber => {
                 // The target is 16th at 200, then 17th when the number moves.
@@ -264,11 +275,15 @@ impl Fixture {
     }
 
     fn tick(&self, height: u64, used: bool, gain: u64, reply: Reply) {
+        self.account_tick(height, u64::from(used), gain, reply);
+    }
+
+    fn account_tick(&self, height: u64, nonce: u64, gain: u64, reply: Reply) {
         {
             let mut pool = lock(&self.pool);
             pool.height = height;
-            pool.nonce = u64::from(used);
-            pool.balance = START + gain - if used { COST } else { 0 };
+            pool.nonce = nonce;
+            pool.balance = START + gain - nonce * COST;
             pool.reply = reply;
         }
         self.wallet.tick_once();
@@ -587,6 +602,113 @@ fn reopen_after_absorbed() {
     f.reopen();
     f.tick(311, true, INCOME, Mined(310));
     f.expect("in block 310", CLOSED);
+}
+
+// A partial look can undo one send or find another without moving the saved account number.
+fn reopen_held(f: &mut Fixture, nonce: u64, delta: i128) {
+    let state = |f: &Fixture| {
+        let i = lock(&f.wallet.inner);
+        let seen = i.activity.seen.as_ref().unwrap();
+        let send = i.activity.items.iter().find(|x| x.id.as_ref() == Some(&f.id)).unwrap();
+        (seen.nonce, seen.pending_balance, send.absorbed)
+    };
+    let (saved, pending, absorbed) = state(f);
+    assert_eq!((saved, pending.nonce_delta, pending.out), (nonce, delta, delta * i128::from(COST)));
+    f.reopen();
+    let (number, adjustment, restored) = state(f);
+    assert_eq!((number, adjustment), (saved, pending));
+    println!("saved nonce={saved} {pending:?} absorbed={absorbed} reopened={restored}");
+}
+
+fn replaced_with_other(other: Reply, twice: bool) {
+    let mut f = Fixture::new(History::Pair(0));
+    f.tick(200, false, 0, Unknown);
+    f.tick(201, true, 0, Mined(201));
+    f.expect("in block 201", &[]);
+    lock(&f.pool).other = other;
+    f.tick(202, false, 0, Unknown);
+    f.expect("on its way", &[]);
+    reopen_held(&mut f, 1, -1);
+    if twice {
+        lock(&f.wallet.inner).activity.save(&f.dir).unwrap();
+        reopen_held(&mut f, 1, -1);
+    }
+    lock(&f.pool).other = Unknown;
+    f.tick(204, true, INCOME, Mined(203));
+    f.expect("in block 203", CLOSED);
+    f.reopen();
+    f.tick(207, true, INCOME, Mined(203));
+    f.expect("in block 203", CLOSED);
+}
+
+#[test]
+fn row_i_drop() {
+    replaced_with_other(Drop, false);
+}
+
+#[test]
+fn row_i_busy() {
+    replaced_with_other(Http(503), false);
+}
+
+#[test]
+fn row_i_two_reopens() {
+    replaced_with_other(Http(503), true);
+}
+
+#[test]
+fn row_i_lower_tip() {
+    let mut f = Fixture::start(History::Single);
+    f.tick(210, true, 0, Mined(210));
+    f.tick(212, true, 0, Mined(210));
+    f.expect("in block 210", &[]);
+    f.tick(211, false, 0, Unknown);
+    f.expect("on its way", &[]);
+    reopen_held(&mut f, 1, -1);
+    f.tick(215, true, INCOME, Mined(212));
+    f.expect("in block 212", CLOSED);
+}
+
+fn expect_other(f: &Fixture, status: &str) {
+    let activity = f.wallet.call("wallet.activity", &json!({}));
+    let other = activity["items"].as_array().unwrap().iter()
+        .find(|x| x["kind"] == "sent" && x["id"] != f.id).unwrap();
+    assert_eq!(other["status"], status);
+}
+
+#[test]
+fn row_i_only_zero_undone() {
+    let mut f = Fixture::new(History::Pair(0));
+    f.tick(200, false, 0, Unknown);
+    lock(&f.pool).other = Mined(202);
+    f.account_tick(202, 2, 0, Mined(201));
+    f.expect("in block 201", &[]);
+    expect_other(&f, "in block 202");
+    // Both blocks replaced, but only payment 0 is known to be out.
+    lock(&f.pool).other = Http(503);
+    f.tick(202, false, 0, Unknown);
+    f.expect("on its way", &[]);
+    expect_other(&f, "in block 202");
+    reopen_held(&mut f, 2, -1);
+    lock(&f.pool).other = Mined(204);
+    f.account_tick(205, 2, INCOME, Mined(203));
+    expect_other(&f, "in block 204");
+    f.expect("in block 203", CLOSED);
+}
+
+#[test]
+fn row_i_only_two_found() {
+    let mut f = Fixture::new(History::Pair(1));
+    f.tick(200, true, 0, Unknown);
+    // Both sends landed, but only payment 2 is known to be in.
+    lock(&f.pool).other = Mined(202);
+    f.account_tick(202, 3, 0, Http(503));
+    f.expect("on its way", &[]);
+    expect_other(&f, "in block 202");
+    reopen_held(&mut f, 1, 1);
+    f.account_tick(203, 3, INCOME, Mined(201));
+    expect_other(&f, "in block 202");
+    f.expect("in block 201", CLOSED);
 }
 
 fn waiting_for_lookup() -> Fixture {
