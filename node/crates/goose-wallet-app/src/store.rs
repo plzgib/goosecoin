@@ -351,8 +351,7 @@ pub struct Item {
     /// again if a node lost it or a reorganisation dropped it. A refused one keeps it while it may still land
     /// (`Backend::refused_may_land`).
     pub raw: Option<String>,
-    /// Not kept in the file: the account's number passed this send in a tick that found nothing, so what it
-    /// cost is already in the balance the wallet measures changes from.
+    /// A later receipt for this send must not count its cost and number again.
     pub absorbed: bool,
     /// Local confirmation ids prefixed with the sender address in hex.
     pub send_intents: Vec<String>,
@@ -374,6 +373,13 @@ pub struct RefusalCheck {
 }
 
 impl Item {
+    // Older files infer this from the account number. A partial look can take a send back
+    // out of the balance without moving that number, so save the exception on that send.
+    fn absorbed_by_default(&self, seen: Option<&Seen>) -> bool {
+        self.kind == "sent" && (self.status.is_pending() || self.status.refused_over_number())
+            && self.nonce.zip(seen).is_some_and(|(n, s)| n < s.nonce)
+    }
+
     /// Earlier 1.0.9 sends can also identify their sender by a send intent or the signed bytes.
     pub fn faucet_payment_sender(&self) -> Option<&str> {
         self.faucet_sender.as_deref()
@@ -609,8 +615,6 @@ fn read_activity(path: &Path) -> Read {
     let Some(list) = v.get("items").and_then(Value::as_array) else {
         return Read::Damaged;
     };
-    let mut items: Vec<Item> = list.iter().filter_map(item_of).collect();
-    let bad = list.len() - items.len();
     let seen = v.get("seen").and_then(|x| {
         let n = |k: &str| x.get(k).and_then(Value::as_str).and_then(|t| t.parse::<u64>().ok());
         let pending = |k: &str| x.get("pending_balance").and_then(|p| p.get(k))
@@ -626,14 +630,12 @@ fn read_activity(path: &Path) -> Read {
             owed_mined: n("owed_mined").unwrap_or(0), doubt: n("doubt").unwrap_or(0),
         })
     });
-    // A later receipt must not charge the same cost against the saved balance again.
-    if let Some(baseline) = &seen {
-        for item in &mut items {
-            if item.kind == "sent" && (item.status.is_pending() || item.status.refused_over_number()) {
-                item.absorbed = item.nonce.is_some_and(|n| n < baseline.nonce);
-            }
-        }
-    }
+    let items: Vec<Item> = list.iter().filter_map(|x| {
+        let mut item = item_of(x)?;
+        item.absorbed = item.absorbed_by_default(seen.as_ref()) && x.get("absorbed").and_then(Value::as_bool) != Some(false);
+        Some(item)
+    }).collect();
+    let bad = list.len() - items.len();
     let totals = v.get("totals").and_then(Value::as_object).into_iter().flatten()
         .filter_map(|(addr, v)| totals_of(v).map(|t| (addr.clone(), t)))
         .collect();
@@ -1076,6 +1078,9 @@ impl Activity {
                        "time": i.time.to_string(), "status": i.status.text(), "raw": i.raw});
                 if let Some(check) = i.refusal_check {
                     m["refusal_check"] = json!({"until": check.until.to_string(), "position": check.position.to_string(), "closed": check.closed});
+                }
+                if !i.absorbed && i.absorbed_by_default(self.seen.as_ref()) {
+                    m["absorbed"] = Value::Bool(false);
                 }
                 if let Some(tip) = i.offer_tip {
                     m["offer_tip"] = Value::String(tip.to_string());
