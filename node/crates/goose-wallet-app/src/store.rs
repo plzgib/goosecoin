@@ -356,6 +356,8 @@ pub struct Item {
     pub absorbed: bool,
     /// Local confirmation ids prefixed with the sender address in hex.
     pub send_intents: Vec<String>,
+    /// Sender of a rocket payment, kept when its signed bytes are pruned or no send intent was supplied.
+    pub faucet_sender: Option<String>,
     /// Optional faucet rocket invoice identifier durably bound to a sent payment before broadcast.
     pub faucet_invoice: Option<String>,
     /// Optional unix deadline (seconds) after which a pending faucet rocket payment is no longer
@@ -383,6 +385,13 @@ impl RefusalCheck {
 }
 
 impl Item {
+    /// Earlier 1.0.9 sends can also identify their sender by a send intent or the signed bytes.
+    pub fn faucet_payment_sender(&self) -> Option<&str> {
+        self.faucet_sender.as_deref()
+            .or_else(|| self.send_intents.first().and_then(|intent| intent.get(..64)))
+            .or_else(|| self.raw.as_deref().and_then(|raw| raw.get(2..66)))
+    }
+
     /// A send of `me`: the list is one per data folder, and another wallet may have been used in it. A line does not
     /// say whose it is, but its signed bytes do (01 §7.1: the type, then the sender).
     pub fn sent_by(&self, me: &goose_rules::hash::Addr) -> bool {
@@ -548,6 +557,7 @@ fn item_of(x: &Value) -> Option<Item> {
             .filter(|s| s.len() == 96 && s.bytes().all(|b| b.is_ascii_hexdigit()))
             .map(str::to_string)
             .collect(),
+        faucet_sender: s("faucet_sender").filter(|sender| valid_tip(sender)),
         faucet_invoice: s("faucet_invoice").filter(|v| {
             (6..=128).contains(&v.len())
                 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
@@ -1076,6 +1086,9 @@ impl Activity {
                 if !i.send_intents.is_empty() {
                     m["send_intents"] = json!(i.send_intents);
                 }
+                if let Some(sender) = &i.faucet_sender {
+                    m["faucet_sender"] = json!(sender);
+                }
                 if let Some(inv) = &i.faucet_invoice {
                     m["faucet_invoice"] = Value::String(inv.clone());
                 }
@@ -1184,6 +1197,7 @@ mod tests {
             send_intents: vec![],
             faucet_invoice: None,
             faucet_invoice_expires_at: None,
+            faucet_sender: None,
             refusal_check: None,
             offer_tip: None,
         };
@@ -1347,6 +1361,7 @@ mod tests {
             send_intents: vec![],
             faucet_invoice: None,
             faucet_invoice_expires_at: None,
+            faucet_sender: None,
             refusal_check: None,
             offer_tip: None,
         };
@@ -1376,7 +1391,7 @@ mod tests {
     fn sent(id: &str, status: Status, raw: Option<String>) -> Item {
         Item { kind: "sent".into(), amount: 5, fee: 1, other: None, id: Some(id.into()), nonce: Some(1), height: None,
                time: 9, status, raw, absorbed: false, send_intents: vec![], faucet_invoice: None, faucet_invoice_expires_at: None,
-               refusal_check: None, offer_tip: None }
+               refusal_check: None, offer_tip: None, faucet_sender: None }
     }
 
     fn damaged(dir: &std::path::Path) -> Vec<String> {
@@ -1841,6 +1856,7 @@ mod tests {
             status: Status::InBlock(n), raw: None, absorbed: false, send_intents: vec![], faucet_invoice: None, faucet_invoice_expires_at: None,
             refusal_check: None,
             offer_tip: None,
+            faucet_sender: None,
         }
     }
 

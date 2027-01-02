@@ -338,6 +338,8 @@ pub struct RecoveredPayment {
     pub to: String,
     pub amount_base: u64,
     pub created_at: u64,
+    /// A payment to keep in history without restoring an order from Activity alone.
+    pub history_only: bool,
 }
 
 /// RAII reservation held across signing, Activity persistence, and broadcast for a faucet draft.
@@ -757,9 +759,8 @@ impl Faucet {
                 let mut payment_changed = false;
                 if let Some(existing) = st.paid_invoices.iter_mut().find(|p| p.invoice_id == r.invoice_id) {
                     payment_changed = existing.txid != r.txid || existing.amount_base != r.amount_base;
-                    // 1.0.8 saved the payment but had no pending-order field.
-                    // Keep an exact match in history unless status identifies it as active.
-                    if existing.legacy_recorded && !payment_changed {
+                    // The session's wallet-scoped record takes precedence over legacy Activity.
+                    if r.history_only || (existing.legacy_recorded && !payment_changed) {
                         continue;
                     }
                     if payment_changed || existing.created_at != created {
@@ -776,9 +777,12 @@ impl Faucet {
                         amount_base: r.amount_base,
                         created_at: created,
                         dismissed: false,
-                        legacy_recorded: false,
+                        legacy_recorded: r.history_only,
                     });
                     merged = true;
+                }
+                if r.history_only {
+                    continue;
                 }
                 match self.restore_activity_order(&mut st, ep, r, payment_changed) {
                     Ok(restored) => merged |= restored,
@@ -5202,6 +5206,7 @@ mod tests {
             to: pinned.clone(),
             amount_base: 1_000_120,
             created_at: now_secs(),
+            history_only: false,
         }];
         let mut f2 = Faucet::new(dir.0.clone(), "goosecoin-3-test".into(), &params, &[], Some(1_800_000_000), Some(&ov)).unwrap();
         f2.endpoint.as_mut().unwrap().allow_payments = true;
@@ -6322,6 +6327,7 @@ mod tests {
                 to: pinned.clone(),
                 amount_base: 1_000_010,
                 created_at: base_ts + k,
+                history_only: false,
             })
             .collect();
         // Also include the newest invoice 239 as an active Activity send.
@@ -6331,6 +6337,7 @@ mod tests {
             to: pinned.clone(),
             amount_base: 1_000_010,
             created_at: base_ts + 239,
+            history_only: false,
         });
         let refused = vec!["inv_seq_0240".to_string()];
 
@@ -7852,6 +7859,7 @@ mod tests {
                 let payment = RecoveredPayment {
                     invoice_id: ID.into(), txid: txid.clone(), to: ep.address.clone(),
                     amount_base: AMOUNT, created_at: now_secs(),
+                    history_only: false,
                 };
                 if event.ends_with("reused") {
                     let (mut stale_quote, mut stale_draft) = {
@@ -8364,6 +8372,7 @@ mod tests {
             f.on_open(&s.wallet_address, &[RecoveredPayment {
                 invoice_id: "inv_overlap_01".into(), txid: txid.clone(), to: ep.address.clone(),
                 amount_base: 1_000_050, created_at: now_secs(),
+                history_only: false,
             }], &[]);
             let reopened = f.capture_session(&s.wallet_address).unwrap();
             let shown = f.status(&reopened, &json!({})).unwrap()["rocket"]["pending_invoice"].clone();
@@ -8412,6 +8421,7 @@ mod tests {
         let recovered: Vec<_> = (0..PAID_INVOICES_MAX).map(|n| RecoveredPayment {
             invoice_id: format!("inv_dismissed_{n:04}"), txid: format!("{n:064x}"), to: ep.address.clone(),
             amount_base: 1_000_050, created_at: now.saturating_sub(8 * 86_400),
+            history_only: false,
         }).collect();
         {
             let mut st = lock(&f.state);

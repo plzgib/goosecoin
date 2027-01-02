@@ -550,6 +550,7 @@ fn next_recheck_position(items: &[Item]) -> u64 {
         .saturating_add(1)
 }
 
+/// Records the lookup after `apply`: a mined refusal still carrying a check is waiting for the account.
 pub fn rechecked(items: &mut [Item], looked: &Looked) -> bool {
     let attempted: HashSet<&str> = looked.attempted.iter().chain(&looked.scanned).map(String::as_str).collect();
     if attempted.is_empty() {
@@ -561,8 +562,14 @@ pub fn rechecked(items: &mut [Item], looked: &Looked) -> bool {
     for item in items {
         let (Some(id), Some(check)) = (&item.id, &mut item.refusal_check) else { continue };
         if attempted.contains(id.as_str()) {
-            if check.retry == Some(true) || looked.tip >= check.until {
-                check.retry = Some(check.is_last(looked.tip) && !looked.answers.contains_key(id));
+            let answer = looked.answers.get(id);
+            if matches!(answer, Some(Answer::Mined { .. })) && item.nonce.is_some() {
+                // Keep the next look due even if the tip passes the window or the wallet reopens.
+                check.retry = Some(true);
+            } else if looked.tip >= check.until {
+                check.retry = Some(check.is_last(looked.tip) && answer.is_none());
+            } else if answer.is_some() {
+                check.retry = None;
             }
             check.on_load = false;
             check.position = position;
@@ -707,6 +714,7 @@ mod tests {
             send_intents: vec![],
             faucet_invoice: None,
             faucet_invoice_expires_at: None,
+            faucet_sender: None,
         }
     }
 

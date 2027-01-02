@@ -2674,6 +2674,8 @@ impl Backend {
     /// The wallet is open from here. Whether mining starts with it now; `by_setting`: the start setting counts.
     fn take_keys(&self, keys: Arc<Keys>, text: Zeroizing<String>, by_setting: bool) -> bool {
         let addr_str = keys.address();
+        let sender_hex = goose_rules::codec::to_hex(&keys.addr);
+        let is_wallet_sender = |sender: &str| sender.eq_ignore_ascii_case(&sender_hex);
         let start = {
             let mut i = lock(&self.inner);
             i.keys = Some(keys);
@@ -2691,12 +2693,20 @@ impl Backend {
                         && (!matches!(x.status, Status::Refused(_)) || x.status.refused_over_number())
                 })
                 .filter_map(|x| {
+                    let invoice_id = x.faucet_invoice.clone()?;
+                    // 1.0.8 kept signed bytes too, but had neither send intents nor an offer tip.
+                    let sender = x.faucet_payment_sender();
+                    if sender.is_some_and(|sender| !is_wallet_sender(sender)) {
+                        return None;
+                    }
                     Some(crate::faucet::RecoveredPayment {
-                        invoice_id: x.faucet_invoice.clone()?,
+                        invoice_id,
                         txid: x.id.clone()?,
                         to: x.other.clone()?,
                         amount_base: x.amount,
                         created_at: x.time,
+                        history_only: sender.is_none()
+                            || (x.faucet_sender.is_none() && x.send_intents.is_empty() && x.offer_tip.is_none()),
                     })
                 })
                 .collect();
@@ -2708,6 +2718,7 @@ impl Backend {
                     x.kind == "sent"
                         && matches!(x.status, Status::Refused(_))
                         && !x.status.refused_over_number()
+                        && x.faucet_payment_sender().is_none_or(is_wallet_sender)
                 })
                 .filter_map(|x| x.faucet_invoice.clone())
                 .collect();
@@ -3260,6 +3271,7 @@ impl Backend {
                 raw: Some(goose_rules::codec::to_hex(&raw)),
                 absorbed: false,
                 send_intents,
+                faucet_sender: faucet_invoice.as_ref().map(|_| goose_rules::codec::to_hex(&keys.addr)),
                 faucet_invoice,
                 faucet_invoice_expires_at,
                 refusal_check: None,
@@ -5516,8 +5528,8 @@ impl Backend {
                             eyes.look(&asks, h, &|id| consumed.contains(id) && sched.scan_ok(id), &offer_tips)
                         };
                         let mut i = lock(&self.inner);
-                        rechecks_changed |= tracker::rechecked(&mut i.activity.items, &looked);
                         moves = tracker::apply(&mut i.activity.items, &looked, acc.nonce);
+                        rechecks_changed |= tracker::rechecked(&mut i.activity.items, &looked);
                         unrecorded_nonce_delta = moves.landed.len() as i128 - moves.undone.len() as i128;
                         if let Some(seen) = i.activity.seen.as_mut().filter(|s| s.addr == me) {
                             if moves.out != 0 || unrecorded_nonce_delta != 0 {
@@ -5701,6 +5713,7 @@ impl Backend {
                         send_intents: vec![],
                         faucet_invoice: None,
                         faucet_invoice_expires_at: None,
+                        faucet_sender: None,
                         refusal_check: None,
                         offer_tip: None,
                     });
@@ -5768,6 +5781,7 @@ impl Backend {
                             send_intents: vec![],
                             faucet_invoice: None,
                             faucet_invoice_expires_at: None,
+                            faucet_sender: None,
                             refusal_check: None,
                             offer_tip: None,
                         });
@@ -8602,6 +8616,7 @@ mod faucet_rocket_send_tests {
                 send_intents: vec![],
                 faucet_invoice: None,
                 faucet_invoice_expires_at: None,
+                faucet_sender: None,
                 refusal_check: None,
                 offer_tip: None,
             });
