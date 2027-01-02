@@ -5495,11 +5495,8 @@ impl Backend {
                 .collect();
             let offer_tips = i.activity.items.iter().filter(|item| item.kind == "sent")
                 .filter_map(|item| Some((item.id.clone()?, item.offer_tip?))).collect();
-            let urgent: std::collections::HashSet<&str> = i.activity.items.iter()
-                .filter(|item| item.refusal_check.is_some_and(|check| check.is_urgent(tip)))
-                .filter_map(|item| item.id.as_deref()).collect();
             asks.extend(rechecks);
-            asks.sort_by_key(|(id, _)| !urgent.contains(id.as_str()));
+            sched.skipped_first(&mut asks);
             (asks, inb, consumed, offer_tips, changed)
         };
         let eyes = tracker::Eyes {
@@ -5530,7 +5527,7 @@ impl Backend {
                         let mut i = lock(&self.inner);
                         moves = tracker::apply(&mut i.activity.items, &looked, acc.nonce);
                         rechecks_changed |= tracker::rechecked(&mut i.activity.items, &looked);
-                        unrecorded_nonce_delta = moves.landed.len() as i128 - moves.undone.len() as i128;
+                        unrecorded_nonce_delta = moves.numbers;
                         if let Some(seen) = i.activity.seen.as_mut().filter(|s| s.addr == me) {
                             if moves.out != 0 || unrecorded_nonce_delta != 0 {
                                 seen.pending_balance.out += std::mem::take(&mut moves.out);
@@ -5545,16 +5542,18 @@ impl Backend {
                                 offer.superseded = true;
                             }
                         }
+                        let mut sched = lock(&self.looks);
+                        sched.after_look(&looked);
                         if looked.complete {
-                            looked_whole = !moves.conflict;
-                            undecided = moves.conflict;
-                            let mut sched = lock(&self.looks);
+                            let base = i.activity.seen.as_ref().filter(|s| s.addr == me).map(|s| s.nonce);
+                            undecided = moves.conflict || sched.owes_look(&i.activity.items, base, acc.nonce);
+                            looked_whole = !undecided;
                             sched.scanned(&looked);
                             sched.looked_in_block(&i.activity.items, h, &inb);
-                            sched.done(key, !moves.deferred && !moves.conflict);
+                            sched.done(key, !moves.deferred && !undecided);
                         } else {
                             undecided = true;
-                            lock(&self.looks).done(key, false);
+                            sched.done(key, false);
                         }
                     } else {
                         looked_whole = true;
@@ -5578,9 +5577,10 @@ impl Backend {
         };
         let closed_gain = |i: &Inner, previous: Option<&Seen>, looking| {
             previous.filter(|s| looking && i.last.is_none() && (i.closed_check || i.catching_up)
-                && s.pending_balance == PendingBalance::default()
-                && s.nonce == acc.nonce && height.is_some_and(|h| h >= s.height) && acc.balance > s.balance)
-                .map(|s| acc.balance - s.balance)
+                && i128::from(s.nonce) + s.pending_balance.nonce_delta == i128::from(acc.nonce)
+                && height.is_some_and(|h| h >= s.height))
+                .map(|s| i128::from(acc.balance) - i128::from(s.balance) + s.pending_balance.out)
+                .filter(|&gain| gain > 0)
         };
         let (read_from, last, link_from, since, check_fork) = {
             let i = lock(&self.inner);
@@ -5620,7 +5620,8 @@ impl Backend {
                 i = lock(&self.inner);
             }
             let nonce_was = i.last.map(|l| l.1);
-            if !undecided {
+            let behind = self.behind_last_look(&i.activity, &keys.addr, &st);
+            if !undecided && !behind {
                 // a send that was taken as paid when the account's number passed it, and whose number is free
                 // again (its block was replaced): the balance it paid for came back, and that is not a receipt
                 for x in i.activity.items.iter_mut().filter(|x| x.kind == "sent" && x.absorbed) {
@@ -5638,7 +5639,6 @@ impl Backend {
             }
             // a node that is behind the last look (a wallet's own node that starts empty, a pool that lags): what
             // its balance gains until it gets there was listed already, so nothing is measured from it
-            let behind = self.behind_last_look(&i.activity, &keys.addr, &st);
             let last_was = i.last;
             let balance_was = last_was.map(|l| l.0);
             if behind {
@@ -5750,9 +5750,8 @@ impl Backend {
                     income::account_for_fork(&mut seen, fork, fall, height.unwrap_or(0), |n| near(&i.activity, n));
                 }
                 // After a start or catch-up, what came in is one plain line if the blocks do not join.
-                // The account's number must stay the same, so a send made elsewhere is not taken for a receipt.
+                // Our own sends must explain every change of account number.
                 if let Some(gain) = closed_gain {
-                    let gain = i128::from(gain);
                     let (payout, mined, rest) = if look.linked {
                         mining = look.counted(gain);
                         look.after_drips(gain, 0, &mut seen)

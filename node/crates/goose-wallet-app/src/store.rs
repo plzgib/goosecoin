@@ -369,19 +369,8 @@ pub struct Item {
 pub struct RefusalCheck {
     pub until: u64,
     pub position: u64,
-    pub retry: Option<bool>,
-    /// A saved check has not yet been tried in this session. Kept in memory only.
-    pub on_load: bool,
-}
-
-impl RefusalCheck {
-    pub fn is_last(&self, tip: u64) -> bool {
-        self.retry.is_none() && (tip == self.until || (self.on_load && tip > self.until))
-    }
-
-    pub fn is_urgent(&self, tip: u64) -> bool {
-        self.retry == Some(true) || self.is_last(tip)
-    }
+    /// The node answered unknown at or after the deadline.
+    pub closed: bool,
 }
 
 impl Item {
@@ -532,8 +521,8 @@ fn item_of(x: &Value) -> Option<Item> {
         .and_then(|check| Some(RefusalCheck {
             until: check.get("until")?.as_str()?.parse().ok()?,
             position: check.get("position")?.as_str()?.parse().ok()?,
-            retry: check.get("retry").and_then(Value::as_bool),
-            on_load: true,
+            // Older retry flags did not distinguish a failed lookup from a negative answer.
+            closed: check.get("closed").and_then(Value::as_bool).unwrap_or(false),
         }));
     Some(Item {
         offer_tip: n("offer_tip").filter(|_| kind == "sent"),
@@ -620,7 +609,7 @@ fn read_activity(path: &Path) -> Read {
     let Some(list) = v.get("items").and_then(Value::as_array) else {
         return Read::Damaged;
     };
-    let items: Vec<Item> = list.iter().filter_map(item_of).collect();
+    let mut items: Vec<Item> = list.iter().filter_map(item_of).collect();
     let bad = list.len() - items.len();
     let seen = v.get("seen").and_then(|x| {
         let n = |k: &str| x.get(k).and_then(Value::as_str).and_then(|t| t.parse::<u64>().ok());
@@ -637,6 +626,14 @@ fn read_activity(path: &Path) -> Read {
             owed_mined: n("owed_mined").unwrap_or(0), doubt: n("doubt").unwrap_or(0),
         })
     });
+    // A later receipt must not charge the same cost against the saved balance again.
+    if let Some(baseline) = &seen {
+        for item in &mut items {
+            if item.kind == "sent" && (item.status.is_pending() || item.status.refused_over_number()) {
+                item.absorbed = item.nonce.is_some_and(|n| n < baseline.nonce);
+            }
+        }
+    }
     let totals = v.get("totals").and_then(Value::as_object).into_iter().flatten()
         .filter_map(|(addr, v)| totals_of(v).map(|t| (addr.clone(), t)))
         .collect();
@@ -1078,7 +1075,7 @@ impl Activity {
                        "id": i.id, "nonce": i.nonce.map(|x| x.to_string()), "height": i.height.map(|x| x.to_string()),
                        "time": i.time.to_string(), "status": i.status.text(), "raw": i.raw});
                 if let Some(check) = i.refusal_check {
-                    m["refusal_check"] = json!({"until": check.until.to_string(), "position": check.position.to_string(), "retry": check.retry});
+                    m["refusal_check"] = json!({"until": check.until.to_string(), "position": check.position.to_string(), "closed": check.closed});
                 }
                 if let Some(tip) = i.offer_tip {
                     m["offer_tip"] = Value::String(tip.to_string());

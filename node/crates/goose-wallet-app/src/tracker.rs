@@ -41,8 +41,7 @@ pub const SCAN_TRIES: u32 = 3;
 const IN_BLOCK_MAX: usize = 24;
 /// Sends refused over their number are asked about again, this many at a look.
 const RECHECK_PER_LOOK: usize = 16;
-/// A send refused over its number is asked about again at every block for this many blocks, so that one that
-/// lands after all does not go on showing "refused".
+/// How long to keep asking before an exact unknown can close a refusal.
 const RECHECK_BLOCKS: u64 = 120;
 
 pub(crate) fn definitive_send_refusal(code: &str) -> bool {
@@ -421,6 +420,8 @@ pub struct Moves {
     /// The base units the account's balance lost to sends that landed in this look, less those that left a
     /// block: what the balance change explains.
     pub out: i128,
+    /// Net account numbers explained by the costs in out.
+    pub numbers: i128,
     /// A send is in a block by the node's word but the account read just before does not show it yet:
     /// it is taken up at the next look.
     pub deferred: bool,
@@ -457,6 +458,7 @@ pub fn apply(items: &mut [Item], looked: &Looked, acc_nonce: u64) -> Moves {
                 // account's number passed it and nothing found it then) adds nothing again
                 if !x.absorbed {
                     m.out += cost;
+                    m.numbers += 1;
                 }
                 x.absorbed = false;
                 m.landed.push((x.id.clone().unwrap_or_default(), height));
@@ -483,6 +485,7 @@ pub fn apply(items: &mut [Item], looked: &Looked, acc_nonce: u64) -> Moves {
                 x.status = Status::OnItsWay;
                 x.height = None;
                 m.out -= cost;
+                m.numbers -= 1;
                 m.undone.push(x.id.clone().unwrap_or_default());
             }
             (Status::InBlock(at), Answer::Waiting | Answer::Unknown) if depth(looked.tip, at) >= DEEP => {
@@ -506,6 +509,7 @@ pub fn apply(items: &mut [Item], looked: &Looked, acc_nonce: u64) -> Moves {
                 x.refusal_check = None;
                 if !x.absorbed {
                     m.out += cost;
+                    m.numbers += 1;
                 }
                 x.absorbed = false;
                 m.landed.push((x.id.clone().unwrap_or_default(), height));
@@ -531,6 +535,10 @@ pub struct Key {
 pub struct Schedule {
     done_at: Option<Key>,
     scans: HashMap<String, u32>,
+    /// Asked in a complete look since the account number last changed.
+    covered: HashSet<String>,
+    /// Lookups cut off by a lost connection, in their original order.
+    skipped: Vec<String>,
     /// The tip height, tip id and account number the last tick saw.
     seen: Option<(u64, Option<String>, u64)>,
     /// The highest tip this run has seen.
@@ -550,7 +558,7 @@ fn next_recheck_position(items: &[Item]) -> u64 {
         .saturating_add(1)
 }
 
-/// Records the lookup after `apply`: a mined refusal still carrying a check is waiting for the account.
+/// After `apply`, rotate attempted refusals. Only a direct negative answer can end the watch.
 pub fn rechecked(items: &mut [Item], looked: &Looked) -> bool {
     let attempted: HashSet<&str> = looked.attempted.iter().chain(&looked.scanned).map(String::as_str).collect();
     if attempted.is_empty() {
@@ -558,25 +566,13 @@ pub fn rechecked(items: &mut [Item], looked: &Looked) -> bool {
     }
     let position = next_recheck_position(items);
     let mut changed = false;
-    let skipped: HashSet<&str> = looked.skipped.iter().map(String::as_str).collect();
     for item in items {
         let (Some(id), Some(check)) = (&item.id, &mut item.refusal_check) else { continue };
         if attempted.contains(id.as_str()) {
-            let answer = looked.answers.get(id);
-            if matches!(answer, Some(Answer::Mined { .. })) && item.nonce.is_some() {
-                // Keep the next look due even if the tip passes the window or the wallet reopens.
-                check.retry = Some(true);
-            } else if looked.tip >= check.until {
-                check.retry = Some(check.is_last(looked.tip) && answer.is_none());
-            } else if answer.is_some() {
-                check.retry = None;
+            if looked.exact && looked.tip >= check.until && matches!(looked.answers.get(id), Some(Answer::Unknown)) {
+                check.closed = true;
             }
-            check.on_load = false;
             check.position = position;
-            changed = true;
-        } else if check.is_last(looked.tip) && skipped.contains(id.as_str()) {
-            check.retry = Some(true);
-            check.on_load = false;
             changed = true;
         }
     }
@@ -592,6 +588,9 @@ impl Schedule {
     /// The same tip again (most ticks: the wallet ticks every few seconds, a block comes about every 30) is
     /// no sign; another block at the same height (`tip`, the tip's id) is.
     pub fn note(&mut self, height: u64, tip: Option<&str>, nonce: u64) {
+        if self.seen.as_ref().is_some_and(|(_, _, n)| *n != nonce) {
+            self.covered.clear();
+        }
         let signal = match &self.seen {
             None => true,
             Some((h, t, n)) => {
@@ -628,6 +627,30 @@ impl Schedule {
             .collect();
         v.sort();
         v.into_iter().take(IN_BLOCK_MAX).map(|(_, _, id, t)| (id, t)).collect()
+    }
+
+    pub fn after_look(&mut self, looked: &Looked) {
+        self.skipped.clone_from(&looked.skipped);
+        if looked.complete {
+            self.covered.extend(looked.attempted.iter().cloned());
+        }
+    }
+
+    pub fn skipped_first(&self, asks: &mut [(String, u64)]) {
+        if !self.skipped.is_empty() {
+            asks.sort_by_key(|(id, _)| self.skipped.iter().position(|s| s == id).unwrap_or(usize::MAX));
+        }
+    }
+
+    /// Keep the baseline until every refusal for a newly used number has had a whole look.
+    pub fn owes_look(&self, items: &[Item], base: Option<u64>, acc_nonce: u64) -> bool {
+        let Some(base) = base.filter(|&n| n < acc_nonce) else { return false };
+        items.iter().any(|item| {
+            item.kind == "sent" && item.status.refused_over_number()
+                && item.nonce.is_some_and(|n| base <= n && n < acc_nonce)
+                && item.refusal_check.is_some_and(|check| !check.closed)
+                && item.id.as_ref().is_some_and(|id| id_bytes(id).is_some() && !self.covered.contains(id))
+        })
     }
 
     /// After a whole look: these sends in a block were asked about.
@@ -670,24 +693,18 @@ impl Schedule {
         let mut changed = false;
         let mut v: Vec<_> = items
             .iter_mut()
-            .filter(|x| x.kind == "sent" && x.status.refused_over_number())
+            .filter(|x| x.kind == "sent" && x.nonce.is_some() && x.status.refused_over_number())
             .filter_map(|x| {
                 let id = x.id.as_ref().filter(|id| id_bytes(id).is_some())?;
                 let check = x.refusal_check.get_or_insert_with(|| {
                     changed = true;
-                    RefusalCheck { until, position, retry: None, on_load: false }
+                    RefusalCheck { until, position, closed: false }
                 });
-                if !check.on_load && check.retry.is_none() && tip > check.until {
-                    check.retry = Some(false);
-                    changed = true;
-                }
-                let retry = check.retry == Some(true);
-                let last = check.is_last(tip);
-                (retry || last || tip < check.until).then(|| (!(retry || last), check.position, x.time, id.clone()))
+                (!check.closed).then(|| (check.position, x.time, id.clone()))
             })
             .collect();
         v.sort_unstable();
-        let asks = v.into_iter().take(RECHECK_PER_LOOK).map(|(_, _, time, id)| (id, time)).collect();
+        let asks = v.into_iter().take(RECHECK_PER_LOOK).map(|(_, time, id)| (id, time)).collect();
         (asks, changed)
     }
 }
@@ -978,20 +995,30 @@ mod tests {
         assert_eq!(s.in_block(&v, 9 + DEEP + 5).len(), 1);
     }
 
+    fn close_after_deadline(s: &Schedule, items: &mut [Item], tip: u64, floor: u64) {
+        let (asks, _) = s.recheck(items, Some(tip), floor);
+        assert_eq!(asks.len(), 1);
+        assert!(rechecked(items, &Looked {
+            attempted: vec![asks[0].0.clone()],
+            ..looked_at(Answer::Unknown, true, tip)
+        }));
+        assert!(s.recheck(items, Some(tip), floor).0.is_empty());
+    }
+
     #[test]
     fn a_send_refused_over_its_number_is_asked_about_for_a_while() {
         let mut v = vec![item(Status::Refused("E_TX_NONCE".into()), 3, false)];
         let s = Schedule::default();
         assert_eq!(s.recheck(&mut v, Some(100), 0).0.len(), 1);
         assert_eq!(s.recheck(&mut v, Some(100 + RECHECK_BLOCKS), 0).0.len(), 1);
-        assert!(s.recheck(&mut v, Some(100 + RECHECK_BLOCKS + 1), 0).0.is_empty());
+        close_after_deadline(&s, &mut v, 100 + RECHECK_BLOCKS + 1, 0);
         assert_eq!(Schedule::default().recheck(&mut v, Some(300), 0), (vec![], false));
     }
 
     #[test]
     fn a_refusal_loaded_after_its_window_gets_one_last_check() {
         let mut v = vec![item(Status::Refused("E_TX_FUNDS".into()), 3, false)];
-        v[0].refusal_check = Some(RefusalCheck { until: 320, position: 1, retry: None, on_load: true });
+        v[0].refusal_check = Some(RefusalCheck { until: 320, position: 1, closed: false });
         let s = Schedule::default();
         let (asks, _) = s.recheck(&mut v, Some(400), 0);
         assert_eq!(asks.len(), 1);
@@ -1000,9 +1027,18 @@ mod tests {
             ..looked_at(Answer::Unknown, true, 400)
         }));
         let check = v[0].refusal_check.unwrap();
-        assert_eq!(check.retry, Some(false));
-        assert!(!check.on_load);
+        assert!(check.closed);
         assert_eq!(s.recheck(&mut v, Some(401), 0), (vec![], false));
+
+        let dir = std::env::temp_dir().join(format!("goose-closed-refusal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut activity = crate::store::Activity::default();
+        activity.items = v;
+        activity.save(&dir).unwrap();
+        let mut reopened = crate::store::Activity::load(&dir);
+        assert_eq!(reopened.items.len(), 1);
+        assert_eq!(Schedule::default().recheck(&mut reopened.items, Some(402), 0), (vec![], false));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1012,7 +1048,7 @@ mod tests {
             let s = Schedule::default();
             assert!(watched(&v, &s, 100).is_empty());
             assert_eq!(s.recheck(&mut v, Some(100), 0).0.len(), 1, "{status}");
-            assert!(s.recheck(&mut v, Some(100 + RECHECK_BLOCKS + 1), 0).0.is_empty());
+            close_after_deadline(&s, &mut v, 100 + RECHECK_BLOCKS + 1, 0);
             let answer = Answer::Mined { height: 101, confirmations: 1 };
             assert_eq!(apply(&mut v, &looked(answer, true), 4).landed.len(), 1);
             assert_eq!(v[0].status, Status::InBlock(101));
@@ -1086,7 +1122,7 @@ mod tests {
         s.note(400, None, 0);
         assert_eq!(s.recheck(&mut v, Some(400), 400).0.len(), 1);
         assert_eq!(s.recheck(&mut v, Some(400 + RECHECK_BLOCKS), 400).0.len(), 1);
-        assert!(s.recheck(&mut v, Some(400 + RECHECK_BLOCKS + 1), 400).0.is_empty());
+        close_after_deadline(&s, &mut v, 400 + RECHECK_BLOCKS + 1, 400);
     }
 
     #[test]
