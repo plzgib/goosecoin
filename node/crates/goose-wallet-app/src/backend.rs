@@ -7159,6 +7159,256 @@ mod faucet_rocket_send_tests {
         Some((method, target, body))
     }
 
+    fn with_receipt_server(
+        reply: impl Fn(&str, &str) -> (&'static str, Value) + Send + 'static,
+        run: impl FnOnce(String),
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            while let Err(std::sync::mpsc::TryRecvError::Empty) = stopped.try_recv() {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                };
+                stream.set_nonblocking(false).unwrap();
+                let Some((method, target, _)) = read_http(&stream) else { continue };
+                let (headers, body) = reply(&method, &target);
+                let body = body.to_string();
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        run(url);
+        drop(stop);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn desktop_rc_refusal_receipt_survives_a_deferred_lookup() {
+        #[derive(Default)]
+        struct Node {
+            tip: u64,
+            nonce: u64,
+            mined: Option<u64>,
+            advance_on_lookup: bool,
+            lookups: usize,
+            posts: usize,
+        }
+
+        let net = "goosecoin-3-test";
+        let genesis = now() as i128 - 120;
+        let params = goose_wallet::params_for(net, &[], Some(genesis)).unwrap();
+        let chain = goose_rules::codec::to_hex(&params.chain_id());
+        let txid = "ab".repeat(32);
+        let target_tx = format!("/api/tx?id={txid}");
+        let node = Arc::new(Mutex::new(Node::default()));
+        let remote = Arc::clone(&node);
+        with_receipt_server(move |method, target| {
+            let mut n = lock(&remote);
+            let body = if target.starts_with("/api/status") {
+                json!({"ok": true, "chain_id": chain, "height": n.tip.to_string(), "tip": format!("{:064x}", n.tip), "time": now().to_string()})
+            } else if target.starts_with("/api/account") {
+                json!({"ok": true, "balance": "500000000", "nonce": n.nonce.to_string()})
+            } else if target == target_tx {
+                n.lookups += 1;
+                if std::mem::take(&mut n.advance_on_lookup) {
+                    n.tip += 1;
+                }
+                match n.mined {
+                    Some(height) => json!({"ok": true, "status": "mined", "height": height.to_string(), "confirmations": (n.tip - height + 1).to_string()}),
+                    None => json!({"ok": true, "status": "unknown"}),
+                }
+            } else {
+                n.posts += usize::from(method == "POST" && target == "/api/tx");
+                json!({"ok": false, "code": "not_found"})
+            };
+            ("", body)
+        }, |url| {
+            let keys = Arc::new(Keys::generate(None).unwrap());
+            let refused = "refused (E_TX_FUNDS)";
+            let mut failures = Vec::new();
+            for (case, deferred_tip, next_tip, race, reopen, mined) in [
+                ("before deadline", 319, 319, false, false, Some(319)),
+                ("at deadline", 320, 320, false, false, Some(320)),
+                ("reopen at deadline", 320, 320, false, true, Some(320)),
+                ("tip advances during lookup", 320, 321, true, false, Some(321)),
+                ("reopen after tip advances during lookup", 320, 321, true, true, Some(321)),
+                ("skip the deadline", 319, 321, false, false, Some(319)),
+                ("reopen after skipping the deadline", 319, 321, false, true, Some(319)),
+                ("still unknown", 320, 321, false, false, None),
+            ] {
+                *lock(&node) = Node { tip: 200, ..Node::default() };
+                let dir = test_dir("refusal-deadline");
+                let record = json!({"kind": "sent", "id": txid, "amount": "100", "fee": "1",
+                    "other": addr::encode(&[71; 32]), "nonce": "0", "height": null,
+                    "time": now().to_string(), "status": refused, "raw": null});
+                std::fs::write(dir.join("activity.json"),
+                    json!({"items": [record], "seen": null, "totals": {}}).to_string()).unwrap();
+                std::fs::write(dir.join("settings.json"), r#"{"start_mining":false}"#).unwrap();
+                let open = || {
+                    let wallet = Backend::open(Config {
+                        edition: Some(Edition::Mini), data: dir.clone(), net: net.into(),
+                        test_params: vec![], genesis_time: Some(genesis), peers: vec![],
+                        pool_url: Some(url.clone()), allow_private_peers: true,
+                    }).unwrap();
+                    assert!(!wallet.take_keys(Arc::clone(&keys), Zeroizing::new(String::new()), false));
+                    wallet
+                };
+                let status = |wallet: &Backend| {
+                    let activity = wallet.call("wallet.activity", &json!({}));
+                    activity["items"].as_array().unwrap().iter().find(|row| row["id"] == txid)
+                        .unwrap()["status"].clone()
+                };
+                let mut wallet = open();
+                wallet.tick_once();
+                assert_eq!(status(&wallet), refused, "{case}: refusal starts at 200");
+                {
+                    let mut n = lock(&node);
+                    assert_eq!(n.lookups, 1, "{case}: the first lookup starts the window");
+                    n.tip = deferred_tip;
+                    n.mined = mined;
+                    n.advance_on_lookup = race;
+                }
+                wallet.tick_once();
+                assert_eq!(lock(&node).lookups, 2, "{case}: stale account lookup ran");
+                assert_eq!(status(&wallet), refused, "{case}: still waiting for the account");
+                if reopen {
+                    wallet.stop_engines();
+                    drop(wallet);
+                    wallet = open();
+                }
+                {
+                    let mut n = lock(&node);
+                    n.tip = next_tip;
+                    n.nonce = u64::from(mined.is_some());
+                }
+                wallet.tick_once();
+                let expected = mined.map_or_else(|| refused.to_owned(), |height| format!("in block {height}"));
+                let actual = status(&wallet);
+                let lookups = lock(&node).lookups;
+                let expected_lookups = if mined.is_some() { 3 } else { 2 };
+                println!("{case}: fresh account {actual}, {lookups} lookups");
+                if actual != expected || lookups != expected_lookups {
+                    failures.push(format!("{case}: expected {expected} and {expected_lookups} lookups, got {actual} and {lookups}"));
+                }
+                wallet.stop_engines();
+                drop(wallet);
+                lock(&node).tip += 1;
+                let wallet = open();
+                wallet.tick_once();
+                let actual = status(&wallet);
+                println!("{case}: later reopen {actual}, {} lookups", lock(&node).lookups);
+                if actual != expected || lock(&node).lookups != expected_lookups {
+                    failures.push(format!("{case}: after a later reopen expected {expected} and {expected_lookups} lookups, got {actual} and {}", lock(&node).lookups));
+                }
+                assert_eq!(lock(&node).posts, 0, "{case}");
+                wallet.stop_engines();
+                drop(wallet);
+                std::fs::remove_dir_all(dir).unwrap();
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        });
+    }
+
+    #[test]
+    fn desktop_rc_faucet_order_recovery_distinguishes_upgrade_history() {
+        let net = "goosecoin-3-test";
+        let genesis = now() as i128 - 120;
+        let params = goose_wallet::params_for(net, &[], Some(genesis)).unwrap();
+        let recipient = [71; 32];
+        let payee = addr::encode(&recipient);
+        let pinned = payee.clone();
+        with_receipt_server(move |_, target| {
+            assert!(target.starts_with("/api/status?address="), "{target}");
+            ("Set-Cookie: gf_id=upgrade123456789.0123456789abcdef01234567; Path=/; Max-Age=86400\r\n",
+             json!({"ok": true, "mode": "live", "donation": {"address": pinned, "is_demo_placeholder": false},
+                    "rocket": {"available": true, "cost_atomic": 1_000_000, "pending_invoice": null}}))
+        }, |url| {
+            let sender = Arc::new(Keys::generate(None).unwrap());
+            let other = Arc::new(Keys::generate(None).unwrap());
+            let sender_hex = goose_rules::codec::to_hex(&sender.addr);
+            let chain = goose_rules::codec::to_hex(&params.chain_id());
+            let amount = 1_000_050u64;
+            let fee = 1_000;
+            let (txid, raw) = send::build_send(&params, &sender, recipient, amount, fee, 0).unwrap();
+            let txid = goose_rules::codec::to_hex(&txid);
+            let raw = goose_rules::codec::to_hex(&raw);
+            let invoice = "inv_upgrade_001";
+            let created = now().saturating_sub(60);
+            let session_path = |dir: &std::path::Path, wallet: &str| {
+                let key = format!("v1|{net}|{chain}|{url}|{payee}|{wallet}");
+                let hash = goose_rules::codec::to_hex(&goose_update::sha256(key.as_bytes()));
+                dir.join(format!("faucet-session-{}.json", &hash[..24]))
+            };
+            let mut failures = Vec::new();
+            for (case, mined, provenance, same_wallet, legacy_session, pending) in [
+                ("old confirmed with session", true, "legacy", true, true, false),
+                ("old confirmed without session", true, "legacy", true, false, false),
+                ("old confirmed with another wallet", true, "legacy", false, true, false),
+                ("old payment still on its way", false, "legacy", true, false, false),
+                ("new payment on its way", false, "intent", true, false, true),
+                ("new payment already in a block", true, "intent", true, false, true),
+                ("new payment without an intent", true, "offer tip", true, false, true),
+                ("new payment after pruning signed bytes", true, "sender", true, false, true),
+                ("new payment with another wallet", true, "intent", false, false, false),
+            ] {
+                let dir = test_dir("faucet-upgrade");
+                let keys = if same_wallet { &sender } else { &other };
+                let address = keys.address();
+                let session = session_path(&dir, &address);
+                let status = if mined { "in block 123" } else { "on its way" };
+                let mut record = json!({"kind": "sent", "id": txid, "amount": amount.to_string(), "fee": fee.to_string(),
+                    "other": payee, "nonce": "0", "height": mined.then_some("123"), "time": created.to_string(),
+                    "status": status, "raw": (!mined || provenance == "offer tip").then_some(&raw),
+                    "faucet_invoice": invoice, "faucet_invoice_expires_at": (created + 300).to_string()});
+                match provenance {
+                    "intent" => record["send_intents"] = json!([format!("{}{}", sender_hex, "12".repeat(16))]),
+                    "offer tip" => record["offer_tip"] = json!("120"),
+                    "sender" => record["faucet_sender"] = json!(sender_hex),
+                    _ => {}
+                }
+                std::fs::write(dir.join("activity.json"),
+                    json!({"items": [record], "seen": null, "totals": {}}).to_string()).unwrap();
+                if legacy_session {
+                    let original_address = sender.address();
+                    std::fs::write(session_path(&dir, &original_address), json!({"version": 1, "origin": url, "pinned_address": payee,
+                        "wallet_address": original_address, "paid_invoices": [{"invoice_id": invoice, "txid": txid,
+                        "amount_base": amount, "created_at": created}]}).to_string()).unwrap();
+                }
+                for opening in 1..=2 {
+                    let wallet = Backend::open_with_faucet(Config {
+                        edition: Some(Edition::Mini), data: dir.clone(), net: net.into(),
+                        test_params: vec![], genesis_time: Some(genesis), peers: vec![],
+                        pool_url: Some(url.clone()), allow_private_peers: true,
+                    }, true, Some(crate::faucet::DevOverride {
+                        origin: url.clone(), address: payee.clone(), rocket_unit_base: None,
+                    })).unwrap();
+                    assert!(!wallet.take_keys(Arc::clone(keys), Zeroizing::new(String::new()), false));
+                    let activity = wallet.call("wallet.activity", &json!({}));
+                    assert!(activity["items"].as_array().unwrap().iter()
+                        .any(|row| row["id"] == txid && row["status"] == status), "{case}: {activity}");
+                    let faucet = wallet.call("faucet.status", &json!({}));
+                    assert_eq!(faucet["ok"], true, "{case}: {faucet}");
+                    let order = &faucet["rocket"]["pending_invoice"];
+                    println!("{case}, open {opening}: Activity {status}, pending {}", !order.is_null());
+                    if order.is_object() != pending {
+                        failures.push(format!("{case}, open {opening}: expected pending {pending}, got {order}"));
+                    }
+                    if pending {
+                        assert_eq!(order["confirmation_unavailable"], true, "{case}: {order}");
+                        assert_eq!(order["paid_txid"], txid, "{case}: {order}");
+                    }
+                    assert!(session.is_file(), "{case}: the faucet saved its session");
+                    wallet.stop_engines();
+                }
+                std::fs::remove_dir_all(dir).unwrap();
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        });
+    }
+
     #[test]
     fn confirm_reuses_its_activity_record() {
         check_confirmation_receipt(
