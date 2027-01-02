@@ -157,6 +157,8 @@ fn large_pages_wanted() -> bool {
 
 static CLASSIC: AtomicBool = AtomicBool::new(false);
 static CLASSIC_GEN: AtomicU64 = AtomicU64::new(0);
+/// Last dataset pages and whether huge pages were asked for. None until a dataset is built.
+static LAST_PAGES: Mutex<Option<(Pages, bool)>> = Mutex::new(None);
 
 /// Classic mining: mine as wallet 1.0.0 did, for a computer where the newer ways do not help. No huge
 /// pages, no pipelined hashing, and the dataset is kept while the
@@ -191,6 +193,38 @@ fn pages_note(pages: Pages, asked: bool) -> &'static str {
         Pages::Normal if !asked => "huge pages off (GOOSE_RANDOMX_LARGE_PAGES=off)",
         Pages::Normal if cfg!(windows) => "huge pages off: Windows refused large pages (this account needs \"Lock pages in memory\", or memory is fragmented; see docs/HUGE-PAGES.md)",
         Pages::Normal => "huge pages off (see docs/HUGE-PAGES.md to mine faster)",
+    }
+}
+
+fn note_pages(pages: Pages, asked: bool) {
+    *LAST_PAGES.lock().unwrap_or_else(|e| e.into_inner()) = Some((pages, asked));
+}
+
+/// What the Mine tab shows beside the thread count: `on`, `off`, `unavailable` or `unknown`, and advice.
+/// The wallet never turns huge pages on or off by itself.
+pub fn huge_pages() -> (&'static str, &'static str) {
+    match *LAST_PAGES.lock().unwrap_or_else(|e| e.into_inner()) {
+        None => (
+            "unknown",
+            "Start mining to see whether this PC gave huge pages. The wallet does not change that.",
+        ),
+        Some((Pages::Large, _)) => ("on", "Huge pages are on. Nothing to change."),
+        Some((Pages::Transparent, _)) => (
+            "on",
+            "The kernel was asked for transparent huge pages. Full huge pages need reserved pages; see docs/HUGE-PAGES.md. The wallet does not change that.",
+        ),
+        Some((Pages::Normal, false)) => (
+            "off",
+            "Huge pages were not asked for (classic mining, or GOOSE_RANDOMX_LARGE_PAGES=off). The wallet does not turn them on.",
+        ),
+        Some((Pages::Normal, true)) if cfg!(windows) => (
+            "unavailable",
+            "Windows refused large pages. This account needs Lock pages in memory, or memory is fragmented. The wallet does not change system policy. See docs/HUGE-PAGES.md.",
+        ),
+        Some((Pages::Normal, true)) => (
+            "unavailable",
+            "This PC did not give huge pages. The wallet does not change system settings. See docs/HUGE-PAGES.md.",
+        ),
     }
 }
 
@@ -232,6 +266,7 @@ impl FastStore {
                 let t = Instant::now();
                 match std::panic::catch_unwind(|| Dataset::new(&c, flags, threads)) {
                     Ok(Ok(ds)) => {
+                        note_pages(ds.pages(), large);
                         log::info(&format!(
                             "RandomX fast mode: dataset built in {:.1} s, {}",
                             t.elapsed().as_secs_f64(),

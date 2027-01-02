@@ -295,19 +295,19 @@ def test_N5_a_node_that_hears_the_cheap_branch_first_ends_on_the_honest_chain(ne
     for _ in range(2881):
         if first is None and c.headers.next_target() == P.POW_LIMIT:
             first = True
-        c.accept(c.build(miner, time=c.headers.tip_time + (60 if first else 120)))
+        c.accept(c.build(miner, time=c.headers.tip_time + (30 if first else 60)))
     for _ in range(3001):
-        h.accept(h.build(miner, time=h.headers.tip_time + 60))
-    assert c.height == 1541 and h.height == 1601
+        h.accept(h.build(miner, time=h.headers.tip_time + 30))
+    assert c.height == 2981 and h.height == 3101
     now = t_old + 95_000
     off = ["--clock-offset", str(now - int(time.time()))]
     fake = net.node("fake", alone=True, rate_scale=1000, extra=ND + off).start()
     honest = net.node("honest", alone=True, rate_scale=1000, extra=ND + off).start()
-    assert fake.post_blocks(c.blocks).count("accepted") == 1541
-    assert honest.post_blocks(h.blocks).count("accepted") == 1601
+    assert fake.post_blocks(c.blocks).count("accepted") == 2981
+    assert honest.post_blocks(h.blocks).count("accepted") == 3101
     x = net.node("x", peers=[fake.url], extra=ND + off).start()
-    assert converge([x], 1541, tip_id(P, c.blocks[-1]), 90), (x.tip(), x.read_log()[-1500:])
+    assert converge([x], 2981, tip_id(P, c.blocks[-1]), 90), (x.tip(), x.read_log()[-1500:])
     x.stop()
     x2 = net.node("x", peers=[fake.url, honest.url], extra=ND + off).start()
-    assert converge([x2], 1601, tip_id(P, h.blocks[-1]), 90), (x2.tip(), x2.read_log()[-1500:])
+    assert converge([x2], 3101, tip_id(P, h.blocks[-1]), 90), (x2.tip(), x2.read_log()[-1500:])
     assert x2.state_root() == honest.state_root()

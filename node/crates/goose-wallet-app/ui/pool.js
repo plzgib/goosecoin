@@ -72,7 +72,7 @@ const GOOSE_POOL = (() => {
     set('#pGpu', `<div class="k cap">This PC</div><div class="gn"><div><b>${run ? 'A Kessler task is running' : gpuWord === 'On' ? 'Waiting for a Kessler task' : 'GPU science is ' + gpuWord.toLowerCase() + ' on this PC'}</b><span class="sd">${sci && sci.temp_c != null ? x.num(sci.temp_c) + ' °C · ' : ''}${x.esc(sci && sci.note && sci.note !== sci.link_note ? sci.note : 'Science runs only while you keep it on.')}</span></div>${prog != null ? `<div class="pm g"><i style="width:${pct(prog)}"></i></div>` : ''}</div>
       <div class="strip">${st('YOUR GPU', prog != null ? pct(prog) : '–', run ? 'task done' : 'no task now', 'sci') + st('GPU effort', sci && sci.gpu_pct_live !== false ? x.num(sci.gpu_pct) + '%' : '–', '', 'sci cap')
       + st('RECENT FINISHED TASKS', th == null ? '–' : x.num(th), th == null || td == null ? '' : `in the last hour · ${x.num(td)} in the last 24 h, from the tasks BOINC still lists`, 'sci wide')}</div>
-      ${mineLine(sci, W)}<div class="sd"><a class="link" href="#science">Science tab</a>: the switch, the pause and the GPU dial live there.</div>`);
+      ${mineLine(sci, W)}${x.scienceDisabledReason() ? '' : '<div class="sd"><a class="link" href="#science">Science tab</a>: the switch, the pause and the GPU dial live there.</div>'}`);
     const bl = s && Array.isArray(s.recent_blocks) ? s.recent_blocks.slice(0, 10) : [];
     set('#pBlocks', bl.length ? bl.map(blockRow).join('') : `<p class="pnote">${s ? 'No pool blocks recorded yet.' : P.err ? 'The goose pool is not answering.' : 'Asking the goose pool…'}</p>`);
     set('#pBlocksN', bl.length ? '% = effort, under 100 is lucky' : '');

@@ -1,6 +1,6 @@
 [package]
 name = "goose-vectors"
-version = "1.0.8"
+version = "1.0.9"
 edition = "2021"
 publish = false
 description = "Runs spec/vectors against goose-rules and prints the same lines as chain3/vecgen/run.py"

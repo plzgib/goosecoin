@@ -74,6 +74,11 @@ blocks of the explorer's. A node still catching up passes once it has caught up.
 A program on the same computer can read the same from the node's `/local/status` (it needs the token in the
 node's data folder): the field `advertise` holds `asked`, `listed` and each peer's last answer.
 
+`/local/status` also includes a counts-only `net` object (`open_conns`, `max_conns`, `open_addrs`, counts of
+distinct normalized client addresses that received 2xx answers on `/p2p/`, `/api/` and `/pool/` in the last
+5 minutes up to `inbound_max_addrs` per surface, outbound peer table counts, and refusal counters; no visitor
+addresses are returned).
+
 ## Good to know
 
 - A node that does not advertise still helps: it follows the chain and serves anyone who names it with `--peer`.

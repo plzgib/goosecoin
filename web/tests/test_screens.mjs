@@ -95,7 +95,10 @@ await click('activity');
 check(el('#sheet-root').innerHTML.includes('data-b="held">–<') && el('#sheet-root').innerHTML.includes('data-b="drip">–<'), 'no 0.00 where no balance was read');
 listeners.refused.forEach((fn) => fn({ id: 'c'.repeat(64), code: 'nonce_used_elsewhere' }));
 const said = [...els.values()].map((e) => e.innerHTML).find((h) => h.startsWith('<b>A send was refused'));
-check(said.includes('Check with the person you paid before you pay again.') && !said.includes('never'), `the refusal does not say too much (${said})`);
+check(said.includes('Payment status may still change.') && said.includes('Check with the person you paid before you pay again.') && !/did not land|stays in your wallet|never/.test(said), 'the toast explains a provisional payment status');
+listeners.refused.forEach((fn) => fn({ id: 'd'.repeat(64), code: 'E_TX_FEE' }));
+const grouped = [...els.values()].map((e) => e.innerHTML).find((h) => h.startsWith('<b>2 sends were refused'));
+check(grouped?.includes('Payment status may still change.') && !/did not land|stays in your wallet/.test(grouped), 'a grouped toast preserves the provisional status');
 state = 'locked';
 await click('lock');
 check(el('#root').innerHTML.includes('data-form="unlock"') && toasts() === 0, `"Lock now" takes the toasts, with their amounts and addresses, off the screen (${toasts()} left)`);
@@ -238,6 +241,236 @@ async function poolWarning() {
     calls.filter((name) => name === 'pool.health').length === count, 'new wallet setup stays clear even when health would warn');
 }
 
+// Resolve the tab's flat author rules, with viewport and forced-colors media, specificity and source order.
+// The browser probe covers paint, system colors and real hover behavior.
+const navRules = [];
+{
+  const css = readFileSync(join(UI, 'app.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const blocks = [];
+  for (const [, open, body] of css.matchAll(/([^{}]*)\{|([^{}]*)\}/g)) {
+    if (open !== undefined) { blocks.push(open.trim()); continue; }
+    const selector = blocks.pop();
+    const declarations = [...body.matchAll(/(?:^|;)\s*(--[\w-]+|background(?:-color)?|color|forced-color-adjust)\s*:\s*([^;]+)/g)];
+    if (selector && !selector.startsWith('@') && declarations.length) {
+      navRules.push({ selectors: selector.split(',').map(s => s.trim()), declarations, media: blocks.map(s => s.slice(7)) });
+    }
+  }
+}
+function navColors(tab, width, forced, hover) {
+  const fitsMedia = query => query.split(',').some(part => part.trim().split(/\s+and\s+/).every(test => {
+    if (test === '(forced-colors:active)') return forced;
+    const size = /^\((min|max)-(width|height):\s*(\d+)px\)$/.exec(test);
+    if (!size) return false;
+    const actual = size[2] === 'width' ? width : 900;
+    return size[1] === 'min' ? actual >= +size[3] : actual <= +size[3];
+  }));
+  const winning = new Map();
+  if (hover) tab.setAttribute('data-test-hover', '');
+  for (const { selectors, declarations, media } of navRules) {
+    if (!media.every(fitsMedia)) continue;
+    for (const selector of selectors) {
+      const inherited = selector === ':root';
+      if (!inherited && !tab.matches(selector.replaceAll(':hover', '[data-test-hover]'))) continue;
+      const tokens = selector.replace(/:not\(([^()]*)\)/g, '$1').match(/\[[^\]]+\]|[#.:]?[\w-]+/g) || [];
+      const weight = inherited ? -1 : tokens.reduce((n, t) => n + (t[0] === '#' ? 10000 : '.[:'.includes(t[0]) ? 100 : 1), 0);
+      for (const [, property, value] of declarations) {
+        if (inherited && !property.startsWith('--')) continue;
+        const key = property === 'background' ? 'background-color' : property;
+        const rank = weight + (/!important\s*$/.test(value) ? 1000000 : 0);
+        if (!winning.has(key) || rank >= winning.get(key).rank) winning.set(key, { rank, value: value.replace(/!important\s*$/, '').trim() });
+      }
+    }
+  }
+  tab.removeAttribute('data-test-hover');
+  const get = key => winning.get(key)?.value;
+  const resolve = value => value?.replace(/^var\((--[\w-]+)\)$/, (_, key) => get(key));
+  return { color: resolve(get('color')), bg: resolve(get('background-color')) || 'transparent', adjust: get('forced-color-adjust') };
+}
+function tabContrast(color, bg) {
+  const luminance = hex => hex.slice(1).match(/../g).map(pair => parseInt(pair, 16) / 255)
+    .map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+    .reduce((n, v, i) => n + v * [0.2126, 0.7152, 0.0722][i], 0);
+  if (![color, bg].every(v => /^#[\da-f]{6}$/i.test(v))) return 0;
+  const a = luminance(color), b = luminance(bg);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+function checkNavHover(tab, nav, state) {
+  if (!tab) return check(false, `${nav} has a ${state} tab to hover`);
+  const width = nav === '#rail' ? 1280 : 390;
+  for (const forced of [false, true]) {
+    const mode = forced ? 'forced colors' : 'normal colors';
+    const rest = navColors(tab, width, forced, false), hover = navColors(tab, width, forced, true);
+    if (state === 'disabled') {
+      check(hover.bg === 'transparent' && hover.bg === rest.bg, `${nav} disabled Science has no hover background in ${mode}`);
+    } else if (state === 'selected') {
+      const legible = forced ? hover.bg === 'Highlight' && hover.color === 'HighlightText' && hover.adjust === 'none'
+        : tabContrast(hover.color, hover.bg) >= 4.5;
+      check(hover.bg === rest.bg && hover.color === rest.color && legible,
+        `${nav} selected tab keeps its readable colors on hover in ${mode} (${hover.color} on ${hover.bg})`);
+    } else {
+      check(hover.bg !== rest.bg && (forced || tabContrast(hover.color, hover.bg) >= 4.5),
+        `${nav} unselected tab gets a readable hover background in ${mode}`);
+    }
+  }
+}
+
+const quietSky = { createSky: () => ({ readColors() {}, setLevel() {}, setData() {}, setShown() {}, resize() {} }) };
+
+async function scienceAvailability() {
+  const reason = 'Science is unavailable on macOS.';
+  El.prototype.getContext = () => null;   // the Pool scene does not draw in the stand-in page
+  try {
+    for (const mac of [true, false]) {
+      const p = domPage('#science', {
+        GOOSE_SKY: quietSky,
+        performance: { now: () => 0 }, devicePixelRatio: 1, setTimeout: () => 0,
+        goose: {
+          on() {},
+          call: async (name) => {
+            if (name === 'app.info') return { edition: 'mini', wallet: 'open', net: NET, address: to,
+              ...(mac ? { science_disabled_reason: reason } : {}) };
+            if (name === 'science.status') return mac ? { gpu: 'off', client: 'none', note: reason }
+              : { gpu: 'on', client: 'bundled', boinc: 'connected', account: 'signed in', team_state: 'joined' };
+            if (name === 'pool.stats') return { blocks: { day: 0 } };
+            return {};
+          },
+        },
+      });
+      for (const f of SCRIPTS) if (f !== 'sky.js') p.run(f);
+      await p.settle(5);
+      const $ = (sel) => p.document.querySelector(sel), tab = () => p.document.body.dataset.tab;
+      const follow = el => { p.click(el); const href = el.getAttribute('href'); if (href) p.go(href); };
+      check(tab() === (mac ? 'wallet' : 'science'), `${mac ? 'Mac' : 'default'} handles a restored Science route`);
+
+      for (const nav of ['#rail', '#tabbar']) {
+        const entry = $(`${nav} [data-tab="science"]`);
+        check(entry?.textContent === 'Science' && entry.getAttribute('aria-disabled') === (mac ? 'true' : null),
+          `${nav} keeps Science visible with its platform state`);
+        check(entry?.getAttribute('href') === (mac ? null : '#science') && entry.getAttribute('tabindex') === null,
+          `${nav} contributes a Science Tab stop only when science is available`);
+        p.go('wallet');
+        if (entry) follow(entry);
+        check(tab() === (mac ? 'wallet' : 'science'), `${nav} follows a Science click only when it is available`);
+        checkNavHover(entry, nav, mac ? 'disabled' : 'selected');
+        if (!mac) checkNavHover($(`${nav} [data-tab="wallet"]`), nav, 'unselected');
+      }
+      p.go('wallet');
+      check(!!$('#rb-s [data-act="sci-toggle"]') === !mac && !!$('#rb-m [data-act="mine-toggle"]'),
+        'the bottom bar offers the Science switch only when available and keeps the Mining switch');
+      const pill = $('.rb-pill');
+      check(mac ? !pill : !pill?.hidden && pill?.getAttribute('href') === '#science',
+        'the Kessler pill links to Science only when available');
+      if (pill) follow(pill);
+      check(tab() === (mac ? 'wallet' : 'science'), 'the Kessler pill opens Science only when available');
+
+      p.go('settings');
+      await p.settle(5);
+      check(!!$('.st-kes [data-act="sx-setup"]') === !mac, 'Settings offers Kessler setup only when science is available');
+      const link = $('.st-kes [data-act="sx-golink"]');
+      check(!!link === !mac, 'the Kessler setup jump appears only when science is available');
+      const oldLink = p.document.createElement('button');
+      oldLink.dataset.act = 'sx-golink';
+      p.click(link || oldLink);
+      check(tab() === (mac ? 'settings' : 'science'), 'a Kessler setup click opens Science only when available');
+
+      p.go('pool');
+      await p.settle(5);
+      const poolLink = $('#pGpu a[href="#science"]');
+      check(!!poolLink === !mac, 'the Pool tab links to Science only when available');
+      if (poolLink) follow(poolLink);
+      check(tab() === (mac ? 'pool' : 'science'), 'the Pool jump opens Science only when available');
+
+      for (const hash of ['science', 'science/anything']) {
+        p.go('settings');
+        p.go(hash);
+        check(tab() === (mac ? 'wallet' : 'science'), `${hash} opens only when science is available`);
+      }
+    }
+  } finally {
+    delete El.prototype.getContext;
+  }
+}
+
+async function scienceMoves() {
+  const allowed = 'goose1placeholder', refused = 'That other wallet address was refused.';
+  const linkNote = 'A Kessler move is waiting.';
+  const boot = (mac, link) => {
+    const linked = link === 'linked' || link === 'move waiting';
+    let status = { gpu: 'off', client: 'none', linked, link, user: link === 'none' ? null : '1234',
+      allow_move_to: linked ? allowed : null, code: '[goose:example]', link_note: link === 'move waiting' ? linkNote : '' };
+    const calls = [], events = {};
+    const p = domPage(mac ? '#settings' : '#science', {
+      GOOSE_SKY: quietSky, setTimeout: () => 0,
+      goose: {
+        on: (name, fn) => { events[name] = fn; },
+        call: async (name, args) => {
+          if (name === 'app.info') return { edition: 'mini', wallet: 'open', net: NET, address: to,
+            ...(mac ? { science_disabled_reason: 'Science is unavailable on macOS.' } : {}) };
+          if (name === 'science.status') return status;
+          if (name === 'science.allow_move') {
+            calls.push(args);
+            if (args.to === 'goose1refused') throw new Error(refused);
+            status = { ...status, allow_move_to: args.to };
+            return status;
+          }
+          return {};
+        },
+      },
+    });
+    for (const f of SCRIPTS) if (f !== 'sky.js') p.run(f);
+    return { p, calls, events, $: sel => p.document.querySelector(sel) };
+  };
+
+  for (const link of ['linked', 'move waiting']) {
+    const { p, calls, events, $ } = boot(true, link);
+    await p.settle(5);
+    const form = $('[data-form="sci-allow"]'), card = $('#sci-link'), msg = () => $('#lk-allow-s')?.textContent;
+    check(p.document.body.dataset.tab === 'settings' && !!form, `Mac ${link}: Allow a move is reachable in Settings`);
+    check(link === 'move waiting' ? card?.getAttribute('role') === 'alert' && card.textContent.includes(linkNote)
+      : card?.textContent.includes('Kessler@Home user 1234 pays this wallet'), `Mac ${link}: Settings shows the link status`);
+    check(msg()?.includes(allowed) && $('#lk-clear')?.hidden === false, `Mac ${link}: shows the previously allowed address and Clear`);
+    check(!$('#rb-s [data-act="sci-toggle"]') && !$('.st-kes') && !$('[data-form="sci-link"]'), `Mac ${link}: Settings offers neither Science start nor linking`);
+    if (!form) continue;
+
+    if (link === 'linked') {
+      const field = $('#lk-to');
+      field.focus(); p.type(field, to);
+      events.science_move({ user: '1234' });
+      check(card.getAttribute('role') === 'alert' && $('#lk-to')?.value === to && p.document.activeElement === $('#lk-to'),
+        'Mac Settings paints a move event immediately and preserves the typed address and focus');
+      await p.settle(5);
+    }
+    p.type($('#lk-to'), ' ' + to.toUpperCase() + ' ');
+    p.submit($('[data-form="sci-allow"]'));
+    await p.settle(5);
+    check(calls.at(-1)?.to === to, `Mac ${link}: Allow sends science.allow_move with the address`);
+    check(msg()?.includes(to) && $('#lk-to').value === '' && !$('#lk-clear').hidden, `Mac ${link}: Allow repaints from the reply`);
+
+    p.type($('#lk-to'), 'goose1refused');
+    p.submit($('[data-form="sci-allow"]'));
+    await p.settle(5);
+    check(msg() === refused && $('#lk-allow-s').classList.contains('bad'), `Mac ${link}: shows the command refusal`);
+
+    p.click($('#lk-clear'));
+    await p.settle(5);
+    check(calls.at(-1)?.to === null, `Mac ${link}: Clear sends science.allow_move with null`);
+    check($('#lk-clear').hidden && !msg().includes(to) && msg() !== refused, `Mac ${link}: Clear repaints from the reply`);
+  }
+  for (const link of ['none', 'waiting for the code']) {
+    const { p, $ } = boot(true, link);
+    await p.settle(5);
+    check(!$('[data-form="sci-allow"]') && !$('[data-form="sci-link"]') && !$('[data-act="lk-stop"]') && !$('[data-act="lk-copy"]'),
+      `Mac ${link}: Settings offers no move or linking controls`);
+  }
+
+  const { p, $ } = boot(false, 'linked');
+  await p.settle(5);
+  check(!!$('[data-form="sci-allow"]'), 'without the platform flag, Science shows Allow a move');
+  p.go('settings');
+  await p.settle(5);
+  check(!$('#sci-link') && !$('[data-form="sci-allow"]'), 'without the platform flag, Settings has no move controls');
+}
+
 async function mockPoolAndPayout() {
   const demo = (search) => {
     let time = 0;
@@ -290,7 +523,113 @@ async function mockPoolAndPayout() {
     'the mock faucet payout feed renders the fictional address');
 }
 
+const finalPaymentCodes = ['E_TX_AMOUNT', 'E_TX_FEE', 'E_TX_ADDR', 'E_TX_KEY', 'E_TX_SIG'];
+async function paymentReview(status, { back = false, returnDuringSigning = false, reconciled = false, unconfirmed = false } = {}) {
+  const events = {}, sent = [], id = 'a'.repeat(64);
+  let items = [], quotes = 0, intent, finish, unlocked = true;
+  const signing = new Promise(resolve => { finish = resolve; });
+  const p = domPage('', {
+    goose: {
+      on: (event, fn) => { events[event] = fn; },
+      call: async (name, args) => {
+        if (name === 'app.info') return { edition: 'mini', wallet: unlocked ? 'open' : 'locked', net: NET, address: 'goose1sender' };
+        if (name === 'wallet.check_address') return { address: args.to, own: false };
+        if (name === 'wallet.quote') {
+          intent = (++quotes).toString(16).padStart(32, '0');
+          return { amount_goose: args.amount, fee_goose: '0.01', total_goose: '0.51', enough: true, intent_id: intent };
+        }
+        if (name === 'wallet.activity') return { items };
+        if (name === 'wallet.send') {
+          sent.push(args.intent_id);
+          if (returnDuringSigning) await signing;
+          const warnings = reconciled || unconfirmed ? ['The node did not answer. The send is saved and offered again every minute; do not send it again.'] : [];
+          return { id, amount_goose: '0.5', status, warnings };
+        }
+        return {};
+      },
+    },
+  });
+  for (const f of SCRIPTS) if (f !== 'raid.js') p.run(f);
+  const $ = (sel) => p.document.querySelector(sel);
+  await p.settle();
+  p.click($('[data-act="send"]'));
+  await p.settle();
+  p.type($('#s-to'), to);
+  p.type($('#s-amt'), '0.5');
+  await new Promise(resolve => setTimeout(resolve, 400));
+  p.submit($('form[data-form="send-review"]'));
+  if (back) {
+    p.click($('[data-act="send-back"]'));
+    await new Promise(resolve => setTimeout(resolve, 400));
+    check(Boolean($('form[data-form="send-review"]')) && sent.length === 0, 'returning to the draft leaves it unsent');
+    p.submit($('form[data-form="send-review"]'));
+  }
+  const reviewed = intent;
+  const confirm = () => {
+    const button = $('#s-now');
+    if (button) p.document.on.click.forEach(fn => fn({ target: button, detail: 0, preventDefault() {} }));
+  };
+  check(Boolean($('#s-now')), 'the send review opens');
+  confirm();
+  await p.settle();
+  const title = () => $('#sheet-body')?.querySelector('h2')?.textContent;
+  const message = () => $('#sheet-body')?.querySelector('.donetxt')?.textContent;
+  if (returnDuringSigning) {
+    check($('[data-act="send-back"]')?.disabled, 'Back is disabled while signing');
+    p.click($('[data-act="send-back"]'));
+    confirm();
+    await p.settle();
+    const form = $('form[data-form="send-review"]');
+    if (form) { p.submit(form); confirm(); await p.settle(); }
+    check(sent.length === 1 && $('#s-now-l')?.textContent === 'Signing…', 'the current review stays open while signing');
+    finish();
+    await p.settle();
+    check(title() === 'Sent' && message()?.includes('Activity shows the block.'), 'the completed review shows the normal receipt');
+  } else if (finalPaymentCodes.some(code => status === `refused (${code})`)) {
+    check(title() === 'A send was refused' && message() === 'The chain will never take it.', 'the receipt explains a final result');
+    items = [{ kind: 'sent', id: 'b'.repeat(64), status: 'in block 41', height: 41, amount_goose: '0.5', other: to }];
+    events.block({ height: 41 });
+    await p.settle();
+    check(title() === 'A send was refused', 'another Activity record leaves the result as it was');
+  } else {
+    if (reconciled) {
+      check(Boolean($('#sheet-body .warn')), 'the original receipt explains the missing reply');
+      items = [
+        { kind: 'sent', id: 'b'.repeat(64), status: 'in block 41', height: 41, amount_goose: '0.5', other: to },
+        { kind: 'sent', id, status: 'refused (nonce_used_elsewhere)', amount_goose: '0.5', other: to },
+      ];
+      events.block({ height: 41 });
+      await p.settle();
+      check(title() === 'Waiting for confirmation' && message() === 'Check with the person you paid before you pay again.', 'the receipt explains the current result');
+      check(!$('#sheet-body .warn'), 'the receipt clears the previous warning');
+    } else if (status === 'refused (nonce_used_elsewhere)') {
+      check(title() === 'Waiting for confirmation' && message() === 'Check with the person you paid before you pay again.', 'the receipt explains the nonce result');
+    } else {
+      check(title() === 'Waiting for confirmation' && message()?.includes('It can still appear in a block.'), 'the receipt explains a pending result');
+    }
+    items = [{ kind: 'sent', id, status: 'in block 42', height: 42, amount_goose: '0.5', other: to }];
+    events.block({ height: 42 });
+    await p.settle();
+    confirm();
+    await p.settle();
+    check(title() === 'Paid' && message()?.includes('arrived in block 42.'), 'the send review shows the paid receipt');
+  }
+  check(sent.length === 1 && sent[0] === reviewed, `one send was confirmed (${sent.length} calls)`);
+  unlocked = false;
+  await events.locked({ why: 'idle' });
+  await p.settle();
+  check(!title() && Boolean($('form[data-form="unlock"]')), 'locking dismisses the payment receipt');
+}
+
+for (const [status, actions] of [
+  ...['E_TX_FUNDS', 'E_TX_NONCE', 'nonce_used_elsewhere', ...finalPaymentCodes].map(code => [`refused (${code})`, {}]),
+  ['on its way', { back: true, returnDuringSigning: true }],
+  ['on its way', { reconciled: true }],
+  ['on its way', { unconfirmed: true }],
+]) await paymentReview(status, actions);
 await poolWarning();
+await scienceAvailability();
+await scienceMoves();
 await mockPoolAndPayout();
 console.log(`wallet screens: ${ok} checks passed, ${bad} failed`);
 process.exit(bad ? 1 : 0);

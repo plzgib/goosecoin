@@ -367,6 +367,7 @@ const GOOSE_FAUCET = (() => {
     const secsLeft = inv.in_grace ? 0 : Math.ceil((inv.expires_at_ms - Date.now()) / 1000);
     return Boolean(
       !inv.paid_txid &&
+      !inv.confirmation_unavailable &&
       !inv.in_grace &&
       secsLeft > 15 &&
       isRocketPayReady(st) &&
@@ -535,6 +536,7 @@ const GOOSE_FAUCET = (() => {
       rkNoticeTimer: 0,
       checkBusy: false,
       prepBusy: false,
+      claimChecks: 0,
       claimCheckErrors: 0,
       lastStatusAt: 0,
       mutationSeq: 0,
@@ -1096,7 +1098,7 @@ const GOOSE_FAUCET = (() => {
               }
             }
           }
-        } else if (!st.launchHold.busy) {
+        } else if (!st.launchHold.busy && !hasActivePaidKoFor(st)) {
           rp.koActive = false;
           clearPaidKoExpiredLatch(rp);
           rp.koGrantId = '';
@@ -1118,7 +1120,8 @@ const GOOSE_FAUCET = (() => {
             expires_at_ms: Date.now() + (Number.isFinite(expSecs) && expSecs >= 0 ? expSecs : 0) * 1000,
           });
           if (rp.invoice.paid_txid) rememberRocketTx(rp.invoice.paid_txid);
-          if (rp.invoice.paid_txid || rp.invoice.in_grace) scheduleInvoicePoll(3500);
+          if (rp.invoice.confirmation_unavailable) clearTimeout(st.invTimer);
+          else if (rp.invoice.paid_txid || rp.invoice.in_grace) scheduleInvoicePoll(3500);
         } else if (rp.invoice) {
           const wasPaid = Boolean(rp.invoice.paid_txid);
           rp.invoice = null;
@@ -1160,6 +1163,7 @@ const GOOSE_FAUCET = (() => {
 
     if (st.scene) st.scene.maybeLoadBoughtRocket();
 
+    if (a.phase === 'holding' && isTimerLocked(a)) disarmSneak();
     if (a.phase !== 'sneaking' && a.phase !== 'carrying' && a.phase !== 'holding' && a.phase !== 'grabbed' && a.phase !== 'bitten') {
       const locked = isTimerLocked(a);
       a.phase = locked ? 'locked' : 'ready';
@@ -1691,6 +1695,7 @@ const GOOSE_FAUCET = (() => {
       const inv = rp.invoice;
       const secsLeft = inv.in_grace ? 0 : Math.max(0, Math.ceil((inv.expires_at_ms - Date.now()) / 1000));
       const paid = Boolean(inv.paid_txid);
+      const unavailable = inv.confirmation_unavailable;
       const canPay = canPayRocketInvoice(st, inv);
       const qtyNum = Math.max(1, Number(inv.quantity) || 1);
       const qtyLabel = `${qtyNum} ${qtyNum === 1 ? 'Rocket' : 'Rockets'}`;
@@ -1707,16 +1712,17 @@ const GOOSE_FAUCET = (() => {
               <div class="gf-confirm-copy">
                 <div class="gf-confirm-title-row">
                   <b>Payment sent</b>
-                  <span class="gf-confirm-pill">Watching</span>
+                  ${unavailable ? '' : '<span class="gf-confirm-pill">Watching</span>'}
                 </div>
-                <p>Waiting for ${PX.esc(confWord)} on-chain.</p>
+                ${unavailable ? '' : `<p>Waiting for ${PX.esc(confWord)} on-chain.</p>`}
               </div>
             </div>
-            <p class="gf-confirm-sub">Rockets hoist automatically once confirmed.</p>
-            <div class="gf-confirm-bar" aria-hidden="true"><span></span></div>
+            ${unavailable
+              ? '<p class="gf-confirm-sub">Dismissing keeps the payment in your wallet history.</p>'
+              : '<p class="gf-confirm-sub">Rockets hoist automatically once confirmed.</p><div class="gf-confirm-bar" aria-hidden="true"><span></span></div>'}
             ${txShort ? `<div class="gf-confirm-tx"><span class="gf-rocket-field-lab">Transaction</span><span class="mono" translate="no">${PX.esc(txShort)}</span></div>` : ''}
           </div>`
-        : (() => {
+        : unavailable ? '' : (() => {
             const isWarn = inv.in_grace || secsLeft <= 90 || isTimerLocked(st.app);
             const msg = inv.in_grace
               ? 'Window ended — do not pay; waiting for an earlier transaction.'
@@ -1728,8 +1734,10 @@ const GOOSE_FAUCET = (() => {
             return `<div class="gf-watch-box${isWarn ? ' warn' : ''}">${PX.esc(msg)}</div>`;
           })();
       html = `<div class="gf-feed-head">
-          <div><p class="eyebrow">Launchpad rocket</p><h3>${paid ? 'Confirming Order' : inv.in_grace ? 'Order expired' : 'Ready to Pay'}</h3></div>
-          <span class="gf-chip y mono" id="gf-inv-exp">${inv.in_grace ? 'Grace' : fmtMmSs(secsLeft)}</span>
+          <div><p class="eyebrow">Launchpad rocket</p>
+            ${unavailable ? '<h3>Can’t Confirm Order</h3>' : `<h3>${paid ? 'Confirming Order' : inv.in_grace ? 'Order expired' : 'Ready to Pay'}</h3>`}
+          </div>
+          ${unavailable ? '' : `<span class="gf-chip y mono" id="gf-inv-exp">${inv.in_grace ? 'Grace' : fmtMmSs(secsLeft)}</span>`}
         </div>
         <div class="gf-back-body">
           <div class="gf-rocket-field-row">
@@ -1740,13 +1748,18 @@ const GOOSE_FAUCET = (() => {
           </div>
           ${pinAddr ? `<div class="gf-rocket-field-row"><div class="gf-rocket-field-meta"><span class="gf-rocket-field-lab">Trusted faucet address</span><span class="mono gf-rocket-addr-val" translate="no">${PX.esc(pinAddr)}</span></div></div>` : ''}
           ${statusHtml}
-          ${(!paid && !inv.in_grace) ? `<button type="button" class="btn go" id="gf-inv-pay"${canPay ? '' : ' disabled'}>Pay with Wallet</button>` : ''}
-          ${!paid ? '<div class="gf-back-foot-row"><button type="button" class="btn sm" id="gf-inv-cancel">Cancel Order</button></div>' : ''}
+          ${(!paid && !inv.in_grace && !unavailable) ? `<button type="button" class="btn go" id="gf-inv-pay"${canPay ? '' : ' disabled'}>Pay with Wallet</button>` : ''}
+          ${!paid || unavailable ? `<div class="gf-back-foot-row">
+            <button type="button" class="btn sm" id="gf-inv-cancel">${unavailable ? 'Dismiss' : 'Cancel Order'}</button>
+            ${unavailable ? '<button type="button" class="btn sm" id="gf-inv-check">Check again</button>' : ''}
+          </div>` : ''}
         </div>`;
       bind = () => {
         const payB = $('#gf-inv-pay'), canB = $('#gf-inv-cancel');
         if (payB) payB.addEventListener('click', () => startRocketPaymentFlow(inv));
         if (canB) canB.addEventListener('click', cancelActiveInvoice);
+        const checkB = $('#gf-inv-check');
+        if (checkB) checkB.addEventListener('click', () => pollInvoiceOnce(true));
       };
     } else {
       const maxQty = Math.min(2, Math.max(1, rp.buyableRemaining));
@@ -2018,8 +2031,9 @@ const GOOSE_FAUCET = (() => {
   async function pollInvoiceOnce(manual) {
     const st = ST;
     if (!isAliveState(st) || !st.app.rocketPaid.invoice || st.checkBusy) return;
-    st.checkBusy = true;
     const inv = st.app.rocketPaid.invoice;
+    if (inv.confirmation_unavailable && !manual) return;
+    st.checkBusy = true;
     const invHandle = inv.invoice;
     try {
       const r = await PX.call('faucet.rocket.check', { invoice: invHandle });
@@ -2075,13 +2089,25 @@ const GOOSE_FAUCET = (() => {
         renderRocketCard();
         return;
       }
-      inv.in_grace = Boolean(r.in_grace);
-      inv.expires_at_ms = Date.now() + (Number(r.expires_in_secs) || 0) * 1000;
+      const current = st.app.rocketPaid.invoice;
+      if (r.confirmation_unavailable) {
+        st.mutationSeq += 1;
+        current.confirmation_unavailable = true;
+        clearTimeout(st.invTimer);
+        renderBackFace();
+        renderRocketCard();
+        return;
+      }
+      current.confirmation_unavailable = false;
+      current.in_grace = Boolean(r.in_grace);
+      current.expires_at_ms = Date.now() + (Number(r.expires_in_secs) || 0) * 1000;
       renderBackFace();
-      if (inv.paid_txid || inv.in_grace) scheduleInvoicePoll(4500);
+      if (current.paid_txid || current.in_grace) scheduleInvoicePoll(4500);
     } catch (e) {
       const msg = String((e && e.message) || e || '').toLowerCase();
-      if (isAliveState(st) && msg.includes('unknown rocket invoice')) {
+      const current = isAliveState(st) && st.app.rocketPaid.invoice;
+      if (!current || current.invoice !== invHandle) return;
+      if (!current.paid_txid && msg.includes('unknown rocket invoice')) {
         st.mutationSeq += 1;
         st.app.rocketPaid.invoice = null;
         st.app.rocketPaid.selectedQty = 0;
@@ -2091,10 +2117,8 @@ const GOOSE_FAUCET = (() => {
         pullStatus(false);
         return;
       }
-      if (manual && isAliveState(st)) PX.oops(e);
-      if (isAliveState(st) && st.app.rocketPaid.invoice && st.app.rocketPaid.invoice.invoice === invHandle) {
-        scheduleInvoicePoll(9000);
-      }
+      if (manual) PX.oops(e);
+      if (!current.confirmation_unavailable) scheduleInvoicePoll(9000);
     } finally {
       if (isAliveState(st)) st.checkBusy = false;
     }
@@ -3310,6 +3334,7 @@ const GOOSE_FAUCET = (() => {
     if (a.goose.koLeft <= 0) a.goose.speech = 'HEY! MY EGG!';
     let isKoClaim = isKoEligibleAt(st, performance.now());
     PENDING_CLAIM = { address: currentAddress(), round, busy: true }; // busy: being prepared or on its way
+    st.claimChecks = 0;
     st.claimCheckErrors = 0;
     updateMeterUI();
     syncOverlayAndHud();
@@ -3601,26 +3626,28 @@ const GOOSE_FAUCET = (() => {
         pullStatus(false);
         return;
       }
-      scheduleClaimCheck(4500);
+      retryClaimCheck(st, round, 4500);
     } catch (e) {
       if (!isAliveState(st) || st.app.attemptToken !== round) return;
       st.claimCheckErrors += 1;
-      const gone = String((e && e.message) || e || '').includes('unknown or expired round');   // the wallet dropped it: one more look, for an answer still on its way
-      if (st.claimCheckErrors >= (gone ? 2 : 12)) {
-        if (PENDING_CLAIM.round === round) PENDING_CLAIM = { address: '', round: null };
-        st.mutationSeq += 1;
-        st.app.attemptToken = null;
-        st.app.heldEggType = null;
-        st.app.pendingVerification = false;
-        st.app.verifyingClaim = false;
-        st.app.phase = isTimerLocked(st.app) ? 'locked' : 'ready';
-        PX.toast('Could not verify payout', 'Check your wallet balance or refresh status before trying again.', 6000, 'calm');
-        renderAll();
-        pullStatus(false);
-        return;
-      }
-      scheduleClaimCheck(gone ? 1000 : 6000);
+      const gone = String((e && e.message) || e || '').includes('unknown or expired round');
+      const stop = gone && st.claimCheckErrors >= 2;
+      retryClaimCheck(st, round, gone ? 1000 : 6000, stop);
     }
+  }
+
+  function retryClaimCheck(st, round, delay, stop = false) {
+    if (++st.claimChecks < 12 && !stop) return scheduleClaimCheck(delay);
+    if (PENDING_CLAIM.round === round) PENDING_CLAIM = { address: '', round: null };
+    st.mutationSeq += 1;
+    st.app.attemptToken = null;
+    st.app.heldEggType = null;
+    st.app.pendingVerification = false;
+    st.app.verifyingClaim = false;
+    st.app.phase = isTimerLocked(st.app) ? 'locked' : 'ready';
+    PX.toast('Could not verify payout', 'Check your wallet balance or refresh status before trying again.', 6000, 'calm');
+    renderAll();
+    pullStatus(false);
   }
 
   function ensureConfirmWatches(st) {
@@ -3724,9 +3751,12 @@ const GOOSE_FAUCET = (() => {
         entry.inFlight = false;
       }
       if (isAliveState(st) && entry.active && map[round] === entry) {
-        // Adaptive backoff: 15s for the first 10 minutes, then 60s indefinitely until terminal resolution!
-        const nextDelayMs = entry.polls < 40 ? 15000 : 60000;
-        entry.timer = setTimeout(poll, nextDelayMs);
+        // Keep the entry registered so periodic status cannot restart a paused watch.
+        if (entry.polls >= 40) {
+          PX.toast('Could not verify payout', 'The faucet is confirming your last payout. Check wallet Activity before trying again.', 6000, 'calm');
+          return;
+        }
+        entry.timer = setTimeout(poll, 15000);
       }
     };
     entry.timer = setTimeout(poll, 15000);

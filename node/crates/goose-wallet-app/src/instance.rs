@@ -108,14 +108,26 @@ fn request_waits(data: &Path) -> bool {
 /// (`mark_quitting`) and lets go of the lock when it ends (the claim then succeeds and drops the old note).
 /// If neither happens within `patience` the note is left for the running wallet and the start ends.
 pub fn claim_or_ask(data: &Path, patience: Duration) -> Result<Claim, String> {
+    claim_or_ask_with(data, || {
+        let end = Instant::now() + patience;
+        move || {
+            if Instant::now() >= end {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            true
+        }
+    })
+}
+
+fn claim_or_ask_with<W: FnMut() -> bool>(data: &Path, start_waiting: impl FnOnce() -> W) -> Result<Claim, String> {
     if claim(data)? == Claim::Mine {
         return Ok(Claim::Mine);
     }
     ask_to_show(data)
         .map_err(|e| format!("the wallet is already running, and could not be asked to show its window: {e}"))?;
-    let end = Instant::now() + patience;
-    while Instant::now() < end {
-        std::thread::sleep(Duration::from_millis(200));
+    let mut retry = start_waiting();
+    while retry() {
         if claim(data)? == Claim::Mine {
             return Ok(Claim::Mine);
         }
@@ -186,36 +198,29 @@ mod tests {
             .open(d2.join(LOCK))
             .unwrap();
         holder.lock().unwrap();
-        let t = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(500));
+        let claimed = claim_or_ask_with(&d2, || || {
+            assert!(request_waits(&d2));
             holder.unlock().unwrap();
+            true
         });
-        assert_eq!(claim_or_ask(&d2, Duration::from_secs(10)).unwrap(), Claim::Mine);
-        t.join().unwrap();
+        assert_eq!(claimed.unwrap(), Claim::Mine);
         assert!(!request_waits(&d2), "the claim dropped the note it had left");
         release();
         // a holder that keeps the folder and does not read: the note stays, after the patience
         let holder = File::options().write(true).open(d2.join(LOCK)).unwrap();
         holder.lock().unwrap();
-        assert_eq!(claim_or_ask(&d2, Duration::from_millis(600)).unwrap(), Claim::Running);
+        assert_eq!(claim_or_ask_with(&d2, || || false).unwrap(), Claim::Running);
         assert!(request_waits(&d2));
-        // a holder that reads the note at once: delivered, the start ends without waiting out the patience
-        let reader = {
-            let d2 = d2.clone();
-            std::thread::spawn(move || {
-                for _ in 0..100 {
-                    std::thread::sleep(Duration::from_millis(50));
-                    if take_request(&d2) {
-                        return true;
-                    }
-                }
-                false
-            })
-        };
-        let t0 = Instant::now();
-        assert_eq!(claim_or_ask(&d2, Duration::from_secs(20)).unwrap(), Claim::Running);
-        assert!(t0.elapsed() < Duration::from_secs(10));
-        assert!(reader.join().unwrap());
+        assert!(take_request(&d2));
+        let mut delivered = false;
+        let claimed = claim_or_ask_with(&d2, || || {
+            assert!(!delivered, "the start waited again after delivery");
+            delivered = take_request(&d2);
+            assert!(delivered, "the holder found the new request");
+            true
+        });
+        assert_eq!(claimed.unwrap(), Claim::Running);
+        assert!(delivered);
         holder.unlock().unwrap();
         let _ = std::fs::remove_dir_all(&d2);
         let _ = std::fs::remove_dir_all(&d);

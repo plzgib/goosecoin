@@ -179,18 +179,17 @@ fn stage(name: &str, sends: u8) -> Stage {
     w.tick();
     // the wallet's node moves to the other branch before the income is in it, and the minute's offer comes just then
     post(&near.1, &theirs[..3]);
-    let offered = || {
-        w.offer_sends_again_now();
-        w.tick();
-    };
-    offered();
-    post(&near.1, &theirs[3..]);
-    offered();
     let s = Stage { p, tmp, w, near, far };
-    assert_eq!(
-        s.statuses(),
-        ["refused (E_TX_FUNDS)", "refused (E_TX_NONCE)"][..sends.into()]
-    );
+    let expected = &["refused (E_TX_FUNDS)", "refused (E_TX_NONCE)"][..sends.into()];
+    wait("wallet to record the refusals before the income returns", || {
+        s.w.offer_sends_again_now();
+        s.w.tick();
+        s.statuses() == expected
+    });
+    post(&s.near.1, &theirs[3..]);
+    s.w.offer_sends_again_now();
+    s.w.tick();
+    assert_eq!(s.statuses(), expected);
     // the peer moves later, when the income is there: it drops nothing
     post(&s.far.1, &theirs);
     assert_eq!((waiting(&s.near.0).len(), waiting(&s.far.0).len()), (0, sends.into()));

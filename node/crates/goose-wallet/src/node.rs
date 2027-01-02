@@ -22,6 +22,21 @@ pub struct Account {
     pub raw: Map<String, Value>,
 }
 
+pub enum CallError {
+    NoAnswer(String),
+    InvalidAnswer(String),
+    Refused { status: u16, code: String },
+}
+
+impl std::fmt::Display for CallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoAnswer(detail) | Self::InvalidAnswer(detail) => write!(f, "the node did not answer: {detail}"),
+            Self::Refused { code, .. } => write!(f, "the node refused: {code}"),
+        }
+    }
+}
+
 fn num(o: &Map<String, Value>, k: &str) -> Result<u64, String> {
     o.get(k)
         .and_then(Value::as_str)
@@ -45,6 +60,10 @@ impl NodeClient {
 
     /// Any call on the node (or its pool, /pool/): the answer object when the status is 200.
     pub fn call(&self, method: &str, target: &str, body: Option<&Value>) -> Result<Map<String, Value>, String> {
+        self.call_with_status(method, target, body).map_err(|error| error.to_string())
+    }
+
+    pub fn call_with_status(&self, method: &str, target: &str, body: Option<&Value>) -> Result<Map<String, Value>, CallError> {
         let (st, obj, _) = fetch(
             &self.scheme,
             &self.host,
@@ -56,11 +75,17 @@ impl NodeClient {
             false,
             &self.lim,
         )
-        .map_err(|e| format!("the node did not answer: {e}"))?;
+        .map_err(|e| {
+            if e.kind == "bad_answer" {
+                CallError::InvalidAnswer(e.to_string())
+            } else {
+                CallError::NoAnswer(e.to_string())
+            }
+        })?;
         if st != 200 {
             // only the node's short code is passed on (letters, digits, "_"; 32 at most), never its free text:
             // what a node or pool writes must not show on the wallet's screens in the wallet's voice
-            return Err(format!("the node refused: {}", refusal_code(obj.get("error"))));
+            return Err(CallError::Refused { status: st, code: refusal_code(obj.get("error")) });
         }
         Ok(obj)
     }
