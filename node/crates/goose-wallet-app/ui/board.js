@@ -7,7 +7,7 @@
    app.js hands in its helpers (x) when it draws the tab: nothing here talks to window.goose by itself. */
 'use strict';
 const GOOSE_BOARD = (() => {
-  const B = { x: null, t: null, at: 0, err: false, shown: null, flew: false, fly: null, tok: 0, shape: '', chartW: 0 };
+  const B = { x: null, t: null, at: 0, err: false, shown: null, flew: false, fly: null, tok: 0, shape: '', chartW: 0, chartH: 0 };
   const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const dayText = d => { const t = new Date(d * 86400000); return t.getUTCDate() + ' ' + MON[t.getUTCMonth()]; };
   const big = n => n == null ? '–' : n >= 1e9 ? (n / 1e9).toFixed(2) + ' B' : n >= 1e6 ? (n / 1e6).toFixed(n >= 1e8 ? 0 : n >= 1e7 ? 1 : 2) + ' M' : n >= 1e4 ? Math.round(n / 1e3) + ' k' : B.x.num(n);
@@ -41,7 +41,7 @@ const GOOSE_BOARD = (() => {
   const toTop = t => { const A = allAbove(t); if (!A || !A.length) return null; const p = A.map(r => pass(t, r)); return p.some(d => d == null) ? null : Math.max(...p); };
 
   function view(x) {
-    B.x = x; B.flew = false; B.shown = null; B.fly = null; B.tok++; B.shape = ''; B.chartW = 0;
+    B.x = x; B.flew = false; B.shown = null; B.fly = null; B.tok++; B.shape = ''; B.chartW = B.chartH = 0;
     return x.head('Leaderboard', 'Team 79 on Kessler@Home, and its climb to number 1.', '<a class="pill plink" href="#pool">Pool</a>') + `<div class="page lbview">
       <div class="lb-top">
         <section class="lb-hero" aria-labelledby="lbRank"><div class="lb-sky" id="lbSky"></div>
@@ -168,12 +168,14 @@ const GOOSE_BOARD = (() => {
   }
 
   /* ---------- the climb: the place each day (up is better, steps because places are whole), then at today's pace ---------- */
+  const chartHeight = host => Math.max(170, Math.min(300, host.clientHeight));
   function chart(t) {
     const host = B.x.$('#lbFig'); if (!host) return;
     const H = t && Array.isArray(t.history) ? t.history.filter(d => d.rank > 0) : [];
     if (H.length < 3) { host.innerHTML = `<p class="lb-note">${t && H.length ? `Tracking since ${dayText(H[0].day)}: the line grows here, one point a day.` : 'The line of the team\'s place grows here, one point a day.'}</p>`; return; }
     B.chartW = host.clientWidth;
-    const card = host.closest('.lb-chart'), W = Math.max(280, host.clientWidth || 520), Hh = Math.max(170, Math.min(300, (card ? card.clientHeight : 0) - 52)), L = 38, Rp = 14, T = 14, Bm = 24;
+    B.chartH = chartHeight(host);
+    const W = Math.max(280, B.chartW || 520), Hh = B.chartH, L = 38, Rp = 14, T = 14, Bm = 24;
     const P = H.length >= 7 && t.rank > 1 ? ahead(t, Math.min(30, Math.max(7, Math.round(H.length * 0.6)))) : null;
     const nAll = H.length - 1 + (P ? P.length - 1 : 0), lo = 1, hi = Math.max(...H.map(d => d.rank));
     const yv = r => T + (Hh - T - Bm) * (Math.log(r) / Math.log(Math.max(2, hi)));   // log: the last places up to #1 get the room
@@ -201,11 +203,11 @@ const GOOSE_BOARD = (() => {
   }
   function wire(x) {
     B.x = x; paint(); pull();
-    // redraw only what changed shape: the sky when its box did, the chart when its width did (its height follows the card)
+    // Redraw the chart from the space set aside for it and the sky from its own box.
     const ro = new ResizeObserver(() => { if (!B.t || !B.t.ready) return; const f = x.$('#lbFig'), h = x.$('#lbSky');
-      if (f && Math.abs(f.clientWidth - B.chartW) > 2) chart(B.t);
+      if (f?.querySelector('svg') && (Math.abs(f.clientWidth - B.chartW) > 2 || chartHeight(f) !== B.chartH)) chart(B.t);
       if (h && Math.round(h.clientWidth / 20) + ':' + Math.round(h.clientHeight / 20) !== B.shape) sky(B.t); });
-    ro.observe(x.$('.lb-chart')); ro.observe(x.$('.lb-hero'));
+    ro.observe(x.$('#lbFig')); ro.observe(x.$('.lb-hero'));
     x.every(() => pull(), 15000);
     x.onLeave(() => ro.disconnect());
   }

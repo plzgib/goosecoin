@@ -460,10 +460,10 @@ impl Rig {
 
 #[test]
 fn a_send_far_back_is_found_by_its_id() {
-    let r = rig("far");
+    let r = rig_at("far", true, 2);
     // 4,997 blocks back: a block-by-block look-back never gets there
     r.lands(3);
-    r.block();
+    r.pool.height.store(5000, Ordering::SeqCst);
     r.w.tick();
     assert_eq!(r.status(), "in block 3");
     let ev = r.events();
@@ -746,6 +746,11 @@ fn a_send_an_earlier_version_called_refused_is_corrected_when_it_is_in_a_block()
     assert_eq!(r.status(), "refused (nonce_used_elsewhere)");
     // the wallet starts again; the node now says where the send is
     r.w.stop_engines();
+    // Earlier versions did not record the height at which the send was offered.
+    edit_activity(&r, |items| {
+        let send = items.iter_mut().find(|x| x["id"] == r.id).unwrap();
+        send.as_object_mut().unwrap().remove("offer_tip");
+    });
     *r.pool.tx.lock().unwrap() = Tx::Mined(3);
     let w = open(&r.tmp.join("w"), r.genesis, &r.pool.url);
     ok(w.call("wallet.unlock", &json!({"password": null})));

@@ -29,6 +29,8 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
   const rows = l => (Array.isArray(l) ? l : []).filter(r => r && typeof r === 'object'), end = a => exEnd(exAddr(a)), cursor = t => /^\d{1,19}$/.test(t) ? t : null;
   const day = t => int(t) > 0 && int(t) < 1e11 ? GOOSE_CHART.day(int(t)) : '?';
   const some = (n, one) => `${count(n)} ${one}${String(n) === '1' ? '' : 's'}`;
+  const DRUMSTICK = '<svg class="ex-drumstick" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><ellipse cx="11.3" cy="4.5" rx="3.7" ry="3.15" transform="rotate(-38 11.3 4.5)" fill="currentColor"/><path d="M8.7 7.1 L5.15 10.85" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" fill="none"/><circle cx="3.35" cy="12.55" r="1.45" fill="currentColor"/><circle cx="5.35" cy="13.35" r="1.25" fill="currentColor"/></svg>';
+  const burnStat = (amount, sub) => `<div class="ex-stat ex-burn"><p class="eyebrow">Burned${DRUMSTICK}</p><b>${amount}</b><span>${sub}</span></div>`;
   const block = (h, text = num(h)) => `<a href="#explorer/block/${int(h)}">${text}</a>`;
   const height = d => {
     const h = d && d.height;
@@ -173,7 +175,7 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
     const full = whole(days).pop(), cut = (v, n) => big(v) == null ? '?' : fmt(fromBase(big(v)), n, n) + ' <small>GOOSE</small>';
     return newest + exStat('Hash rate', full ? rate(perSec(full)) : '–', full ? 'average of ' + day(full.day).replace(/<.*?>/g, '') : 'after the first whole day') + exStat('Sends', count(d.sends), 'since the first block')
       + exStat('Circulating', cut(d.circulating, 0), `of ${big(d.max_supply) == null ? '?' : num(big(d.max_supply) / 100000000n)} that can ever be`)
-      + exStat('Fees paid', cut(d.fees, 2), 'by all sends') + exStat('Burned', cut(d.burned, 2), `gone for good, ${big(d.fees_burned) == null ? '?' : fmt(fromBase(big(d.fees_burned)), 2, 2)} of it from fees`)
+      + exStat('Fees paid', cut(d.fees, 2), 'by all sends') + burnStat(cut(d.burned, 2), `gone for good, ${big(d.fees_burned) == null ? '?' : fmt(fromBase(big(d.fees_burned)), 2, 2)} of it from fees`)
       + exStat('Fees to the goose pool', cut(d.fees_to_pool, 2), 'it pays them out for GPU science') + exStat('Holders', count(d.holders), `of ${count(d.addresses)} addresses ever used`);
   }
 
@@ -181,7 +183,7 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
   function chain() {
     const s = S.got.stats, t = s && s.today, cut = (v, n) => esc(fmt(v, n, n)) + ' <small>GOOSE</small>', utc = 'since 00:00 UTC'; if (!s) return '';
     return exStat('Hash rate', s.hashrate == null ? '–' : rate(big(s.hashrate)), 'by how hard the newest block was to find') + exStat('Mined', cut(s.mined_goose, 2), `of ${count(s.max_goose)} that can ever be`) + exStat('Next reward', cut(s.next_reward_goose, 4), 'for the next block')
-      + (s.burned_goose == null ? '' : exStat('Burned', cut(s.burned_goose, 2), 'gone for good'))
+      + (s.burned_goose == null ? '' : burnStat(cut(s.burned_goose, 2), 'gone for good'))
       + (t ? exStat('Sends today', count(t.sends), utc) + exStat('Sent today', cut(t.sent_goose, 2), utc) + exStat('Fees today', cut(t.fees_goose, 2), utc) + exStat('Burned today', cut(t.burned_goose, 2), utc) : '');
   }
 
@@ -219,7 +221,7 @@ const GOOSE_EXPLORER_MORE = (x, ui) => {
     setHTML(box, !l.length ? exNote('Nothing here.', r.page === 'waiting' ? 'No send waits for a block.' : 'No block holds one.', '') : r.page === 'top' ? top(l) : sends(l, true, r.page === 'sends'));
     return true;
   }
-  const top = l => `<table class="ex-t ex-m"><thead><tr><th scope="col">Rank</th><th scope="col">Address</th><th scope="col" class="r">Holds</th><th scope="col" class="r fee">Locked part</th><th scope="col" class="r">Of circulating</th></tr></thead><tbody>${l.map((t, i) => { const a = exAddr(t.addr), own = EX_OWN.get(t.name), b = big(t.balance), k = big(t.locked);
+  const top = l => `<table class="ex-t ex-m ex-top"><thead><tr><th scope="col">Rank</th><th scope="col">Address</th><th scope="col" class="r">Holds</th><th scope="col" class="r fee">Locked part</th><th scope="col" class="r">Of circulating</th></tr></thead><tbody>${l.map((t, i) => { const a = exAddr(t.addr), own = EX_OWN.get(t.name), b = big(t.balance), k = big(t.locked);
     return `<tr class="click" data-act="ex-open" data-to="explorer/address/${esc(a)}"><th scope="row">${i + 1}</th><td class="ex-end">${end(a)}${own ? ` <span class="chip">${own[0]}</span>` : ''}</td><td class="r"><b>${b == null || k == null ? '?' : goose(b + k)}</b></td><td class="r fee">${goose(k)}</td><td class="r">${/^\d{1,3}\.\d{4}$/.test(t.share) ? t.share + '%' : '?'}</td></tr>`; }).join('')}</tbody></table>`;
 
   // eight charts, each with a line of words; one whose days say nothing yet says that instead

@@ -46,6 +46,32 @@ fn pool_bar_keys() {
 }
 
 #[test]
+fn faucet_errors_have_exact_entries() {
+    let packs = packs();
+    assert_eq!(packs.len(), 10);
+    for (code, text) in packs {
+        for sentence in [
+            "another rocket payment is still being confirmed",
+            "another rocket payment is still being sent or confirmed",
+            "the faucet session changed while checking; refresh status",
+            "the wallet could not save the dismissed rocket order",
+            "the wallet has no space to safely record another rocket payment",
+            "this rocket invoice already has a sent payment",
+            "the faucet did not return the rocket payment status",
+            "the faucet returned a different rocket invoice",
+        ] {
+            let key = format!("\"{sentence}\":");
+            let mut values = text.lines().filter_map(|line| line.trim().strip_prefix(key.as_str()));
+            let value = values.next().unwrap_or_else(|| panic!("{code}: missing {sentence:?}"));
+            assert!(values.next().is_none(), "{code}: duplicate {sentence:?}");
+            let translation = unquote(value.trim().trim_end_matches(','));
+            assert!(!translation.trim().is_empty(), "{code}: empty translation of {sentence:?}");
+            assert_ne!(translation.trim(), sentence, "{code}: untranslated {sentence:?}");
+        }
+    }
+}
+
+#[test]
 fn every_pack_line_keeps_its_tokens() {
     let packs = packs();
     assert!(packs.iter().any(|(c, _)| c == "zh-CN"));

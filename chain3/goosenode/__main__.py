@@ -65,9 +65,9 @@ def parser():
     return ap
 
 
-TEST_PARAMS = ("BLOCK_TIME", "RETARGET_WINDOW", "DAY_BLOCKS", "WINDOW_DAYS", "HOLD_BLOCKS", "VAULT_DRIP_BLOCKS",
-               "EMISSION_K", "MAX_SPLIT", "MAX_NEW_MEMBERS", "START_TARGET", "POW_LIMIT", "SNAP_AGE_BLOCKS",
-               "ORACLE_DELAY_BLOCKS", "REBIND_BLOCKS")
+TEST_PARAMS = ("BLOCK_TIME", "RETARGET_WINDOW", "ASERT_HALF_LIFE", "DAY_BLOCKS", "WINDOW_DAYS", "HOLD_BLOCKS",
+               "VAULT_DRIP_BLOCKS", "EMISSION_K", "MAX_SPLIT", "MAX_NEW_MEMBERS", "START_TARGET", "POW_LIMIT",
+               "SNAP_AGE_BLOCKS", "ORACLE_DELAY_BLOCKS", "REBIND_BLOCKS")
 
 
 def hex_address(text, opt):
@@ -212,9 +212,15 @@ def build(args):
         if args.net != "goosecoin-3-test":
             raise UsageError("--test-param is for goosecoin-3-test only")
         k, sep, v = t.partition("=")
-        if not sep or k not in TEST_PARAMS or not v.isdigit():
+        if not sep or k not in TEST_PARAMS or not v or not v.isascii() or not v.isdigit():
             raise UsageError(f"--test-param wants NAME=N with NAME one of {', '.join(TEST_PARAMS)}, not {t!r}")
-        over[k] = int(v)
+        try:
+            n = int(v)
+        except ValueError:
+            raise UsageError(f"--test-param: {k} is too large") from None
+        if k not in ("START_TARGET", "POW_LIMIT") and n >= (1 << 64):
+            raise UsageError(f"--test-param: {k} is too large")
+        over[k] = n
     if args.genesis_time is not None:
         if args.net != "goosecoin-3-test":
             raise UsageError("--genesis-time is for goosecoin-3-test only")

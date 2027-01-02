@@ -173,6 +173,11 @@ impl Input {
             }
             Err(std::env::VarError::NotPresent) => self.line("the passphrase")?,
         };
+        if is_new
+            && p.chars().any(|c| c.is_control() || matches!(c, '\u{feff}' | '\u{200b}'..='\u{200d}' | '\u{2060}'))
+        {
+            return Err("the passphrase contains an invisible or control character; check the input and try again".into());
+        }
         if is_new {
             words::new_passphrase_ok(&p)?;
         } else {

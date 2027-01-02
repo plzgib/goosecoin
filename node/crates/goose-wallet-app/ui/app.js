@@ -196,10 +196,10 @@
 
   /* ---------- pulling data ---------- */
   // what comes from the wallet is made into plain numbers once, here, before any screen uses it
-  const tidyMining = m => Object.assign({}, m, { on: !!m.on, threads: int(m.threads), max_threads: Math.max(1, int(m.max_threads)), hashrate: Number(m.hashrate) || 0, shares: int(m.shares), blocks: int(m.blocks), state: String(m.state || '') });
+  const tidyMining = m => Object.assign({}, m, { on: !!m.on, threads: int(m.threads), max_threads: Math.max(1, int(m.max_threads)), hashrate: Number(m.hashrate) || 0, shares: int(m.shares), blocks: int(m.blocks), state: String(m.state || ''), huge_pages: ['on', 'off', 'unavailable', 'unknown'].includes(m.huge_pages) ? m.huge_pages : 'unknown', huge_pages_advice: String(m.huge_pages_advice == null ? '' : m.huge_pages_advice).slice(0, 280) });
   const tidySettings = s => Object.assign({}, s, { threads: int(s.threads), max_threads: Math.max(1, int(s.max_threads)), proxy: String(s.proxy || ''), start_mining: !!s.start_mining, open_alone: !!s.open_alone, mining_toasts: !!s.mining_toasts, idle_lock: !!s.idle_lock, idle_lock_minutes: Math.max(1, int(s.idle_lock_minutes) || 15), keep_in_tray: s.keep_in_tray !== false, own_node: !!s.own_node, classic_mining: !!s.classic_mining, unread: typeof s.unread === 'string' ? s.unread.slice(0, 300) : '' });
   const tidyScience = s => Object.assign({}, s, { temp_limit_c: int(s.temp_limit_c) || 80, gpu_pct: Math.max(30, Math.min(100, int(s.gpu_pct) || 100)), team: s.team == null ? 79 : int(s.team), paused_until: s.paused_until == null ? null : int(s.paused_until),
-    temp_c: s.temp_c == null || !Number.isFinite(Number(s.temp_c)) ? null : Math.round(Number(s.temp_c)), boinc: String(s.boinc == null ? 'connected' : s.boinc).slice(0, 90), stop_unsure: s.stop_unsure === true,
+    temp_c: s.temp_c == null || !Number.isFinite(Number(s.temp_c)) ? null : Math.round(Number(s.temp_c)), boinc: String(s.boinc == null ? 'connected' : s.boinc), stop_unsure: s.stop_unsure === true,
     link: LINKS.includes(s.link) ? s.link : s.linked ? 'linked' : 'none', user: s.user == null || s.user === '' ? null : String(s.user).slice(0, 20),
     code: typeof s.code === 'string' && s.code ? s.code.slice(0, 80) : null, allow_move_to: typeof s.allow_move_to === 'string' && s.allow_move_to ? s.allow_move_to.slice(0, 90) : null, link_note: String(s.link_note == null ? '' : s.link_note).slice(0, 900), note: String(s.note == null ? '' : s.note).slice(0, 900),
     // progress: how far the running task is, 0 to 1, or null when the wallet does not know. client: whose BOINC it is.
@@ -266,6 +266,7 @@
     }
     got.forEach((g, kind) => { if (kind === 'mined') minedToast(0, g.n, g.base); else if (mtoasts() || !QUIET.has(kind)) gotToast(kind, g.n, g.base, g.one, g.other, g.h); if (PAYK.has(kind)) paidIn(kind, g); if (kind === 'vault') sxCallout(g); });
     S.seen = seen; S.items = items;
+    updateSendReceipt(items);
   }
   function onLanded(l, item) {
     if (!l || S.landed.has(l.id)) return; S.landed.add(l.id); S.pend.delete(l.id);
@@ -298,9 +299,12 @@
     if (!r || S.refused.has(r.id)) return; S.refused.add(r.id); S.pend.delete(r.id);
     const a = item || S.items.find(x => x.id === r.id);
     const t = liveToast('refused'), n = t ? t.n + 1 : 1, may = canLand(r.code) || !!(t && t.may);
+    const provisional = may || r.code === 'nonce_used_elsewhere' || Boolean(t?.provisional);
+    const outcome = provisional ? 'Payment status may still change.'
+      : (n > 1 ? 'They did not land. ' : (a ? fmt(a.amount_goose) + ' GOOSE did not land. ' : 'It did not land. ')) + 'The GOOSE stays in your wallet.';
     const end = n > 1 ? (may ? 'Some could still land until your next send uses their numbers.' : ASK_THEM)
       : canLand(r.code) ? MAY_LAND : r.code === 'nonce_used_elsewhere' ? ASK_THEM : 'The chain will never take it.';
-    toast(n === 1 ? 'A send was refused' : n + ' sends were refused', (n > 1 ? 'They did not land. ' : (a ? fmt(a.amount_goose) + ' GOOSE did not land. ' : 'It did not land. ')) + 'The GOOSE stays in your wallet. ' + end + (n === 1 && r.code ? ' Reason: ' + why(r.code) + '.' : ''), 10000, 'calm', 'refused', { n, may });
+    toast(n === 1 ? 'A send was refused' : n + ' sends were refused', outcome + ' ' + end + (n === 1 && r.code ? ' Reason: ' + why(r.code) + '.' : ''), 10000, 'calm', 'refused', { n, may, provisional });
     if (!item) pullWallet();
   }
   function onBlock(b) {
@@ -492,7 +496,7 @@
   /* ---- send, in three steps: the amount and the address, one more look, done. The wallet checks the address and
      gives the quote; the last step waits for a held button, and for a switch when the address is the burn address
      or the goose pool's account, or when the fee is very high. ---- */
-  const SEND = { to: '', addr: null, amt: '', quote: null, seq: 0, qseq: 0, gen: 0, draft: null };
+  const SEND = { to: '', addr: null, amt: '', quote: null, seq: 0, qseq: 0, gen: 0, draft: null, receipt: null, signing: false };
   const TO_HINT = 'A goose address starts with goose1.', RES_HINT = 'This is not a person\'s address.';
   const OWN_HINT = 'That is your own address. You cannot send GOOSE to yourself.';
   const RES_YES = { burn: 'Yes, send to the burn address', pool: 'Yes, send to the goose pool\'s account' };
@@ -529,6 +533,7 @@
       SEND.quote = null;
       SEND.qfor = null;
       SEND.draft = null;
+      SEND.receipt = null;
     }
   }
   function reopenSendSheet(title) {
@@ -541,6 +546,7 @@
     sendForm();
   }
   async function openSend(draft = null) {
+    if (SEND.signing) return;
     const myGen = ++SEND.gen;
     const frozenDraft = draft ? Object.freeze(Object.assign({}, draft)) : null;
     await bkLoad();
@@ -557,6 +563,7 @@
       quote: null,
       qfor: null,
       draft: frozenDraft,
+      receipt: null,
     });
     openSheet(frozenDraft && frozenDraft.title ? frozenDraft.title : 'Send', '', () => clearSendSheet(myGen));
     sendForm();
@@ -611,11 +618,44 @@
       <p class="center strong">Once it is in a block it cannot be undone.</p>${dots(2)}`);
     const f = $('#s-res-ok') || $('#s-fee-ok') || $('#s-again-ok') || $('#s-now'); if (f) f.focus(); };
   // Send wakes up only when every switch on this screen is on (a high fee, a burn or pool address, a refused send that may have landed)
-  CH['s-fee-ok'] = CH['s-res-ok'] = CH['s-again-ok'] = () => { const b = $('#s-now'); if (b) b.disabled = $$('#s-fee-ok,#s-res-ok,#s-again-ok').some(x => !x.checked); };
-  ACT['send-back'] = sendForm;
+  CH['s-fee-ok'] = CH['s-res-ok'] = CH['s-again-ok'] = () => { const b = $('#s-now'); if (b) b.disabled = SEND.signing || $$('#s-fee-ok,#s-res-ok,#s-again-ok').some(x => !x.checked); };
+  ACT['send-back'] = () => { if (!SEND.signing) sendForm(); };
+  const sendLanded = status => /^in block \d+$/.test(status);
+  const sendRefused = status => /^refused\b/.test(status);
+  function notifySend(receipt) {
+    const onSent = receipt.onSent;
+    receipt.onSent = null;
+    if (onSent) { try { onSent(receipt.id); } catch (_) {} }
+  }
+  function showSendReceipt(r) {
+    const paid = sendLanded(r.status), refused = sendRefused(r.status), code = refusedCode(r.status);
+    const checkRecipient = code === 'nonce_used_elsewhere';
+    const finalRefusal = refused && !checkRecipient && !canLand(code);
+    const waiting = refused || Boolean(r.warnings?.length);
+    const title = paid ? 'Paid' : finalRefusal ? 'A send was refused' : waiting ? 'Waiting for confirmation' : 'Sent';
+    const amount = `<b>${esc(fmt(r.amount_goose || SEND.amt, 0, 8))} GOOSE</b>`;
+    const message = paid ? `${amount} arrived ${esc(r.status)}.`
+      : finalRefusal ? 'The chain will never take it.'
+      : checkRecipient ? ASK_THEM
+      : waiting ? 'Check Activity for this payment. It can still appear in a block.'
+      : `${amount} is ${esc(r.status || 'on its way')}. It lands in the next block. The goose honks when it does, and Activity shows the block.`;
+    const mark = waiting && !paid ? '' : '<svg class="done" viewBox="0 0 84 84" aria-hidden="true"><circle class="d-sh" cx="46" cy="46" r="36"/><circle class="d-fc" cx="42" cy="42" r="36"/><path d="M27 43l10.5 10.5L58 31"/></svg>';
+    sheetBody(`${mark}<h2 class="center sent">${title}</h2><p class="center donetxt">${message}</p>${paid ? '' : warnUL(r.warnings)}<div class="btns" style="justify-content:center"><button class="btn go big" data-act="close" data-focus>Done</button></div>${dots(3)}`);
+    const focus = $('.sheet [data-focus]'); if (focus) focus.focus();
+  }
+  function updateSendReceipt(items) {
+    const r = SEND.receipt;
+    if (!r || !r.id) return;
+    const item = items.find(a => a.kind === 'sent' && a.id === r.id);
+    if (!item || !item.status || item.status === r.status) return;
+    r.status = item.status;
+    r.warnings = [];
+    if (sendLanded(r.status)) notifySend(r);
+    showSendReceipt(r);
+  }
   ACT['send-now'] = async t => {
-    if (!quoteFits()) return;   // what goes out is what the review screen showed
-    const d = SEND.draft;
+    if (SEND.signing || !quoteFits()) return;   // what goes out is what the review screen showed
+    const d = SEND.draft, q = SEND.quote;
     if (d && d.isFaucet && !d.review_id) {
       const m = $('#s-err');
       if (m) m.textContent = 'This faucet payment draft is no longer valid; start it again from the Faucet tab.';
@@ -623,23 +663,34 @@
     }
     const args = { to: SEND.qfor.to, amount: SEND.qfor.amt }, lab = $('#s-now-l');
     if (d && d.review_id) args.review_id = d.review_id;
+    if (q.intent_id) args.intent_id = q.intent_id;
     // a high fee goes out only after the person ticked the box on this very screen
     if (SEND.quote && SEND.quote.fee_high) { const ok = $('#s-fee-ok'); if (!ok || !ok.checked) return; args.fee_high_ok = true; }
     // the same for the burn or pool address: reserved_ok goes out only with its switch on
     if (SEND.quote && SEND.quote.reserved) { const ok = $('#s-res-ok'); if (!ok || !ok.checked) return; args.reserved_ok = true; }
     if (SEND.quote && SEND.quote.maybe_paid) { const ok = $('#s-again-ok'); if (!ok || !ok.checked) return; args.again_ok = true; }
-    const sendGen = SEND.gen;
+    const sendGen = SEND.gen, back = $('[data-act="send-back"]');
+    SEND.signing = true;
+    if (back) back.disabled = true;
     t.disabled = true; if (lab) lab.textContent = 'Signing…';
-    const onSent = d && d.onSent;
-    try { const r = await call('wallet.send', args); if (r.id) S.pend.add(r.id);
+    try {
+      const r = { ...await call('wallet.send', args), onSent: d && d.onSent };
+      if (!sendRefused(r.status) && r.id) S.pend.add(r.id);
       if (SEND.gen === sendGen) SEND.draft = null;
-      if (onSent) { try { onSent(r.id); } catch (_) {} }
+      if (!sendRefused(r.status)) notifySend(r);
       if (SEND.gen === sendGen) {
-        sheetBody(`<svg class="done" viewBox="0 0 84 84" aria-hidden="true"><circle class="d-sh" cx="46" cy="46" r="36"/><circle class="d-fc" cx="42" cy="42" r="36"/><path d="M27 43l10.5 10.5L58 31"/></svg><h2 class="center sent">Sent</h2><p class="center donetxt"><b>${esc(fmt(r.amount_goose || SEND.amt, 0, 8))} GOOSE</b> is ${esc(r.status || 'on its way')}. It lands in the next block. The goose honks when it does, and Activity shows the block.</p>${warnUL(r.warnings)}<div class="btns" style="justify-content:center"><button class="btn go big" data-act="close" data-focus>Done</button></div>${dots(3)}`);
-        const dEl = $('.sheet [data-focus]'); if (dEl) dEl.focus();
+        SEND.receipt = r;
+        showSendReceipt(r);
       }
-      pullWallet(); }
-    catch (e) { if (SEND.gen === sendGen) { const m = $('#s-err'); if (m) m.textContent = e.message; if (t.isConnected) { t.disabled = false; if (lab) lab.textContent = 'Hold to send'; } } }
+      pullWallet(true); }
+    catch (e) { if (SEND.gen === sendGen) { const m = $('#s-err'); if (m) m.textContent = e.message; if (t.isConnected && lab) lab.textContent = 'Hold to send'; } }
+    finally {
+      SEND.signing = false;
+      if (t.isConnected) {
+        if (back) back.disabled = false;
+        CH['s-fee-ok']();
+      }
+    }
   };
   /* ---- the address book: named goose addresses the wallet keeps in its data folder (contacts.list, contacts.save,
      contacts.delete). The wallet checks each address when it is saved. It is only a convenience: it never blocks an
@@ -779,7 +830,8 @@
           <svg class="spark" id="mRateSpark" viewBox="0 0 300 46" preserveAspectRatio="none" aria-hidden="true"></svg><p class="mt-d" data-b="m-rl"></p></div>
         <div class="mt-grid">${tile('Shares this session', 'm-sh')}${tile('Blocks found', 'm-bl')}${tile('Earned this session', 'm-earn')}${tile('Mined today', 'm-day')}</div>
         <div class="mt-th"><label class="lvr-lbl" for="th"><span>CPU threads</span><b data-b="thk"></b></label>
-          <div class="stepper"><button class="btn sm" data-act="th-dn" aria-label="One thread fewer">−</button>${rng('acc', 'th', `min="1" max="${Math.max(1, m.max_threads)}" step="1" value="${m.threads}" aria-label="CPU threads for mining"`)}<button class="btn sm" data-act="th-up" aria-label="One more thread">+</button></div></div>
+          <div class="stepper"><button class="btn sm" data-act="th-dn" aria-label="One thread fewer">−</button>${rng('acc', 'th', `min="1" max="${Math.max(1, m.max_threads)}" step="1" value="${m.threads}" aria-label="CPU threads for mining"`)}<button class="btn sm" data-act="th-up" aria-label="One more thread">+</button></div>
+          <p class="mt-d" data-b="m-hp"></p><p class="mt-d" data-b="m-hpa"></p></div>
       </section>
     </div>
     <section class="card sx-gpu" id="mv-ctl" aria-label="Mining controls">
@@ -928,6 +980,7 @@
     put('m-earn', g4(SES.earned)); put('m-earn-d', SES.paid === 1 ? '1 payout reached you' : `${SES.paid} payouts reached you`);
     put('m-day', g4(minedIn('today', dayStart()))); put('m-day-d', sinceWords(dayStart(), 'GOOSE since midnight'));
     if (m) { const r = $('#th'); r.max = Math.max(1, m.max_threads); if (document.activeElement !== r || Date.now() > S.thLock) r.value = m.threads; paintRng(r); put('thk', `${m.threads} of ${m.max_threads}`); }
+    put('m-hp', !m ? '' : `Huge pages: ${m.huge_pages}`); put('m-hpa', !m ? '' : m.huge_pages_advice);
     // the chain strip
     const B = MINE.blocks, top = B[0], h = tipHeight();
     put('n-h', h == null ? '…' : num(h)); put('n-h-d', S.chain && S.chain.synced === false ? 'catching up' : 'the chain\'s tip');
@@ -2359,6 +2412,7 @@
     <a class="rb-pill" href="#science" hidden><i></i><span class="rb-long">Not connected to Kessler: this science may not be paid</span><span class="rb-short">Kessler not linked</span></a>
   </section>`;
   const rbFill = r => r.style.setProperty('--p', ((+r.value - +r.min) / Math.max(1, +r.max - +r.min) * 100) + '%');
+  const rbValueText = (r, text) => r.setAttribute('aria-valuetext', I18N?.t(text) ?? text);
   function rbPaint() {
     const bar = $('#runbar'); if (!bar) return;
     const m = S.mining, s = S.sci, st = s ? sciState(s) : '';
@@ -2367,14 +2421,14 @@
     mb.disabled = !m; mb.setAttribute('aria-checked', String(mon)); mg.classList.toggle('on', mon); mg.classList.toggle('wait', mon && !live);
     put('rb-mv', !m ? '…' : !mon ? 'Off' : live ? `${v} ${u}` : cap(m.state));
     const ml = $('.rb-sl', mg), th = $('#rb-th'); ml.hidden = !mon; mg.classList.toggle('has-sl', mon); mg.classList.toggle('sl', mon && live);
-    if (m) { th.max = m.max_threads; if (document.activeElement !== th || Date.now() > S.thLock) th.value = m.threads; rbFill(th); put('rb-mk', `${m.threads} of ${m.max_threads}`); th.setAttribute('aria-valuetext', `${+th.value} of ${m.max_threads} CPU threads`); }
+    if (m) { th.max = m.max_threads; if (document.activeElement !== th || Date.now() > S.thLock) th.value = m.threads; rbFill(th); put('rb-mk', `${m.threads} of ${m.max_threads}`); rbValueText(th, `${+th.value} of ${m.max_threads} CPU threads`); }
     // Science: on (running or waiting), paused, or off. A paused switch is still on: turning it off ends the pause too.
     const sg = $('#rb-s'), sb = $('.rb-sw', sg), son = st === 'run' || st === 'idle', held = st === 'paused', none = !!s && s.client === 'none';
     sb.disabled = !s || (none && st === 'off'); sb.setAttribute('aria-checked', String(son || held)); sg.classList.toggle('on', son); sg.classList.toggle('wait', held || (son && st !== 'run'));
     put('rb-sv', !s ? '…' : held ? ('Paused ' + sciUntil(s)).trim() : st === 'off' ? (none ? 'No BOINC found' : 'Off') : st === 'run' ? 'Running' : s.boinc !== 'connected' ? cap(s.boinc) : 'No task right now');
     $('[data-act="sci-pause"]', sg).hidden = !held;
     const sl = $('.rb-sl', sg), g = $('#rb-gpu'); sl.hidden = !son || none; sg.classList.toggle('has-sl', !sl.hidden); sg.classList.toggle('sl', !sl.hidden && (st === 'run' || s.boinc === 'connected'));
-    if (s) { if (document.activeElement !== g || Date.now() - RB.gAt > 2500) g.value = s.gpu_pct; rbFill(g); put('rb-sk', `${+g.value}%`); g.setAttribute('aria-valuetext', `${+g.value} percent of the time`);
+    if (s) { if (document.activeElement !== g || Date.now() - RB.gAt > 2500) g.value = s.gpu_pct; rbFill(g); put('rb-sk', `${+g.value}%`); rbValueText(g, `${+g.value} percent of the time`);
       sl.title = s.gpu_pct_live === false ? DIAL_KEPT : ''; }
     // Kessler: while no Kessler user pays this wallet, say so once, small. It opens the Science tab, where the link is made.
     $('.rb-pill', bar).hidden = !s || none || !!s.linked || !(son || held) || S.tab === 'science';

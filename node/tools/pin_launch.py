@@ -14,7 +14,8 @@ goosecoin-main before that Bitcoin block exists. The launch steps, in order:
 3. Run this tool with T, the hash and "Bitcoin block H", open the pin PR, merge it, build and publish the
    binaries, and start the seed miners as close to T as that allows (no earlier than T: blocks are not mined
    before the first time).
-4. Anyone can check the pin: the hash of Bitcoin block H is public, and this tool rebuilds CHAIN_ID from it.
+4. Anyone can check the pin: the hash of Bitcoin block H is public, and this tool rebuilds CHAIN_ID from it
+   (add `--allow-past` once T is in the past).
 
 The head start anyone can have is the time between block H and the binaries going public, not days.
 
@@ -32,9 +33,11 @@ From then on goosenode and the wallet start that network (and only with exactly 
 so a pin the two implementations disagree on fails CI. Needs chain3/native/build.sh (ML-DSA library).
 """
 import argparse
+import datetime
 import os
 import re
 import sys
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "chain3"))
@@ -64,7 +67,19 @@ def sub1(pattern, repl, text, what):
     return new
 
 
-def main():
+def existing_pin_summary(net, const, rs):
+    tm = re.search(rf"pub const {const}: u64 = ([0-9_]+);", rs)
+    cm = re.search(
+        rf'\("{re.escape(net)}",\s*Pinned::Yes\(Pin \{{[^}}]*chain_id:\s*"([0-9a-f]{{64}})"',
+        rs,
+        flags=re.S,
+    )
+    old_t = int(tm.group(1).replace("_", "")) if tm else None
+    old_cid = cm.group(1) if cm else None
+    return old_t, old_cid
+
+
+def main(argv=None, now=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--net", choices=sorted(NETS), required=True)
     ap.add_argument("--genesis-time", type=int, required=True, help="seconds since 1970 (UTC)")
@@ -72,11 +87,24 @@ def main():
     ap.add_argument("--launch-seed", help="goosecoin-main only: the hash of the named Bitcoin block, hex as explorers show it")
     ap.add_argument("--seed-from", help='goosecoin-main only: which block, e.g. "Bitcoin block 930,000"')
     ap.add_argument("--repin", action="store_true", help="write over a network that is pinned already")
-    a = ap.parse_args()
+    ap.add_argument(
+        "--allow-past",
+        action="store_true",
+        help="allow a --genesis-time in the past (for testing or reproducing an earlier pin)",
+    )
+    a = ap.parse_args(argv)
     t, net = a.genesis_time, a.net
     const, start, end, keyfile = NETS[net]
     if not 1_700_000_000 < t < 4_000_000_000:
         raise SystemExit("--genesis-time looks wrong: give seconds since 1970")
+    now_s = int(time.time()) if now is None else int(now)
+    when = datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    if t < now_s and not a.allow_past:
+        now_utc = datetime.datetime.fromtimestamp(now_s, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        raise SystemExit(
+            f"--genesis-time {t} ({when}) is in the past (now: {now_s}, {now_utc}); "
+            "pass --allow-past only if that is meant"
+        )
     seed = None
     if net == "goosecoin-main":
         if not a.launch_seed or not a.seed_from:
@@ -93,13 +121,21 @@ def main():
     elif a.launch_seed or a.seed_from:
         raise SystemExit(f"{net} takes no --launch-seed")
     ph, root, cid = constants(net, t, seed)
-    import datetime
-    when = datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
     rs = open(PINNED, encoding="utf-8").read()
     pinned_now = re.search(rf'\("{re.escape(net)}",\s*Pinned::Yes\(', rs) is not None
     if a.write and pinned_now and not a.repin:
         raise SystemExit(f"{net} is pinned already: writing it again makes a new chain (add --repin only if that is meant)")
+    if pinned_now and a.repin:
+        old_t, old_cid = existing_pin_summary(net, const, rs)
+        if old_t is None or old_cid is None:
+            raise SystemExit(f"could not read the existing pin for {net} in {PINNED}")
+        try:
+            old_when = datetime.datetime.fromtimestamp(old_t, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        except (OverflowError, OSError, ValueError):
+            raise SystemExit(f"existing {const} ({old_t}) for {net} in {PINNED} is out of range") from None
+        verb = "replacing" if a.write else "would replace"
+        print(f"repinning {net}: {verb} GENESIS_TIME {old_t} ({old_when}), CHAIN_ID {old_cid}")
     rs = sub1(rf"pub const {const}: u64 = [0-9_]+;", f"pub const {const}: u64 = {t};", rs, f"{const} in pinned.rs")
     row = (f'("{net}",\n        Pinned::Yes(Pin {{\n            params_hash: "{ph}",\n'
            f'            first_state_root: "{root}",\n            chain_id: "{cid}",\n        }}),\n    )')

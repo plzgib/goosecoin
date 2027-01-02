@@ -5,6 +5,7 @@
 //! - The Mini wallet has no node: it asks the goose pool's node, says "reported by the pool" next to
 //!   every balance (the maintainer's pick, 12-02), and mines for the pool with [`crate::light`].
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -24,7 +25,7 @@ use goose_wallet::{addr, send, signin, words};
 use crate::full::Trouble;
 use crate::income;
 use crate::pool_switch::{self, Step};
-use crate::store::{Activity, Item, Seen, Settings, OWED_BLOCKS};
+use crate::store::{Activity, Item, PendingBalance, Seen, Settings, OWED_BLOCKS};
 use crate::tracker::{self, Status};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -773,6 +774,8 @@ struct Inner {
     /// The pool given for this run only. Saved when the run switches to light (`switch_gated`).
     run_pool: Option<String>,
     activity: Activity,
+    send_quotes: VecDeque<(String, SendQuote)>,
+    foreground_offer: Option<ForegroundOffer>,
     contacts: crate::contacts::Book,
     mining_on: bool,
     /// The wallet locked but its own node did not take the stop: the address it mines to, for `stop_again`.
@@ -790,6 +793,29 @@ struct Inner {
     pool_health: PoolHealth,
     resent_at: u64,
 }
+
+#[derive(Clone, PartialEq, Eq)]
+struct SendQuote {
+    sender: [u8; 32],
+    to: [u8; 32],
+    amount: u64,
+    fee: u64,
+    review_id: Option<String>,
+}
+
+struct ForegroundOffer {
+    id: String,
+    superseded: bool,
+}
+
+impl SendQuote {
+    fn new(sender: [u8; 32], to: [u8; 32], amount: u64, fee: u64, args: &Value) -> Self {
+        Self { sender, to, amount, fee, review_id: args["review_id"].as_str().map(str::to_owned) }
+    }
+}
+
+const SEND_QUOTE_MAX: usize = 64;
+const REVIEW_SEND_AGAIN: &str = "Review the send again to get a fresh quote.";
 
 impl Inner {
     /// The pool in use: this run's own, or else the saved one. Empty: mining alone.
@@ -1228,6 +1254,29 @@ fn node_word(v: Option<&Value>) -> String {
         .collect()
 }
 
+enum SendReply<'a> {
+    Accepted,
+    Refused(&'a str),
+    Unclear,
+}
+
+fn send_reply<'a>(reply: &'a serde_json::Map<String, Value>, id: &str) -> SendReply<'a> {
+    if reply.get("id").is_some_and(|echo| {
+        !echo.is_null() && !echo.as_str().is_some_and(|echo| echo.eq_ignore_ascii_case(id))
+    }) {
+        return SendReply::Unclear;
+    }
+    match reply.get("status").and_then(Value::as_str) {
+        Some("rejected") => reply
+            .get("code")
+            .and_then(Value::as_str)
+            .filter(|&code| tracker::definitive_send_refusal(code) || matches!(code, "E_TX_NONCE" | "E_TX_FUNDS"))
+            .map_or(SendReply::Unclear, SendReply::Refused),
+        Some("accepted" | "known") if reply.get("ok") == Some(&Value::Bool(true)) => SendReply::Accepted,
+        _ => SendReply::Unclear,
+    }
+}
+
 /// A node's refusal code in words for the person (the screens have the same words for a send refused later:
 /// `WHY` in ui/app.js). A code with no words here is shown as it is.
 fn refusal_words(code: &str) -> String {
@@ -1238,7 +1287,7 @@ fn refusal_words(code: &str) -> String {
         "E_TX_ADDR" => "the chain does not take a send to this address",
         "E_TX_NONCE" => "its number does not fit: another send used it, or an earlier one has not landed",
         "E_TX_KEY" | "E_TX_SIG" => "the node did not accept its signature",
-        "?" => "the node did not say why",
+        "" | "?" => "the node did not say why",
         c => return format!("the node refused it ({c})"),
     }
     .to_string()
@@ -1671,6 +1720,8 @@ impl Backend {
                 settings,
                 run_pool,
                 activity: Activity::load(&cfg.data),
+                send_quotes: VecDeque::new(),
+                foreground_offer: None,
                 contacts: crate::contacts::Book::load(&cfg.data),
                 mining_on: false,
                 stop_owed: None,
@@ -1761,7 +1812,7 @@ impl Backend {
             "contacts.list" => self.contacts_list(),
             "contacts.save" => self.contacts_save(args),
             "contacts.delete" => self.contacts_delete(args),
-            "wallet.quote" => self.quote(args).map(|(v, ..)| v),
+            "wallet.quote" => self.quote_intent(args),
             "wallet.send" => self.send(args),
             "wallet.activity" => self.activity(),
             "message.sign" => self.message_sign(args),
@@ -2623,6 +2674,8 @@ impl Backend {
     /// The wallet is open from here. Whether mining starts with it now; `by_setting`: the start setting counts.
     fn take_keys(&self, keys: Arc<Keys>, text: Zeroizing<String>, by_setting: bool) -> bool {
         let addr_str = keys.address();
+        let sender_hex = goose_rules::codec::to_hex(&keys.addr);
+        let is_wallet_sender = |sender: &str| sender.eq_ignore_ascii_case(&sender_hex);
         let start = {
             let mut i = lock(&self.inner);
             i.keys = Some(keys);
@@ -2640,12 +2693,20 @@ impl Backend {
                         && (!matches!(x.status, Status::Refused(_)) || x.status.refused_over_number())
                 })
                 .filter_map(|x| {
+                    let invoice_id = x.faucet_invoice.clone()?;
+                    // 1.0.8 kept signed bytes too, but had neither send intents nor an offer tip.
+                    let sender = x.faucet_payment_sender();
+                    if sender.is_some_and(|sender| !is_wallet_sender(sender)) {
+                        return None;
+                    }
                     Some(crate::faucet::RecoveredPayment {
-                        invoice_id: x.faucet_invoice.clone()?,
+                        invoice_id,
                         txid: x.id.clone()?,
                         to: x.other.clone()?,
                         amount_base: x.amount,
                         created_at: x.time,
+                        history_only: sender.is_none()
+                            || (x.faucet_sender.is_none() && x.send_intents.is_empty() && x.offer_tip.is_none()),
                     })
                 })
                 .collect();
@@ -2657,6 +2718,7 @@ impl Backend {
                     x.kind == "sent"
                         && matches!(x.status, Status::Refused(_))
                         && !x.status.refused_over_number()
+                        && x.faucet_payment_sender().is_none_or(is_wallet_sender)
                 })
                 .filter_map(|x| x.faucet_invoice.clone())
                 .collect();
@@ -3031,8 +3093,49 @@ impl Backend {
         ))
     }
 
+    fn quote_intent(&self, a: &Value) -> R {
+        let sender = self.keys()?.addr;
+        let (mut quote, to, amount, fee) = self.quote(a)?;
+        let random = goose_wallet::keys::random32()?;
+        let token = goose_rules::codec::to_hex(&random[..16]);
+        let id = format!("{}{token}", goose_rules::codec::to_hex(&sender));
+        let mut i = lock(&self.inner);
+        if !i.keys.as_ref().is_some_and(|keys| keys.addr == sender) {
+            return Err(REVIEW_SEND_AGAIN.into());
+        }
+        if i.send_quotes.len() == SEND_QUOTE_MAX {
+            i.send_quotes.pop_front();
+        }
+        quote["intent_id"] = token.into();
+        i.send_quotes.push_back((id, SendQuote::new(sender, to, amount, fee, a)));
+        Ok(quote)
+    }
+
     fn send(&self, a: &Value) -> R {
         let _one = lock(&self.sending);
+        let intent = match a.get("intent_id") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let id = v.as_str()
+                    .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .ok_or("invalid payment intent")?;
+                let sender = self.keys()?.addr;
+                let intent = format!("{}{}", goose_rules::codec::to_hex(&sender), id.to_ascii_lowercase());
+                let i = lock(&self.inner);
+                if let Some(item) = i.activity.items.iter().find(|item| item.send_intents.contains(&intent)) {
+                    let warnings = match &item.status {
+                        Status::Refused(code) => {
+                            vec![format!("the node did not take this send: {}", refusal_words(code))]
+                        }
+                        _ => vec![],
+                    };
+                    return Ok(json!({"id": item.id, "amount_goose": send::show_amount(item.amount, self.p.coin),
+                                     "status": item.status.text(), "warnings": warnings}));
+                }
+                let (_, quote) = i.send_quotes.iter().find(|(id, _)| *id == intent).ok_or(REVIEW_SEND_AGAIN)?;
+                Some((intent, quote.clone()))
+            }
+        };
         let (mut v, to, amount, fee) = self.quote(a)?;
         if v["enough"] != Value::Bool(true) {
             return Err(v["why"].as_str().unwrap_or("this send would be refused").to_string());
@@ -3048,6 +3151,9 @@ impl Backend {
             }
         }
         let keys = self.keys()?;
+        if intent.as_ref().is_some_and(|(_, quote)| *quote != SendQuote::new(keys.addr, to, amount, fee, a)) {
+            return Err(REVIEW_SEND_AGAIN.into());
+        }
         let c = self.client()?;
         // before the account: a node that catches up in between then gives the newer number (`lower`, below)
         let st = c.status()?;
@@ -3126,6 +3232,7 @@ impl Backend {
         }
         let (txid, raw) = send::build_send(&self.p, &keys, to, amount, fee, nonce)?;
         let id = goose_rules::codec::to_hex(&txid);
+        let has_intent = intent.is_some();
         // written down BEFORE it goes out: if the answer is lost, the send is still known (and offered
         // again), so the person is never led to send the same GOOSE twice
         let was = {
@@ -3139,7 +3246,18 @@ impl Backend {
                 }
             }
             // a refused send made again with the same number is the same send
-            i.activity.items.retain(|x| x.id.as_deref() != Some(id.as_str()));
+            let mut send_intents = Vec::new();
+            let mut offer_tip = height_of(&st);
+            i.activity.items.retain_mut(|x| {
+                if x.id.as_deref() == Some(id.as_str()) {
+                    send_intents.append(&mut x.send_intents);
+                    offer_tip = x.offer_tip;
+                    false
+                } else {
+                    true
+                }
+            });
+            send_intents.extend(intent.as_ref().map(|(intent, _)| intent.clone()));
             i.activity.push(Item {
                 kind: "sent".into(),
                 amount,
@@ -3152,8 +3270,12 @@ impl Backend {
                 status: Status::OnItsWay,
                 raw: Some(goose_rules::codec::to_hex(&raw)),
                 absorbed: false,
+                send_intents,
+                faucet_sender: faucet_invoice.as_ref().map(|_| goose_rules::codec::to_hex(&keys.addr)),
                 faucet_invoice,
                 faucet_invoice_expires_at,
+                refusal_check: None,
+                offer_tip,
             });
             if let Err(e) = i.activity.save(&self.cfg.data) {
                 // an error means it was not sent: the send must not stay "on its way" in memory, or the
@@ -3161,11 +3283,16 @@ impl Backend {
                 i.activity.take_back(was, &id);
                 return Err(e);
             }
+            if let Some((intent, _)) = intent {
+                i.send_quotes.retain(|(id, _)| id != &intent);
+            }
+            i.foreground_offer = Some(ForegroundOffer { id: id.clone(), superseded: false });
             was
         };
         let mut warnings = vec![];
         if faucet_invoice_expires_at.is_some_and(|exp| now() >= exp) {
             let mut i = lock(&self.inner);
+            i.foreground_offer = None;
             i.activity.take_back(was, &id);
             let save_failed = i.activity.save(&self.cfg.data).is_err();
             drop(i);
@@ -3176,9 +3303,18 @@ impl Backend {
             }
             return Err("This invoice has expired. Do not pay it.".into());
         }
-        match c.post_tx(&raw) {
-            Ok(r) if r.get("ok") == Some(&Value::Bool(true)) => {}
-            Ok(r) if behind_earlier && node_word(r.get("code")) == "E_TX_NONCE" => {
+        let reply = c.post_tx(&raw);
+        let mut i = lock(&self.inner);
+        let superseded = i.foreground_offer.take().is_some_and(|offer| offer.superseded);
+        let landed = i.activity.items.iter().find_map(|item| match item.status {
+            Status::InBlock(height) if item.id.as_deref() == Some(id.as_str()) => Some(height),
+            _ => None,
+        });
+        let reply = if superseded { SendReply::Unclear }
+            else { reply.as_ref().map_or(SendReply::Unclear, |reply| send_reply(reply, &id)) };
+        match (landed, reply) {
+            (Some(_), _) | (None, SendReply::Accepted) => {}
+            (None, SendReply::Refused("E_TX_NONCE")) if behind_earlier => {
                 // the number is right: an earlier send of this wallet has not reached the node yet (a lost or
                 // rate-limited answer), so the node cannot place this one. It stays saved and is offered again
                 // every minute, right behind the earlier one: it is not dropped, and not sent twice.
@@ -3188,14 +3324,12 @@ impl Backend {
                         .to_string(),
                 );
             }
-            Ok(r) => {
+            (None, SendReply::Refused(code)) => {
                 // the node said no: the send is not on its way, by its word alone (see `refused_may_land`).
                 // Dropping `reservation` releases the invoice lock once the Activity update succeeds, unless
                 // the refusal was over the nonce (where the tx may still have landed) or saving failed.
-                let code = node_word(r.get("code"));
-                let refused_status = Status::Refused(code.clone());
+                let refused_status = Status::Refused(code.to_string());
                 let keep_invoice_locked = refused_status.refused_over_number();
-                let mut i = lock(&self.inner);
                 for x in i.activity.items.iter_mut().filter(|x| x.id.as_deref() == Some(id.as_str())) {
                     x.status = refused_status.clone();
                 }
@@ -3206,18 +3340,26 @@ impl Backend {
                         res.commit(&id, amount);
                     }
                 }
-                return Err(format!("the node did not take this send: {}", refusal_words(&code)));
+                let warning = format!("the node did not take this send: {}", refusal_words(code));
+                if !has_intent {
+                    return Err(warning);
+                }
+                v["id"] = id.into();
+                v["status"] = refused_status.text().into();
+                v["warnings"] = json!([warning]);
+                return Ok(v);
             }
-            Err(_) => warnings.push(
+            (None, SendReply::Unclear) => warnings.push(
                 "The node did not answer. The send is saved and offered again every minute; do not send it again."
                     .to_string(),
             ),
         }
+        drop(i);
         if let Some(res) = reservation {
             res.commit(&id, amount);
         }
         v["id"] = Value::from(id);
-        v["status"] = Value::from("on its way");
+        v["status"] = landed.map_or(Status::OnItsWay, Status::InBlock).text().into();
         v["warnings"] = json!(warnings);
         Ok(v)
     }
@@ -3237,7 +3379,10 @@ impl Backend {
                        "height": x.height, "time": x.time, "status": x.status.text()})
             })
             .collect();
-        let notice: Vec<&str> = [&self.save_note, &i.activity.notice].into_iter().flatten().map(String::as_str).collect();
+        let mut notice: Vec<&str> = [&self.save_note, &i.activity.notice].into_iter().flatten().map(String::as_str).collect();
+        if i.activity.unsaved {
+            notice.push("Activity changes could not be saved. The wallet will try again.");
+        }
         let totals = i.activity.totals_at(&me, crate::store::today(now())).map(|(since, [today, week, all])| {
             let amounts = |[mining, pool, vault]: [u64; 3]| json!({
                 "mining": send::show_amount(mining, coin), "pool": send::show_amount(pool, coin),
@@ -3391,9 +3536,11 @@ impl Backend {
         } else {
             None
         };
+        let (huge_pages, huge_pages_advice) = goose_node::mine::rx::huge_pages();
         let mut v = json!({"on": on, "threads": threads, "max_threads": max_threads(), "mode": mode, "pool": pool,
                            "hashrate": 0, "shares": 0, "blocks": 0,
-                           "state": if on { "waiting for the chain" } else { "stopped" }});
+                           "state": if on { "waiting for the chain" } else { "stopped" },
+                           "huge_pages": huge_pages, "huge_pages_advice": huge_pages_advice});
         if let Some(f) = self.full() {
             let d = f.status();
             let mining = d.get("mining") == Some(&Value::Bool(true));
@@ -5262,6 +5409,12 @@ impl Backend {
         // updates work while the wallet is locked: they never touch the keys
         self.update.tick(self.started.elapsed());
         self.ran_for(self.started.elapsed());
+        {
+            let mut i = lock(&self.inner);
+            if i.activity.unsaved {
+                let _ = i.activity.save(&self.cfg.data);
+            }
+        }
         if self.update.take_changed() {
             self.event("update", self.update.status());
         }
@@ -5321,9 +5474,9 @@ impl Backend {
                 let _ = i.activity.save(&self.cfg.data);
             }
         }
-        let (asks, inb, consumed) = {
-            let i = lock(&self.inner);
-            let mut sched = lock(&self.looks);
+        let (asks, inb, consumed, offer_tips, mut rechecks_changed) = {
+            let mut i = lock(&self.inner);
+            let sched = lock(&self.looks);
             let tip = height.unwrap_or(0);
             let inb = sched.in_block(&i.activity.items, tip);
             let mut asks = tracker::watched(&i.activity.items, &sched, tip);
@@ -5331,7 +5484,7 @@ impl Backend {
             // not come as far as the last look
             let floor = tracker::own_send_floor(&i.activity.items);
             let there = height.filter(|_| !self.behind_last_look(&i.activity, &keys.addr, &st));
-            let rechecks = sched.recheck(&i.activity.items, there, floor);
+            let (rechecks, changed) = sched.recheck(&mut i.activity.items, there, floor);
             // the sends whose number the account has used: the only ones an older pool is looked through for
             let consumed: std::collections::HashSet<String> = i
                 .activity
@@ -5340,17 +5493,21 @@ impl Backend {
                 .filter(|x| x.kind == "sent" && x.nonce.is_some_and(|n| n < acc.nonce))
                 .filter_map(|x| x.id.clone())
                 .collect();
-            asks.extend(rechecks.iter().cloned());
-            (asks, inb, consumed)
+            let offer_tips = i.activity.items.iter().filter(|item| item.kind == "sent")
+                .filter_map(|item| Some((item.id.clone()?, item.offer_tip?))).collect();
+            asks.extend(rechecks);
+            sched.skipped_first(&mut asks);
+            (asks, inb, consumed, offer_tips, changed)
         };
         let eyes = tracker::Eyes {
             client: &c,
             local: full.as_ref().map(|f| &f.node),
             p: &self.p,
         };
+        let me = addr::encode(&keys.addr);
         let mut moves = tracker::Moves::default();
-        // a look that left something undecided: nothing it found is used, and the balance it is measured
-        // from stays
+        let mut unrecorded_nonce_delta = 0;
+        let mut seen_changed = false;
         let mut undecided = false;
         let mut looked_whole = false;
         if !asks.is_empty() {
@@ -5365,20 +5522,38 @@ impl Backend {
                     if lock(&self.looks).due(&key) {
                         let looked = {
                             let sched = lock(&self.looks);
-                            eyes.look(&asks, h, &|id| consumed.contains(id) && sched.scan_ok(id))
+                            eyes.look(&asks, h, &|id| consumed.contains(id) && sched.scan_ok(id), &offer_tips)
                         };
+                        let mut i = lock(&self.inner);
+                        moves = tracker::apply(&mut i.activity.items, &looked, acc.nonce);
+                        rechecks_changed |= tracker::rechecked(&mut i.activity.items, &looked);
+                        unrecorded_nonce_delta = moves.numbers;
+                        if let Some(seen) = i.activity.seen.as_mut().filter(|s| s.addr == me) {
+                            if moves.out != 0 || unrecorded_nonce_delta != 0 {
+                                seen.pending_balance.out += std::mem::take(&mut moves.out);
+                                seen.pending_balance.nonce_delta += std::mem::take(&mut unrecorded_nonce_delta);
+                                seen_changed = true;
+                            }
+                        }
+                        if let Some(offer) = &mut i.foreground_offer {
+                            if moves.landed.iter().any(|(id, _)| id == &offer.id)
+                                || moves.undone.contains(&offer.id)
+                            {
+                                offer.superseded = true;
+                            }
+                        }
+                        let mut sched = lock(&self.looks);
+                        sched.after_look(&looked);
                         if looked.complete {
-                            moves = tracker::apply(&mut lock(&self.inner).activity.items, &looked, acc.nonce);
-                            looked_whole = !moves.conflict;
-                            undecided = moves.conflict;
-                            let i = lock(&self.inner);
-                            let mut sched = lock(&self.looks);
+                            let base = i.activity.seen.as_ref().filter(|s| s.addr == me).map(|s| s.nonce);
+                            undecided = moves.conflict || sched.owes_look(&i.activity.items, base, acc.nonce);
+                            looked_whole = !undecided;
                             sched.scanned(&looked);
                             sched.looked_in_block(&i.activity.items, h, &inb);
-                            sched.done(key, !moves.deferred && !moves.conflict);
+                            sched.done(key, !moves.deferred && !undecided);
                         } else {
                             undecided = true;
-                            lock(&self.looks).done(key, false);
+                            sched.done(key, false);
                         }
                     } else {
                         looked_whole = true;
@@ -5388,7 +5563,6 @@ impl Backend {
         }
         // the sends and mining rewards since the last look (outside the lock: the node is asked)
         let tip = height.and(st.get("tip").and_then(Value::as_str)).filter(|id| crate::store::valid_tip(id));
-        let me = addr::encode(&keys.addr);
         let today = crate::store::today(now());
         let day = match tip_time(&st).map(|t| now().saturating_sub(t)) {
             Some(0..=3_600) => today,
@@ -5398,12 +5572,15 @@ impl Backend {
         let moved = moves.changed;
         let should_look = |i: &Inner, behind: bool, has_seen| {
             !undecided && !behind && if i.last.is_none() { has_seen }
-                else { stirred || paid != (0, 0, false) || moved }
+                else { stirred || paid != (0, 0, false) || moved || i.activity.seen.as_ref().is_some_and(|s|
+                    s.addr == me && s.pending_balance != PendingBalance::default()) }
         };
         let closed_gain = |i: &Inner, previous: Option<&Seen>, looking| {
             previous.filter(|s| looking && i.last.is_none() && (i.closed_check || i.catching_up)
-                && s.nonce == acc.nonce && height.is_some_and(|h| h >= s.height) && acc.balance > s.balance)
-                .map(|s| acc.balance - s.balance)
+                && i128::from(s.nonce) + s.pending_balance.nonce_delta == i128::from(acc.nonce)
+                && height.is_some_and(|h| h >= s.height))
+                .map(|s| i128::from(acc.balance) - i128::from(s.balance) + s.pending_balance.out)
+                .filter(|&gain| gain > 0)
         };
         let (read_from, last, link_from, since, check_fork) = {
             let i = lock(&self.inner);
@@ -5434,7 +5611,6 @@ impl Backend {
         };
         let landed = std::mem::take(&mut moves.landed);
         let changed;
-        let mut seen_changed = false;
         {
             let mut i = lock(&self.inner);
             if height.is_some() && height != i.height {
@@ -5444,7 +5620,8 @@ impl Backend {
                 i = lock(&self.inner);
             }
             let nonce_was = i.last.map(|l| l.1);
-            if !undecided {
+            let behind = self.behind_last_look(&i.activity, &keys.addr, &st);
+            if !undecided && !behind {
                 // a send that was taken as paid when the account's number passed it, and whose number is free
                 // again (its block was replaced): the balance it paid for came back, and that is not a receipt
                 for x in i.activity.items.iter_mut().filter(|x| x.kind == "sent" && x.absorbed) {
@@ -5462,7 +5639,6 @@ impl Backend {
             }
             // a node that is behind the last look (a wallet's own node that starts empty, a pool that lags): what
             // its balance gains until it gets there was listed already, so nothing is measured from it
-            let behind = self.behind_last_look(&i.activity, &keys.addr, &st);
             let last_was = i.last;
             let balance_was = last_was.map(|l| l.0);
             if behind {
@@ -5484,8 +5660,13 @@ impl Backend {
             let last_height = i.last.and(i.drips.as_ref()).map(|d| d.height).or(previous.map(|s| s.height));
             let last_nonce = i.last.map(|l| l.1).or(previous.map(|s| s.nonce));
             let reset = matches!((height, last_height), (Some(h), Some(was)) if h < was);
+            let carried = previous.map_or_else(PendingBalance::default, |s| s.pending_balance);
+            let payment_delta = PendingBalance {
+                out: carried.out.saturating_add(moves.out),
+                nonce_delta: carried.nonce_delta.saturating_add(unrecorded_nonce_delta),
+            };
             let sure = matches!((height, last_height), (Some(h), Some(was)) if h >= was)
-                && last_nonce.is_some_and(|n| i128::from(acc.nonce) - i128::from(n) == landed.len() as i128 - moves.undone.len() as i128);
+                && last_nonce.is_some_and(|n| i128::from(acc.nonce) - i128::from(n) == payment_delta.nonce_delta);
             let near = |a: &Activity, blocks| last_height.map_or(0, |h| a.mined_near(h, blocks));
             let mut seen = previous.cloned().unwrap_or_default();
             if !undecided && !behind {
@@ -5502,10 +5683,11 @@ impl Backend {
             if let Some((bal, _)) = i.last {
                 // what came in: the change in balance that the sends which landed do not explain. While a
                 // look is undecided nothing is written and the balance it is measured from stays.
-                let came = (acc.balance as i128) - (bal as i128) + moves.out;
+                let came = (acc.balance as i128) - (bal as i128) + payment_delta.out;
                 // the account's number moved and no whole look said why (another copy of this wallet sent):
                 // the change in balance is not explained, so no line is written for it
-                let unexplained = nonce_was.is_some_and(|n| n != acc.nonce) && !looked_whole;
+                let unexplained = nonce_was.is_some_and(|n| n != acc.nonce) && !looked_whole
+                    && (carried == PendingBalance::default() || !sure);
                 // a line for each send to this wallet, with its sender, id and block. The blocks say them,
                 // whatever the balance sums to
                 let (mut named, mut again) = (0i128, 0u64);
@@ -5528,8 +5710,12 @@ impl Backend {
                         status: Status::InBlock(r.height),
                         raw: None,
                         absorbed: false,
+                        send_intents: vec![],
                         faucet_invoice: None,
                         faucet_invoice_expires_at: None,
+                        faucet_sender: None,
+                        refusal_check: None,
+                        offer_tip: None,
                     });
                 }
                 let (pool, vault, went) = paid;
@@ -5559,14 +5745,13 @@ impl Backend {
             } else {
                 changed = !behind || balance_was.is_some_and(|b| b != acc.balance);
                 if looking && !reset {
-                    let came = i128::from(acc.balance) - i128::from(seen.balance) + moves.out;
+                    let came = i128::from(acc.balance) - i128::from(seen.balance) + payment_delta.out;
                     let fall = if sure { income::base_units(-came) } else { 0 };
                     income::account_for_fork(&mut seen, fork, fall, height.unwrap_or(0), |n| near(&i.activity, n));
                 }
                 // After a start or catch-up, what came in is one plain line if the blocks do not join.
-                // The account's number must stay the same, so a send made elsewhere is not taken for a receipt.
+                // Our own sends must explain every change of account number.
                 if let Some(gain) = closed_gain {
-                    let gain = i128::from(gain);
                     let (payout, mined, rest) = if look.linked {
                         mining = look.counted(gain);
                         look.after_drips(gain, 0, &mut seen)
@@ -5592,8 +5777,12 @@ impl Backend {
                             status: Status::InBlock(height.unwrap_or(0)),
                             raw: None,
                             absorbed: false,
+                            send_intents: vec![],
                             faucet_invoice: None,
                             faucet_invoice_expires_at: None,
+                            faucet_sender: None,
+                            refusal_check: None,
+                            offer_tip: None,
                         });
                         if day > 0 {
                             i.activity.count(&me, kind, amount, today);
@@ -5608,9 +5797,10 @@ impl Backend {
                     seen_changed |= i.activity.looked(&me, reset, day, now());
                 }
                 let seen = Seen {
-                    addr: me,
+                    addr: me.clone(),
                     balance: acc.balance,
                     nonce: acc.nonce,
+                    pending_balance: PendingBalance::default(),
                     height: height.unwrap_or(0),
                     tip: tip.unwrap_or("").into(),
                     ..seen
@@ -5637,7 +5827,13 @@ impl Backend {
                     i.drips = drips;
                 }
             }
-            if moved || changed || seen_changed || !look.sends.is_empty() {
+            if (undecided || behind) && payment_delta != carried {
+                if let Some(seen) = i.activity.seen.as_mut().filter(|s| s.addr == me) {
+                    seen.pending_balance = payment_delta;
+                    seen_changed = true;
+                }
+            }
+            if moved || changed || seen_changed || rechecks_changed || !look.sends.is_empty() {
                 let _ = i.activity.save(&self.cfg.data);
             }
         }
@@ -5702,6 +5898,8 @@ impl Backend {
             std::collections::HashMap<u64, usize>,
             bool,
         ) = {
+            // A foreground send saves its bytes before offering them.
+            let Ok(_no_send) = self.sending.try_lock() else { return };
             let mut i = lock(&self.inner);
             i.resent_at = i.resent_at.min(now_s); // the clock was set back: the wait does not grow by it
             if now_s < i.resent_at + RESEND_SECONDS {
@@ -5794,10 +5992,10 @@ impl Backend {
             let Ok(bytes) = goose_rules::codec::from_hex(&raw) else { continue };
             // a node that cannot answer now is asked again next time
             let Ok(r) = c.post_tx(&bytes) else { continue };
-            if r.get("status").and_then(Value::as_str) != Some("rejected") || behind {
+            let SendReply::Refused(code) = send_reply(&r, &k) else { continue };
+            if behind {
                 continue;
             }
-            let code = node_word(r.get("code"));
             let Some(n) = n else { continue };
             if code == "E_TX_NONCE" {
                 // The node says this number is wrong for the account. That can be because the send itself
@@ -5828,7 +6026,7 @@ impl Backend {
                 }
             } else if n >= nonce {
                 // another reason, for a send whose number is still free: the node refuses it
-                refused.push((k, code));
+                refused.push((k, code.to_string()));
             }
         }
         if refused.is_empty() {
@@ -5849,7 +6047,7 @@ impl Backend {
                     x.status = Status::Refused(code.clone());
                     if !x.status.refused_over_number() {
                         if let Some(inv_id) = x.faucet_invoice.clone() {
-                            refused_invoices.push(inv_id);
+                            refused_invoices.push((inv_id, id));
                         }
                     }
                 }
@@ -5858,8 +6056,8 @@ impl Backend {
         let saved_ok = i.activity.save(&self.cfg.data).is_ok();
         drop(i);
         if saved_ok {
-            for inv_id in refused_invoices {
-                self.faucet.forget_paid_invoice(&inv_id);
+            for (inv_id, txid) in refused_invoices {
+                self.faucet.forget_paid_invoice(&inv_id, txid);
             }
         }
         for (id, code) in refused {
@@ -6931,6 +7129,14 @@ mod faucet_rocket_send_tests {
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
 
+    mod desktop_rc_recheck {
+        include!("recheck_tests.rs");
+    }
+
+    mod payment_matrix_fixture {
+        include!("payment_matrix_fixture.rs");
+    }
+
     fn test_dir(name: &str) -> PathBuf {
         static SEQ: AtomicUsize = AtomicUsize::new(0);
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
@@ -6968,6 +7174,1236 @@ mod faucet_rocket_send_tests {
             r.read_exact(&mut body).ok()?;
         }
         Some((method, target, body))
+    }
+
+    fn with_receipt_server(
+        reply: impl Fn(&str, &str) -> Option<(&'static str, Value)> + Send + 'static,
+        run: impl FnOnce(String),
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            while let Err(std::sync::mpsc::TryRecvError::Empty) = stopped.try_recv() {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                };
+                stream.set_nonblocking(false).unwrap();
+                let Some((method, target, _)) = read_http(&stream) else { continue };
+                let Some((headers, body)) = reply(&method, &target) else { continue };
+                let body = body.to_string();
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        run(url);
+        drop(stop);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn desktop_rc_refusal_receipt_survives_a_deferred_lookup() {
+        #[derive(Default)]
+        struct Node {
+            tip: u64,
+            nonce: u64,
+            mined: Option<u64>,
+            advance_on_lookup: bool,
+            lookups: usize,
+            posts: usize,
+        }
+
+        let net = "goosecoin-3-test";
+        let genesis = now() as i128 - 120;
+        let params = goose_wallet::params_for(net, &[], Some(genesis)).unwrap();
+        let chain = goose_rules::codec::to_hex(&params.chain_id());
+        let txid = "ab".repeat(32);
+        let target_tx = format!("/api/tx?id={txid}");
+        let node = Arc::new(Mutex::new(Node::default()));
+        let remote = Arc::clone(&node);
+        with_receipt_server(move |method, target| {
+            let mut n = lock(&remote);
+            let body = if target.starts_with("/api/status") {
+                json!({"ok": true, "chain_id": chain, "height": n.tip.to_string(), "tip": format!("{:064x}", n.tip), "time": now().to_string()})
+            } else if target.starts_with("/api/account") {
+                json!({"ok": true, "balance": "500000000", "nonce": n.nonce.to_string()})
+            } else if target == target_tx {
+                n.lookups += 1;
+                if std::mem::take(&mut n.advance_on_lookup) {
+                    n.tip += 1;
+                }
+                match n.mined {
+                    Some(height) => json!({"ok": true, "status": "mined", "height": height.to_string(), "confirmations": (n.tip - height + 1).to_string()}),
+                    None => json!({"ok": true, "status": "unknown"}),
+                }
+            } else {
+                n.posts += usize::from(method == "POST" && target == "/api/tx");
+                json!({"ok": false, "code": "not_found"})
+            };
+            Some(("", body))
+        }, |url| {
+            let keys = Arc::new(Keys::generate(None).unwrap());
+            let refused = "refused (E_TX_FUNDS)";
+            let mut failures = Vec::new();
+            for (case, deferred_tip, next_tip, race, reopen, mined) in [
+                ("before deadline", 319, 319, false, false, Some(319)),
+                ("at deadline", 320, 320, false, false, Some(320)),
+                ("reopen at deadline", 320, 320, false, true, Some(320)),
+                ("tip advances during lookup", 320, 321, true, false, Some(321)),
+                ("reopen after tip advances during lookup", 320, 321, true, true, Some(321)),
+                ("skip the deadline", 319, 321, false, false, Some(319)),
+                ("reopen after skipping the deadline", 319, 321, false, true, Some(319)),
+                ("still unknown", 320, 321, false, false, None),
+            ] {
+                *lock(&node) = Node { tip: 200, ..Node::default() };
+                let dir = test_dir("refusal-deadline");
+                let record = json!({"kind": "sent", "id": txid, "amount": "100", "fee": "1",
+                    "other": addr::encode(&[71; 32]), "nonce": "0", "height": null,
+                    "time": now().to_string(), "status": refused, "raw": null});
+                std::fs::write(dir.join("activity.json"),
+                    json!({"items": [record], "seen": null, "totals": {}}).to_string()).unwrap();
+                std::fs::write(dir.join("settings.json"), r#"{"start_mining":false}"#).unwrap();
+                let open = || {
+                    let wallet = Backend::open(Config {
+                        edition: Some(Edition::Mini), data: dir.clone(), net: net.into(),
+                        test_params: vec![], genesis_time: Some(genesis), peers: vec![],
+                        pool_url: Some(url.clone()), allow_private_peers: true,
+                    }).unwrap();
+                    assert!(!wallet.take_keys(Arc::clone(&keys), Zeroizing::new(String::new()), false));
+                    wallet
+                };
+                let status = |wallet: &Backend| {
+                    let activity = wallet.call("wallet.activity", &json!({}));
+                    activity["items"].as_array().unwrap().iter().find(|row| row["id"] == txid)
+                        .unwrap()["status"].clone()
+                };
+                let mut wallet = open();
+                wallet.tick_once();
+                assert_eq!(status(&wallet), refused, "{case}: refusal starts at 200");
+                {
+                    let mut n = lock(&node);
+                    assert_eq!(n.lookups, 1, "{case}: the first lookup starts the window");
+                    n.tip = deferred_tip;
+                    n.mined = mined;
+                    n.advance_on_lookup = race;
+                }
+                wallet.tick_once();
+                assert_eq!(lock(&node).lookups, 2, "{case}: stale account lookup ran");
+                assert_eq!(status(&wallet), refused, "{case}: still waiting for the account");
+                if reopen {
+                    wallet.stop_engines();
+                    drop(wallet);
+                    wallet = open();
+                }
+                {
+                    let mut n = lock(&node);
+                    n.tip = next_tip;
+                    n.nonce = u64::from(mined.is_some());
+                }
+                wallet.tick_once();
+                let expected = mined.map_or_else(|| refused.to_owned(), |height| format!("in block {height}"));
+                let actual = status(&wallet);
+                let lookups = lock(&node).lookups;
+                let expected_lookups = if mined.is_some() { 3 } else { 2 };
+                println!("{case}: fresh account {actual}, {lookups} lookups");
+                if actual != expected || lookups != expected_lookups {
+                    failures.push(format!("{case}: expected {expected} and {expected_lookups} lookups, got {actual} and {lookups}"));
+                }
+                wallet.stop_engines();
+                drop(wallet);
+                lock(&node).tip += 1;
+                let wallet = open();
+                wallet.tick_once();
+                let actual = status(&wallet);
+                println!("{case}: later reopen {actual}, {} lookups", lock(&node).lookups);
+                if actual != expected || lock(&node).lookups != expected_lookups {
+                    failures.push(format!("{case}: after a later reopen expected {expected} and {expected_lookups} lookups, got {actual} and {}", lock(&node).lookups));
+                }
+                assert_eq!(lock(&node).posts, 0, "{case}");
+                wallet.stop_engines();
+                drop(wallet);
+                std::fs::remove_dir_all(dir).unwrap();
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        });
+    }
+
+    #[test]
+    fn desktop_rc_mined_refusal_survives_failed_followups() {
+        #[derive(Clone, Copy)]
+        enum Reply {
+            Mined,
+            Unknown,
+            Drop,
+            Inconsistent,
+        }
+
+        let net = "goosecoin-3-test";
+        let genesis = now() as i128 - 120;
+        let params = goose_wallet::params_for(net, &[], Some(genesis)).unwrap();
+        let chain = goose_rules::codec::to_hex(&params.chain_id());
+        let txid = "ab".repeat(32);
+        let target_tx = format!("/api/tx?id={txid}");
+        let posts = Arc::new(AtomicUsize::new(0));
+        let remote_posts = Arc::clone(&posts);
+        let lookups = Arc::new(AtomicUsize::new(0));
+        let remote_lookups = Arc::clone(&lookups);
+        // Tip, account number, mined height and the current transaction reply.
+        let state = Arc::new(Mutex::new((200u64, 0u64, 0u64, Reply::Unknown)));
+        let remote = Arc::clone(&state);
+        with_receipt_server(move |method, target| {
+            let (tip, nonce, mined, reply) = *lock(&remote);
+            let body = if target.starts_with("/api/status") {
+                json!({"ok": true, "chain_id": chain, "height": tip.to_string(), "tip": format!("{tip:064x}"), "time": now().to_string()})
+            } else if target.starts_with("/api/account") {
+                json!({"ok": true, "balance": "500000000", "nonce": nonce.to_string()})
+            } else if target == target_tx {
+                remote_lookups.fetch_add(1, Ordering::SeqCst);
+                match reply {
+                    Reply::Mined => json!({"ok": true, "status": "mined", "height": mined.to_string(), "confirmations": (tip - mined + 1).to_string()}),
+                    Reply::Unknown => json!({"ok": true, "status": "unknown"}),
+                    Reply::Drop => return None,
+                    Reply::Inconsistent => json!({"ok": true, "status": "mined", "height": (tip + 1).to_string(), "confirmations": "1"}),
+                }
+            } else {
+                if method == "POST" && target == "/api/tx" {
+                    remote_posts.fetch_add(1, Ordering::SeqCst);
+                }
+                json!({"ok": false, "code": "not_found"})
+            };
+            Some(("", body))
+        }, |url| {
+            let keys = Arc::new(Keys::generate(None).unwrap());
+            let refused = "refused (E_TX_FUNDS)";
+            let mut failures = Vec::new();
+            for (case, mined, followup, reopen, legacy, faults, unknown) in [
+                ("jump and reopen", 319, 321, true, false, &[Reply::Drop][..], false),
+                ("jump in one session", 319, 321, false, false, &[Reply::Drop][..], false),
+                ("deadline and reopen", 320, 320, true, false, &[Reply::Drop][..], false),
+                ("deadline in one session", 320, 320, false, false, &[Reply::Drop][..], false),
+                ("past deadline", 320, 321, false, false, &[Reply::Drop][..], false),
+                ("inconsistent reply", 320, 320, false, false, &[Reply::Inconsistent][..], false),
+                ("two drops", 319, 321, false, false, &[Reply::Drop, Reply::Drop][..], false),
+                ("candidate 3 retry on disk", 319, 321, true, true, &[Reply::Drop, Reply::Drop][..], false),
+                ("unknown after mining", 319, 321, true, false, &[][..], true),
+            ] {
+                *lock(&state) = (200, 0, 0, Reply::Unknown);
+                lookups.store(0, Ordering::SeqCst);
+                let dir = test_dir("refusal-followup");
+                let path = dir.join("activity.json");
+                let row = json!({"kind": "sent", "id": txid, "amount": "100", "fee": "1",
+                    "nonce": "0", "time": now().to_string(), "status": refused, "raw": null});
+                std::fs::write(&path, json!({"items": [row], "seen": null, "totals": {}}).to_string()).unwrap();
+                std::fs::write(dir.join("settings.json"), r#"{"start_mining":false}"#).unwrap();
+                let open = || {
+                    let wallet = Backend::open(Config {
+                        edition: Some(Edition::Mini), data: dir.clone(), net: net.into(), test_params: vec![],
+                        genesis_time: Some(genesis), peers: vec![], pool_url: Some(url.clone()), allow_private_peers: true,
+                    }).unwrap();
+                    assert!(!wallet.take_keys(Arc::clone(&keys), Zeroizing::new(String::new()), false));
+                    wallet
+                };
+                let status = |wallet: &Backend| {
+                    let activity = wallet.call("wallet.activity", &json!({}));
+                    activity["items"].as_array().unwrap().iter().find(|row| row["id"] == txid)
+                        .unwrap()["status"].clone()
+                };
+                let mut wallet = open();
+                wallet.tick_once();
+                *lock(&state) = (mined, 0, mined, Reply::Mined);
+                wallet.tick_once();
+                assert_eq!(status(&wallet), refused, "{case}: account is still behind");
+                assert_eq!(lookups.load(Ordering::SeqCst), 2, "{case}");
+
+                if reopen {
+                    wallet.stop_engines();
+                    drop(wallet);
+                    if legacy {
+                        let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                        saved["items"][0]["refusal_check"] = json!({"until": "320", "position": "1", "retry": true});
+                        std::fs::write(&path, saved.to_string()).unwrap();
+                    }
+                    wallet = open();
+                }
+                for &fault in faults {
+                    *lock(&state) = (followup, 1, mined, fault);
+                    wallet.tick_once();
+                    assert_eq!(status(&wallet), refused, "{case}: lookup failed");
+                }
+                *lock(&state) = (followup, 1, mined, if unknown { Reply::Unknown } else { Reply::Mined });
+                wallet.tick_once();
+                let expected = if unknown { refused.to_owned() } else { format!("in block {mined}") };
+                let expected_lookups = 3 + faults.len();
+                let actual = status(&wallet);
+                let count = lookups.load(Ordering::SeqCst);
+                println!("{case}: healthy follow-up {actual}, {count} lookups");
+                if actual != expected || count != expected_lookups {
+                    failures.push(format!("{case}: expected {expected} and {expected_lookups} lookups, got {actual} and {count}"));
+                }
+                wallet.stop_engines();
+                drop(wallet);
+                *lock(&state) = (481, 1, mined, Reply::Mined);
+                let wallet = open();
+                wallet.tick_once();
+                let actual = status(&wallet);
+                let count = lookups.load(Ordering::SeqCst);
+                println!("{case}: reopened at 481 {actual}, {count} lookups");
+                if actual != expected || count != expected_lookups {
+                    failures.push(format!("{case}: after reopen expected {expected} and {expected_lookups} lookups, got {actual} and {count}"));
+                }
+                assert_eq!(posts.load(Ordering::SeqCst), 0, "{case}: no payment POSTs");
+                wallet.stop_engines();
+                drop(wallet);
+                std::fs::remove_dir_all(dir).unwrap();
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        });
+    }
+
+    #[test]
+    fn desktop_rc_faucet_order_recovery_distinguishes_upgrade_history() {
+        let net = "goosecoin-3-test";
+        let genesis = now() as i128 - 120;
+        let params = goose_wallet::params_for(net, &[], Some(genesis)).unwrap();
+        let recipient = [71; 32];
+        let payee = addr::encode(&recipient);
+        let pinned = payee.clone();
+        with_receipt_server(move |_, target| {
+            assert!(target.starts_with("/api/status?address="), "{target}");
+            Some(("Set-Cookie: gf_id=upgrade123456789.0123456789abcdef01234567; Path=/; Max-Age=86400\r\n",
+             json!({"ok": true, "mode": "live", "donation": {"address": pinned, "is_demo_placeholder": false},
+                    "rocket": {"available": true, "cost_atomic": 1_000_000, "pending_invoice": null}})))
+        }, |url| {
+            let sender = Arc::new(Keys::generate(None).unwrap());
+            let other = Arc::new(Keys::generate(None).unwrap());
+            let sender_hex = goose_rules::codec::to_hex(&sender.addr);
+            let chain = goose_rules::codec::to_hex(&params.chain_id());
+            let amount = 1_000_050u64;
+            let fee = 1_000;
+            let (txid, raw) = send::build_send(&params, &sender, recipient, amount, fee, 0).unwrap();
+            let txid = goose_rules::codec::to_hex(&txid);
+            let raw = goose_rules::codec::to_hex(&raw);
+            let invoice = "inv_upgrade_001";
+            let created = now().saturating_sub(60);
+            let session_path = |dir: &std::path::Path, wallet: &str| {
+                let key = format!("v1|{net}|{chain}|{url}|{payee}|{wallet}");
+                let hash = goose_rules::codec::to_hex(&goose_update::sha256(key.as_bytes()));
+                dir.join(format!("faucet-session-{}.json", &hash[..24]))
+            };
+            let mut failures = Vec::new();
+            for (case, mined, provenance, same_wallet, legacy_session, pending) in [
+                ("old confirmed with session", true, "legacy", true, true, false),
+                ("old confirmed without session", true, "legacy", true, false, false),
+                ("old confirmed with another wallet", true, "legacy", false, true, false),
+                ("old payment still on its way", false, "legacy", true, false, false),
+                ("new payment on its way", false, "intent", true, false, true),
+                ("new payment already in a block", true, "intent", true, false, true),
+                ("new payment without an intent", true, "offer tip", true, false, true),
+                ("new payment after pruning signed bytes", true, "sender", true, false, true),
+                ("new payment with another wallet", true, "intent", false, false, false),
+            ] {
+                let dir = test_dir("faucet-upgrade");
+                let keys = if same_wallet { &sender } else { &other };
+                let address = keys.address();
+                let session = session_path(&dir, &address);
+                let status = if mined { "in block 123" } else { "on its way" };
+                let mut record = json!({"kind": "sent", "id": txid, "amount": amount.to_string(), "fee": fee.to_string(),
+                    "other": payee, "nonce": "0", "height": mined.then_some("123"), "time": created.to_string(),
+                    "status": status, "raw": (!mined || provenance == "offer tip").then_some(&raw),
+                    "faucet_invoice": invoice, "faucet_invoice_expires_at": (created + 300).to_string()});
+                match provenance {
+                    "intent" => record["send_intents"] = json!([format!("{}{}", sender_hex, "12".repeat(16))]),
+                    "offer tip" => record["offer_tip"] = json!("120"),
+                    "sender" => record["faucet_sender"] = json!(sender_hex),
+                    _ => {}
+                }
+                std::fs::write(dir.join("activity.json"),
+                    json!({"items": [record], "seen": null, "totals": {}}).to_string()).unwrap();
+                if legacy_session {
+                    let original_address = sender.address();
+                    std::fs::write(session_path(&dir, &original_address), json!({"version": 1, "origin": url, "pinned_address": payee,
+                        "wallet_address": original_address, "paid_invoices": [{"invoice_id": invoice, "txid": txid,
+                        "amount_base": amount, "created_at": created}]}).to_string()).unwrap();
+                }
+                for opening in 1..=2 {
+                    let wallet = Backend::open_with_faucet(Config {
+                        edition: Some(Edition::Mini), data: dir.clone(), net: net.into(),
+                        test_params: vec![], genesis_time: Some(genesis), peers: vec![],
+                        pool_url: Some(url.clone()), allow_private_peers: true,
+                    }, true, Some(crate::faucet::DevOverride {
+                        origin: url.clone(), address: payee.clone(), rocket_unit_base: None,
+                    })).unwrap();
+                    assert!(!wallet.take_keys(Arc::clone(keys), Zeroizing::new(String::new()), false));
+                    let activity = wallet.call("wallet.activity", &json!({}));
+                    assert!(activity["items"].as_array().unwrap().iter()
+                        .any(|row| row["id"] == txid && row["status"] == status), "{case}: {activity}");
+                    let faucet = wallet.call("faucet.status", &json!({}));
+                    assert_eq!(faucet["ok"], true, "{case}: {faucet}");
+                    let order = &faucet["rocket"]["pending_invoice"];
+                    println!("{case}, open {opening}: Activity {status}, pending {}", !order.is_null());
+                    if order.is_object() != pending {
+                        failures.push(format!("{case}, open {opening}: expected pending {pending}, got {order}"));
+                    }
+                    if pending {
+                        assert_eq!(order["confirmation_unavailable"], true, "{case}: {order}");
+                        assert_eq!(order["paid_txid"], txid, "{case}: {order}");
+                    }
+                    assert!(session.is_file(), "{case}: the faucet saved its session");
+                    wallet.stop_engines();
+                }
+                std::fs::remove_dir_all(dir).unwrap();
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        });
+    }
+
+    #[test]
+    fn confirm_reuses_its_activity_record() {
+        check_confirmation_receipt(
+            "confirmation-record",
+            json!({"ok": false, "status": "rejected", "code": "E_TX_FUNDS"}),
+            "refused (E_TX_FUNDS)",
+        );
+    }
+
+    #[test]
+    fn confirmation_tracks_its_activity_record() {
+        check_confirmation_receipt("confirmation-status", json!({"ok": false, "error": "busy"}), "on its way");
+    }
+
+    #[test]
+    fn confirmation_tracks_a_pool_result() {
+        check_confirmation_receipt(
+            "confirmation-pool-result",
+            json!({"ok": true, "status": "rejected", "code": "busy"}),
+            "on its way",
+        );
+    }
+
+    #[test]
+    fn confirmation_tracks_a_transaction_result() {
+        check_confirmation_receipt(
+            "confirmation-transaction-result",
+            json!({"ok": true, "status": "rejected", "code": "E_TX_BUSY"}),
+            "on its way",
+        );
+    }
+
+    #[test]
+    fn confirmation_uses_the_offer_status() {
+        check_confirmation_receipt(
+            "confirmation-offer",
+            json!({"ok": true, "status": "rejected", "code": "E_TX_FUNDS"}),
+            "refused (E_TX_FUNDS)",
+        );
+    }
+
+    fn check_confirmation_receipt(name: &str, first_reply: Value, initial_status: &str) {
+        #[derive(Default)]
+        struct NodeState {
+            posts: usize,
+            mined_id: Option<String>,
+            mined_lookups: usize,
+            stopped: bool,
+        }
+
+        let dir = test_dir(name);
+        std::fs::write(dir.join("settings.json"), r#"{"start_mining":false}"#).unwrap();
+        let genesis = now() as i128 - 120;
+        let net = "goosecoin-3-test";
+        let params = goose_wallet::params_for(net, &[], Some(genesis)).unwrap();
+        let chain = goose_rules::codec::to_hex(&params.chain_id());
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let pool_url = Some(format!("http://{}", server.local_addr().unwrap()));
+        server.set_nonblocking(true).unwrap();
+        let state = Arc::new(Mutex::new(NodeState::default()));
+        let remote = Arc::clone(&state);
+        let node = std::thread::spawn(move || loop {
+            if lock(&remote).stopped {
+                break;
+            }
+            let Ok((mut stream, _)) = server.accept() else {
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            };
+            stream.set_nonblocking(false).unwrap();
+            let Some((method, target, _)) = read_http(&stream) else { continue };
+            let mut state = lock(&remote);
+            let landed = state.mined_id.is_some();
+            let body = if target == "/api/tx" && method == "POST" {
+                state.posts += 1;
+                if state.posts == 1 {
+                    first_reply.clone()
+                } else {
+                    json!({"ok": true, "status": "accepted"})
+                }
+            } else if target.starts_with("/api/status") {
+                json!({"ok": true, "chain_id": chain, "height": if landed { "201" } else { "200" }, "time": now().to_string()})
+            } else if target.starts_with("/api/account") {
+                json!({"ok": true, "balance": "500000000", "nonce": u64::from(landed).to_string()})
+            } else if target.starts_with("/api/quote") {
+                json!({"ok": true, "enough": true})
+            } else if target.strip_prefix("/api/tx?id=").is_some_and(|id| state.mined_id.as_deref() == Some(id)) {
+                state.mined_lookups += 1;
+                json!({"ok": true, "status": "mined", "height": "201", "confirmations": "1"})
+            } else {
+                json!({"ok": false, "code": "not_found"})
+            }
+            .to_string();
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        });
+        let wallet = Backend::open(Config {
+            edition: Some(Edition::Mini), data: dir.clone(), net: net.into(), test_params: vec![],
+            genesis_time: Some(genesis), peers: vec![], pool_url, allow_private_peers: true,
+        }).unwrap();
+        wallet.set_science_port(9);
+        assert_eq!(wallet.call("wallet.create", &json!({"password": null, "passphrase": null}))["ok"], true);
+        wallet.tick();
+
+        let mut confirm = json!({"to": addr::encode(&[88; 32]), "amount": "0.1"});
+        confirm["intent_id"] = wallet.call("wallet.quote", &confirm)["intent_id"].clone();
+        let activity = || wallet.call("wallet.activity", &json!({}));
+        wallet.call("wallet.send", &confirm);
+        let first = activity();
+        let original = &first["items"][0];
+        let id = original["id"].as_str().unwrap();
+        lock(&state).mined_id = Some(id.to_string());
+        wallet.tick();
+        let after = activity();
+        let repeat = wallet.call("wallet.send", &confirm);
+        let sent = activity()["items"].as_array().unwrap().iter().filter(|x| x["kind"] == "sent").count();
+        let (posts, mined_lookups) = {
+            let mut state = lock(&state);
+            state.stopped = true;
+            (state.posts, state.mined_lookups)
+        };
+        node.join().unwrap();
+        super::lock_tests::done(&wallet, &dir);
+
+        assert!(mined_lookups > 0, "the original payment was looked up after the node advanced");
+        assert_eq!(original["status"], initial_status);
+        assert_eq!(after["items"][0]["status"], "in block 201");
+        assert_eq!(posts, 1, "one payment was posted");
+        assert_eq!(sent, 1, "one payment was recorded");
+        assert_eq!(repeat["id"], id);
+        assert_eq!(repeat["status"], "in block 201");
+    }
+
+    #[test]
+    fn activity_lookup_covers_the_receipt_list() {
+        #[derive(Default)]
+        struct NodeState {
+            tip: u64,
+            requests: usize,
+            looked_up: std::collections::HashSet<String>,
+            posts: usize,
+            stopped: bool,
+        }
+
+        let dir = test_dir("activity-lookup");
+        std::fs::write(dir.join("settings.json"), r#"{"start_mining":false}"#).unwrap();
+        let genesis = now() as i128 - 120;
+        let net = "goosecoin-3-test";
+        let params = goose_wallet::params_for(net, &[], Some(genesis)).unwrap();
+        let chain = goose_rules::codec::to_hex(&params.chain_id());
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let pool_url = Some(format!("http://{}", server.local_addr().unwrap()));
+        server.set_nonblocking(true).unwrap();
+        let ids: std::collections::HashSet<_> = (0..17).map(|i| format!("{i:064x}")).collect();
+        let oldest = format!("{:064x}", 0);
+        let mined_id = oldest.clone();
+        let state = Arc::new(Mutex::new(NodeState::default()));
+        let remote = Arc::clone(&state);
+        let node = std::thread::spawn(move || loop {
+            if lock(&remote).stopped {
+                break;
+            }
+            let Ok((mut stream, _)) = server.accept() else {
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            };
+            stream.set_nonblocking(false).unwrap();
+            let Some((method, target, _)) = read_http(&stream) else { continue };
+            let mut state = lock(&remote);
+            let body = if target == "/api/tx" && method == "POST" {
+                state.posts += 1;
+                json!({"ok": true, "status": "accepted"})
+            } else if target.starts_with("/api/status") {
+                json!({"ok": true, "chain_id": chain, "height": state.tip.to_string(), "time": now().to_string()})
+            } else if target.starts_with("/api/account") {
+                json!({"ok": true, "balance": "500000000", "nonce": "1"})
+            } else if let Some(id) = target.strip_prefix("/api/tx?id=") {
+                state.requests += 1;
+                state.looked_up.insert(id.to_string());
+                if id == mined_id {
+                    json!({"ok": true, "status": "mined", "height": "201", "confirmations": "1"})
+                } else {
+                    json!({"ok": true, "status": "unknown"})
+                }
+            } else {
+                json!({"ok": false, "code": "not_found"})
+            }
+            .to_string();
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        });
+        let wallet = Backend::open(Config {
+            edition: Some(Edition::Mini), data: dir.clone(), net: net.into(), test_params: vec![],
+            genesis_time: Some(genesis), peers: vec![], pool_url, allow_private_peers: true,
+        }).unwrap();
+        wallet.set_science_port(9);
+        assert_eq!(wallet.call("wallet.create", &json!({"password": null, "passphrase": null}))["ok"], true);
+
+        let first_time = now().saturating_sub(1000);
+        let rows: Vec<_> = (0..17).map(|i| json!({
+            "kind": "sent", "id": format!("{i:064x}"), "amount": "100", "fee": "1", "nonce": "0",
+            "time": (first_time + i).to_string(),
+            "status": if i == 0 { "refused (E_TX_FUNDS)" } else { "refused (busy)" },
+        })).collect();
+        std::fs::write(dir.join("activity.json"), json!({"items": rows}).to_string()).unwrap();
+        lock(&wallet.inner).activity = crate::store::Activity::load(&dir);
+
+        let mut most_per_tip = 0;
+        for tip in 201..=322 {
+            let before = {
+                let mut state = lock(&state);
+                state.tip = tip;
+                state.requests
+            };
+            wallet.tick();
+            let state = lock(&state);
+            most_per_tip = most_per_tip.max(state.requests - before);
+            if state.looked_up == ids {
+                break;
+            }
+        }
+        let activity = wallet.call("wallet.activity", &json!({}));
+        let items = activity["items"].as_array().unwrap();
+        let original = items.iter().find(|row| row["id"] == oldest).unwrap();
+        let (looked_up, posts) = {
+            let mut state = lock(&state);
+            state.stopped = true;
+            (std::mem::take(&mut state.looked_up), state.posts)
+        };
+        node.join().unwrap();
+        super::lock_tests::done(&wallet, &dir);
+
+        assert_eq!(items.len(), 17);
+        assert_eq!(looked_up.len(), ids.len(), "each receipt was looked up within its window");
+        assert_eq!(looked_up, ids);
+        assert_eq!(original["status"], "in block 201");
+        assert!(most_per_tip <= 16, "lookups per tip: {most_per_tip}");
+        assert_eq!(posts, 0);
+    }
+
+    #[test]
+    fn activity_lookup_across_sessions() {
+        use std::collections::HashSet;
+
+        #[derive(Default)]
+        struct NodeState {
+            tip: u64,
+            lookups: Vec<String>,
+            posts: usize,
+            stopped: bool,
+        }
+
+        let mut failures = Vec::new();
+        for (count, mined) in [(1usize, false), (16, false), (17, false), (40, false), (17, true)] {
+            let dir = test_dir("activity-sessions");
+            std::fs::write(dir.join("settings.json"), r#"{"start_mining":false}"#).unwrap();
+            let net = "goosecoin-3-test";
+            let genesis = now() as i128 - 120;
+            let params = goose_wallet::params_for(net, &[], Some(genesis)).unwrap();
+            let chain = goose_rules::codec::to_hex(&params.chain_id());
+            let server = TcpListener::bind("127.0.0.1:0").unwrap();
+            let pool_url = format!("http://{}", server.local_addr().unwrap());
+            server.set_nonblocking(true).unwrap();
+            let id = |i| format!("{i:064x}");
+            let newest = id(count - 1);
+            let mined_id = mined.then(|| newest.clone());
+            let state = Arc::new(Mutex::new(NodeState::default()));
+            let remote = Arc::clone(&state);
+            let node = std::thread::spawn(move || loop {
+                if lock(&remote).stopped {
+                    break;
+                }
+                let Ok((mut stream, _)) = server.accept() else {
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                };
+                stream.set_nonblocking(false).unwrap();
+                let Some((method, target, _)) = read_http(&stream) else { continue };
+                let mut state = lock(&remote);
+                let body = if target.starts_with("/api/status") {
+                    json!({"ok": true, "chain_id": chain, "height": state.tip.to_string(), "time": now().to_string()})
+                } else if target.starts_with("/api/account") {
+                    json!({"ok": true, "balance": "500000000", "nonce": "1"})
+                } else if let Some(id) = target.strip_prefix("/api/tx?id=") {
+                    state.lookups.push(id.to_owned());
+                    if mined_id.as_deref() == Some(id) {
+                        json!({"ok": true, "status": "mined", "height": "201", "confirmations": (state.tip - 200).to_string()})
+                    } else {
+                        json!({"ok": true, "status": "unknown"})
+                    }
+                } else {
+                    state.posts += usize::from(method == "POST" && target == "/api/tx");
+                    json!({"ok": false, "code": "not_found"})
+                }
+                .to_string();
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            });
+            let open = || {
+                let wallet = Backend::open(Config {
+                    edition: Some(Edition::Mini), data: dir.clone(), net: net.into(), test_params: vec![],
+                    genesis_time: Some(genesis), peers: vec![], pool_url: Some(pool_url.clone()), allow_private_peers: true,
+                }).unwrap();
+                wallet.set_science_port(9);
+                wallet
+            };
+            let wallet = open();
+            assert_eq!(wallet.call("wallet.create", &json!({"password": null, "passphrase": null}))["ok"], true);
+            wallet.stop_engines();
+            drop(wallet);
+
+            let first_time = now().saturating_sub(1000);
+            let record = |i: usize| json!({
+                "kind": "sent", "id": id(i), "amount": "100", "fee": "1", "nonce": "0",
+                "time": (first_time + i as u64).to_string(),
+                "status": if mined && i == count - 1 { "refused (E_TX_FUNDS)" } else { "refused (E_TX_NONCE)" },
+            });
+            let path = dir.join("activity.json");
+            std::fs::write(&path, json!({"items": (0..count).map(record).collect::<Vec<_>>()} ).to_string()).unwrap();
+            let first_bound = count.div_ceil(16);
+            let added = 3;
+            let expanded_bound = (count + added).div_ceil(16);
+            let insertion = first_bound + 1;
+            let tips = if mined { 121 } else { insertion + expanded_bound + 1 };
+            let mut batches = Vec::with_capacity(tips);
+            let mut final_receipt = Value::Null;
+            for step in 0..tips {
+                if !mined && step == insertion {
+                    let mut activity: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                    activity["items"].as_array_mut().unwrap().extend((count..count + added).map(record));
+                    std::fs::write(&path, activity.to_string()).unwrap();
+                }
+                lock(&state).tip = 201 + step as u64;
+                let wallet = open();
+                assert_eq!(wallet.call("wallet.unlock", &json!({}))["ok"], true);
+                wallet.tick();
+                batches.push(std::mem::take(&mut lock(&state).lookups));
+                if mined && step + 1 == tips {
+                    let activity = wallet.call("wallet.activity", &json!({}));
+                    final_receipt = activity["items"].as_array().unwrap().iter()
+                        .find(|row| row["id"] == newest).unwrap()["status"].clone();
+                }
+                wallet.stop_engines();
+            }
+            let posts = {
+                let mut state = lock(&state);
+                state.stopped = true;
+                state.posts
+            };
+            node.join().unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+
+            let largest = batches.iter().map(Vec::len).max().unwrap_or_default();
+            if largest > 16 || posts != 0 {
+                failures.push(format!("N={count}: maximum lookups per tip {largest}, payment posts {posts}"));
+            }
+            if mined {
+                let first = batches.iter().position(|batch| batch.contains(&newest)).map(|step| 201 + step);
+                println!("121 sessions: newest record first lookup at {first:?}, final status {final_receipt}");
+                if !batches[..first_bound].iter().any(|batch| batch.contains(&newest)) || final_receipt != "in block 201" {
+                    failures.push(format!("N=17 newest record: lookup at {first:?}, final status {final_receipt}"));
+                }
+            } else {
+                for (start, end, total, bound) in [
+                    (0, insertion, count, first_bound),
+                    (insertion, tips, count + added, expanded_bound),
+                    (insertion.saturating_sub(expanded_bound - 1), tips, count, expanded_bound),
+                ] {
+                    let expected: HashSet<_> = (0..total).map(id).collect();
+                    for (index, window) in batches[start..end].windows(bound).enumerate() {
+                        let seen: HashSet<_> = window.iter().flatten().cloned().collect();
+                        let missing = expected.difference(&seen).count();
+                        if missing != 0 {
+                            failures.push(format!("N={total}: {missing} records missed in {bound} tips starting at {}", 201 + start + index));
+                        }
+                    }
+                }
+                println!("N={count} then {}: {tips} sessions, maximum {largest} lookups per tip", count + added);
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn activity_receipt_lifecycle() {
+        use std::path::Path;
+        use std::sync::mpsc::{Receiver, Sender, channel};
+
+        #[derive(Clone, Copy)]
+        enum Offer {
+            Accepted,
+            Known,
+            Incomplete,
+            Malformed,
+            Refused(&'static str),
+            Unavailable,
+            Disconnected,
+        }
+
+        enum Lookup {
+            Unknown,
+            Waiting,
+            Mined { id: String, echoed: String },
+        }
+
+        struct Script {
+            dir: PathBuf,
+            tip: u64,
+            nonce: u64,
+            offer: Offer,
+            lookup: Lookup,
+            posts: Vec<(String, String)>,
+            asked: Vec<String>,
+            hold_post: Option<(Sender<()>, Receiver<()>)>,
+            stopped: bool,
+        }
+
+        impl Script {
+            fn new(dir: &Path, offer: Offer) -> Self {
+                Self {
+                    dir: dir.to_owned(), tip: 200, nonce: 0, offer, lookup: Lookup::Unknown,
+                    posts: vec![], asked: vec![], hold_post: None, stopped: false,
+                }
+            }
+        }
+
+        let net = "goosecoin-3-test";
+        let genesis = now() as i128 - 120;
+        let params = goose_wallet::params_for(net, &[], Some(genesis)).unwrap();
+        let chain = goose_rules::codec::to_hex(&params.chain_id());
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let pool = format!("http://{}", server.local_addr().unwrap());
+        server.set_nonblocking(true).unwrap();
+        let state = Arc::new(Mutex::new(Script::new(Path::new(""), Offer::Accepted)));
+        let remote = Arc::clone(&state);
+        let node = std::thread::spawn(move || loop {
+            if lock(&remote).stopped {
+                break;
+            }
+            let Ok((mut stream, _)) = server.accept() else {
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            };
+            stream.set_nonblocking(false).unwrap();
+            let Some((method, target, request)) = read_http(&stream) else { continue };
+            let mut script = lock(&remote);
+            let mut http = 200;
+            let is_post = target == "/api/tx" && method == "POST";
+            let response = if is_post {
+                let request: Value = serde_json::from_slice(&request).unwrap();
+                let bytes = request["tx"].as_str().unwrap();
+                let saved: Value = serde_json::from_slice(&std::fs::read(script.dir.join("activity.json")).unwrap()).unwrap();
+                let id = saved["items"].as_array().unwrap().iter()
+                    .find(|row| row["raw"] == bytes && row["status"] == "on its way")
+                    .and_then(|row| row["id"].as_str()).unwrap_or_default();
+                script.posts.push((id.to_owned(), bytes.to_owned()));
+                match script.offer {
+                    Offer::Accepted => json!({"ok": true, "status": "accepted"}),
+                    Offer::Known => json!({"ok": true, "status": "known"}),
+                    Offer::Incomplete => json!({"ok": true}),
+                    Offer::Malformed => Value::Null,
+                    Offer::Refused(code) => json!({"ok": false, "status": "rejected", "code": code}),
+                    Offer::Unavailable => {
+                        http = 503;
+                        json!({"ok": false, "error": "busy"})
+                    }
+                    Offer::Disconnected => continue,
+                }
+            } else if target.starts_with("/api/status") {
+                json!({"ok": true, "chain_id": chain, "height": script.tip.to_string(), "time": now().to_string()})
+            } else if target.starts_with("/api/account") {
+                json!({"ok": true, "balance": "500000000", "nonce": script.nonce.to_string()})
+            } else if target.starts_with("/api/quote") {
+                json!({"ok": true, "enough": true})
+            } else if let Some(wanted) = target.strip_prefix("/api/tx?id=") {
+                script.asked.push(wanted.to_owned());
+                match &script.lookup {
+                    Lookup::Mined { id, echoed } if id == wanted =>
+                        json!({"ok": true, "id": echoed, "status": "mined", "height": "201", "confirmations": (script.tip - 200).to_string()}),
+                    Lookup::Waiting => json!({"ok": true, "id": wanted, "status": "waiting"}),
+                    _ => json!({"ok": true, "id": wanted, "status": "unknown"}),
+                }
+            } else {
+                http = 404;
+                json!({"ok": false, "error": "not_found"})
+            };
+            let body = if response.is_null() { "{".into() } else { response.to_string() };
+            let hold = if is_post { script.hold_post.take() } else { None };
+            drop(script);
+            let mut reply = move || {
+                let _ = write!(stream, "HTTP/1.1 {http} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            };
+            if let Some((posted, resume)) = hold {
+                std::thread::spawn(move || {
+                    if posted.send(()).is_ok() && resume.recv_timeout(Duration::from_secs(5)).is_ok() {
+                        reply();
+                    }
+                });
+            } else {
+                reply();
+            }
+        });
+
+        let open = |dir: &Path| {
+            let wallet = Backend::open(Config {
+                edition: Some(Edition::Mini), data: dir.to_owned(), net: net.into(), test_params: vec![],
+                genesis_time: Some(genesis), peers: vec![], pool_url: Some(pool.clone()), allow_private_peers: true,
+            }).unwrap();
+            wallet.set_science_port(9);
+            wallet
+        };
+        let make = |dir: &Path| {
+            std::fs::write(dir.join("settings.json"), r#"{"start_mining":false}"#).unwrap();
+            let wallet = open(dir);
+            assert_eq!(wallet.call("wallet.create", &json!({"password": null, "passphrase": null}))["ok"], true);
+            wallet
+        };
+        let reopen = |wallet: Arc<Backend>, dir: &Path| {
+            wallet.stop_engines();
+            drop(wallet);
+            let wallet = open(dir);
+            assert_eq!(wallet.call("wallet.unlock", &json!({}))["ok"], true);
+            wallet
+        };
+        let review = |wallet: &Backend| {
+            let mut draft = json!({"to": addr::encode(&[88; 32]), "amount": "0.1"});
+            let quote = wallet.call("wallet.quote", &draft);
+            assert_eq!(quote["ok"], true);
+            assert_eq!(quote["enough"], true);
+            draft["fee"] = quote["fee_goose"].clone();
+            draft["intent_id"] = quote["intent_id"].clone();
+            draft
+        };
+        let receipt = |wallet: &Backend, id: &str| {
+            wallet.call("wallet.activity", &json!({}))["items"].as_array().unwrap().iter()
+                .find(|row| row["id"] == id).map(|row| row["status"].as_str().unwrap().to_owned()).unwrap_or_default()
+        };
+        let look = |wallet: &Backend, tip, nonce, lookup| {
+            {
+                let mut script = lock(&state);
+                script.tip = tip;
+                script.nonce = nonce;
+                script.lookup = lookup;
+                script.asked.clear();
+            }
+            wallet.tick();
+            std::mem::take(&mut lock(&state).asked)
+        };
+        let matched = |id: &str| Lookup::Mined { id: id.into(), echoed: id.into() };
+        let mut failures = Vec::new();
+        let mut check = |case: &str, stage: &str, passes: bool| {
+            if !passes {
+                failures.push(format!("{case}: {stage}"));
+            }
+        };
+
+        for (case, offer, expected, warning) in [
+            ("accepted", Offer::Accepted, "on its way", ""),
+            ("known", Offer::Known, "on its way", ""),
+            ("incomplete", Offer::Incomplete, "on its way", "The node did not answer"),
+            ("malformed", Offer::Malformed, "on its way", "The node did not answer"),
+            ("unknown refusal", Offer::Refused("E_TX_BUSY"), "on its way", "The node did not answer"),
+            ("soft refusal", Offer::Refused("E_TX_FUNDS"), "refused (E_TX_FUNDS)", "did not take this send"),
+            ("first nonce refusal", Offer::Refused("E_TX_NONCE"), "refused (E_TX_NONCE)", "did not take this send"),
+            ("amount refusal", Offer::Refused("E_TX_AMOUNT"), "refused (E_TX_AMOUNT)", "did not take this send"),
+            ("fee refusal", Offer::Refused("E_TX_FEE"), "refused (E_TX_FEE)", "did not take this send"),
+            ("address refusal", Offer::Refused("E_TX_ADDR"), "refused (E_TX_ADDR)", "did not take this send"),
+            ("key refusal", Offer::Refused("E_TX_KEY"), "refused (E_TX_KEY)", "did not take this send"),
+            ("signature refusal", Offer::Refused("E_TX_SIG"), "refused (E_TX_SIG)", "did not take this send"),
+            ("503", Offer::Unavailable, "on its way", "The node did not answer"),
+            ("disconnected", Offer::Disconnected, "on its way", "The node did not answer"),
+        ] {
+            let dir = test_dir("activity-lifecycle");
+            *lock(&state) = Script::new(&dir, offer);
+            let mut wallet = make(&dir);
+            let confirm = review(&wallet);
+            {
+                let script = lock(&state);
+                check(case, "the quote made no POST or lookup", script.posts.is_empty() && script.asked.is_empty());
+            }
+            let first = wallet.call("wallet.send", &confirm);
+            let id = first["id"].as_str().unwrap_or_default();
+            let warnings = first["warnings"].as_array();
+            let correct_warning = if warning.is_empty() {
+                warnings.is_some_and(Vec::is_empty)
+            } else {
+                warnings.is_some_and(|w| w.len() == 1 && w[0].as_str().is_some_and(|text| text.contains(warning)))
+            };
+            check(case, "the first reply set the receipt status and warning", first["ok"] == true &&
+                first["status"] == expected && receipt(&wallet, id) == expected && correct_warning);
+            {
+                let script = lock(&state);
+                check(case, "the one POST used the saved pending record", script.posts.len() == 1 &&
+                    script.posts[0].0 == id && !id.is_empty() && script.asked.is_empty());
+            }
+            if case == "accepted" {
+                check(case, "wallet lock succeeded", wallet.call("wallet.lock", &json!({}))["ok"] == true);
+                check(case, "the locked wallet gated confirmation and lookup",
+                    wallet.call("wallet.send", &confirm)["ok"] == false && look(&wallet, 200, 0, Lookup::Unknown).is_empty());
+                wallet = reopen(wallet, &dir);
+            }
+            let same = wallet.call("wallet.send", &confirm);
+            {
+                let script = lock(&state);
+                check(case, "the same intent reused its record without I/O", same["id"] == id &&
+                    same["status"] == expected && script.posts.len() == 1 && script.asked.is_empty());
+            }
+            let final_refusal = matches!(offer, Offer::Refused("E_TX_AMOUNT" | "E_TX_FEE" | "E_TX_ADDR" | "E_TX_KEY" | "E_TX_SIG"));
+            let queries = if final_refusal { vec![] } else { vec![id.to_owned()] };
+            check(case, "lookup without nonce consumption did not change the receipt",
+                look(&wallet, 201, 0, matched(id)) == queries && receipt(&wallet, id) == expected);
+            if case == "accepted" {
+                let wrong = Lookup::Mined { id: id.into(), echoed: "ff".repeat(32) };
+                check(case, "a mismatched lookup reply did not settle the receipt",
+                    look(&wallet, 202, 1, wrong) == queries && receipt(&wallet, id) == expected);
+            }
+            let settled = if final_refusal { expected } else { "in block 201" };
+            check(case, "the exact lookup at a consumed nonce settled only provisional receipts",
+                look(&wallet, 203, 1, matched(id)) == queries && receipt(&wallet, id) == settled);
+            let same = wallet.call("wallet.send", &confirm);
+            {
+                let script = lock(&state);
+                check(case, "reusing a settled receipt made no new POST or lookup",
+                    same["id"] == id && same["status"] == settled && script.posts.len() == 1 && script.asked.is_empty());
+            }
+            super::lock_tests::done(&wallet, &dir);
+        }
+
+        for (case, offer) in [
+            ("accepted reply after lookup", Offer::Accepted),
+            ("refusal reply after lookup", Offer::Refused("E_TX_FUNDS")),
+            ("incomplete reply after lookup", Offer::Incomplete),
+        ] {
+            let dir = test_dir("activity-reply");
+            let (posted, arrived) = channel();
+            let (resume, held) = channel();
+            {
+                let mut script = lock(&state);
+                *script = Script::new(&dir, offer);
+                script.hold_post = Some((posted, held));
+            }
+            let wallet = make(&dir);
+            let confirm = review(&wallet);
+            let sender = Arc::clone(&wallet);
+            let send = std::thread::spawn(move || sender.call("wallet.send", &confirm));
+            arrived.recv_timeout(Duration::from_secs(5)).unwrap();
+            let id = lock(&state).posts.first().unwrap().0.clone();
+            check(case, "the in-flight POST already had a pending record",
+                !id.is_empty() && receipt(&wallet, &id) == "on its way");
+            check(case, "the exact lookup settled the record before the POST reply",
+                look(&wallet, 201, 1, matched(&id)) == [id.as_str()] && receipt(&wallet, &id) == "in block 201");
+            resume.send(()).unwrap();
+            let response = send.join().unwrap();
+            check(case, "the older reply preserved the paid receipt without extra I/O",
+                response["status"] == "in block 201" && response["id"] == id &&
+                response["warnings"].as_array().is_some_and(Vec::is_empty) &&
+                receipt(&wallet, &id) == "in block 201" && lock(&state).posts.len() == 1);
+            super::lock_tests::done(&wallet, &dir);
+        }
+
+        for (case, lookup, expected, toast) in [
+            ("reoffer with absence", Lookup::Unknown, "refused (nonce_used_elsewhere)", Some("nonce_used_elsewhere")),
+            ("reoffer with waiting send", Lookup::Waiting, "on its way", None),
+        ] {
+            let dir = test_dir("activity-reoffer");
+            *lock(&state) = Script::new(&dir, Offer::Unavailable);
+            let wallet = make(&dir);
+            let confirm = review(&wallet);
+            let first = wallet.call("wallet.send", &confirm);
+            let id = first["id"].as_str().unwrap_or_default();
+            check(case, "the unavailable reply left the payment pending", first["status"] == "on its way");
+            lock(&state).offer = Offer::Refused("E_TX_NONCE");
+            wallet.offer_sends_again_now();
+            let asked = look(&wallet, 201, 1, lookup);
+            {
+                let script = lock(&state);
+                check(case, "the reoffer used precisely the first POST's bytes and ID",
+                    script.posts.len() == 2 && script.posts[0].0 == id && script.posts[0] == script.posts[1]);
+            }
+            check(case, "the nonce reply required a second exact lookup",
+                asked == [id, id] && receipt(&wallet, id) == expected);
+            let events = wallet.take_events();
+            let refusals: Vec<_> = events.iter().filter(|(name, _)| name == "refused").map(|(_, event)| event).collect();
+            check(case, "only the proven nonce outcome emitted a refusal", match toast {
+                Some(code) => refusals.len() == 1 && refusals[0]["id"] == id && refusals[0]["code"] == code,
+                None => refusals.is_empty(),
+            });
+            check(case, "the exact ID remained eligible for settlement",
+                look(&wallet, 202, 1, matched(id)) == [id] && receipt(&wallet, id) == "in block 201");
+            super::lock_tests::done(&wallet, &dir);
+        }
+
+        for (case, next_offer, expected) in [
+            ("accepted reoffer", Offer::Accepted, "on its way"),
+            ("unclear reoffer", Offer::Incomplete, "on its way"),
+            ("unknown reoffer status", Offer::Refused("E_TX_BUSY"), "on its way"),
+            ("provisional reoffer status", Offer::Refused("E_TX_FUNDS"), "refused (E_TX_FUNDS)"),
+            ("final reoffer status", Offer::Refused("E_TX_FEE"), "refused (E_TX_FEE)"),
+        ] {
+            let dir = test_dir("activity-next-offer");
+            *lock(&state) = Script::new(&dir, Offer::Incomplete);
+            let wallet = make(&dir);
+            let confirm = review(&wallet);
+            let first = wallet.call("wallet.send", &confirm);
+            let id = first["id"].as_str().unwrap_or_default();
+            lock(&state).offer = next_offer;
+            wallet.offer_sends_again_now();
+            let asked = look(&wallet, 201, 0, Lookup::Unknown);
+            let script = lock(&state);
+            check(case, "the reoffer had the expected status and used the saved bytes",
+                asked == [id] && receipt(&wallet, id) == expected && script.posts.len() == 2 &&
+                script.posts[0].0 == id && script.posts[0] == script.posts[1]);
+            drop(script);
+            super::lock_tests::done(&wallet, &dir);
+        }
+
+        let dir = test_dir("activity-save");
+        *lock(&state) = Script::new(&dir, Offer::Accepted);
+        let wallet = make(&dir);
+        let confirm = review(&wallet);
+        std::fs::create_dir(dir.join("activity.json")).unwrap();
+        let result = wallet.call("wallet.send", &confirm);
+        check("save", "a failed Activity save left the intent unposted",
+            result["ok"] == false && lock(&state).posts.is_empty() &&
+            wallet.call("wallet.activity", &json!({}))["items"].as_array().is_some_and(Vec::is_empty));
+        super::lock_tests::done(&wallet, &dir);
+
+        let dir = test_dir("activity-reorg");
+        *lock(&state) = Script::new(&dir, Offer::Accepted);
+        let wallet = make(&dir);
+        let confirm = review(&wallet);
+        let first = wallet.call("wallet.send", &confirm);
+        let id = first["id"].as_str().unwrap_or_default();
+        check("reorg", "the original transaction was first paid",
+            look(&wallet, 201, 1, matched(id)) == [id] && receipt(&wallet, id) == "in block 201");
+        check("reorg", "the removed block returned the same record to pending",
+            look(&wallet, 202, 0, Lookup::Unknown) == [id] && receipt(&wallet, id) == "on its way" &&
+            wallet.call("wallet.send", &confirm)["id"] == id && lock(&state).posts.len() == 1);
+        super::lock_tests::done(&wallet, &dir);
+
+        let dir = test_dir("activity-deadline");
+        *lock(&state) = Script::new(&dir, Offer::Incomplete);
+        let wallet = make(&dir);
+        let confirm = review(&wallet);
+        let first = wallet.call("wallet.send", &confirm);
+        let id = first["id"].as_str().unwrap_or_default();
+        {
+            let mut inner = lock(&wallet.inner);
+            let item = inner.activity.items.iter_mut().find(|x| x.id.as_deref() == Some(id)).unwrap();
+            item.faucet_invoice_expires_at = Some(now().saturating_sub(1));
+            inner.activity.save(&dir).unwrap();
+        }
+        wallet.offer_sends_again_now();
+        check("invoice deadline", "the expired invoice stopped offering the saved transaction",
+            look(&wallet, 201, 0, Lookup::Unknown) == [id, id] && receipt(&wallet, id) == "refused (invoice_expired)" &&
+            lock(&state).posts.len() == 1);
+        check("invoice deadline", "its exact ID could still be paid",
+            look(&wallet, 202, 1, matched(id)) == [id] && receipt(&wallet, id) == "in block 201");
+        super::lock_tests::done(&wallet, &dir);
+
+        let dir = test_dir("activity-intents");
+        *lock(&state) = Script::new(&dir, Offer::Accepted);
+        let wallet = make(&dir);
+        let confirm = review(&wallet);
+        let first = wallet.call("wallet.send", &confirm);
+        let second_confirm = review(&wallet);
+        let second = wallet.call("wallet.send", &second_confirm);
+        {
+            let script = lock(&state);
+            check("new intent", "the same recipient and amount allowed a different intent and transaction",
+                confirm["to"] == second_confirm["to"] && confirm["amount"] == second_confirm["amount"] &&
+                confirm["intent_id"] != second_confirm["intent_id"] && first["id"] != second["id"] &&
+                first["status"] == "on its way" && second["status"] == "on its way" &&
+                script.posts.len() == 2 && script.posts[0].1 != script.posts[1].1 && script.asked.is_empty());
+        }
+        lock(&state).offer = Offer::Refused("E_TX_NONCE");
+        let following = wallet.call("wallet.send", &review(&wallet));
+        check("following intent", "a nonce reply behind earlier sends left the new payment pending",
+            following["status"] == "on its way" && following["warnings"].as_array().is_some_and(|warnings|
+                warnings.len() == 1 && warnings[0].as_str().is_some_and(|w| w.contains("earlier send has not reached"))));
+
+        let other = test_dir("activity-other-wallet");
+        std::fs::copy(dir.join("activity.json"), other.join("activity.json")).unwrap();
+        {
+            let mut script = lock(&state);
+            script.dir = other.clone();
+            script.offer = Offer::Accepted;
+        }
+        let other_wallet = make(&other);
+        let old_quote = other_wallet.call("wallet.send", &confirm);
+        let from_other = other_wallet.call("wallet.send", &review(&other_wallet));
+        {
+            let script = lock(&state);
+            check("another wallet", "the same intent ID did not take over another sender's historical record",
+                old_quote["ok"] == false && from_other["status"] == "on its way" && from_other["id"] != first["id"] &&
+                receipt(&other_wallet, first["id"].as_str().unwrap_or_default()) == "on its way" &&
+                script.posts.len() == 4 && script.posts[3].1 != script.posts[0].1 && script.asked.is_empty());
+        }
+        super::lock_tests::done(&other_wallet, &other);
+        super::lock_tests::done(&wallet, &dir);
+
+        let legacy = |i: usize, status: &str| json!({
+            "kind": "sent", "id": format!("{i:064x}"), "amount": "100", "fee": "1", "nonce": "0",
+            "time": (now().saturating_sub(1000) + i as u64).to_string(), "status": status,
+        });
+        let write_legacy = |dir: &Path, rows: Vec<Value>| {
+            std::fs::write(dir.join("activity.json"), json!({"items": rows}).to_string()).unwrap();
+        };
+        let id_at = |i: usize| format!("{i:064x}");
+        let dir = test_dir("activity-legacy");
+        *lock(&state) = Script::new(&dir, Offer::Accepted);
+        let statuses = ["on its way", "refused (E_TX_FUNDS)", "refused (E_TX_FEE)", "in block 200", "old status"];
+        write_legacy(&dir, statuses.iter().enumerate().map(|(i, status)| legacy(i, status)).collect());
+        let wallet = make(&dir);
+        for (i, status) in statuses.iter().enumerate() {
+            check("legacy", "the wallet kept the stored status on open", receipt(&wallet, &id_at(i)) == *status);
+        }
+        let pending = id_at(0);
+        let refused = id_at(1);
+        check("legacy", "the first tip checked pending and provisional receipts only",
+            look(&wallet, 201, 1, matched(&pending)) == [pending.clone(), refused.clone()] &&
+            receipt(&wallet, &pending) == "in block 201");
+        check("legacy", "the provisional receipt was still eligible at its last tip",
+            look(&wallet, 321, 1, Lookup::Unknown) == [refused.clone()] &&
+            receipt(&wallet, &refused) == "refused (E_TX_FUNDS)");
+        let wallet = reopen(wallet, &dir);
+        check("legacy", "an expired receipt stayed closed to lookup after reopen",
+            look(&wallet, 322, 1, matched(&refused)).is_empty() && receipt(&wallet, &refused) == "refused (E_TX_FUNDS)");
+        check("legacy", "there were no POSTs for migrated records", lock(&state).posts.is_empty());
+        super::lock_tests::done(&wallet, &dir);
+
+        let dir = test_dir("activity-legacy-queue");
+        *lock(&state) = Script::new(&dir, Offer::Accepted);
+        write_legacy(&dir, (0..17).map(|i| legacy(i, "refused (E_TX_FUNDS)")).collect());
+        let wallet = make(&dir);
+        let last = id_at(16);
+        let first = look(&wallet, 201, 1, Lookup::Unknown);
+        let wallet = reopen(wallet, &dir);
+        let second = look(&wallet, 202, 1, matched(&last));
+        let covered: std::collections::HashSet<_> = first.iter().chain(&second).collect();
+        check("legacy queue", "two capped tips with an intervening reopen covered all 17 exact IDs",
+            first.len() == 16 && !first.contains(&last) && second.len() <= 16 && covered.len() == 17 &&
+            (0..17).all(|i| covered.contains(&id_at(i))) && receipt(&wallet, &last) == "in block 201");
+        check("legacy queue", "there were no POSTs", lock(&state).posts.is_empty());
+        super::lock_tests::done(&wallet, &dir);
+
+        lock(&state).stopped = true;
+        node.join().unwrap();
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]
@@ -7038,33 +8474,34 @@ mod faucet_rocket_send_tests {
                     let _ = s.write_all(resp.as_bytes());
                     continue;
                 }
-                let body = if target.starts_with("/api/status") {
+                let missing = target.starts_with("/api/tx?id=") && tlm.load(Ordering::SeqCst);
+                let (status, body) = if missing {
+                    ("404 Not Found", json!({"ok": false, "error": "not_found"}))
+                } else {
+                    ("200 OK", if target.starts_with("/api/status") {
                     json!({"ok": true, "ready": true, "net_id": "goosecoin-3-test", "chain_id": cid, "height": "200", "time": now().to_string()})
                 } else if target.starts_with("/api/account") {
                     json!({"ok": true, "balance": "500000000", "nonce": nn.load(Ordering::SeqCst).to_string(), "height": "200"})
                 } else if target.starts_with("/api/quote") {
                     json!({"ok": true, "enough": true, "fee": "1000000"})
                 } else if target.starts_with("/api/tx?id=") {
-                    if tlm.load(Ordering::SeqCst) {
-                        json!({"ok": false, "code": "not_found"})
+                    let qid = target.trim_start_matches("/api/tx?id=");
+                    let mined = mt.lock().unwrap().contains(qid);
+                    let waiting = wt.lock().unwrap().as_deref() == Some(qid);
+                    if mined {
+                        json!({"ok": true, "status": "mined", "height": "200", "confirmations": "1"})
+                    } else if waiting {
+                        json!({"ok": true, "status": "waiting"})
                     } else {
-                        let qid = target.trim_start_matches("/api/tx?id=");
-                        let mined = mt.lock().unwrap().contains(qid);
-                        let waiting = wt.lock().unwrap().as_deref() == Some(qid);
-                        if mined {
-                            json!({"ok": true, "status": "mined", "height": "200", "confirmations": "1"})
-                        } else if waiting {
-                            json!({"ok": true, "status": "waiting"})
-                        } else {
-                            json!({"ok": true, "status": "unknown"})
-                        }
+                        json!({"ok": true, "status": "unknown"})
                     }
                 } else {
                     json!({"ok": false, "code": "not_found"})
-                }
-                .to_string();
+                    })
+                };
+                let body = body.to_string();
                 let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 let _ = s.write_all(resp.as_bytes());
@@ -7086,7 +8523,7 @@ mod faucet_rocket_send_tests {
                     continue;
                 };
                 let _ = s.set_nonblocking(false);
-                let Some((_method, target, _body)) = read_http(&s) else { continue };
+                let Some((_method, target, request_body)) = read_http(&s) else { continue };
                 let (extra_hdr, body) = if target.starts_with("/api/status") {
                     (
                         "Set-Cookie: gf_id=abcdefghij.0123456789abcdef01234567; Path=/; HttpOnly; Max-Age=86400\r\n",
@@ -7114,6 +8551,17 @@ mod faucet_rocket_send_tests {
                             "min_confs": 1,
                         }),
                     )
+                } else if target == "/api/rocket/check" {
+                    let request = serde_json::from_slice::<Value>(&request_body).unwrap();
+                    let id = &request["invoice_id"];
+                    let reply = match id.as_str() {
+                        Some("inv_deadline_02") => json!({"ok": true, "invoice_id": id, "paid": true, "credits_granted": 1}),
+                        Some("inv_deadline_03" | "inv_deadline_04" | "inv_deadline_05") => {
+                            json!({"ok": true, "invoice_id": id, "paid": false, "expired": true})
+                        }
+                        _ => json!({"ok": false, "error": "not found"}),
+                    };
+                    ("", reply)
                 } else if target == "/api/rocket/cancel" {
                     ("", json!({"ok": true}))
                 } else {
@@ -7242,6 +8690,10 @@ mod faucet_rocket_send_tests {
             .find(|x| x["id"].as_str() == Some(rk_txid.as_str()))
             .unwrap();
         assert_eq!(row["status"], "in block 200", "already-submitted expired rocket tx must still track to confirmation");
+        let blocked = w.call("faucet.rocket.invoice", &json!({"quantity": 1}));
+        assert_eq!(blocked["ok"], false, "the prior order still awaits faucet confirmation: {blocked}");
+        let confirmed = w.call("faucet.rocket.check", &json!({"invoice": h2}));
+        assert_eq!(confirmed["paid"], true, "{confirmed}");
 
         // 5. Expired rocket order that NEVER reached the node (status=unknown, node_nonce == 2),
         //    with BOTH a stale lower pending row (nonce=0 < node_nonce=2) AND an ordinary send
@@ -7253,6 +8705,7 @@ mod faucet_rocket_send_tests {
         //        MUST ALSO clear as refused (E_TX_NONCE) in the very same sweep (never left stalled!);
         //      - a fresh ordinary send immediately claims freed nonce=2 and is accepted by the node!
         let inv3 = w.call("faucet.rocket.invoice", &json!({"quantity": 1}));
+        assert_eq!(inv3["ok"], true, "{inv3}");
         let h3 = inv3["invoice"].as_str().unwrap().to_string();
         let prep3 = w.call("faucet.prepare", &json!({"kind": "rocket", "invoice": h3}));
         post_drop.store(true, Ordering::SeqCst);
@@ -7295,8 +8748,12 @@ mod faucet_rocket_send_tests {
                 status: crate::tracker::Status::OnItsWay,
                 raw: Some("00".into()),
                 absorbed: false,
+                send_intents: vec![],
                 faucet_invoice: None,
                 faucet_invoice_expires_at: None,
+                faucet_sender: None,
+                refusal_check: None,
+                offer_tip: None,
             });
             let item = i
                 .activity
@@ -7373,6 +8830,12 @@ mod faucet_rocket_send_tests {
 
         // 6. Expired rocket order whose nonce was taken elsewhere (node_nonce > n, unknown):
         //    resend() detects nonce_used_elsewhere WITHOUT calling post_tx!
+        let blocked = w.call("faucet.rocket.invoice", &json!({"quantity": 1}));
+        assert_eq!(blocked["ok"], false, "local refusal still awaits faucet confirmation: {blocked}");
+        let check = w.call("faucet.rocket.check", &json!({"invoice": h3}));
+        assert_eq!(check["confirmation_unavailable"], true, "{check}");
+        let dismiss = w.call("faucet.rocket.cancel", &json!({"invoice": h3}));
+        assert_eq!(dismiss["dismissed"], true, "{dismiss}");
         let inv4 = w.call("faucet.rocket.invoice", &json!({"quantity": 1}));
         let h4 = inv4["invoice"].as_str().unwrap().to_string();
         let prep4 = w.call("faucet.prepare", &json!({"kind": "rocket", "invoice": h4}));
@@ -7416,6 +8879,10 @@ mod faucet_rocket_send_tests {
         // 7. Older light-wallet pool without GET /api/tx?id= (Fail::NoCall):
         //    new rocket payments are refused before broadcast, and an existing expired rocket tx
         //    is NOT falsely marked invoice_expired while lookup is unavailable.
+        let check = w.call("faucet.rocket.check", &json!({"invoice": h4}));
+        assert_eq!(check["confirmation_unavailable"], true, "{check}");
+        let dismiss = w.call("faucet.rocket.cancel", &json!({"invoice": h4}));
+        assert_eq!(dismiss["dismissed"], true, "{dismiss}");
         let inv5 = w.call("faucet.rocket.invoice", &json!({"quantity": 1}));
         let h5 = inv5["invoice"].as_str().unwrap().to_string();
         let prep5 = w.call("faucet.prepare", &json!({"kind": "rocket", "invoice": h5}));
@@ -7468,6 +8935,10 @@ mod faucet_rocket_send_tests {
         assert_eq!(row5["status"], "refused (invoice_expired)", "{act5}");
 
         // Clear rk5 so next rocket send is not behind an earlier send, then confirm new rocket payment is refused on NoCall pool.
+        let check = w.call("faucet.rocket.check", &json!({"invoice": h5}));
+        assert_eq!(check["confirmation_unavailable"], true, "{check}");
+        let dismiss = w.call("faucet.rocket.cancel", &json!({"invoice": h5}));
+        assert_eq!(dismiss["dismissed"], true, "{dismiss}");
         {
             let mut i = lock(&w.inner);
             i.activity.items.retain(|x| x.id.as_deref() != Some(rk5_txid.as_str()));

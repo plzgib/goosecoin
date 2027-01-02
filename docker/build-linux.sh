@@ -20,7 +20,7 @@ fi
 [ -x "$ROOT/build.sh" ] || { echo "[stop] build.sh is missing from $ROOT" >&2; exit 1; }
 command -v docker >/dev/null 2>&1 || { echo "[stop] Docker is not installed." >&2; exit 1; }
 
-RUST="$(sed -n 's/^  RUST: "\(.*\)"$/\1/p' "$ROOT/.github/workflows/goosecoin-wallet-release.yml" | head -n 1)"
+RUST="$(tr -d '\015' < "$ROOT/.github/workflows/goosecoin-wallet-release.yml" | sed -n 's/^  RUST: "\(.*\)"$/\1/p' | head -n 1)"
 [ -n "$RUST" ] || { echo "[stop] Could not read the release's Rust version." >&2; exit 1; }
 IMAGE="goosecoin-builder:$NAME-rust$RUST"
 
